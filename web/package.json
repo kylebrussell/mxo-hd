@@ -10,7 +10,10 @@
     "build": "npm run asbuild && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "npm run asbuild && vitest run",
-    "probe": "vite-node tools/probe-install.ts"
+    "probe": "vite-node tools/probe-install.ts",
+    "proxy:vendor": "node tools/vendor-headless.mjs",
+    "proxy:build": "dotnet build proxy -nologo -v q",
+    "proxy": "dotnet run --project proxy -- --observer"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

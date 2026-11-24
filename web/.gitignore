@@ -13,3 +13,8 @@ public/wasm/
 *.sid
 *.metr
 *.mla
+
+# local copies of mxo-hd build output (never committed)
+.local/
+proxy/bin/
+proxy/obj/

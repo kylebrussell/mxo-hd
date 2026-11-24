@@ -174,7 +174,7 @@ makes it a conservative, vsync-free upper bound on frame rate.
 |---|---|---|
 | 0 ✅ | This spike: formats, world render, numbers, network plan | done |
 | 1 | **World completeness:** interiors (`.iprf`/`.sidi`), render styles (culling, blending, env), sky, `.slod` far LOD, worker-based sector streaming, OPFS cache, low-end GPU testing | 4–6 wk |
-| 2 | **Smart proxy + enter world:** login, character select, load the `.metr` named by RPC `06`, spawn, send movement (W9) and see own position server-confirmed | 3–4 wk |
+| 2 ✅ | **Smart proxy + enter world:** login, character select, load the `.metr` named by RPC `06`, spawn, send movement (W9) and see own position server-confirmed. Done as a minimum loop, see [STAGE2.md](STAGE2.md); its gaps feed stages 3–4 | done |
 | 3 | **Characters:** `.moa`/`.mga`/`.ska`/`.ana` decode, GPU skinning, RSI appearance assembly, idle and locomotion | 6–10 wk |
 | 4 | **Other entities:** 03 view parsing for players and NPCs (schemas from hds `CurrentViewSchemas`), interpolation, nameplates, collision vs `.nav` | 4–6 wk |
 | 5 | **UI/HUD:** chat, inventory, abilities, target, crew, mission UI, map (HTML/TS from `.uia`, Python as spec) | 8–12 wk |

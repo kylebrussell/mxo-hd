@@ -1,0 +1,148 @@
+using System.Globalization;
+using HeadlessClient;
+
+namespace MxoProxy;
+
+/// <summary>
+/// A disposable mxo-hd server for development: its own throwaway database (mxotest_web_*, made by HeadlessClient's
+/// ThrowawayDatabase from SQL/reality_hd.sql via `docker exec`), its own working directory under %TEMP%\mxo-headless,
+/// and OS-assigned ports that are never the shared defaults. Seeds two test accounts. Everything goes away on dispose.
+/// </summary>
+public sealed class DevServer : IDisposable
+{
+    /// <summary>Shared instance ports another session uses; a disposable server must never sit on them.</summary>
+    public static readonly int[] ReservedPorts = { 10000, 10001, 10002, 11000, 3306, 55557 };
+
+    // SQL/reality_hd.sql ships one RSA key for all accounts; HeadlessClient copies it from user 28. Character 2's RSI
+    // and abilities are the template rows in *this* throwaway database (never the shared one).
+    private const int TemplateUser = 28;
+    private const int TemplateCharacter = 2;
+
+    public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
+    {
+        (4101, "webrunner", "WebRunner", 17020, 495, 2693),
+        (4102, "webrunner", "WebScout", 17120, 495, 2793),
+        (4201, "webwatcher", "WebWatcher", 17320, 495, 2693),
+    };
+
+    public ThrowawayDatabase Database { get; }
+    public ServerInstance Server { get; }
+
+    private DevServer(ThrowawayDatabase database, ServerInstance server)
+    {
+        Database = database;
+        Server = server;
+    }
+
+    public static async Task<DevServer> StartAsync(ProxyOptions options, Action<string> log)
+    {
+        if (!File.Exists(Path.Combine(options.RepositoryRoot, "SQL", "reality_hd.sql")))
+            throw new FileNotFoundException("mxo-hd schema not found (pass --repo)", options.RepositoryRoot);
+        if (!File.Exists(options.ServerDll))
+            throw new FileNotFoundException("Server build not found; run `npm run proxy:vendor`", options.ServerDll);
+        Environment.SetEnvironmentVariable("MXO_HEADLESS_SERVER_DLL", options.ServerDll);
+        Environment.SetEnvironmentVariable("MXO_SERVER_LOG", "0");
+
+        log("creating throwaway database (mxotest_web_*)…");
+        ThrowawayDatabase database = await ThrowawayDatabase.CreateAsync(options.RepositoryRoot, "web");
+        try
+        {
+            ServerInstance? server = null;
+            for (int attempt = 0; attempt < 3 && server == null; attempt++)
+            {
+                log($"starting disposable server ({database.Name})…");
+                ServerInstance candidate = await ServerInstance.StartAsync(options.RepositoryRoot, database.Name);
+                ServerAddress a = candidate.Address;
+                if (new[] { a.AuthPort, a.MarginPort, a.WorldPort }.Any(ReservedPorts.Contains))
+                {
+                    candidate.Dispose(); // the OS handed out a shared default port: try again
+                    continue;
+                }
+                server = candidate;
+            }
+            if (server == null) throw new InvalidOperationException("Couldn't get non-default ports");
+            DevServer dev = new(database, server);
+            await dev.SeedAsync();
+            log($"server up: auth {server.Address.AuthPort}/tcp, margin {server.Address.MarginPort}/tcp, world {server.Address.WorldPort}/udp, " +
+                $"pid {server.ProcessId}, dir {server.WorkingDirectory}");
+            return dev;
+        }
+        catch
+        {
+            database.Dispose();
+            throw;
+        }
+    }
+
+    private Task<string> SeedAsync()
+    {
+        string sql = "";
+        foreach (string user in Seeds.Select(s => s.User).Distinct())
+        {
+            int userId = Seeds.First(s => s.User == user).Id;
+            sql += $"INSERT INTO users (userId, username, publicExponent, publicModulus, privateExponent, account_status, passwordmd5)\n" +
+                   $"  SELECT {userId}, '{user}', publicExponent, publicModulus, privateExponent, 0, passwordmd5 FROM users WHERE userId = {TemplateUser};\n";
+        }
+        foreach (var s in Seeds)
+        {
+            int userId = Seeds.First(x => x.User == s.User).Id;
+            sql += FormattableString.Invariant($@"
+INSERT INTO characters (charId, userId, worldId, status, handle, firstName, lastName, background, x, y, z, rotation,
+    healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash,
+    district, districtId, factionId, crewId, is_deleted, is_online, created)
+  VALUES ({s.Id}, {userId}, 1, 0, '{s.Handle}', 'Web', 'Client', '', {s.X}, {s.Y}, {s.Z}, 0,
+    500, 500, 200, 200, 10, 2, 0, 0, 0, 0, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
+CREATE TEMPORARY TABLE rsi_copy AS SELECT * FROM rsivalues WHERE charid = {TemplateCharacter};
+UPDATE rsi_copy SET charid = {s.Id};
+INSERT INTO rsivalues SELECT * FROM rsi_copy;
+DROP TEMPORARY TABLE rsi_copy;
+INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)
+  SELECT {s.Id}, slot, ability_id, level, is_loaded, ability_name FROM char_abilities WHERE char_id = {TemplateCharacter};
+");
+        }
+        return Database.ExecuteAsync(sql);
+    }
+
+    /// <summary>The position the server last saved for a character (it saves every ~20 s and on ?save).</summary>
+    public async Task<(double X, double Y, double Z, double Rotation)?> SavedPositionAsync(string handle)
+    {
+        if (handle.Length is 0 or > 32 || !handle.All(char.IsAsciiLetterOrDigit)) throw new ArgumentException("bad handle");
+        string row = (await Database.ExecuteAsync($"SELECT x, y, z, rotation FROM characters WHERE handle = '{handle}'")).Trim();
+        if (row.Length == 0) return null;
+        double[] v = row.Split('\t').Select(p => double.Parse(p, CultureInfo.InvariantCulture)).ToArray();
+        return (v[0], v[1], v[2], v[3]);
+    }
+
+    /// <summary>
+    /// Drops databases this proxy left after a hard kill: mxotest_web_* only (never mxotest_run_* or anything else,
+    /// which other sessions' harness runs own). Same `docker exec` pattern as scripts/throwaway-db.sh; no passwords here.
+    /// </summary>
+    public static async Task DropLeftoversAsync(Action<string> log)
+    {
+        string names = await Docker("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -N -B -e \"SHOW DATABASES LIKE 'mxotest\\_web\\_%';\"");
+        foreach (string name in names.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^mxotest_web_[0-9a-f]{10}$")) continue;
+            await Docker("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -e \"DROP DATABASE IF EXISTS \\`$1\\`;\"", name);
+            log("dropped leftover " + name);
+        }
+    }
+
+    private static async Task<string> Docker(string script, string arg = "mxotest_web")
+    {
+        System.Diagnostics.ProcessStartInfo start = new("docker") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (string a in new[] { "exec", "-i", "mxo-hd-mysql", "sh", "-c", script, "sh", arg }) start.ArgumentList.Add(a);
+        using System.Diagnostics.Process p = System.Diagnostics.Process.Start(start)!;
+        string output = await p.StandardOutput.ReadToEndAsync();
+        string error = await p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        if (p.ExitCode != 0) throw new InvalidOperationException("docker exec failed: " + error);
+        return output;
+    }
+
+    public void Dispose()
+    {
+        Server.Dispose();
+        Database.Dispose();
+    }
+}

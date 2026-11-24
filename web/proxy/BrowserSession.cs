@@ -1,0 +1,186 @@
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using HeadlessClient;
+
+namespace MxoProxy;
+
+/// <summary>
+/// One browser tab. The browser speaks JSON over a WebSocket; this end owns the native sessions (auth TCP, margin TCP,
+/// world UDP with its sequence numbers, acks, ack bits, resets and the 5 s keepalive, all in HeadlessClient's
+/// WorldSession), so the browser needs no legacy crypto and a throttled background tab can't get the player dropped.
+///
+/// Browser to proxy:  {t:"login", user, pass} {t:"select", charId} {t:"rpc", hex} {t:"view", hex} {t:"logout"}
+/// Proxy to browser:  {t:"hello"} {t:"auth", userId, characters} {t:"margin"} {t:"udp"}
+///                    {t:"rpc", src, n, hex} {t:"view", src, hex} {t:"creation", src, view, goid, spawn, name, attrs}
+///                    {t:"problem", src, text} {t:"error", text}
+/// The proxy doesn't interpret game records: the browser decodes RPCs and view lists (src/net/protocol.ts).
+/// </summary>
+public sealed class BrowserSession : IDisposable
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly WebSocket socket;
+    private readonly ServerAddress server;
+    private readonly Action<string> log;
+    private readonly SemaphoreSlim sendLock = new(1, 1);
+    private readonly CancellationTokenSource stop = new();
+    private AuthTicket? ticket;
+    private MarginSession? margin;
+    private WorldSession? world;
+    private Task? pump;
+    public string Id { get; } = Guid.NewGuid().ToString("N")[..6];
+    public uint CharId { get; private set; }
+
+    public BrowserSession(WebSocket socket, ServerAddress server, Action<string> log)
+    {
+        this.socket = socket;
+        this.server = server;
+        this.log = log;
+    }
+
+    public Task SendAsync(object message)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(message, Json);
+        return SendRawAsync(bytes);
+    }
+
+    private async Task SendRawAsync(byte[] bytes)
+    {
+        if (socket.State != WebSocketState.Open) return;
+        await sendLock.WaitAsync();
+        try { await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None); }
+        catch (WebSocketException) { }
+        finally { sendLock.Release(); }
+    }
+
+    public async Task RunAsync(object hello)
+    {
+        await SendAsync(hello);
+        byte[] buffer = new byte[64 * 1024];
+        while (socket.State == WebSocketState.Open && !stop.IsCancellationRequested)
+        {
+            using MemoryStream message = new();
+            WebSocketReceiveResult result;
+            do
+            {
+                try { result = await socket.ReceiveAsync(buffer, stop.Token); }
+                catch (Exception) { return; }
+                if (result.MessageType == WebSocketMessageType.Close) return;
+                message.Write(buffer, 0, result.Count);
+                if (message.Length > 1 << 20) return;
+            } while (!result.EndOfMessage);
+
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(message.ToArray());
+                await HandleAsync(doc.RootElement);
+            }
+            catch (Exception ex)
+            {
+                log($"[{Id}] {ex.GetType().Name}: {ex.Message}");
+                await SendAsync(new { t = "error", text = ex.Message });
+            }
+        }
+    }
+
+    private async Task HandleAsync(JsonElement m)
+    {
+        string type = m.GetProperty("t").GetString() ?? "";
+        switch (type)
+        {
+            case "login":
+            {
+                string user = m.GetProperty("user").GetString() ?? "";
+                string pass = m.TryGetProperty("pass", out JsonElement p) ? p.GetString() ?? "" : "";
+                using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(20));
+                ticket = await AuthLogin.LoginAsync(server.Host, server.AuthPort, user, pass, timeout.Token);
+                log($"[{Id}] auth ok for {user}: {ticket.Characters.Count} characters");
+                await SendAsync(new { t = "auth", userId = ticket.UserId, characters = ticket.Characters.Select(c => new { c.Handle, c.CharId }) });
+                break;
+            }
+            case "select":
+            {
+                if (ticket == null) throw new InvalidOperationException("log in first");
+                if (margin != null) throw new InvalidOperationException("a character is already loaded on this connection");
+                uint charId = m.GetProperty("charId").GetUInt32();
+                if (ticket.Characters.All(c => c.CharId != charId)) throw new InvalidOperationException("not one of this account's characters");
+                using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+                margin = new MarginSession();
+                try
+                {
+                    await margin.ConnectAsync(server.Host, server.MarginPort, ticket, timeout.Token);
+                    await margin.LoadCharacterAsync(charId, timeout.Token);
+                }
+                catch
+                {
+                    // e.g. "already in use" for 30 s after a disconnect: leave the connection usable for a retry
+                    margin.Dispose();
+                    margin = null;
+                    throw;
+                }
+                CharId = charId;
+                await SendAsync(new { t = "margin", charId, sections = margin.CharacterData.Keys.OrderBy(k => k).ToArray() });
+                // Margin must stay open for the whole world session (the server answers the UDP open on it).
+                world = new WorldSession(server.Host, server.WorldPort);
+                pump = Task.Run(() => PumpAsync(world, "self", stop.Token));
+                world.SendSessionRequest(charId);
+                await margin.WaitForUdpSessionAsync(timeout.Token);
+                log($"[{Id}] world session up for char {charId}");
+                await SendAsync(new { t = "udp", charId });
+                break;
+            }
+            case "rpc":
+                (world ?? throw new InvalidOperationException("no world session")).SendRpcs(WireFormat.FromHex(m.GetProperty("hex").GetString()!));
+                break;
+            case "view":
+                (world ?? throw new InvalidOperationException("no world session")).SendViewList(WireFormat.FromHex(m.GetProperty("hex").GetString()!));
+                break;
+            case "logout":
+                Dispose();
+                break;
+            default:
+                throw new InvalidOperationException("unknown message " + type);
+        }
+    }
+
+    /// <summary>Forwards whatever the world session has received since the last look, in arrival order.</summary>
+    public static async Task PumpLoopAsync(WorldSession world, Func<object, Task> send, string src, CancellationToken cancel)
+    {
+        int rpcs = 0, views = 0, creations = 0, problems = 0;
+        long seen = -1;
+        while (!cancel.IsCancellationRequested)
+        {
+            long version = world.Version;
+            if (version != seen)
+            {
+                seen = version;
+                List<RpcRecord> r = world.RpcSnapshot();
+                for (; rpcs < r.Count; rpcs++)
+                    await send(new { t = "rpc", src, n = (r[rpcs].ListCounter + r[rpcs].Index) & 0xffff, hex = r[rpcs].Hex });
+                List<ViewCreation> c = world.CreationSnapshot();
+                for (; creations < c.Count; creations++)
+                {
+                    ViewCreation v = c[creations];
+                    await send(new { t = "creation", src, view = v.ViewId, goid = v.Goid, spawn = v.SpawnId, name = v.Name,
+                        attrs = v.Attributes.ToDictionary(a => a.Key, a => WireFormat.ToHex(a.Value)) });
+                }
+                List<byte[]> vs = world.ViewSnapshot();
+                for (; views < vs.Count; views++) await send(new { t = "view", src, hex = WireFormat.ToHex(vs[views]) });
+                IReadOnlyList<string> p = world.Problems;
+                for (; problems < p.Count; problems++) await send(new { t = "problem", src, text = p[problems] });
+            }
+            try { await Task.Delay(10, cancel); } catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private Task PumpAsync(WorldSession w, string src, CancellationToken cancel) => PumpLoopAsync(w, SendAsync, src, cancel);
+
+    public void Dispose()
+    {
+        if (stop.IsCancellationRequested) return;
+        stop.Cancel();
+        world?.Dispose();
+        margin?.Dispose();
+        log($"[{Id}] closed");
+    }
+}

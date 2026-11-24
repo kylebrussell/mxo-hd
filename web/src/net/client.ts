@@ -1,0 +1,115 @@
+import { chatRecord, parseChat, unhex } from './protocol';
+
+/** Messages from the proxy (proxy/BrowserSession.cs). */
+export type ProxyEvent =
+  | { t: 'hello'; session: string; dev: boolean; observer: string | null; server: Record<string, unknown> }
+  | { t: 'auth'; userId: number; characters: { handle: string; charId: number }[] }
+  | { t: 'margin'; charId: number; sections: number[] }
+  | { t: 'udp'; charId: number }
+  | { t: 'rpc'; src: Source; n: number; hex: string }
+  | { t: 'view'; src: Source; hex: string }
+  | { t: 'creation'; src: Source; view: number; goid: number; spawn: number; name: string | null; attrs: Record<string, string> }
+  | { t: 'problem'; src: Source; text: string }
+  | { t: 'error'; text: string };
+export type Source = 'self' | 'observer';
+
+export interface Rpc { src: Source; n: number; bytes: Uint8Array; at: number }
+
+/**
+ * The browser end of the proxy: a WebSocket with JSON messages. Keeps everything received so waits can look back
+ * (the server sends world setup RPCs before the page has asked for them).
+ */
+export class ProxyClient {
+  readonly rpcs: Rpc[] = [];
+  readonly views: { src: Source; bytes: Uint8Array; at: number }[] = [];
+  readonly creations: Extract<ProxyEvent, { t: 'creation' }>[] = [];
+  readonly problems: string[] = [];
+  hello?: Extract<ProxyEvent, { t: 'hello' }>;
+  sent = { rpcs: 0, views: 0 };
+  private listeners = new Set<(e: ProxyEvent) => void>();
+
+  private constructor(private ws: WebSocket) {
+    ws.addEventListener('message', (m) => {
+      const e = JSON.parse(m.data as string) as ProxyEvent;
+      const at = performance.now();
+      if (e.t === 'hello') this.hello = e;
+      else if (e.t === 'rpc') this.rpcs.push({ src: e.src, n: e.n, bytes: unhex(e.hex), at });
+      else if (e.t === 'view') this.views.push({ src: e.src, bytes: unhex(e.hex), at });
+      else if (e.t === 'creation') this.creations.push(e);
+      else if (e.t === 'problem') this.problems.push(`${e.src}: ${e.text}`);
+      for (const l of this.listeners) l(e);
+    });
+  }
+
+  static connect(url: string): Promise<ProxyClient> {
+    return new Promise((ok, fail) => {
+      const ws = new WebSocket(url);
+      const c = new ProxyClient(ws);
+      const off = c.on((e) => { if (e.t === 'hello') { off(); ok(c); } });
+      ws.addEventListener('error', () => fail(new Error('proxy connection failed: ' + url)));
+      ws.addEventListener('close', () => fail(new Error('proxy closed the connection')));
+    });
+  }
+
+  on(f: (e: ProxyEvent) => void): () => void {
+    this.listeners.add(f);
+    return () => this.listeners.delete(f);
+  }
+
+  get open() { return this.ws.readyState === WebSocket.OPEN; }
+  private send(m: object) { this.ws.send(JSON.stringify(m)); }
+
+  /** Resolves with the first event the predicate accepts (or rejects on a proxy error). */
+  next<T extends ProxyEvent>(pred: (e: ProxyEvent) => e is T, timeoutMs = 20000): Promise<T> {
+    return new Promise((ok, fail) => {
+      const timer = setTimeout(() => { off(); fail(new Error('timed out waiting for the proxy')); }, timeoutMs);
+      const off = this.on((e) => {
+        if (pred(e)) { clearTimeout(timer); off(); ok(e); }
+        else if (e.t === 'error') { clearTimeout(timer); off(); fail(new Error(e.text)); }
+      });
+    });
+  }
+
+  /** Waits until `find` returns something over what has arrived (including what arrived before the call). */
+  waitFor<T>(find: () => T | undefined | null, what: string, timeoutMs = 20000): Promise<T> {
+    return new Promise((ok, fail) => {
+      const first = find();
+      if (first != null) return ok(first);
+      const timer = setTimeout(() => { off(); fail(new Error('timed out waiting for ' + what)); }, timeoutMs);
+      const off = this.on(() => {
+        const v = find();
+        if (v != null) { clearTimeout(timer); off(); ok(v); }
+      });
+    });
+  }
+
+  async login(user: string, pass: string) {
+    this.send({ t: 'login', user, pass });
+    return this.next((e): e is Extract<ProxyEvent, { t: 'auth' }> => e.t === 'auth');
+  }
+
+  async select(charId: number) {
+    this.send({ t: 'select', charId });
+    await this.next((e): e is Extract<ProxyEvent, { t: 'margin' }> => e.t === 'margin', 30000);
+    return this.next((e): e is Extract<ProxyEvent, { t: 'udp' }> => e.t === 'udp', 30000);
+  }
+
+  rpc(bytes: Uint8Array | string) {
+    this.send({ t: 'rpc', hex: typeof bytes === 'string' ? bytes : hexOf(bytes) });
+    this.sent.rpcs++;
+  }
+  view(bytes: Uint8Array) {
+    this.send({ t: 'view', hex: hexOf(bytes) });
+    this.sent.views++;
+  }
+  chat(text: string) { this.rpc(chatRecord(text)); }
+
+  /** System/chat lines received from the server for this player, oldest first. */
+  chatLines(since = 0) {
+    return this.rpcs.filter((r) => r.src === 'self' && r.at >= since).map((r) => ({ at: r.at, msg: parseChat(r.bytes) })).filter((c) => c.msg);
+  }
+
+  close() { if (this.open) this.send({ t: 'logout' }); this.ws.close(); }
+}
+
+const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
