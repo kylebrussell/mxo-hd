@@ -1,0 +1,52 @@
+import { defineConfig, loadEnv, Plugin } from 'vite';
+import { createReadStream, statSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+
+/**
+ * Dev-only, read-only route that streams the user's local MxO install at /install/ (with Range support), so the
+ * page can load assets at runtime without a directory picker. Set MXO_INSTALL to the MxO folder. Nothing is copied
+ * or bundled; `vite build` output never contains install files. Bound to localhost only (server.host below).
+ */
+function installRoute(dir?: string): Plugin {
+  const root = dir ? resolve(dir) : undefined;
+  return {
+    name: 'mxo-install-route',
+    configureServer(server) {
+      if (!root) return;
+      server.middlewares.use('/install/', (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; return res.end(); }
+        let rel: string;
+        try { rel = decodeURIComponent((req.url ?? '/').split('?')[0]); } catch { res.statusCode = 400; return res.end(); }
+        const full = resolve(root, '.' + rel);
+        if (full !== root && !full.startsWith(root + sep)) { res.statusCode = 403; return res.end(); }
+        let size: number;
+        try { const st = statSync(full); if (!st.isFile()) throw new Error(); size = st.size; } catch { res.statusCode = 404; return res.end(); }
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'application/octet-stream');
+        const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+        if (m) {
+          const start = Number(m[1]);
+          const end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          if (start > end || start >= size) { res.statusCode = 416; return res.end(); }
+          res.statusCode = 206;
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          if (req.method === 'HEAD') return res.end();
+          createReadStream(full, { start, end }).pipe(res);
+        } else {
+          res.setHeader('Content-Length', String(size));
+          if (req.method === 'HEAD') return res.end();
+          createReadStream(full).pipe(res);
+        }
+      });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  // MXO_INSTALL from the environment or a gitignored .env.local
+  plugins: [installRoute(process.env.MXO_INSTALL ?? loadEnv(mode, process.cwd(), 'MXO_').MXO_INSTALL)],
+  server: { host: '127.0.0.1', port: 5174, strictPort: true },
+  test: { include: ['tests/**/*.test.ts'] },
+}) as any);
