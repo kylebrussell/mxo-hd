@@ -56,8 +56,8 @@ public sealed class DevServer : IDisposable
         Environment.SetEnvironmentVariable("MXO_HEADLESS_SERVER_DLL", options.ServerDll);
         Environment.SetEnvironmentVariable("MXO_SERVER_LOG", "0");
 
-        log("creating throwaway database (mxotest_web_*)…");
-        ThrowawayDatabase database = await ThrowawayDatabase.CreateAsync(options.RepositoryRoot, "web");
+        log($"creating throwaway database (mxotest_{Label}_*)…");
+        ThrowawayDatabase database = await ThrowawayDatabase.CreateAsync(options.RepositoryRoot, Label);
         try
         {
             ServerInstance? server = null;
