@@ -60,6 +60,8 @@ export interface HudCore {
   barAbilities(): [number, { id: number; level: number }][];
   /** Parses one line typed into a chat input (commands, tells, channel prefixes) and sends it. */
   submitChat(text: string, channel: string): void;
+  /** [s8social] Other modules' slash commands, asked first: return true when the line was handled. */
+  commands: ((text: string, channel: string) => boolean)[];
   /** Called (batched to one frame) whenever state or install data changed. */
   onChange(f: () => void): () => void;
   destroy(): void;
@@ -149,9 +151,11 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
 
   const barAbilities = () => [...state.loaded.entries()].sort((a, b) => a[0] - b[0]).slice(0, 10);
 
+  const commands: ((text: string, channel: string) => boolean)[] = [];
   function submitChat(raw: string, channel: string) {
     const text = raw.trim();
     if (!text) return;
+    for (const f of commands) if (f(text, channel)) return;
     const tell = /^\/(?:t|tell)\s+(\S+)\s+(.+)$/i.exec(text);
     const grp = /^\/(team|crew|faction|say)\s+(.+)$/i.exec(text);
     if (tell) send.tell(tell[1], tell[2]);
@@ -172,7 +176,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   const offState = state.on(schedule);
 
   return {
-    client, game, state, data, send, named, clientString, nearby, barAbilities, submitChat,
+    client, game, state, data, send, named, clientString, nearby, barAbilities, submitChat, commands,
     onChange(f) { listeners.add(f); return () => listeners.delete(f); },
     destroy() { offState(); offRefusals(); listeners.clear(); },
   };

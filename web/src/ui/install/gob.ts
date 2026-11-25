@@ -20,8 +20,8 @@ export const abilityKey = (id: number) => (0x80000000 | (id << 10)) >>> 0;
 
 export interface GobHeader { version: number; attrsAt: number; componentsAt: number; layoutsAt: number; typesAt: number; count: number }
 /** Per table: storage offsets of the fields the HUD reads (-1 when the table has no such field). */
-export interface InfoFields { info: number; icon: number; more: number }
-export interface GobRecordInfo { key: number; name: string; table: number; infoId?: number; iconId?: number; moreInfoId?: number }
+export interface InfoFields { info: number; icon: number; more: number; /** [s8social] InvItem/VendorPrice, InvItem/Complexity */ price?: number; complexity?: number }
+export interface GobRecordInfo { key: number; name: string; table: number; infoId?: number; iconId?: number; moreInfoId?: number; price?: number; complexity?: number }
 
 const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
 const u16 = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8);
@@ -46,14 +46,14 @@ export function parseInfoFields(b: Uint8Array): InfoFields[] {
   const n = u32(b, 0);
   const out: InfoFields[] = [];
   let p = 4;
-  const want = { 'Info/InfoID': 'info', 'Info/IconID': 'icon', 'Info/MoreInfoID': 'more' } as const;
+  const want = { 'Info/InfoID': 'info', 'Info/IconID': 'icon', 'Info/MoreInfoID': 'more', 'InvItem/VendorPrice': 'price', 'InvItem/Complexity': 'complexity' } as const;
   for (let t = 0; t < n; t++) {
     const rows = u16(b, p); p += 2;
     const f: InfoFields = { info: -1, icon: -1, more: -1 };
     for (let r = 0; r < rows; r++) {
       const len = u32(b, p); p += 4;
       // only names of the right length can match: avoids building every string
-      if (len === 11 || len === 15) {
+      if (len === 11 || len === 15 || len === 18 || len === 19) {
         let s = '';
         for (let i = 0; i < len; i++) s += String.fromCharCode(b[p + i]);
         const k = want[s as keyof typeof want];
@@ -81,7 +81,11 @@ export function parseGobRecord(key: number, b: Uint8Array, tables: InfoFields[])
   const rec: GobRecordInfo = { key, name, table };
   const f = tables[table];
   const field = (at: number) => (at >= 0 && at + 4 <= stored && storage + at + 4 <= b.length ? u32(b, storage + at) : undefined);
-  if (f) { rec.infoId = field(f.info); rec.iconId = field(f.icon); rec.moreInfoId = field(f.more); }
+  if (f) {
+    rec.infoId = field(f.info); rec.iconId = field(f.icon); rec.moreInfoId = field(f.more);
+    if (f.price !== undefined) rec.price = field(f.price);
+    if (f.complexity !== undefined) { const c = field(f.complexity); if (c !== undefined) rec.complexity = c & 0xff; } // a 1-byte field (2399 Health Pill: 1, as crafting_rules.json)
+  }
   return rec;
 }
 

@@ -24,6 +24,13 @@ public sealed class DevServer : IDisposable
     // (ControlActions.CanMove false, the character shown dead), so the e2e walk never finished.
     private const long Level10Experience = 1_282_500;
 
+    // [s8social] The template has the Coder chain up to Coder (18) but not the rest of CompileAbility's (277) prerequisites,
+    // and 277 grants Compile Items (969): without it the server refuses the Code Compiler Tool's session (hds
+    // CraftingSession.Process). Seed the missing links known and unloaded, at level 10 (the character's level, above every
+    // ReqAbilityLevel in hds data/ability_catalog.json: 275 needs 276 at 5, 297 and 512 at 4; 277 needs 275). The client
+    // loads them like any other ability. Rows are 0x80000000 | id << 10.
+    private static readonly uint[] CompileChain = { 276, 297, 512, 275, 277 }; // Decompile, Cryptography, Repair Items, Programmer, Compile
+
     public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
     {
         (4101, "webrunner", "WebRunner", 17020, 495, 2693),
@@ -118,6 +125,9 @@ DROP TEMPORARY TABLE rsi_copy;
 INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)
   SELECT {s.Id}, slot, ability_id, level, 0, ability_name FROM char_abilities WHERE char_id = {TemplateCharacter};
 ");
+            foreach (uint id in CompileChain)
+                sql += $"INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)\n" +
+                       $"  SELECT {s.Id}, MAX(slot) + 1, {unchecked((int)(0x80000000u | (id << 10)))}, 10, 0, '' FROM char_abilities WHERE char_id = {s.Id};\n";
         }
         return Database.ExecuteAsync(sql);
     }

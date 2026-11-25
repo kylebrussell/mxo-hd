@@ -960,6 +960,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       el.classList.add(o.wrap ? 'uia-bblock' : 'uia-bspan');
       new BitmapText(fonts, el, { font: cls, color: o.color ?? '#fff', hAlign: 1, vAlign: 5, shadow: o.shadow }, o.wrap ? { wrapWidth: 0 } : 'auto').set(text);
     },
+    ctx, // [s8social] other modules' .uia windows render with the HUD's art, fonts and colours
   };
   function addPanel(id: string, el: HTMLElement, opts: PanelOptions) {
     removePanel(id);
@@ -991,11 +992,12 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     const saved = prefs.prefs.windows[key];
     // Panels keep their design rect relative to the screen point their rect is nearest (no SnapTo of their own).
     const home = { snap: snapForPoint(r.x + r.w / 2, r.y + r.h / 2, 800, 600), x: r.x, y: r.y, w: r.w, h: r.h };
-    const p: Placed = { key, view, visible: true, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: r.x, y: r.y }, home, at: { x: 0, y: 0 }, saveId: opts.title ? key : undefined };
+    const p: Placed = { key, view, visible: true, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: r.x, y: r.y }, home, at: { x: 0, y: 0 }, saveId: opts.title || opts.grip ? key : undefined };
     extra.set(id, p);
     placed.set(p.key, p);
     // Dragging by the title, like the layouts' own "Move" bars.
     if (opts.title) dragBy(p, (t) => !t.closest('.uia-panel-body'), node.el);
+    else if (opts.grip) dragBy(p, (t) => !!t.closest(opts.grip!) && !t.closest('input, .uia-st'), node.el); // [s8social]
     view.el.addEventListener('pointerdown', () => { if (view.el.nextSibling) screen.append(view.el); }, true);
     placeOne(p);
   }

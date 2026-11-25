@@ -205,7 +205,7 @@ describe('game RPCs', () => {
     expect(G.parseCrew(new W().u8(0x80).u8(0x86).u32(4101).raw(new Array(30).fill(0)).bytes())).toEqual({ crewId: 0, name: '', members: [] });
     const crew = new W().u8(0x80).u8(0x86).u32(4101).u32(77).u8(1).u8(0x21).u8(0).u32(4101).u32(0).u32(500).u16(0).u32(0x214).u16(0);
     sized(crew, 'Zion Crew');
-    crew.u16(1).u8(0).u32(4101); fixed(crew, 'WebRunner', 31); crew.u8(1);
+    crew.u16(1).u8(0).u32(4101); fixed(crew, 'WebRunner', 32); crew.u8(1); // AddStringWithFixedSized(31) writes 32 bytes
     expect(G.parseCrew(crew.bytes())).toEqual({ crewId: 77, name: 'Zion Crew', members: [{ charId: 4101, handle: 'WebRunner', online: true }] });
   });
 

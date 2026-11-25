@@ -59,6 +59,8 @@ import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
+import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
+import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -423,6 +425,7 @@ async function loadInto(w: LoadWorld) {
 
   c.rpc(RPC.loadingComplete);
   await startCombat();
+  startSocial(); // [s8social]
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
   cam.pitch = -0.08;
@@ -566,6 +569,21 @@ async function startCombat() {
     });
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
 }
+
+// ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
+let social: SocialMount | undefined;
+function startSocial() {
+  social?.destroy(); social = undefined;
+  if (!client || !gameHud) return;
+  social = mountSocial({
+    client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
+    statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
+  });
+}
+const runSocialE2e = () => socialE2e({
+  social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
+  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
+});
 
 /** The scripted fight (src/combat/e2e.ts): Awakened + Cheap Shot loaded; ?ability=&slot=&gun=&weaken= override the defaults. */
 function fight() {
@@ -1347,6 +1365,7 @@ async function e2e() {
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
     }
+    if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
       out.pass = out.pass && (out.travel as any).pass;
