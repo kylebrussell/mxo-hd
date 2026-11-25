@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>mxo-web · play (Stage 2)</title>
+  <title>mxo-web · play (Stage 4)</title>
   <style>
     html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
     canvas { display: block; width: 100vw; height: 100vh; }
@@ -16,10 +16,15 @@
     #hud .ok { color: #7f7; } #hud .warn { color: #fc6; }
     #log { margin-top: 6px; color: #9b9; white-space: pre-wrap; max-height: 260px; overflow: auto; }
     .hint { color: #8a8; margin-top: 6px; }
+    #plates .plate { position: absolute; left: 0; top: 0; padding: 1px 6px; border-radius: 3px; white-space: nowrap; font: 12px/1.3 ui-sans-serif, system-ui, sans-serif;
+      background: rgba(0,0,0,.55); color: #bfe8ff; text-shadow: 0 1px 1px #000; will-change: transform; }
+    #plates .plate[data-kind="npc"] { color: #ffc690; }
+    #plates .plate[data-kind="object"] { color: #e6e6a0; }
   </style>
 </head>
 <body>
   <canvas id="c"></canvas>
+  <div id="plates"></div>
   <div id="panel">
     <h1>mxo-web · play: proxy → mxo-hd → world</h1>
     <div>
@@ -40,7 +45,7 @@
       <button id="ask" disabled>Ask server (?sector)</button>
       <button id="save" disabled>?save + DB</button>
     </div>
-    <div class="hint">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly. Esc releases.</div>
+    <div class="hint">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person. Esc releases.</div>
     <div id="log"></div>
   </div>
   <div id="hud">not connected</div>
