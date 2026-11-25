@@ -9,7 +9,7 @@
  * position the server gave (an entity that stopped sends nothing more).
  */
 import {
-  CreationHint, GOID_NPC, GOID_PLAYER, OWN_VIEW, ViewEvent, ViewParse, attrPosition, attrString, parseViewList,
+  CreationHint, GOID_NPC, ViewContext, GOID_PLAYER, OWN_VIEW, ViewEvent, ViewParse, attrPosition, attrString, parseViewList,
 } from '../net/views';
 
 export type V3 = [number, number, number];
@@ -59,12 +59,17 @@ export class EntityStore {
   /** The server's last word on our own view (2), e.g. a position correction. */
   own: { at: number; ev: Extract<ViewEvent, { type: 'update' }> } | null = null;
 
+  /** Readers for classes without a built-in schema, by goid (Stage 6 combat: `{ [55]: combatParts }`). */
+  parts?: ViewContext['parts'];
+  /** Called with each parsed 03 list after it is applied (Stage 6 combat reads its events from here). */
+  readonly parsed = new Set<(r: ViewParse, list: Uint8Array) => void>();
+
   on(l: EntityListener) { this.listeners.add(l); return () => this.listeners.delete(l); }
   private emit(what: 'add' | 'update' | 'remove', e: Entity) { for (const l of this.listeners) l(what, e); }
 
   /** Parses one 03 list and applies it. */
   ingest(section: Uint8Array, now: number): ViewParse {
-    const r = parseViewList(section, { goidOf: (v) => this.entities.get(v)?.goid, hints: this.hints });
+    const r = parseViewList(section, { goidOf: (v) => this.entities.get(v)?.goid, hints: this.hints, parts: this.parts });
     this.stats.sections++;
     this.stats.errors += r.errors.length;
     this.stats.skipped += r.skipped;
@@ -73,6 +78,7 @@ export class EntityStore {
       if (this.lastErrors.length > 20) this.lastErrors.shift();
     }
     for (const ev of r.events) this.apply(ev, now);
+    for (const f of this.parsed) f(r, section);
     return r;
   }
 

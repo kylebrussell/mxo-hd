@@ -29,6 +29,8 @@ import { loadWorldIndex, nearestSectors } from './world/district';
 import { World } from './world/world';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
 import { mountHud, type Hud } from './ui';
+import { mountCombat, type CombatMount } from './combat/mount';
+import { fightE2e } from './combat/e2e';
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -63,6 +65,8 @@ let occludePlates = params.get('plates') !== 'all';
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
+/** Stage 6 combat (src/combat/mount.ts), mounted once in the world. */
+let combat: CombatMount | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
 let thirdPerson = params.has('third');
@@ -90,7 +94,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, get combat() { return combat; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -148,6 +152,7 @@ async function useInstall(fs: InstallFS) {
 
 // ---------------------------------------------------------------- login → character select → world
 async function login() {
+  combat?.dispose(); combat = undefined;
   client?.close();
   world.clear(); watch.clear();
   const url = $<HTMLInputElement>('url').value;
@@ -240,6 +245,7 @@ async function enterWorld(charId: number, handle: string) {
   log(hit ? `spawn on nav: sector ${hit.sector.info.index} region ${hit.region} polygon ${hit.polygon} floor ${hit.floorY.toFixed(1)} (position − 95 = ${(spawn[1] - POSITION_ABOVE_FLOOR).toFixed(1)})` : 'spawn is on no nav polygon');
 
   client.rpc(RPC.loadingComplete);
+  await startCombat();
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
   cam.pitch = -0.08;
@@ -345,6 +351,26 @@ async function walkTo(x: number, z: number, speed = WALK) {
   }
   sendPosition(true);
   return net.feet;
+}
+
+// ---------------------------------------------------------------- combat (Stage 6, docs/COMBAT.md)
+/** Before a fight: were we in third person (we switch to it while interlocked: the camera shows both fighters). */
+let thirdBeforeFight: boolean | null = null;
+async function startCombat() {
+  combat?.dispose(); combat = undefined;
+  if (!client || !store || !renderer || !avatars) return;
+  const w = wasm;
+  try {
+    combat = await mountCombat({
+      client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER,
+      selfPosition: () => net.feet, log,
+      decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
+      onFight: (on) => {
+        if (on) { thirdBeforeFight = thirdPerson; thirdPerson = true; }
+        else if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
+      },
+    });
+  } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
 }
 
 // ---------------------------------------------------------------- checks used by the e2e run
@@ -523,6 +549,15 @@ async function e2e() {
     const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
     const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
     out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass);
+    if (params.get('e2e') === 'fight') {
+      if (!combat) throw new Error('combat did not mount');
+      out.fight = await fightE2e({
+        combat, world, hud: gameHud!, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z, RUN), chat: (t) => client!.chat(t), log,
+        ability: { id: Number(params.get('ability') ?? 198), slot: Number(params.get('slot') ?? 5) },
+        gunGoid: params.get('gun') === '0' ? undefined : Number(params.get('gun') ?? 2565),
+      });
+      out.pass = out.pass && (out.fight as any).pass;
+    }
     if (params.get('e2e') === 'relog') {
       // Log out and back in: the server should spawn us where we walked to. It releases a character only after
       // 30 s without UDP (there's no instant logout without the 30 s jack-out), so wait that out first. Meanwhile
@@ -596,6 +631,7 @@ function move(dt: number) {
     return;
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
+  if (combat?.inFight) { dx = 0; dz = 0; } // interlocked: the fight places us
   const l = Math.hypot(dx, dz);
   const f0 = net.feet;
   const to: V3 = l > 0 ? [f0[0] + (dx / l) * v, f0[1], f0[2] + (dz / l) * v] : [...f0];
@@ -625,13 +661,19 @@ function drawEntities(now: number, dt: number) {
   for (const e of world.entities.values()) {
     const s = world.sample(e, now);
     if (!s) continue;
-    avatars.place(e.view, s.pos, byteToYaw(s.yaw), now);
+    // Interlock: fighters stand where the round entries put them (combat placement override).
+    const cp = combat?.placement(e.view, now, { pos: s.pos, yaw: byteToYaw(s.yaw) });
+    const pos = cp?.pos ?? s.pos;
+    avatars.place(e.view, pos, cp?.yaw ?? byteToYaw(s.yaw), now);
     // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
     const top = avatars.headTop(e.view);
-    const at: V3 = top !== null ? [s.pos[0], top + PLATE_GAP - plates.lift, s.pos[2]] : s.pos;
+    const at: V3 = top !== null ? [pos[0], top + PLATE_GAP - plates.lift, pos[2]] : pos;
     if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at, occluded: occludePlates && !!occlusion?.occluded(e.view) });
   }
-  if (net.feet) avatars.place(SELF_MARKER, net.feet, cam.yaw, now);
+  if (net.feet) {
+    const cp = combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw });
+    avatars.place(SELF_MARKER, cp?.pos ?? net.feet, cp?.yaw ?? cam.yaw, now);
+  }
   avatars.setHidden(SELF_MARKER, !thirdPerson);
   avatars.update(dt, cam.pos, renderer?.lastViewProj);
   if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
@@ -644,6 +686,10 @@ const avatarLine = () => {
   return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws` +
     (occlusion ? `
 plates         ${occlusion.last.occluded}/${occlusion.last.tested} hidden behind the world (depth test, read back in ${occlusion.last.ms} ms)` : '');
+};
+const combatLine = (c: CombatMount) => {
+  const s = c.controller.stats, fx = c.fx.stats, a = c.audio.stats;
+  return `combat         ${c.inFight ? 'IN FIGHT  ' : ''}entries ${s.entries}, steps ${s.steps}, rpcs ${s.rpcs}, shots ${s.shots}, decode failures ${s.decodeFailures}; fx ${fx.active} active / ${fx.drawn} quads; audio ${c.audio.state} ${a.started}/${a.scheduled}  [E engage, T tactic, Q withdraw, R fire, X stand down]`;
 };
 const label = (e: Entity) => (e.name ?? `${e.kind} ${e.goid}`) + (e.dead ? ' (dead)' : '');
 
@@ -658,6 +704,7 @@ function drawFrame(now: number, dt: number) {
       canvas.height = Math.max(1, canvas.clientHeight * devicePixelRatio);
     }
     streaming?.update(cam.pos);
+    combat?.frame(now, dt, cam.pos, cameraBasis(cam).f);
     lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
     // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
     if (occludePlates && occlusion) {
@@ -704,6 +751,7 @@ function frame(now: number) {
     f ? `sent ${net.movesSent} position updates${net.lastSent ? '; last ' + fmt(net.lastSent) : ''}` : '',
     rel.last ? `observer sees  ${fmt(rel.last)}  Δ ${f ? dist(rel.last, f).toFixed(1) : '?'}  (${rel.matched}/${rel.count} = sent, ${age(rel.at)})` : '',
     avatars ? avatarLine() : '',
+    combat ? combatLine(combat) : '',
     `entities       ${count('player')} players, ${count('npc')} NPCs, ${count('object')} objects  (views parsed ${world.stats.sections}, errors ${world.stats.errors}, deletes ${world.stats.deletes})`,
     net.saved ? `DB saved       ${fmt([net.saved.X, net.saved.Y, net.saved.Z])}  (${age(net.saved.at)})` : '',
     net.sector ? `server ?sector: ${wrap(net.sector.text)}  (${age(net.sector.at)})` : '',

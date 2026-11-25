@@ -38,6 +38,8 @@ export interface ControllerOptions {
   hitFraction?: number;
   /** The own player's entity (view 2). */
   selfEntity?: EntityId;
+  /** The player's current target (for gunfire damage when no shot named one yet). */
+  currentTarget?: () => EntityId | undefined;
 }
 
 interface Fight {
@@ -82,7 +84,11 @@ export class CombatController {
   /** Diagnostics: entries planned, steps run, moves / animation ids the data couldn't resolve. */
   readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0,
     /** Where each entry's damage time came from (choreography.hitTiming). */
-    hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0 };
+    hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0,
+    /** Combat RPCs whose layout didn't decode (CombatDecodeError), with the first few reasons. */
+    decodeFailures: 0, decodeErrors: [] as string[] };
+  /** Who the own player last shot at (81 68 lines carry names, not handles). */
+  private lastShotTarget: EntityId | undefined;
   /** Per entity: when its scheduled clips end (local ms), and its last prone state from clip events. */
   private busyUntil = new Map<EntityId, number>();
   private prone = new Map<EntityId, 'faceup' | 'facedown'>();
@@ -102,7 +108,12 @@ export class CombatController {
 
   /** A raw server RPC record; non-combat ones are ignored. */
   rpcRecord(rec: Uint8Array) {
-    const d = decodeCombatRpc(rec);
+    let d: CombatRpc | null;
+    try { d = decodeCombatRpc(rec); } catch (e) {
+      this.stats.decodeFailures++;
+      if (this.stats.decodeErrors.length < 10) this.stats.decodeErrors.push((e as Error).message);
+      return;
+    }
     if (d) this.rpc(d);
   }
 
@@ -134,8 +145,18 @@ export class CombatController {
       case 'abilityRefused': hud?.emit({ type: 'refused', ability: r.ability, error: r.error }); break;
       case 'modifier': hud?.emit({ type: 'modifier', ability: r.ability, stat: r.stat, value: r.value, on: !r.off, record: r.record, kind: r.kind, seconds: r.seconds }); break;
       case 'timer': if (r.timerType === 1) hud?.emit({ type: 'cooldown', id: r.id, seconds: r.seconds, start: r.start }); break;
-      case 'combatLog': hud?.emit({ type: 'combatLog', hit: r.result === 3, damage: r.damage, attackerIsYou: r.attackerIsYou,
-        text: `${r.attackerName} ${r.result === 3 ? 'hits' : 'misses'} ${r.defenderName}${r.result === 3 ? ` for ${r.damage}` : ''}` }); break;
+      case 'combatLog': {
+        const hit = r.result === 3;
+        hud?.emit({ type: 'combatLog', hit, damage: r.damage, attackerIsYou: r.attackerIsYou,
+          text: `${r.attackerName} ${hit ? 'hits' : 'misses'} ${r.defenderName}${hit ? ` for ${r.damage}` : ''}` });
+        // Gunfire: the line follows the shot (CombatHandler.ResolveRangedShot), so its damage shows at once on whoever
+        // was shot: our last target when we fired, else us.
+        if (hit && r.damage > 0) {
+          const victim = r.attackerIsYou ? this.lastShotTarget ?? this.o.currentTarget?.() : this.self;
+          if (victim !== undefined) hud?.emit({ type: 'damage', entity: victim, amount: r.damage, absorbed: r.modifier });
+        }
+        break;
+      }
       case 'lootWindow': hud?.emit({ type: 'loot', info: r.info }); break;
       default: break;
     }
@@ -181,6 +202,7 @@ export class CombatController {
         if (id !== undefined && e.target !== undefined && e.kind === 0x01) {
           const target = this.o.entities.entityOfHandle(e.target);
           this.stats.shots++;
+          if (id === this.self && target !== undefined) this.lastShotTarget = target;
           hud?.emit({ type: 'shot', shooter: id, target, hit: e.hit });
           this.shot(id, target, e.action, e.hit);
         }
