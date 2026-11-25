@@ -713,12 +713,13 @@ Not made; for the mxo-hd side to consider.
    - So `CombatAnimations.Choose` should pick the move matching the withdrawer's style and tactic when the result has
      0x200.
    - Evidence: the ILDB census (section 1) and the fight 2 decode.
-2. **The proxy sometimes sends a bare `null` WebSocket frame** (3 times in each 50 s capture). `ProxyClient` (Stage 2)
+2. **(Resolved, docs/COMBAT.md: it was an unsolicited WebSocket Pong that Node 20 reports as `data === null`.)**
+   **The proxy sometimes sends a bare `null` WebSocket frame** (3 times in each 50 s capture). `ProxyClient` (Stage 2)
    throws on it, so `tools/combat-capture.ts` filters such frames. This is proxy-side, not hds:
    - probably a null event serialised by `BrowserSession`;
    - the fix is either skipping null messages in `PumpLoopAsync` or guarding `client.ts`;
    - both files belong to other stages, so neither is changed here.
-3. **AssetStore loose files.** Loose rezmap paths are relative to `resource/` (section 4). `src/assets.ts` isn't
+3. **(Resolved on master by Stage 1.)** **AssetStore loose files.** Loose rezmap paths are relative to `resource/` (section 4). `src/assets.ts` isn't
    Stage 6's file, so it isn't changed here.
 
 ## Shared-file edits
@@ -730,6 +731,8 @@ Not made; for the mxo-hd side to consider.
   the proxy's own environment already reaches the server.
 
 ## Next steps
+
+Done in the combat branch (docs/COMBAT.md): steps 1–4 below, wired into play.html with an e2e fight.
 
 1. Plug the controller into `play.ts` with Stage 3 characters (entity = view id) and the Stage 5 HUD. Send the
    player's actions with the encoders: target, `40`, `42`, `44 01`, `80 b9`.
