@@ -205,7 +205,7 @@ if (cmd === 'tree') {
   console.log(u.path, l.width, l.height, l.widgets.length);
   const pr = (w: UiaWidget, d: number) => {
     const im = w.images.map((i) => `${i.state}:${i.rid ? i.rid.toString(16) : '-'}[${i.src.x},${i.src.y},${i.src.w},${i.src.h}]${i.keys.length ? 'k' + i.keys.length : ''}`).join(' ');
-    console.log('  '.repeat(d) + `${w.className} ${w.name} <${w.action}> a${w.hAlign}/${w.vAlign} (${w.x},${w.y} ${w.w}x${w.h}) txt${w.textId ? w.textId.toString(16) : ''} al${w.textAlign} ${w.styles[0]} ${im}`);
+    console.log('  '.repeat(d) + `${w.className} ${w.name} <${w.action}> a${w.hAlign}/${w.vAlign} (${w.x},${w.y} ${w.w}x${w.h}) txt${w.textId ? w.textId.toString(16) : ''} al${w.font} ${w.styles[0]} ${im}`);
     for (const c of w.children) pr(c, d + 1);
   };
   for (const r of l.roots) pr(r, 0);
@@ -322,4 +322,40 @@ if (cmd === 'refs') {
   console.log({ colormap: cm.size, texts, textOk, helps, helpOk, styles, styleOk, imgs, imgOk, textures: texOk.size, texturesOk: [...texOk.values()].filter(Boolean).length });
   console.log('missing styles', [...missStyle].sort((a, b) => b[1] - a[1]).slice(0, 20));
   console.log('missing text ids', [...missText].sort((a, b) => b[1] - a[1]).slice(0, 20));
+}
+if (cmd === 'rel') {
+  // How often does a child sit inside its parent when read as absolute vs as parent-relative?
+  let abs = 0, rel = 0, both = 0, neither = 0;
+  const inside = (c: { x: number; y: number; w: number; h: number }, p: { x: number; y: number; w: number; h: number }, slack = 4) =>
+    c.x >= p.x - slack && c.y >= p.y - slack && c.x + c.w <= p.x + p.w + slack && c.y + c.h <= p.y + p.h + slack;
+  const relList: string[] = [];
+  for (const u of uias) for (const w of parseUia(await store.read(u.rid)).widgets) {
+    const p = w.parent; if (!p || p.w <= 0 || p.h <= 0) continue;
+    const a = inside(w, p), r = inside({ ...w, x: w.x + p.x, y: w.y + p.y }, p);
+    if (a && r) both++; else if (a) abs++; else if (r) { rel++; if (relList.length < 30) relList.push(`${u.path.split('/').pop()}:${p.name}>${w.name} p${w.params.map((v, i) => v ? (i * 4).toString(16) + ':' + v : '').filter(Boolean).join(',')}`); } else neither++;
+  }
+  console.log({ abs, rel, both, neither }); console.log(relList.join('\n'));
+}
+if (cmd === 'fontfield') {
+  const by = new Map<number, { n: number; hs: number[]; ex: string[] }>();
+  for (const u of uias) for (const w of parseUia(await store.read(u.rid)).widgets) {
+    if (w.classId !== 8) continue;
+    const e = by.get(w.font) ?? { n: 0, hs: [], ex: [] }; e.n++; e.hs.push(w.h); if (e.ex.length < 10) e.ex.push(`${w.name}(${w.h})`); by.set(w.font, e);
+  }
+  for (const [k, e] of by) { e.hs.sort((a, b) => a - b); console.log(k, e.n, 'median h', e.hs[e.hs.length >> 1], 'min', e.hs[0], e.ex.join(' ')); }
+}
+if (cmd === 'blocks') {
+  const u = uias.find((x) => x.path.toLowerCase().includes(process.argv[3].toLowerCase()))!;
+  const l = parseUia(await store.read(u.rid));
+  const w = l.widgets.find((x) => x.name === process.argv[4])!;
+  console.log(w.name, w.className, w.params.map((v) => v.toString(16)).join(' '));
+  for (const i of w.images) console.log(i.state, i.raw.map((v) => v.toString(16)).join(' '));
+}
+if (cmd === 'tints') {
+  const h = new Map<string, number>();
+  for (const u of uias) for (const w of parseUia(await store.read(u.rid)).widgets) for (const i of w.images) if (i.rid) {
+    const k = i.colors.map((c) => c.toString(16)).join(',');
+    h.set(k, (h.get(k) ?? 0) + 1);
+  }
+  console.log([...h].sort((a, b) => b[1] - a[1]).slice(0, 25));
 }

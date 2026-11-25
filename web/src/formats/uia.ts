@@ -11,13 +11,13 @@ import { Reader, cString } from './bin';
  *   records, depth-first; a record is followed by its `childCount` children (each with their own subtrees).
  *
  * Record, 0x3ac + N * 0x5c bytes plus 12 bytes per animation key (offsets from the record start):
- *   0x000 u32 hAlign (0..3)    0x004 u32 vAlign (0, 5..7): how the rect follows a resized screen (see `UiaAnchor`)
+ *   0x000 u32 text hAlign (1 left, 2 right, 3 centre)   0x004 u32 text vAlign (5 top, 6 bottom, 7 middle)
  *   0x00c..0x03c u32 x 13: per-class parameters (slider range, list sizes, padding ...)
  *   0x040 u32 19 (record version)
  *   0x058 u32 text flags (0x100 = has text)
  *   0x05c i32 x, y, w, h       design-space rect (pixels at the design size), absolute, not parent-relative
  *   0x06c u32 text string id (stringtable_client), 0x070 u32 tooltip/help string id
- *   0x074 u32 flags  0x078 u32 text alignment (0 left, 1 centre, 2 right, 3 ...)
+ *   0x074 u32 flags  0x078 u32 font class (1 tiny, 0 small, 2 medium, 3 large: the FranklinGothic .ffa sizes 9/10/12/13)
  *   0x098 u32 FX rid (CUIFX), 0x09c f32 FX scale/alpha
  *   0x0a0 u32 x 4 ARGB tint per state
  *   0x0b0 char[64] x 8: text styles (normal, disabled, highlighted, pressed, list header, hover, item, selected)
@@ -43,6 +43,12 @@ export const UIA_VERSION = 19;
 export const UIA_CLASS: Record<number, string> = {
   0: 'Button', 1: 'Check', 2: 'DropDownList', 3: 'List', 4: 'Option', 5: 'Progress', 6: 'Slider',
   7: 'StaticImage', 8: 'StaticText', 9: 'Window', 15: 'TreeList', 16: 'EditText', 18: 'FX',
+};
+
+/** Pixel size and line height of each font class, from the headers of frankgoth_{tiny,small,medium,large}.ffa. */
+export const UIA_FONT: Record<number, { px: number; line: number; ffa: string }> = {
+  1: { px: 9, line: 12, ffa: 'frankgoth_tiny' }, 0: { px: 10, line: 15, ffa: 'frankgoth_small' },
+  2: { px: 12, line: 17, ffa: 'frankgoth_medium' }, 3: { px: 13, line: 18, ffa: 'frankgoth_large' },
 };
 
 export interface UiaKey { sx: number; sy: number; ms: number }
@@ -71,7 +77,8 @@ export interface UiaWidget {
   textId: number;
   helpId: number;
   textFlags: number;
-  textAlign: number;
+  /** Font class: 1 tiny, 0 small, 2 medium, 3 large (resource/fonts/FranklinGothic/frankgoth_*.ffa). */
+  font: number;
   flags: number;
   fxRid: number;
   fxScale: number;
@@ -120,7 +127,7 @@ function readWidget(bytes: Uint8Array, r: Reader, index: number): { w: UiaWidget
     action: String.fromCharCode(...bytes.subarray(offset + 0x2c8, offset + 0x2cc)).replace(/\0.*$/, ''),
     hAlign: u(0x00), vAlign: u(0x04),
     x: i(0x5c), y: i(0x60), w: i(0x64), h: i(0x68),
-    textId: u(0x6c), helpId: u(0x70), textFlags: u(0x58), flags: u(0x74), textAlign: u(0x78),
+    textId: u(0x6c), helpId: u(0x70), textFlags: u(0x58), flags: u(0x74), font: u(0x78),
     fxRid: u(0x98), fxScale: v.getFloat32(offset + 0x9c, true),
     tints: [u(0xa0), u(0xa4), u(0xa8), u(0xac)],
     styles, selectColor: u(0x2b4), images: [], children: [], params,

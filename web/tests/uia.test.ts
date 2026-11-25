@@ -3,7 +3,7 @@ import { parseUia, walkUia, findWidget, UIA_RECORD, UIA_BLOCK, UIA_HEADER } from
 
 /** SYNTHETIC .uia builder: every byte comes from the layout documented in src/formats/uia.ts. */
 interface SImage { state: number; rid?: number; nmap?: number; src?: [number, number, number, number]; colors?: number[]; keys?: [number, number, number][]; frame?: [number, number] }
-interface SWidget { cls: number; name: string; action?: string; rect: [number, number, number, number]; align?: [number, number]; text?: number; help?: number; textAlign?: number; styles?: string[]; images?: SImage[]; children?: SWidget[] }
+interface SWidget { cls: number; name: string; action?: string; rect: [number, number, number, number]; align?: [number, number]; text?: number; help?: number; font?: number; styles?: string[]; images?: SImage[]; children?: SWidget[] }
 
 function record(w: SWidget): Uint8Array {
   const imgs = w.images ?? [];
@@ -16,7 +16,7 @@ function record(w: SWidget): Uint8Array {
   u(0x40, 19);
   u(0x58, w.text ? 0x100 : 0);
   w.rect.forEach((x, i) => v.setInt32(0x5c + i * 4, x, true));
-  u(0x6c, w.text ?? 0); u(0x70, w.help ?? 0); u(0x78, w.textAlign ?? 0);
+  u(0x6c, w.text ?? 0); u(0x70, w.help ?? 0); u(0x78, w.font ?? 0);
   for (let i = 0; i < 4; i++) u(0xa0 + i * 4, 0xffffffff);
   const styles = w.styles ?? ['Text_Normal', 'Text_Disabled', 'Text_Highlighted', 'Text_Pressed', 'Text_List_Header', 'Text_List_Hover', 'Text_List_Item', 'Text_List_Selected'];
   styles.forEach((s, i) => str(0xb0 + i * 64, s));
@@ -65,7 +65,7 @@ describe('.uia layouts (synthetic)', () => {
         { state: 13, rid: 0x28000b57, src: [190, 2, 1, 23] },
       ],
       children: [
-        { cls: 8, name: 'Test_Title', action: 'Move', rect: [104, 52, 150, 15], align: [1, 7], text: 0x01000057, textAlign: 0 },
+        { cls: 8, name: 'Test_Title', action: 'Move', rect: [104, 52, 150, 15], align: [1, 7], text: 0x01000057, font: 0 },
         {
           cls: 0, name: 'Test_Button_Close', action: 'ICls', rect: [280, 54, 15, 15], text: 0x01000003,
           images: [{ state: 0, rid: 0xc0000006, src: [192, 42, 15, 15] }, { state: 4 }, { state: 6, rid: 0xc0000006, src: [208, 42, 15, 15] }, { state: 8, rid: 0xc0000006, src: [224, 42, 15, 15] }],
