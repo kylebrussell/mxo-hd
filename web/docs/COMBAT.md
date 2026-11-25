@@ -110,6 +110,7 @@ Runs the normal `?e2e` first (nav, avatars, observer relay, DB save), then `figh
    - at least one shot; no combat RPC decode failure and no 03 parse error.
 
 Parameters: `&ability=`, `&slot=`, `&gun=` (0 skips the gunfight), `&weaken=`, plus the usual `&char=`, `&preset=`.
+`&combat=0` runs play.html without combat (to tell our effects from others').
 
 **Result** (2026-11-25 03:49–03:51 UTC, `preset=medium`; `combat-evidence/e2e-fight-pass-medium.txt`): pass.
 - Base e2e: nav pass, 26/26 avatars, 0 view errors, observer relayed 41/41, DB save 0.003 from the client.
@@ -118,10 +119,20 @@ Parameters: `&ability=`, `&slot=`, `&gun=` (0 skips the gunfight), `&weaken=`, p
 - 181 / 181 clips played (0 missing); 10 / 10 damage numbers equal the server's; 0 decode failures in 117 combat
   RPCs; 300 effects triggered, 300 sounds started (90 wavs decoded, none failed).
 
-`?e2e=relog`: see the end of this file.
+**After merging master's world objects (233c597)**, on a fresh disposable DB
+(`combat-evidence/e2e-after-worldobj-merge.txt`):
+- `?e2e=fight&preset=classic` (MSAA 4): fight pass. Gray Kunoichi died in 4 rounds; the gunfight's first shot killed
+  Sati; 34 / 34 clips; 5 / 5 damage numbers equal the server's; 0 decode failures.
+- **Withdraw**, interactively: Q after the opening round; round 2 came back as `0x200` (withdraw), the fight ended,
+  56 / 56 clips, damage matched, our placement was released.
+- `?e2e=relog`: everything combat touches passes (nav, avatars 29/29 and 27/27 after the relog, observer relay
+  33/33, relog distance 0, 0 view errors). The overall flag is false only because master's new indoor walk reports one
+  blocked leg at (18619, 495, 3947) → (18629, 3930). The same leg blocks with `?combat=0` (combat not mounted) and for
+  either character, so it isn't ours: reported to the world-objects side.
 
 Evidence (notes folder `combat-evidence/`, not the repo): `01-fx-level-up-in-world-remastered.jpg`,
-`02-interlock-round2-buffbar-damage-medium.jpg`, `03-gunfight-blood-noble-damage-8.jpg`, `e2e-fight-pass-medium.txt`,
+`02-interlock-round2-buffbar-damage-medium.jpg`, `03-gunfight-blood-noble-damage-8.jpg`,
+`04-finishing-move-kunoichi-levelup-fx-classic-msaa.jpg`, `e2e-fight-pass-medium.txt`, `e2e-after-worldobj-merge.txt`,
 plus the previous agent's FX viewer shots.
 
 ## Our own bugs fixed
@@ -149,8 +160,8 @@ plus the previous agent's FX viewer shots.
   own position (WASD is off); afterwards it blends back. Whether retail moved the player's reported position is unknown.
 - **NPC death pose block** (`01 0100 2b00 2500`) stays undecoded (STAGE6 §6); the pose comes from the clip events.
 - **Respawn** goes through the Loading Area, which play.html doesn't support (above).
-- **Withdraw** wasn't needed in the passing run; the e2e still checks it when it happens (round result 0x200 ending
-  the fight). The Stage 6 capture of a withdraw round decodes and plays (`fight2-replay.txt`).
+- **Withdraw** plays whatever exchange the server names; mxo-hd sends an ordinary tactic exchange, not a Withdraw
+  move (proposal 1).
 - **Bystanders** seeing someone else's interlock: untested (one client per fight).
 
 ## Server proposal
@@ -159,8 +170,8 @@ Not made; for mxo-hd to consider.
 
 1. **Withdraw rounds should play a Withdraw move** (STAGE6 proposal 1, still open).
 2. **A first shot that kills shouldn't be followed by a close-combat round.** Retail's fire batch is `3d 01`, `41`,
-   `40 <target> 00 <slot>`. In an early e2e run, the first shot killed Sati (60 damage); the companion `40` that
-   followed then started close combat with the dead NPC, and an RPC 45 round with 22 damage to it came back. mxo-hd's
+   `40 <target> 00 <slot>`. Twice (two runs, 22 and 45 damage) the first shot killed Sati (60 damage); the companion
+   `40` that followed then started close combat with the dead NPC, and an RPC 45 round with damage to it came back. mxo-hd's
    `40` handler only skips close combat while `IsRangedFightWith(target)` holds, and the session had already stopped
    on the kill. Suggest also ignoring `40` (ForcedInterlock 0) for a dead target, or for a target the player just shot.
 3. **`?weaken` doesn't push the NPC's new health** to clients (they see the old value until the fight's first update).
