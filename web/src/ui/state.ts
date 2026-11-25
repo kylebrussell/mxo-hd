@@ -185,8 +185,9 @@ export class HudState {
       case 0x80ac: { const c = G.parseCastBar(b); if (c) this.casting = { ...c, at }; break; }
       case 0x80bd: { const c = G.parseCooldown(b); if (c) { if (c.start) this.cooldowns.set(c.id, { until: at + c.seconds * 1000, seconds: c.seconds }); else this.cooldowns.delete(c.id); } break; }
       case 0x80ba: { const r = G.parseRefusal(b); if (r) this.refusals.push({ at, ability: r.ability, error: r.error }); break; }
-      case 0x5e: { const i = G.parseItemAdd(b); if (i) this.inventory.set(i.slot, { slot: i.slot, goid: i.goid, count: i.count, purity: 0 }); break; }
-      case 0x5f: { const s = G.parseItemRemove(b); if (s !== null) this.inventory.delete(s); break; }
+      // Central storage adds (5e slot 00000000 value 00) and removes (5f slot 00) aren't bag items (src/ui/items).
+      case 0x5e: { const i = G.parseItemAdd(b); if (i && i.goid) this.inventory.set(i.slot, { slot: i.slot, goid: i.goid, count: i.count, purity: 0 }); break; }
+      case 0x5f: { const s = G.parseItemRemove(b); if (s !== null && b[3] !== 0) this.inventory.delete(s); break; }
       case 0x65: {
         const m = G.parseItemMove(b);
         if (m) { const a = this.inventory.get(m.from), c = this.inventory.get(m.to); this.inventory.delete(m.from); this.inventory.delete(m.to);
