@@ -3,6 +3,24 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Avatars in the world, nameplate occlusion (`774bcd4`)
+
+- **Works:**
+  - Stage 3 characters replace Stage 4's markers for yourself (third person), remote players and NPCs, using the
+    `RSIDescription` attribute. Players carry RSI bits; NPCs carry a 4-byte `.moa` rid.
+  - Feet stand on server y − 95, the nav floor. The server position is at hip height: 94.85–94.94 measured on adult
+    humanoids.
+  - Idle, walk and run follow the interpolated speed; heading follows the server yaw.
+  - Nameplates hide behind walls through a compute pass that reads the world depth.
+  - Cost: 1.7 ms CPU per frame with 28 avatars; with 200 extra, animating less often by distance cuts animation cost
+    by about 65%.
+- **Evidence:** `docs/AVATARS.md`. The extended `?e2e=relog` run passes, and 31 of 31 entities with an RSI got an
+  avatar. 100 tests pass. Screenshots are in `avatars-evidence/`.
+- **Open:**
+  - Combat and emote clips: Stage 6 drives them through `avatars.character(id).play(name)`.
+  - Pose sampling runs on the CPU, so large crowds would need a worker.
+  - Occlusion tests a single point per nameplate.
+
 ## 2026-11-24: Stage 5, UI/HUD (`19dcd87`)
 
 - **Works:**
