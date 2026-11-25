@@ -1109,10 +1109,11 @@ async function travelE2e() {
   // The first change fills the model caches (the second district's NPC and object looks): compare from the second on.
   const unloaded = state.memory.filter((m) => m.label.startsWith('after unload'));
   const steady = unloaded.slice(1);
-  const growth = steady.length > 1 ? +(steady.at(-1)!.gpu.totalMiB - steady[0].gpu.totalMiB).toFixed(2) : 0;
+  // Asset memory only: render targets resize with dynamic resolution and window size (counts below stay strict).
+  const growth = steady.length > 1 ? +(steady.at(-1)!.gpu.assetMiB - steady[0].gpu.assetMiB).toFixed(2) : 0;
   out.leak = {
     gpuSlums: slums.map((m: MemorySnapshot) => m.gpu.totalMiB), gpuDowntown: dt.map((m: MemorySnapshot) => m.gpu.totalMiB),
-    afterUnload: unloaded.map((m) => ({ gpuMiB: m.gpu.totalMiB, buffers: m.gpu.buffers, textures: m.gpu.textures, jsMiB: m.jsHeapMiB })),
+    afterUnload: unloaded.map((m) => ({ gpuMiB: m.gpu.totalMiB, assetMiB: m.gpu.assetMiB, targetMiB: m.gpu.targetMiB, buffers: m.gpu.buffers, textures: m.gpu.textures, jsMiB: m.jsHeapMiB })),
     growthMiB: growth, pass: growth < 1 && steady.every((m) => m.gpu.textures === steady[0].gpu.textures && m.gpu.buffers === steady[0].gpu.buffers),
     // Self view lists the server sent between an 81 07 and its 06, dropped (src/game/session.ts acceptsViews).
     droppedViews: session.droppedViews,

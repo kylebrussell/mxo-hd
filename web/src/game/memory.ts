@@ -37,10 +37,10 @@ export function textureBytes(d: { size: GPUExtent3D; format: GPUTextureFormat; m
   return total * (d.sampleCount ?? 1);
 }
 
-export interface GpuMemory { buffers: number; bufferBytes: number; textures: number; textureBytes: number; created: number; destroyed: number }
+export interface GpuMemory { buffers: number; bufferBytes: number; textures: number; textureBytes: number; targetBytes: number; created: number; destroyed: number }
 
-const live = new WeakMap<object, { bytes: number; kind: 'buffer' | 'texture' }>();
-const stats: GpuMemory = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0, created: 0, destroyed: 0 };
+const live = new WeakMap<object, { bytes: number; kind: 'buffer' | 'texture'; target?: boolean }>();
+const stats: GpuMemory = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0, targetBytes: 0, created: 0, destroyed: 0 };
 let installed = false;
 /** While tracing: every resource created since startLeakTrace and not destroyed, with where it was made. */
 let trace: Map<object, string> | null = null;
@@ -71,9 +71,12 @@ export function trackGpuMemory(): boolean {
   dev.createTexture = function (d: GPUTextureDescriptor) {
     const t = createTexture.call(this, d);
     const bytes = textureBytes(d);
-    live.set(t, { bytes, kind: 'texture' });
+    // Render targets (post chain, depth, shadow maps) are resized by dynamic resolution and window size: tracked apart so a
+    // leak check can compare asset memory without counting a legitimate resize as growth.
+    const target = (d.usage & GPUTextureUsage.RENDER_ATTACHMENT) !== 0;
+    live.set(t, { bytes, kind: 'texture', target });
     trace?.set(t, site('texture'));
-    stats.textures++; stats.textureBytes += bytes; stats.created++;
+    stats.textures++; stats.textureBytes += bytes; if (target) stats.targetBytes += bytes; stats.created++;
     return t;
   };
   const wrapDestroy = (proto: any) => {
@@ -83,7 +86,7 @@ export function trackGpuMemory(): boolean {
       trace?.delete(this);
       if (e) {
         live.delete(this);
-        if (e.kind === 'buffer') { stats.buffers--; stats.bufferBytes -= e.bytes; } else { stats.textures--; stats.textureBytes -= e.bytes; }
+        if (e.kind === 'buffer') { stats.buffers--; stats.bufferBytes -= e.bytes; } else { stats.textures--; stats.textureBytes -= e.bytes; if (e.target) stats.targetBytes -= e.bytes; }
         stats.destroyed++;
       }
       return destroy.call(this);
@@ -101,7 +104,8 @@ export function memorySnapshot(label: string) {
   const heap = (performance as any).memory?.usedJSHeapSize as number | undefined;
   return {
     label, at: Math.round(performance.now()),
-    gpu: { buffers: stats.buffers, bufferMiB: MiB(stats.bufferBytes), textures: stats.textures, textureMiB: MiB(stats.textureBytes), totalMiB: MiB(stats.bufferBytes + stats.textureBytes) },
+    gpu: { buffers: stats.buffers, bufferMiB: MiB(stats.bufferBytes), textures: stats.textures, textureMiB: MiB(stats.textureBytes), totalMiB: MiB(stats.bufferBytes + stats.textureBytes),
+      targetMiB: MiB(stats.targetBytes), assetMiB: MiB(stats.bufferBytes + stats.textureBytes - stats.targetBytes) },
     jsHeapMiB: heap != null ? MiB(heap) : null,
   };
 }
