@@ -25,7 +25,7 @@ import type { AssetStore } from '../assets';
 import { Character } from '../character/character';
 import { CharacterLibrary, CharacterModel } from '../character/library';
 import type { MarkerKind, MarkerRenderer } from '../render/markers';
-import type { Drawable } from '../render/renderer';
+import type { Drawable, FrameContext } from '../render/renderer';
 import { CharacterRenderer } from '../render/skinned';
 
 export type V3 = [number, number, number];
@@ -301,9 +301,13 @@ export class Avatars implements Drawable {
     this.last.drawn = drawn; this.last.animated = animated;
   }
 
-  draw(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: readonly number[]): void {
-    const r = this.characters.draw(pass, viewProj, eye);
+  /** After the static world (order 0), with the markers. */
+  readonly order = 10;
+
+  draw(f: FrameContext): void {
+    const r = this.characters.draw(f.pass, f.viewProj, f.eye);
     this.last.drawCalls = r.drawCalls; this.last.triangles = r.triangles;
+    f.stats.drawCalls += r.drawCalls; f.stats.triangles += r.triangles;
   }
 
   /** Per-entity state for checks: model, whether it's drawn as an avatar, character position vs placed position. */

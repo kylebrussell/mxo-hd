@@ -3,6 +3,41 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Stage 1, world completeness (`fe3cf6a`), and the seed fix (`580e28d`)
+
+- **Works:**
+  - **Streaming:** sectors stream from worker threads around the camera, with three exterior detail tiers, interiors
+    near the camera and `.slod` far silhouettes. New content stays hidden until it's ready, and CPU copies are
+    dropped after upload (JS heap 13–50 MiB).
+  - **Render styles:** all 155 `.rsa` styles decode into one material description for the world and characters
+    (`src/render/material.ts`): blend modes, culling, env maps, lightmaps.
+  - **Interiors:** `.iprf` and `.sidi` read byte for byte; rooms are placed with lightmaps.
+  - **Sky:** driven by the env name from RPC `06`.
+  - **OPFS cache:** local only, keyed to the install.
+  - **Presets:** low, medium, high and ultra.
+- **Hitches, flying at 3× run speed with a cold cache:**
+
+  | Run | Distance | Main-thread p99 / max | Frames over 33 ms |
+  |---|---|---|---|
+  | Slums | 269,000 units | 5.9 / 18 ms | 32 of 7,692 |
+  | Downtown | 290,000 units | 3.8 / 8.7 ms | 0 |
+
+  Full detail at the Slums spawn takes 2.2 s cold and 0.9 s warm. GPU time is about 0.5–2 ms per frame at the median
+  across the presets.
+- **Seed fix:**
+  - The level-50 seed left the character unable to move from the spawn: the server rejected every move and the HUD
+    showed DEAD.
+  - The seed is now level 10 with exactly the level-10 experience (memory cap 40), with the template abilities copied
+    unloaded so loads fit.
+  - With that seed, `?e2e=relog` passes on master: Stage 1 streaming plus avatars, 33 of 33 relayed moves matched,
+    30 of 30 avatars placed, 29 NPCs on the nav floor, relog distance 0.
+- **Evidence:** `docs/STAGE1.md`; 200 tests pass; screenshots are in `stage1-evidence/`.
+- **Open:**
+  - Ground shadow decals, sun, moon and stars, bump and detail maps.
+  - How the interior lightmap layers combine is a hypothesis.
+  - Ultra's per-draw CPU cost (render bundles would help).
+  - Why level 50 can't move was not traced in hds; we worked around it.
+
 ## 2026-11-24: Stage 6 groundwork, combat data and protocol (`e4f6ed3`)
 
 - **Works:**

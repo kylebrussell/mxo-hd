@@ -19,7 +19,7 @@ export class DirectoryHandleFS implements InstallFS {
   private dirCache = new Map<string, FileSystemDirectoryHandle>();
   private listing = new Map<FileSystemDirectoryHandle, Map<string, FileSystemHandle>>();
 
-  constructor(private root: FileSystemDirectoryHandle) {}
+  constructor(readonly root: FileSystemDirectoryHandle) {}
   get label(): string { return this.root.name; }
 
   private async entries(dir: FileSystemDirectoryHandle): Promise<Map<string, FileSystemHandle>> {
@@ -64,7 +64,7 @@ export class DirectoryHandleFS implements InstallFS {
 
 /** Browser: the dev server's read-only /install/ route (HTTP Range requests against the local install). */
 export class HttpRangeFS implements InstallFS {
-  constructor(private base = '/install/') {}
+  constructor(readonly base = '/install/') {}
   get label(): string { return `dev server ${this.base}`; }
 
   async open(path: string): Promise<ByteSource> {
