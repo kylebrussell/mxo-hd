@@ -150,6 +150,16 @@ describe('combat controller', () => {
     expect(hud.at(-1)!.e).toEqual({ type: 'damage', entity: 2, amount: 4, absorbed: 2 });
   });
 
+  it('shows no damage for a negative outcome the server wrote as an unclamped u16 (65493 = -43)', () => {
+    const { clock, hud, c } = setup();
+    c.rpc({ op: 'roundResult', round: 0, nextRound: 1, won: 0, pad0: 0, player: N.move({ tactic: 0 }), opponentPad: 0, opponent: N.move({ tactic: 1 }),
+      pad1: new Uint8Array(5), target: N.handleOf(11, 9), target2: 0, pad2: 0, result: 1, combatResult: 0, damageToPlayer: 65493, playerAbsorbed: 0,
+      damageToTarget: 0, targetAbsorbed: 0, simMs: 0, tail: new Uint8Array(8) });
+    clock.advance(1000);
+    expect(hud.filter((h) => h.e.type === 'damage')).toEqual([]);
+    expect(hud.find((h) => h.e.type === 'round')!.e).toMatchObject({ damageToPlayer: 0 });
+  });
+
   it('routes view state to the HUD, effects to FX and audio once per counter, and clip events by name', () => {
     const { fx, sounds, hud, dil, clock, c } = setup();
     c.view([

@@ -7,6 +7,9 @@ import type { ProxyClient } from '../net/client';
 import * as G from '../net/game';
 import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
+import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
+import type { SettingsStore } from '../render/settings';
+import type { PostChain } from '../render/post/chain';
 
 type V3 = [number, number, number];
 export interface HudGame {
@@ -16,6 +19,10 @@ export interface HudGame {
   position(): V3 | null;
   /** Camera yaw in radians (0 = +Z, increasing towards +X). */
   yaw(): number;
+  /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
+  settings?: SettingsStore;
+  /** The post chain, for the graphics panel's frame-time readout. */
+  chain?: () => PostChain | undefined;
 }
 
 export type WindowName = 'abilities' | 'inventory' | 'team' | 'missions' | 'map' | 'character';
@@ -30,6 +37,9 @@ export interface HudSend {
   missions(org: number): void; missionInfo(txn: number, index: number, org: number): void; acceptMission(): void;
   invite(handle: string): void; answerInvite(inviter: string, accept: boolean): void; useItem(slot: number): void; moveItem(from: number, to: number): void;
   whereAmI(): void; respawn(): void; leaveTeam(): void;
+  addBuddy(handle: string): void; removeBuddy(handle: string): void;
+  /** Sends the 81 4d echo; the reply sets state.latency. */
+  ping(): void;
 }
 
 export const CHANNEL_OF: Record<string, number> = { area: G.CHANNEL.area, say: G.CHANNEL.area, team: G.CHANNEL.team, crew: G.CHANNEL.crew, faction: G.CHANNEL.faction };
@@ -74,6 +84,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
   let txn = 1;
   let tellCounter = 0;
+  let pingToken = (Math.random() * 0x7fffffff) >>> 0;
 
   const send: HudSend = {
     chat(text, channel = G.CHANNEL.area) {
@@ -110,6 +121,16 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     moveItem(from, to) { rpc(G.itemMoveRecord(from, to)); },
     whereAmI() { rpc(G.whereAmIRecord()); },
     leaveTeam() { rpc(G.leaveGroupRecord(3)); },
+    addBuddy(handle) { rpc(buddyAddRecord(handle)); },
+    removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); state.buddies.delete(handle); state.changed(); },
+    ping() {
+      if (!client.open) return;
+      const now = performance.now();
+      for (const [t, at] of state.pings) if (now - at > 30000) state.pings.delete(t);
+      const token = (pingToken = (pingToken + 1) >>> 0);
+      state.pings.set(token, now);
+      rpc(pingRecord(token));
+    },
   };
 
   function clientString(id: number, param: string) {

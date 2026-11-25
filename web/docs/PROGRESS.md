@@ -3,6 +3,29 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Stage 7 UI polish (`b259d11`)
+
+- **Works:**
+  - **Fonts:** all 13 `.ffa` bitmap fonts decode, and HUD text draws from their glyphs on a canvas sized to device
+    pixels, so it stays crisp at any DPR and HUD scale.
+  - **Anchoring:** windows anchor using the client's own `SnapTo_TopLeft` / `SnapTo_BottomRight` layout fields
+    (names from client.dll, checked against all 7,138 widgets). They hold at 16:9, 21:9, 1366×768 and 4K.
+  - **Options window:** HUD scale is the single `--mxo-ui-scale`. The options window (O) hosts the graphics
+    settings. Window positions are saved per browser, with reset buttons.
+  - **Bound widgets:** experience pips and bar, target chevrons (`NPCRank`), the second hotbar row, the buddy list,
+    a lag meter (`81 4d`), the retail chat layout with streams, and layout scrollbars.
+  - **Animation:** widget animation frames are drawn.
+  - **Art cache:** UI art is cached locally, so loading drops from 1.1–1.6 s to 0.09–0.16 s. `hud.html` previews the
+    HUD offline.
+- **Evidence:** `docs/UIA.md`; `?e2e` passed live; 284 tests pass on master; 16 screenshots are in
+  `polishui-evidence/`.
+- **Open:**
+  - Target vulnerabilities (the server sends no data for them).
+  - The server stores no hotbar layout.
+  - Particle FX widgets aren't drawn.
+  - Text inputs use the system font.
+  - Italic markup is drawn upright.
+
 ## 2026-11-24: Stage 6, playable combat (`21782bc`)
 
 - **Works:**

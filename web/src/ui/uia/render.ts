@@ -14,21 +14,29 @@
  * Text: the widget's string id from stringtable_client, in the colour its first text style names in colormap.xml,
  * aligned by the record's alignment pair, at the size of its font class.
  */
-import { UIA_FONT, type UiaImage, type UiaLayout, type UiaWidget } from '../../formats/uia';
+import { UIA_FONT, UIA_SNAP, type UiaImage, type UiaLayout, type UiaWidget } from '../../formats/uia';
 import { spriteStyle, type Rect, type UiArt } from './art';
 import { cssColor } from '../install/colormap';
+import { BitmapText, type UiFonts } from './font';
+import { uiScale } from '../prefs';
 
 export interface UiaCtx {
   art: UiArt;
   str(id: number): string | undefined;
   /** CSS colour of a colormap.xml name, or undefined. */
   color(name: string): string | undefined;
+  /** The client's bitmap fonts; without them text uses the system's Franklin Gothic. */
+  fonts?: UiFonts;
 }
 
 export interface UiaNode {
   w: UiaWidget;
   el: HTMLElement;
+  /** Current rect in design px (absolute, like the layout's own); differs from `w` after a resize. */
+  cur: Rect;
   text?: HTMLElement;
+  /** The bitmap text drawn in `text` (when the fonts are loaded). */
+  btext?: BitmapText;
   fill?: HTMLElement;
   input?: HTMLInputElement;
 }
@@ -82,7 +90,10 @@ export const UIA_CSS = `
 .uia-fill > i { position: absolute; left: 0; top: 0; display: block; background-repeat: repeat; }
 .uia-w input.uia-input { position: absolute; inset: 0; width: 100%; height: 100%; background: transparent; border: 0; outline: 0; color: #fff; padding: 0 4px;
   font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; pointer-events: auto; }
+.uia-text-b { padding: 0 !important; display: block; text-shadow: none; }
 .uia-move { cursor: move; pointer-events: auto; }
+.uia-noscrollbar { scrollbar-width: none; }
+.uia-noscrollbar::-webkit-scrollbar { display: none; }
 .uia-hidden { display: none !important; }
 `;
 
@@ -125,6 +136,7 @@ export class UiaView {
     const n = this.node(name);
     if (!n) return;
     if (!n.text) n.text = this.textEl(n);
+    if (n.btext) { n.btext.set(s, color); n.text.dataset.src = s; return; }
     if (n.text.dataset.src !== s) {
       n.text.dataset.src = s;
       if (hasMarkup(s)) n.text.replaceChildren(...richText(s)); else n.text.textContent = s;
@@ -180,6 +192,90 @@ export class UiaView {
     return c;
   }
 
+  /**
+   * Makes a layout Slider scroll `scroller` (a list's content element): the thumb follows the scroll position, can be
+   * dragged, the track pages, and the slider's own arrow buttons (its child Buttons) step. The browser's scrollbar is
+   * hidden, so the client's art is the only scrollbar.
+   */
+  bindScroll(sliderName: string, scroller: HTMLElement) {
+    const n = this.node(sliderName);
+    if (!n) return;
+    scroller.classList.add('uia-noscrollbar');
+    n.el.classList.add('uia-hit', 'uia-scroll');
+    const thumbEl = () => n.el.querySelector(':scope > .uia-thumb') as HTMLElement | null;
+    const max = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const sync = () => {
+      const t = thumbEl();
+      if (!t) return;
+      const room = Math.max(0, n.cur.h - t.offsetHeight);
+      t.style.top = (max() > 0 ? Math.round((scroller.scrollTop / max()) * room) : 0) + 'px';
+    };
+    scroller.addEventListener('scroll', sync);
+    new ResizeObserver(sync).observe(scroller);
+    new MutationObserver(sync).observe(scroller, { childList: true });
+    n.el.addEventListener('pointerdown', (e) => {
+      const t = thumbEl();
+      if (!t || (e.target as HTMLElement).closest('.uia-st')) return;
+      e.preventDefault(); e.stopPropagation();
+      const s = uiScale();
+      if (e.target === t) {
+        const y0 = e.clientY, top0 = scroller.scrollTop, room = Math.max(1, n.cur.h - t.offsetHeight);
+        const move = (m: PointerEvent) => { scroller.scrollTop = top0 + ((m.clientY - y0) / s / room) * max(); };
+        const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+        addEventListener('pointermove', move); addEventListener('pointerup', up);
+      } else {
+        const r = n.el.getBoundingClientRect(), tr = t.getBoundingClientRect();
+        scroller.scrollTop += (e.clientY < tr.top ? -1 : 1) * scroller.clientHeight * 0.9;
+        void r;
+      }
+    });
+    for (const cw of n.w.children) {
+      if (cw.className !== 'Button') continue;
+      const up = cw.y < n.w.y + n.w.h / 2;
+      this.onClick(cw.name, () => { scroller.scrollTop += (up ? -1 : 1) * 30; });
+    }
+    sync();
+  }
+
+  /**
+   * Resizes a widget (design px) and lays its subtree out again by the children's SnapTo corners, as the client does
+   * for its resizable ("Resz") windows: each child's top-left keeps its distance to the parent point SnapTo_TopLeft
+   * names, its bottom-right to the point SnapTo_BottomRight names (0: the size stays). Art is redrawn at the new size.
+   */
+  resize(name: string, w: number, h: number) {
+    const n = this.node(name);
+    if (!n) return;
+    const before = { ...n.cur };
+    n.cur = { ...n.cur, w: Math.round(w), h: Math.round(h) };
+    this.applyRect(n);
+    this.relayoutChildren(n, before);
+  }
+
+  private relayoutChildren(p: UiaNode, before: Rect) {
+    const after = p.cur;
+    for (const cw of p.w.children) {
+      const c = this.nodes.find((x) => x.w === cw);
+      if (!c) continue;
+      const old = { ...c.cur };
+      const r = snapRect(old, before, after, cw.snapTL, cw.snapBR);
+      c.cur = r;
+      this.applyRect(c, p);
+      this.relayoutChildren(c, old);
+    }
+  }
+
+  private applyRect(n: UiaNode, parent?: UiaNode) {
+    const p = parent ?? (n.w.parent ? this.nodes.find((x) => x.w === n.w.parent) : undefined);
+    const ox = p ? p.cur.x : this.box.x, oy = p ? p.cur.y : this.box.y;
+    Object.assign(n.el.style, { left: n.cur.x - ox + 'px', top: n.cur.y - oy + 'px', width: Math.max(0, n.cur.w) + 'px', height: Math.max(0, n.cur.h) + 'px' });
+    if (n.el.querySelector(':scope > .uia-piece, :scope > .uia-fill')) {
+      for (const k of n.el.querySelectorAll(':scope > .uia-piece, :scope > .uia-fill')) k.remove();
+      n.el.style.backgroundImage = ''; n.el.style.background = '';
+      this.skin(n);
+    } else if (n.el.style.backgroundImage || n.el.classList.contains('uia-st')) this.skin(n);
+    n.btext?.resize(n.cur.w, n.cur.h);
+  }
+
   destroy() { if (this.timer) clearInterval(this.timer); this.el.remove(); }
 
   // ------------------------------------------------------------------ building
@@ -188,7 +284,7 @@ export class UiaView {
     el.className = `uia-w uia-${w.className}`;
     el.dataset.name = w.name;
     Object.assign(el.style, { left: w.x - ox + 'px', top: w.y - oy + 'px', width: Math.max(0, w.w) + 'px', height: Math.max(0, w.h) + 'px' });
-    const node: UiaNode = { w, el };
+    const node: UiaNode = { w, el, cur: { x: w.x, y: w.y, w: w.w, h: w.h } };
     this.nodes.push(node);
     const key = w.name.toLowerCase();
     const list = this.byName.get(key);
@@ -205,7 +301,13 @@ export class UiaView {
       node.input = input;
     } else if (w.textId && !BLANK_TEXT.has(w.textId)) {
       const s = this.ctx.str(w.textId);
-      if (s && s.trim()) { node.text = this.textEl(node); node.text.dataset.src = s; if (hasMarkup(s)) node.text.replaceChildren(...richText(s.replace(/%[UuDdSsIi1-9]/g, ''))); else node.text.textContent = s; }
+      if (s && s.trim()) {
+        node.text = this.textEl(node);
+        node.text.dataset.src = s;
+        const shown = s.replace(/%[UuDdSsIi1-9]/g, '');
+        if (node.btext) node.btext.set(shown);
+        else if (hasMarkup(s)) node.text.replaceChildren(...richText(shown)); else node.text.textContent = s;
+      }
     }
     parentEl.append(el);
     for (const c of w.children) this.build(c, el, w.x, w.y);
@@ -226,6 +328,14 @@ export class UiaView {
     const c = w.styles[0] && this.ctx.color(w.styles[0]);
     if (c) t.style.color = c;
     n.el.append(t);
+    const fonts = this.ctx.fonts;
+    if (fonts) {
+      t.classList.add('uia-text-b');
+      // Multi-line when the box holds most of two lines (Target_Label_Name is 28 px for 15 px lines); otherwise one
+      // line, clipped like the client's labels.
+      const wrap = w.h >= 1.6 * fonts.lineHeight(w.font);
+      n.btext = new BitmapText(fonts, t, { font: UIA_FONT[w.font] ? w.font : 0, color: c || '#fff', hAlign: w.hAlign || 3, vAlign: w.vAlign || 7, wrap, pad: pad && pad < 16 ? pad : 0 }, { w: Math.max(1, w.w), h: Math.max(1, w.h) });
+    }
     return t;
   }
 
@@ -247,6 +357,7 @@ export class UiaView {
 
   private skin(n: UiaNode) {
     const { w, el } = n;
+    const W = n.cur.w, H = n.cur.h;
     const art = this.ctx.art;
     const states = STATE_SETS[w.className];
     if (states) {
@@ -256,7 +367,7 @@ export class UiaView {
         if (!im) continue;
         const tex = art.get(im.rid);
         if (!tex) continue;
-        const st = spriteStyle(tex, im.src, w.w, w.h);
+        const st = spriteStyle(tex, im.src, W, H);
         el.style.setProperty(`--${k}-i`, `url("${tex.url}")`);
         el.style.setProperty(`--${k}-s`, st.size);
         el.style.setProperty(`--${k}-p`, st.position);
@@ -266,15 +377,15 @@ export class UiaView {
     if (w.className === 'Window') { this.frame(n); return; }
     if (w.className === 'Progress') {
       const bg = this.img(w, 0);
-      if (bg) this.paint(el, bg, w.w, w.h);
+      if (bg) this.paint(el, bg, W, H);
       const fill = document.createElement('div');
       fill.className = 'uia-fill';
       fill.style.width = '0%';
       const im = this.img(w, 9);
       const inner = document.createElement('i');
-      inner.style.width = w.w + 'px';
-      inner.style.height = w.h + 'px';
-      if (im) this.paint(inner, im, w.w, w.h);
+      inner.style.width = W + 'px';
+      inner.style.height = H + 'px';
+      if (im) this.paint(inner, im, W, H);
       fill.append(inner);
       el.append(fill);
       n.fill = fill;
@@ -282,20 +393,21 @@ export class UiaView {
     }
     if (w.className === 'Slider') {
       const track = this.img(w, 0);
-      if (track) this.paint(el, track, w.w, w.h);
+      if (track) this.paint(el, track, W, H);
       const thumb = this.img(w, 11);
       if (thumb) {
         const t = document.createElement('div');
-        t.className = 'uia-piece';
-        Object.assign(t.style, { left: '0', top: '0', width: w.w + 'px', height: thumb.src.h + 'px' });
-        this.paint(t, thumb, w.w, thumb.src.h);
+        t.className = 'uia-piece uia-thumb';
+        Object.assign(t.style, { left: '0', top: '0', width: W + 'px', height: thumb.src.h + 'px' });
+        this.paint(t, thumb, W, thumb.src.h);
         el.append(t);
       }
       return;
     }
-    if (w.className === 'FX') return; // particle effects (fx.pkb) are not part of the UI art
+    // FX widgets name a particle effect (an id outside the rezmap, not drawn); the few that carry a textured image
+    // block with flip-book keys (CUIFX-Code / -Codeswap) are drawn as their animation below, like any other widget.
     const im = this.img(w, 0);
-    if (im) this.paint(el, im, w.w, w.h);
+    if (im) this.paint(el, im, W, H);
     else { const f = this.fill(w, 0); if (f) el.style.background = f; }
   }
 
@@ -358,7 +470,7 @@ export class UiaView {
     const wOf = (...ks: string[]) => Math.max(0, ...ks.map((k) => p[k]?.src.w ?? 0));
     const hOf = (...ks: string[]) => Math.max(0, ...ks.map((k) => p[k]?.src.h ?? 0));
     const L = wOf('tl', 'l', 'bl'), R = wOf('tr', 'r', 'br'), T = hOf('tl', 't', 'tr'), B = hOf('bl', 'b', 'br');
-    const W = w.w, H = w.h;
+    const W = n.cur.w, H = n.cur.h;
     const place: Record<string, Rect> = {
       tl: { x: 0, y: 0, w: p.tl?.src.w ?? L, h: p.tl?.src.h ?? T },
       t: { x: L, y: 0, w: W - L - R, h: p.t?.src.h ?? T },
@@ -386,6 +498,17 @@ export class UiaView {
     }
     el.prepend(frag);
   }
+}
+
+/** A child's rect after its parent went from `before` to `after` (all absolute design px), by its SnapTo corners. */
+export function snapRect(r: Rect, before: Rect, after: Rect, snapTL: number, snapBR: number): Rect {
+  const tl = UIA_SNAP[snapTL] ?? UIA_SNAP[0], br = UIA_SNAP[snapBR] ?? UIA_SNAP[0];
+  const mapX = (x: number, h: string) => h === 'r' ? after.x + after.w - (before.x + before.w - x) : h === 'c' ? after.x + after.w / 2 + (x - (before.x + before.w / 2)) : after.x + (x - before.x);
+  const mapY = (y: number, v: string) => v === 'b' ? after.y + after.h - (before.y + before.h - y) : v === 'm' ? after.y + after.h / 2 + (y - (before.y + before.h / 2)) : after.y + (y - before.y);
+  const x = Math.round(mapX(r.x, tl.h)), y = Math.round(mapY(r.y, tl.v));
+  const x2 = br.h ? Math.round(mapX(r.x + r.w, br.h)) : x + r.w;
+  const y2 = br.v ? Math.round(mapY(r.y + r.h, br.v)) : y + r.h;
+  return { x, y, w: Math.max(0, x2 - x), h: Math.max(0, y2 - y) };
 }
 
 /** Renders the named roots of a layout (all roots when `roots` is omitted). */
