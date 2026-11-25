@@ -45,7 +45,7 @@ function installRoute(dir?: string): Plugin {
 }
 
 /**
- * Dev-only evidence sink: POST /__evidence/<name>.jpg writes the body to MXO_EVIDENCE_DIR (a notes folder outside the
+ * Dev-only evidence sink: POST /__evidence/<name>.jpg (or .png) writes the body to MXO_EVIDENCE_DIR (a notes folder outside the
  * repo: screenshots show game textures and never go in the repo). Off unless the variable is set.
  */
 function evidenceRoute(dir?: string): Plugin {
@@ -55,7 +55,7 @@ function evidenceRoute(dir?: string): Plugin {
       if (!dir) return;
       server.middlewares.use('/__evidence/', (req, res) => {
         const name = (req.url ?? '').split('?')[0].replace(/^\//, '');
-        if (req.method !== 'POST' || !/^[\w.-]+\.jpg$/.test(name)) { res.statusCode = 400; return res.end(); }
+        if (req.method !== 'POST' || !/^[\w.-]+\.(jpg|png)$/.test(name)) { res.statusCode = 400; return res.end(); }
         const parts: Buffer[] = [];
         req.on('data', (c: Buffer) => parts.push(c));
         req.on('end', () => { writeFileSync(resolve(dir, name), Buffer.concat(parts)); res.end('ok'); });

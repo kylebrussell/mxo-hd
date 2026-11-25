@@ -105,7 +105,7 @@ async function paint(g: CanvasRenderingContext2D, el: Element, alpha: number, sc
  * The page as a JPEG: `frame` (the 3D view, already rendered) under `scene` (the element it fills), then the DOM.
  * Width is capped so evidence stays small.
  */
-export async function pageSnapshot(frame: CanvasImageSource | null, scene: Element | null, o: { maxWidth?: number; quality?: number; root?: Element; skip?: string[] } = {}): Promise<Blob | null> {
+export async function pageSnapshot(frame: CanvasImageSource | null, scene: Element | null, o: { maxWidth?: number; quality?: number; root?: Element; skip?: string[]; type?: 'image/jpeg' | 'image/png' } = {}): Promise<Blob | null> {
   const W = innerWidth, H = innerHeight;
   const k = Math.min(1.5, (o.maxWidth ?? 1400) / W);
   const c = document.createElement('canvas');
@@ -117,14 +117,15 @@ export async function pageSnapshot(frame: CanvasImageSource | null, scene: Eleme
   const skip = new Set<Element>();
   for (const q of o.skip ?? []) for (const e of document.querySelectorAll(q)) skip.add(e);
   await paint(g, o.root ?? document.body, 1, { el: scene, frame, skip });
-  return new Promise((ok) => c.toBlob(ok, 'image/jpeg', o.quality ?? 0.82));
+  return new Promise((ok) => c.toBlob(ok, o.type ?? 'image/jpeg', o.quality ?? 0.82));
 }
 
 /** Saves a page snapshot under the evidence route (vite's MXO_EVIDENCE_DIR). */
 export async function saveEvidence(name: string, blob: Blob | null): Promise<boolean | string> {
   if (!blob) return 'no blob';
   try {
-    const r = await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.jpg`, { method: 'POST', body: blob });
+    const ext = blob.type === 'image/png' ? 'png' : 'jpg';
+    const r = await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.${ext}`, { method: 'POST', body: blob });
     return r.ok;
   } catch (e) { return (e as Error).message; }
 }
