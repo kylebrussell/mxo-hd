@@ -223,6 +223,10 @@ pass, with the base e2e (nav, avatars, indoor, DB save 0, observer relay 33/33, 
 - Earlier runs on other targets: Twist Throw on E Pluribus Neo Crusader (return fire), Running Bulldog on Sati (the
   opener killed it: no resync, its death pose kept — why the e2e now prefers NPCs with 900+ health).
 
+Kept green on the same branch (`openers-evidence/keep-green.txt`): `?e2e=fight` (8 rounds, Crusader died on a finishing
+move, 103/103 clips, 10/10 damage numbers), `?e2e=relog` (distance 0, observer delete after 30.5 s) and `?e2e=items` (last
+on its server), each pass; `npm test` 519/519, `tsc` and `npm run build` clean.
+
 ## Our own bugs fixed
 
 - **The bare `null` WebSocket frame** (STAGE6 server proposal 2). Measured with a raw-frame probe against the proxy: the
