@@ -247,13 +247,13 @@ export function parseMissionTeleport(b: Uint8Array): { pos: V3; quat: [number, n
 }
 
 /**
- * 5e for a mission item: `<slot u16> <item goid u32> <element u8> <instance u16> <key | 0x80 u8> <count u16 = 1>`. The
+ * 5e for a mission item: `<slot u16> <item goid u32> <element u8> <instance u16> <key | 0x80 u8> 01` (live: `5e 01 00 af 1a 00 00 00 2f 00 82 01`). The
  * 4-byte descriptor (element, instance, key) is the mission's key with 0x80 on the last byte: that is what makes the
  * client offer Give on the NPC whose MissionKey it matches (MISSIONS.md, retail Gagarin's statue).
  */
 export interface MissionItem { slot: number; goid: number; element: number; instance: number; key: number }
 export function parseMissionItem(b: Uint8Array): MissionItem | null {
-  if (b[0] !== 0x5e || b.length !== 13 || !(b[10] & 0x80)) return null;
+  if (b[0] !== 0x5e || b.length < 12 || b.length > 13 || dv(b).getUint32(3, true) === 46 || !(b[10] & 0x80)) return null;
   const v = dv(b);
   return { slot: v.getUint16(1, true), goid: v.getUint32(3, true), element: b[7], instance: v.getUint16(8, true), key: b[10] & 0x7f };
 }

@@ -42,6 +42,8 @@ export interface MissionMountOptions {
   snap?(name: string): Promise<unknown>;
   /** Points the camera at a spot for a screenshot (optional). */
   look?(at: V3): void;
+  /** Stage 6 combat (play.ts's mount), for Defeat goals in the e2e. */
+  combat?(): { readonly inFight: boolean; act: { engage(): boolean; target(view: number | null): void; withdraw(): void } } | undefined;
 }
 
 export interface MissionMount {

@@ -76,6 +76,7 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
     }, 40000);
     if (r) {
       for (const [wx, wz] of r.waypoints) {
+        if (performance.now() - t > 30000) break; // a long detour: the rest is placed
         const before = o.position()!;
         await o.walkTo(wx, wz, 1600);
         const after = o.position()!;
@@ -103,6 +104,19 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
   const ride = (since: number, what: string) => waitFor(() => ms.teleports.find((a) => a.at >= since && a.source === 'view'), what, 12000);
 
   try {
+    // ---------------------------------------------------------------- a mission restored at login: abort it first
+    await sleep(1500);
+    if (ms.active) {
+      const at = performance.now();
+      out.ui.restored = ms.active.title;
+      ms.abort();
+      const r = await waitFor(() => ms.results.find((x) => x.at >= at), 'the abort (80 a2 status 08)', 10000);
+      out.ui.abort = { status: r.status, ms: Math.round(r.at - at) };
+      if (r.status !== M.END_STATUS.aborted) problems.push(`abort answered with status ${r.status}`);
+      await sleep(1500);
+      ui?.closeBox?.();
+    }
+
     // ---------------------------------------------------------------- the Contacts List and the offers
     hud?.toggle('missions', true);
     await waitFor(() => ms.contacts.length > 0, 'sponsors.xml contacts', 15000).catch(() => null);
@@ -147,26 +161,33 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
       if (!br || !wp) throw new Error(`phase ${phase}: no briefing or waypoint`);
       ph.waypoint = r0(wp.pos); ph.door = '0x' + wp.door.toString(16); ph.street = r0(br.areaA);
       const objects = o.objects();
-      // The site's street door: the elevator door nearest the briefing's area point, on the street's storey.
+      // The site's street entrance is the briefing's area point (a generated site's lobby elevator door). The 80 9e
+      // waypoint is first the street guidance, then the mission floor's door once the server switches it.
       const street: V3 = [br.areaA[0], br.areaA[1] - 50, br.areaA[2]];
-      const generated = Math.abs(wp.pos[1] - br.areaA[1]) > 150;
-      ph.generated = generated;
       await go(street, `phase ${phase}: to the street door`, 150);
       await sleep(800); // statics and views around the new spot
-      if (generated) {
-        const doors = objects?.elevatorDoorsNear(br.areaA[0], br.areaA[2], 800, br.areaA[1] - 145) ?? [];
-        const lobbyDoor = doors[0]?.o;
-        ph.lobbyDoor = lobbyDoor ? '0x' + lobbyDoor.mxoId.toString(16) : null;
-        if (!lobbyDoor) throw new Error(`phase ${phase}: no elevator door near the street entrance`);
-        await go([lobbyDoor.pos[0], street[1], lobbyDoor.pos[2]], `phase ${phase}: to the elevator door`, 120);
+      // The elevator shaft at the entrance: its doors share x and z (MissionSites). Using the street floor's door rides
+      // up when the site is on another floor (MissionElevatorTrips.Choose); a street-floor site gives no ride.
+      const near = objects?.elevatorDoorsNear(br.areaA[0], br.areaA[2], 800) ?? [];
+      const shaft = near.filter((d) => Math.hypot(d.o.pos[0] - near[0].o.pos[0], d.o.pos[2] - near[0].o.pos[2]) < 50).map((d) => d.o);
+      const lobbyY = br.areaA[1] - 145;
+      const lobbyDoor = shaft.filter((d) => Math.abs(d.pos[1] - lobbyY) < 200).sort((x, y) => Math.abs(x.pos[1] - lobbyY) - Math.abs(y.pos[1] - lobbyY))[0];
+      ph.shaft = shaft.length; ph.lobbyDoor = lobbyDoor ? '0x' + lobbyDoor.mxoId.toString(16) : null;
+      let rode = false;
+      if (lobbyDoor) {
+        await go([lobbyDoor.pos[0] + 120, street[1], lobbyDoor.pos[2]], `phase ${phase}: to the elevator door`, 150);
         since = performance.now();
         ms.useStatic(lobbyDoor.mxoId, 3);
-        await waitStep('80a1', since, 'the operator\'s elevator line (80 a1)', (s) => /elevator/i.test(s.detail), 8000);
-        const up = await ride(since, 'the elevator ride up (own-view teleport)');
-        ph.rideUp = { ms: Math.round(up.at - since), to: r0(up.pos) };
-        await sleep(1500);
-        await snap(`04-phase${phase}-mission-floor-dialogue`);
+        const line = await waitStep('80a1', since, 'the elevator line (80 a1)', (s) => /elevator/i.test(s.detail), 4000).catch(() => null);
+        if (line) {
+          const up = await ride(since, 'the elevator ride up (own-view teleport)');
+          ph.rideUp = { ms: Math.round(up.at - since), to: r0(up.pos), line: line.detail };
+          rode = true;
+          await sleep(1500);
+          await snap(`04-phase${phase}-mission-floor-dialogue`);
+        }
       }
+      ph.generated = rode;
 
       // Goals: walk to the NPC (or object) each names and do what it asks.
       const goals: Record<string, unknown>[] = [];
@@ -178,7 +199,24 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
         const g: Record<string, unknown> = { goal: row.goal, text: row.text };
         goals.push(g);
         const npc: MissionNpc = await waitFor(() => ms.npcFor(row), `the NPC of "${row.text}"`, 20000);
-        if (npc.hostile) throw new Error(`"${row.text}": fighting is not scripted here (use ?e2e=fight)`);
+        if (npc.hostile || /^(kill|defeat)\b/i.test(row.text)) {
+          // A Defeat goal: target, engage, and let the interlock run (?weaken shortens it, as ?e2e=fight does).
+          const c = o.combat?.();
+          if (!c) throw new Error(`"${row.text}": combat is not mounted`);
+          await go(npc.pos!, `goal ${row.goal}: to ${npc.name}`, 200);
+          since = performance.now();
+          g.use = 'fight'; g.npc = { name: npc.name, view: npc.view };
+          o.client.chat('?weaken 30');
+          hud?.send.target(npc.view); c.act.target(npc.view);
+          for (let i = 0; i < 90 && !step('80a0', since, (s) => s.detail.startsWith(`${row.goal} done`)); i++) {
+            if (!c.inFight) c.act.engage();
+            await sleep(1000);
+          }
+          await waitStep('80a0', since, `"${row.text}" done (80 a0)`, (s) => s.detail.startsWith(`${row.goal} done`), 5000);
+          g.doneMs = Math.round(step('80a0', since, (s) => s.detail.startsWith(`${row.goal} done`))!.at - since);
+          await sleep(1500);
+          continue;
+        }
         await go(npc.pos!, `goal ${row.goal}: to ${npc.name}`, 150);
         const use = ui ? ui.defaultUse(npc) : /^get/i.test(row.text) ? 'get' : /^give/i.test(row.text) ? 'give' : 'talk';
         g.use = use; g.npc = { name: npc.name, view: npc.view, spawn: npc.spawn, giver: npc.giver, taker: npc.taker, missionKey: npc.missionKey };
@@ -200,12 +238,15 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
       await snap(`06-phase${phase}-goals-complete-tracker`);
       since = performance.now();
       if (/0x2600000c/.test(leave.detail)) {
-        if (generated) {
+        if (rode) {
+          // Back down with the shaft's door on this floor (the 80 9e waypoint names it while on the floor).
           const f = o.position()!;
-          const floorDoor = o.objects()?.elevatorDoorsNear(wp.pos[0], wp.pos[2], 600, f[1] - 95 - 0)[0]?.o;
-          await go([floorDoor?.pos[0] ?? wp.pos[0], f[1], floorDoor?.pos[2] ?? wp.pos[2]], `phase ${phase}: back to the elevator door`, 120);
+          const here = shaft.filter((d) => Math.abs(d.pos[1] - (f[1] - 95)) < 200)[0];
+          const door = here?.mxoId ?? ms.active?.waypoints.get(0)?.door ?? wp.door;
+          ph.floorDoor = '0x' + door.toString(16);
+          if (here) await go([here.pos[0] + 120, f[1], here.pos[2]], `phase ${phase}: back to the elevator door`, 150);
           since = performance.now();
-          ms.useStatic(wp.door, 3);
+          ms.useStatic(door, 3);
           const down = await ride(since, 'the elevator ride down (own-view teleport)');
           ph.rideDown = { ms: Math.round(down.at - since), to: r0(down.pos) };
         } else {

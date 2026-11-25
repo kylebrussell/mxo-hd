@@ -234,7 +234,7 @@ async function login() {
     moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
     walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
     viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: canvas.clientWidth, h: canvas.clientHeight }),
-    snap: params.has('snap') ? snap : undefined,
+    snap: params.has('snap') ? snap : undefined, combat: () => combat,
   });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;

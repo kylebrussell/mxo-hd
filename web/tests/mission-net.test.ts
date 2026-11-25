@@ -120,7 +120,7 @@ describe('the active mission', () => {
   });
 
   it('reads the mission item (5e with the key | 0x80), and not an ordinary item', () => {
-    const item = new W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u16(1).bytes();
+    const item = new W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u8(1).bytes();
     expect(M.parseMissionItem(item)).toEqual({ slot: 0x60, goid: 6831, element: 0, instance: 3, key: 2 });
     const plain = Uint8Array.from([0x5e, 0, 0, 0xc1, 0x09, 0, 0, 0, 0, 0, 0x10, 1]);
     expect(M.parseMissionItem(plain)).toBeNull();

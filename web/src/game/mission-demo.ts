@@ -48,7 +48,7 @@ export function missionDemo(txn: number): Record<string, Rec[]> {
       dialog(0x28000cc0, 0, 0, 0, 'Tyndall', 'Speak to Leto before collecting the disk.'),
     ],
     talk: [goal(1, 1, 'Talk to Leto'), goal(2, 0, 'Get the data disk from Leto')],
-    get: [W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u16(1).hex(), goal(2, 1, 'Get the data disk from Leto'), dialog(0x28000a70, 0x26000014, 0x2600000c, 1, '', '')],
+    get: [W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u8(1).hex(), goal(2, 1, 'Get the data disk from Leto'), dialog(0x28000a70, 0x26000014, 0x2600000c, 1, '', '')],
     end: [
       dialog(0x28000cc0, 0, 0, 0, 'Tyndall', 'The disk arrived safely. Thank you, Preview.'),
       W().u8(0x80).u8(0xa2).u8(0).u16(0).u16(0).u32(412).u32(31500).u32(22000).raw([0, 0, 0, 0, 0, 0]).u8(7).hex(),

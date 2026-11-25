@@ -98,7 +98,7 @@ describe('MissionState over a Courier run (synthetic server records)', () => {
     c.server(dlg.bytes());
     c.server(sized(new W().u8(0x80).u8(0xa0).u8(1).u16(6).u8(1), 'Talk to Leto').bytes());
     c.server(sized(new W().u8(0x80).u8(0xa0).u8(2).u16(6).u8(0), 'Get the data disk from Leto').bytes());
-    c.server(new W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u16(1).bytes());
+    c.server(new W().u8(0x5e).u16(0x60).u32(6831).u8(0).u16(3).u8(0x82).u8(1).bytes());
     expect(s.dialogue.at(-1)).toMatchObject({ speaker: 'Leto', text: 'Here you go.', phase: 0 });
     expect([...s.active!.items.values()]).toEqual([{ slot: 0x60, goid: 6831, element: 0, instance: 3, key: 2 }]);
     expect(s.openObjectives().map((o) => o.goal)).toEqual([2]);

@@ -503,6 +503,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     interact, openMenu, defaultUse,
     dialogue: () => ({ showing, queued: queue.length, caption: talkV?.node('Transient_Caption')?.el.textContent ?? '', text: talkV?.node('Transient_Text')?.el.textContent ?? '' }),
     visible: (id: string) => host.isVisible(id),
+    closeBox: () => host.setVisible('missionBox', false),
   };
   (window as any).mxoMissions = api;
   ms.ui = api;
