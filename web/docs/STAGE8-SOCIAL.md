@@ -139,17 +139,17 @@ Drawing vendor NPCs is lane D's (props); see "Gaps".
   - rooms: `/room /roomcreate /roomenter /roomleave /roomdestroy /roominvite /roomuninvite /roomkick /roomban
     /roomunban /roomsetowner /roomallow /roomvoice /roomunvoice /rooms`;
   - groups: `/invite /disband /lootbykill /lootalpha /lootrandom /lootfreeforall`;
-  - social: `/friend /ignore /ignorex /who /afk /duel`;
+  - social: `/friend /ignore /who /afk /duel` (no `/ignorex`: un-ignore is Buddy List > Ignore > Un-Ignore, follow-up 2);
   - targeting and stances: `/target /sit /stand /dance[1-3]`;
   - position and session: `/whereami /loc /time /reconstruct /jackout /exit /quit /random`;
   - help: `/listemotes /commands /help`;
   - every emote command.
 
   `?…` stays a server command.
-- `/em` is sent as an area line `*Name text*`, because the server has no emote-text record.
+- `/em` is `28` type `0x20` (follow-up 2; it was an area line `*Name text*` before PR 1188).
 - **The 7.6005 client never sent the `/room…` RPCs** (it printed "Unrecognized command."). The server handles them,
   so the web client sends them.
-- **Ignore list:** `80 e0` / `80 e2` (`/ignore`, `/ignorex`), answered by `80 e1` / `80 e3`; the stored list comes at
+- **Ignore list:** `80 e0` / `80 e2` (`/ignore`, the buddy list's Un-Ignore), answered by `80 e1` / `80 e3`; the stored list comes at
   login. The server doesn't filter, so the client drops ignored handles' lines (`state.chatFilters`).
 - **Friends:** the Stage 7 buddy list, and `/friend` adds to it.
 
@@ -206,18 +206,79 @@ at level 10 (≥ every `ReqAbilityLevel` on the chain). Nothing is loaded by the
 change. Without these, the server refuses the compile session: "Compile Items requires its loaded ability…". The
 e2e then still checks that refusal and the `81 2f` result 0, and falls back to the dev `?compile`.
 
+## Follow-up 2 (mxo-hd `aef3bbaca`: PRs 1184, 1188, 1193)
+
+### Vendor NPCs in the world (PR 1184)
+
+- **Where they are.** The merchants are **designer statics**: each sector's `.sidgo` (the metr's SIDG reference),
+  which the client didn't read. `src/world/objects.ts parseDesignerStatics`: a 16-byte `SIDG` header, a `DSHD`
+  schema chunk at 16 (skipped by its size), then the same list as `.sid` buffer 3 (k ISHD blocks, count, 74-byte
+  statics, sector-local). `tools/probe-merchants.ts` parsed every `.sidgo` to its end: Slums 1,493 / 1,493 (5,888
+  statics), Downtown 792 / 792 (1,944), International 391 / 391 (1,175). All 15 merchants of the PR's mapping note are
+  there with the note's ids and positions (the CSV y is the record's floor + 145, as for doors), e.g. Slums 847's
+  `0x34f0089b` GO 7068, which no `.sid` / `.sidi` holds.
+- **Which are vendors.** GOs with a Vendor component (`Vendor/VendorWelcomeAnimID`): 116 statics in the three districts
+  (76 / 19 / 21). Every one has an `Info/MoreInfoID` nameplate string "Name
+
+<… Vendor>" ("Helu <Weapon Vendor>",
+  "Archivist Broker <Archive Key Vendor>"), so the client tests that string (`src/ui/s8social/vendor-npcs.ts
+  vendorLabel`), not name patterns.
+- **Drawn** by the props layer: `Model/DescriptionID` is a rigged `.moa` (`characters-NPC/Vendors/seated-*-vendor-*`).
+  Their `AnimationID0` is a standing `Stand_Idle1`; the props layer now idles on the first clip of
+  `Model/AutoAnimLoopedRezListID` (`Male_SittingVendor_Looping.rlb`; `.rlb` = u16 1, "**", u32 n, n rids:
+  `src/formats/rlb.ts`), so they kneel at their blanket. (Fixed on the way: `Character`'s own locomotion idle replaced
+  every looping prop NPC's clip once it loaded; props replay their idle after `ready`.)
+- **Named, targeted, used.** A nameplate per vendor within 2,500 units (`social.vendorPlates`, play.ts). Clicking one
+  targets it locally (`HudState.staticTarget`, shown in the Target window; a static has no server view, so the server
+  target is cleared). **E** uses the targeted vendor within 400 units, else the nearest: `80 c8 <mxoId> 02 00`, and
+  the server's `81 0d` opens Vendor.uia. `talkToVendor(id)` (open by id) is kept for tests only; the old
+  "E near a Merchant/Vendor static" name match is gone.
+- **Live** (`?e2e=social`): the nearest vendor to the spawn is Helu `0x393001f0` (GO 6607) at 16995, 400, 195, drawn
+  as `NPCMpedCasual12`; walk to 160 units in front of it, click-target, press E: `80c8f00130390200` was sent and its
+  stock (700, 698, 696, 692) opened; then the old appraise / sell / buy / buy-back steps on that window, all pass.
+  Screenshot `followup2-evidence/01-vendor-npc-helu-mara.jpg`.
+
+### Free-text emotes (PR 1188)
+
+- `/e`, `/em`, `/emote` send `28 20 00 08 00 00 00 00 <sized text>` (ChatType `0x20`); the server relays a `2e` of
+  type `0x20` to the others (no echo), so our own line is echoed locally as for area chat.
+- **Style.** The line reads "Name text" ("WebRunner waves happily"), without the "[channel] Name:" prefix
+  (`G.chatPrefix`). colormap.xml has no emote colour (its chat names are Area, Faction, Crew, Team, Tell, System,
+  Admin, Self), so emotes use `Text_Chat_Area` on the area stream, as the server relays them. The exact stock colour is
+  unrecorded; this is our choice from the colour map.
+- Live: the observer (WebWatcher) got the `2e 20` line from WebRunner with "waves happily", and so did WebScout.
+
+### Ignore and tells (PR 1193, coordinator's request)
+
+- **Refused tell.** `2c <counter> 54 00 00 0e` (status `0x0e000054`, LTOBJSRV_SOECHAT_IGNORING: the recipient ignores
+  you) shows **"Your message could not be delivered."**. The stock text is unrecorded: this is our wording.
+  `G.parseTellResult` now returns the status; `G.tellFailureText` picks the line. **Not testable live until the
+  re-vendor**: on `aef3bbaca` such a tell is still delivered and our ignore filter drops it (the e2e records which).
+- **Telling someone you ignore** stays local, with the stock client's line (`stringtable_client 0x02000148`, "You are
+  currently blocking communication with this user.  Check your ignore list or your chat options."; the install's
+  string has two spaces after the first sentence), in `core.send.tell`, so every tell path gets it. Live: pass (no `29`
+  sent).
+- **Un-ignore** goes the stock way: Buddy List > Ignore > Un-Ignore (`80 e2`). The buddy list tree now has an Ignore
+  group (`0x01000052`) with an Un-Ignore button per row (`0xaa00005c`). The stock client registers no `/ignorex` (its
+  string exists but nothing uses it), so we removed the command and `/unignore`; `/ignore` with no name takes the
+  targeted player, else the stock hint `0x0200014a`. Live: WebScout un-ignored WebRunner from the buddy list (`80 e3`
+  ok).
+
+### Live runs (mxo-hd `aef3bbaca`, label `web3`, fresh disposable servers)
+
+Server 1: `?e2e=social` pass, `?e2e=relog` pass (distance 0, observer delete 30.3 s), `?e2e=items` pass. Server 2:
+`?e2e=social` pass (all 7 steps), `?e2e=items` pass. Details: `followup2-evidence/e2e-results-aef3bbaca.txt`.
+
 ## Gaps
 
-- **Vendor NPCs aren't drawn.** The server's vendor table doesn't match this install's static ids (see above), and
-  NPC statics aren't among the statics the client reads. Vendors open by id, by `?clientactions vendor`, or by E near
-  a Merchant/Vendor static when one is loaded.
+- ~~Vendor NPCs aren't drawn.~~ Done in follow-up 2 (below): drawn from the `.sidgo` designer statics, used with E.
 - **Inventory selection.** Selling and trading pick items in the vendor's and the trade window's own bag lists. Lane A's
   inventory window could feed a selection later.
 - **Faction member tree, war status, alignment and transactions** (FactionStatus/FactionMembers/FactionAlignment.uia)
   aren't bound. The server sends no war status or transaction history.
 - **Team Find / Seek** (`80 91` / `80 92`) are decoded server-side but not wired. Mini-team isn't either.
 - **Paired emote clips** and the commands listed above have no clip.
-- **Free-text `/em`** goes as an area line.
+- ~~Free-text `/em` goes as an area line.~~ Done in follow-up 2: `28` type `0x20`.
 - **Mood** (`35`) isn't offered.
 
 ## Server proposal
@@ -225,13 +286,13 @@ e2e then still checks that refusal and the `81 2f` result 0, and falls back to t
 Nothing in lane C needs a server change to pass. These are gaps against the original, found while building it; none
 was made (mxo-hd is read-only here).
 
-1. **Vendor static ids don't match the client's statics.** `vendor_items.csv` keys vendors by static id, but most of
+1. *(Resolved by mxo-hd PR 1184: the ids are now the `.sidgo` merchants'; see Follow-up 2.)* **Vendor static ids don't match the client's statics.** `vendor_items.csv` keys vendors by static id, but most of
    those ids name doors, benches or nothing in this install's sector statics (Slums 0x393001e8 is a bench; the Downtown
    clothing merchant 0x11801fbe isn't in the statics at all). The client can only open a vendor by its id, so a
    player can't find vendors by walking up to them. *Proposal:* key the vendor table by the NPC the server spawns
    (or spawn the vendor NPCs at the statics the table names), so `80 c8` on a visible vendor opens its stock.
    *Evidence:* `tools/probe-social.ts vendors`.
-2. **No emote-text record.** `/em <text>` has nothing to send, so the web client sends an area line `*Name text*`. If
+2. *(Resolved by mxo-hd PR 1188: `28` type `0x20`.)* **No emote-text record.** `/em <text>` has nothing to send, so the web client sends an area line `*Name text*`. If
    the original relayed it as its own channel, the server needs that record (`28` with the emote channel type).
 3. **Ignore is client-side only.** `80 e0` / `80 e2` store the list, but the server still delivers ignored players'
    tells and area lines; the client drops them. The original's server-side behaviour is unknown; a server-side filter

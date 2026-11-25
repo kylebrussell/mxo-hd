@@ -312,7 +312,8 @@ export async function socialE2e(o: SocialE2eOptions) {
     chat(`/tell WebScout ignored tell ${tag}`);
     await sleep(1200);
     const refusal = st.chat.find((e) => e.at > tellAt && e.line.kind === 'system' && e.line.text === 'Your message could not be delivered.');
-    out.ignoredTell = refusal ? 'refused (2c 0e000054)' : pst.chat.some((e) => e.line.text === `ignored tell ${tag}`) ? 'delivered but filtered (server before PR 1193)' : 'not shown';
+    out.ignoredTell = refusal ? 'refused (2c 0e000054)' : pst.chat.some((e) => e.line.text === `ignored tell ${tag}`) ? 'delivered and shown (ignore filter failed)'
+      : 'not refused (a server before PR 1193); delivered and dropped by the ignore filter';
     // Un-ignore the stock way: Buddy List > Ignore > Un-Ignore (80 e2); the client has no /ignorex.
     const pdoc: Document = P.win.document;
     if (!P.win.document.querySelector('[data-ignored]')) click(pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]') ?? undefined, 'the chat window Community button');

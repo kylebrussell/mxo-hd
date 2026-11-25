@@ -304,7 +304,12 @@ export class WorldProps implements Drawable {
       const c = new PropCharacter(m.model, o.pos, o.quat);
       c.standOnGround = m.ground && !tilted(o.quat);
       it.loaded = m; it.character = c; it.renderer = m.animated ? this.moving : this.still;
-      if (m.animated && m.clips[0]) c.player.play(m.clips[0], { loop: true, restart: true, fade: 0 });
+      if (m.animated && m.clips[0]) {
+        const idle = m.clips[0];
+        c.player.play(idle, { loop: true, restart: true, fade: 0 });
+        // [s8social vendors] Character starts its own locomotion idle (Stand_Idle1) once its clips load: take it back.
+        void c.ready.then(() => { if (it.character === c) c.player.play(idle, { loop: true, restart: true, fade: 0 }); });
+      }
       it.renderer.add(c);
     }, (e) => { it.failed = (e as Error).message; this.failures.set(o.goid, it.failed); });
   }

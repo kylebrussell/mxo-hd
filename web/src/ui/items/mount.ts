@@ -277,6 +277,11 @@ async function itemsE2e(o: ItemsHostOptions, opts: ItemsE2eOptions, looks: { at:
     out.stack = await stackPhase(o, w, chat, rpcMark, opsSince);
     out.ranged = await rangedPhase(o, w, chat, rpcMark, rpcsSince, opts.ranged ?? 57);
     out.loot = await lootPhase(o, w, rpcMark, opsSince, (out.ranged as any).npc);
+    // [followup2] a single-item take (81 1b): from a later corpse when the first held only Information
+    if (!(out.loot as any).single && (out.ranged as any).pass) {
+      const one = await singleLootPhase(o, w, rpcMark, opsSince, opts.ranged ?? 57);
+      Object.assign(out.loot as any, { single: one, pass: (out.loot as any).pass && !!one.pass });
+    }
     out.storage = await storagePhase(o, w, chat, rpcMark, opsSince);
     extra = !!((out.stack as any).pass && (out.ranged as any).pass && (out.loot as any).pass && (out.storage as any).pass);
   }
@@ -385,32 +390,66 @@ async function lootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => nu
   await sleep(500);
   const shown = { info: l.info, items: l.items.map((i) => i.goid), visible: !!w.loot && (w.loot.view.el as HTMLElement).offsetParent !== null };
   // One row first (its Take button: 81 1b, mxo-hd PR 1189): only that item comes, the Information stays on the corpse.
-  let single: Record<string, unknown> | null = null;
-  const row = l.items[0];
-  if (row) {
-    const b0 = bagOfCount(w, row.goid), i0 = st.info, info1 = l.info, sm = rpcMark(), t0 = l.taken.length, n0 = l.items.length;
-    const btn = (w.loot!.view.el as HTMLElement).querySelector<HTMLElement>(`.uia-loot-row[data-goid="${row.goid}"] .uia-loot-take`);
-    if (btn) btn.click(); else cx.send.lootOne(row);
-    await until(() => (l.taken.length > t0 ? true : undefined), 8000);
-    await until(() => (bagOfCount(w, row.goid) > b0 ? true : undefined), 4000);
-    single = {
-      goid: row.goid, mission: row.mission, instance: row.instance, button: !!btn, rpc: [...new Set(opsSince(sm))], claimed: l.taken.slice(t0),
-      bag: [b0, bagOfCount(w, row.goid)], rows: [n0, l.items.length], info: [i0, st.info], corpseInfo: [info1, l.info],
-    };
-    single.pass = (single.claimed as number[]).includes(row.goid) && bagOfCount(w, row.goid) > b0 && st.info === i0 && l.info === info1 && l.items.length === n0 - 1;
-  }
+  const single = l.items.length ? await takeOneRow(w, rpcMark, opsSince) : null;
   const bag0 = new Map(bagOf(w).map((i) => [i.goid, (bagOfCount(w, i.goid))]));
   const info0 = st.info, mark = rpcMark(), taken0 = l.taken.length;
-  shown.items = l.items.map((i) => i.goid);
+  const rest = l.items.map((i) => i.goid); // what Take All should bring (after the single take)
   (w.loot!.view.node('Container_Button_TakeAll')!.el as HTMLElement).click();
   await until(() => (l.taken.length > taken0 || l.infoTaken > 0 || !l.open ? true : undefined), 8000);
   await sleep(800);
-  const gained = shown.items.filter((g) => bagOfCount(w, g) > (bag0.get(g) ?? 0));
+  const gained = rest.filter((g) => bagOfCount(w, g) > (bag0.get(g) ?? 0));
   const out = { npc, shown, single, rpc: [...new Set(opsSince(mark))], info: [info0, st.info], claimed: l.taken.slice(taken0), gained, left: l.items.map((i) => i.goid), open: l.open, pass: false };
-  out.pass = shown.visible && (st.info - info0 === shown.info) && shown.items.every((g) => gained.includes(g) || out.left.includes(g)) && (!single || !!single.pass);
+  out.pass = shown.visible && (st.info - info0 === shown.info) && rest.every((g) => gained.includes(g) || out.left.includes(g)) && (!single || !!single.pass);
   // Close it (81 1a) if the server left it open.
   if (l.open) cx.send.lootClose();
   return out;
+}
+/** The loot window's first row through its Take button (81 1b → 81 20): only that item, the Information stays. */
+async function takeOneRow(w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[]) {
+  const { cx } = w, st = cx.core.state, l = cx.model.loot!;
+  const row = l.items[0];
+  const b0 = bagOfCount(w, row.goid), i0 = st.info, info1 = l.info, sm = rpcMark(), t0 = l.taken.length, n0 = l.items.length;
+  const btn = (w.loot!.view.el as HTMLElement).querySelector<HTMLElement>(`.uia-loot-row[data-goid="${row.goid}"] .uia-loot-take`);
+  if (btn) btn.click(); else cx.send.lootOne(row);
+  await until(() => (l.taken.length > t0 ? true : undefined), 8000);
+  await until(() => (bagOfCount(w, row.goid) > b0 ? true : undefined), 4000);
+  const r: Record<string, unknown> = {
+    goid: row.goid, mission: row.mission, instance: row.instance, button: !!btn, rpc: [...new Set(opsSince(sm))], claimed: l.taken.slice(t0),
+    bag: [b0, bagOfCount(w, row.goid)], rows: [n0, l.items.length], info: [i0, st.info], corpseInfo: [info1, l.info],
+  };
+  r.pass = (r.claimed as number[]).includes(row.goid) && bagOfCount(w, row.goid) > b0 && st.info === i0 && l.info === info1 && l.items.length === n0 - 1;
+  return r;
+}
+
+/**
+ * When the first kill's corpse held no item (NpcLoot.Roll: about one in four), kill more of the weakened NPCs with the
+ * loaded ranged ability until a corpse has one, then take that row alone (takeOneRow), then the rest with Take All.
+ */
+async function singleLootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[], id: number) {
+  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
+  const tried: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    const f = o.selfPosition()!;
+    const npc = [...o.world.entities.values()]
+      .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !tried.includes(e.view) && !/^Agent /.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200)
+      .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
+      .sort((a, b) => a.d - b.d)[0];
+    if (!npc || npc.d > 1500) return { pass: false, error: 'no more NPCs in range', kills: tried.length };
+    tried.push(npc.e.view);
+    hud.send.target(npc.e.view);
+    await until(() => ((st.cooldowns.get(id)?.until ?? 0) <= performance.now() ? true : undefined), 8000);
+    await sleep(400);
+    const loot0 = m.loot?.at ?? 0;
+    hud.send.cast(id);
+    const l = await until(() => (m.loot && m.loot.at !== loot0 && m.loot.open ? m.loot : undefined), 10000);
+    if (!l) continue;
+    await sleep(500);
+    if (!l.items.length) { cx.send.lootAll(); await sleep(600); if (l.open) cx.send.lootClose(); await sleep(300); continue; }
+    const r = await takeOneRow(w, rpcMark, opsSince);
+    cx.send.lootAll(); await sleep(800); if (l.open) cx.send.lootClose();
+    return { ...r, kills: tried.length, npc: npc.e.name };
+  }
+  return { pass: false, error: 'no corpse with an item', kills: tried.length };
 }
 const bagOfCount = (w: ItemsWindows, goid: number) => bagOf(w).filter((i) => i.goid === goid).reduce((n, i) => n + i.count, 0);
 

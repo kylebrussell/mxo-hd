@@ -1721,7 +1721,7 @@ function drawEntities(now: number, dt: number) {
 /** Gap between the top of the head and the bottom of the nameplate. */
 const PLATE_GAP = 12;
 /** [s8social] Nameplate ids of vendor NPCs (above any view id), and their head height above the static's floor (seated). */
-const VENDOR_PLATE = 0x40000000, VENDOR_HEAD = 160;
+const VENDOR_PLATE = 0x40000000, VENDOR_HEAD = 130;
 const avatarLine = () => {
   const s = avatars!.stats;
   return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws` +
