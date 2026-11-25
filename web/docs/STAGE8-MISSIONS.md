@@ -1,6 +1,8 @@
 # Stage 8, lane B: missions and NPCs
 
-**Status: in progress.** Everything below the "Live" heading is filled in from the live runs.
+**Status: the full mission e2e passes live on mxo-hd `ad8aa10bd`** (Courier twice, Welcome to the Matrix once, every
+server step checked; numbers under "Live"). `?e2e=relog` passed on the same server. `?e2e=fight` and `?e2e=travel`
+were not re-run: free space on C: fell to 2.6 GB (below the 4 GB stop line) before the last round, so live runs stopped.
 
 The mission flow of the original, in the client's own layouts, over the server's real mission records:
 contacts, the mission window (offers, details, confirm, accept, status, abort), dialogue, objectives with
@@ -11,13 +13,14 @@ waypoints, mission NPC and object uses, items, rides into generated mission floo
 | Part | Code | Tests |
 |---|---|---|
 | Records, both directions: 80 94/95/96/97/98/99/9b/9c/9e/a0/a1/a2/a3/a6, 80 c7/c8 uses, 66, 81 17/19/8f/90/99, 5e mission items, own-view teleport / MissionKey / level up | `src/net/mission.ts` | `tests/mission-net.test.ts` (16) |
-| Mission state per connection: contacts, offers, info, the active mission (phases, waypoints, goals, items), dialogue, NPCs with their trackers, results and rewards, teleports, a step timeline | `src/game/missions.ts` | `tests/missions-state.test.ts` (5) |
+| Mission state per connection: contacts, offers, info, the active mission (phases, waypoints, goals, items), dialogue, NPCs with their trackers, hostiles created during a mission (Defeat targets), results and rewards, teleports, a step timeline | `src/game/missions.ts` | `tests/missions-state.test.ts` (5) |
 | Contacts from the install's `resource/missions/definitions/sponsors.xml` | `src/game/contacts.ts` | `tests/missions-state.test.ts` |
 | The windows (a .uia HUD module) | `src/ui/uia/missions.ts` | `tests/missions-ui.test.ts` (4) |
 | HUD module registry (other lanes can use it) | `src/ui/uia/modules.ts`, small edits in `src/ui/uia/hud.ts`, `src/ui/index.ts` | |
 | Shared "use" hook for mission NPCs / objects and props (lane D) | `src/world/interact.ts`; `ObjectIndex.elevatorDoorsNear` in `src/world/objects.ts` | `tests/missions-ui.test.ts` |
 | Page mount: state, server teleports, E, the e2e | `src/game/mission-mount.ts` (one `mountMissions` call in `play.ts`, plus the `?e2e=mission` branch) | |
 | `?e2e=mission` | `src/game/mission-e2e.ts` | live |
+| Whole-page evidence snapshots for the e2e (the 3D frame with the HUD's DOM painted over it, JPEG to the evidence route) | `src/game/page-snap.ts`; a `frame` option in the `mountMissions` call | `tests/missions-ui.test.ts` (background boxes) |
 | Offline preview of the windows | `hud.html` + `mxoPreview.missionDemo(stage)` (`src/game/mission-demo.ts`, synthetic records) | |
 
 Probe (read-only, prints only): `tools/probe-mission-uia.ts` dumps the widget trees of the mission layouts.
@@ -61,9 +64,82 @@ All layouts are mxo-hd's writers (read-only reference) and are unit-tested with 
 
 ## Live
 
-(pending: the native QA lock was held while this was written)
+Server: disposable mxo-hd `ad8aa10bd` (`--repo .local/src-ad8aa10bd`, `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`),
+label `web3`, proxy 5193, vite 5183, 2026-11-25 08:00 to 08:22 local. Character WebRunner (seeded level 10).
+Run: `play.html?e2e=mission&snap` (`&mission=<title>` for another of Tyndall's); the result is in
+`window.mxoPlay.state.e2e.mission`, with the step timeline (`steps`, ms since the start) and the legs walked or placed.
+
+**Run A: Courier, fresh DB: mission pass, 67.8 s.**
+**Run B: Courier, with a mission restored at login: mission pass, 67.2 s.** The e2e aborts the restored mission first
+(80 a6, then 80 a2 status 8 in 91 ms, own-view MissionKey cleared), then:
+
+| ms | Step |
+|---|---|
+| 4551 to 4620 | 80 94 (org 1), 80 95 (Tyndall, 2 offers), 80 96 "Welcome to the Matrix" (critical) and "Courier", 80 97 |
+| 4620 to 4681 | 80 98 index 1, 80 99 "Carry a data disk between two Zion couriers.", first location 142 m |
+| 7125 to 7225 | 80 9b, 80 9c (instance 48, template 20001), 80 a3 phase 0, 80 9e waypoint (door 0x4be00002), 80 a0 "Talk to Leto", own-view MissionKey |
+| 18720 to 20887 | street-floor elevator door 0x4be00380 used (80 c8 ... 03); operator line "I've hacked into the elevator control system..." 21 ms later; own-view teleport to the mission floor 2,168 ms after the use; the waypoint switches to the floor's door 0x4be0022f; the phase's `<enter>` line |
+| 29096 to 29508 | Talk (80 c7 ... 09): 80 a0 1 done in 38 ms, goal 2 opens; Get (... 0d): 5e mission item 6831 slot 1, 80 a0 2 done in 72 ms; "Goals for this area are complete" (80 a1 string 0x2600000c) |
+| 36759 to 38978 | the floor's door: ride down in 2,096 ms; 80 a3 phase 1 (Neris, another generated site) |
+| 45103 to 55605 | ride up (2,050 ms); Talk (78 ms); Give (... 0e): 5f item removed, 80 a0 2 done (74 ms), the `<complete>` line "The disk arrived safely. Thank you, WebRunner." |
+| 62771 to 64915 | ride down; 80 a2 status 0: 4,040 XP, 6,300 info, 58 s; 80 e6 +4,040 (type 2); 80 e5 exp total; 80 e4 info 13,600; MissionKey cleared; summary box shown |
+
+Windows checked on the page in both runs: Contacts List, MissionSelection, MissionMoreInfo, MissionStatus (after the
+accept), the MiniObjectives tracker, the summary MessageBox. Walking: nav-mesh routes inside the generated floors
+(3.6k to 6.8k units walked per leg); the street legs end with a placement where the route gives out.
+
+**Run C: Welcome to the Matrix (`&mission=Welcome%20to%20the%20Matrix`): mission pass, 47.9 s, and the whole page's
+e2e pass** (nav, avatars, indoor, save, observer relay). An authored interior (no elevator; reached by placement),
+three Talk goals and a Defeat goal:
+
+- Each Talk answered in 73 to 93 ms with the NPC's own line and the operator's (80 a1 with the speaker's name, then
+  0x26000014's), shown one after another in the dialogue popup; the area's `<near>` line came on arrival.
+- "Kill the simulacrum" names nobody: its NPC (Watchman, hostile, no MissionKey) was found by the new fallback
+  (`MissionState.npcFor`: the hostile created since the accept nearest the mission's own NPCs). Targeted, engaged
+  (`?weaken 30`), 80 a0 3 done 180 ms later; then 81 19 (loot, 0 items), 80 e6 +1,175 type 1 (the kill's XP).
+- Leaving the area (70 m from the waypoint): Tyndall's `<finish>` line (speaker id 0xb4000031), 80 a2 status 0:
+  49,500 XP, 105,000 info, 34 s; 80 e6 type 2, 80 e5, 80 e4.
+
+**`?e2e=relog`** (same server, after run A): pass.
+
+**Base checks inside `?e2e=mission`** (they run before the mission): run C passed; A and B failed on checks outside
+this lane. A: the observer's last relayed position was a nav-sample spot 1,935 units from the client's final one
+(observer lag; the same build then passed `?e2e=relog`). B: the character had been left on an upper floor by an
+earlier `?e2e=relog` and a manual test in the same DB, so the spawn walk ended on a stair edge (5.97 above the floor)
+and the observer saw no updates. On a fresh DB the spawn is beside the observer at Mara.
+
+**Fixed during these runs:**
+- The status window didn't replace the Contacts page after the accept when the tab was in the background: the HUD
+  re-renders on an animation frame, which a hidden tab never gets. The module now renders on accept and end.
+- A goal's dialogue was read before its 80 a1 records were handled (they arrive as separate records after the 80 a0).
+- Defeat goals whose text names no NPC timed out (above).
+- Evidence: play.ts's `snap` saves the WebGPU canvas only (1.3 MB JPEGs, no windows). `page-snap.ts` paints the HUD's
+  DOM (sprite backgrounds, bitmap-font canvases, text) over the frame: about 110 KB a page.
+
+Evidence (notes folder `s8missions-evidence/`, not the repo): `00-contacts-list-tyndall.jpg`,
+`01-mission-selection-details.jpg`, `02-mission-more-info-confirm.jpg`, `03-mission-status-accepted.jpg`,
+`04-phase{0,1}-mission-floor-dialogue.jpg`, `06-phase{0,1}-goals-complete-tracker.jpg`,
+`07-mission-completed-summary.jpg` (run B: the HUD only; the frame was painted under the page background before the
+fix), and `welcome-to-the-matrix-*.jpg` (run C: the same windows, the Talk dialogue popup, the Defeat done, the
+summary). The older `*-tyndall-courier.jpg`, `*-147m.png`, `04-phase0-leto-...`, `05-phase0-elevator-...`,
+`06-phase1-neris-...` and `07-...-6300-info-4040-xp.jpg` are page screenshots from the previous agent's run on
+`93bd36ca4`.
 
 ## Gaps
+
+- **Not exercised live:** mission objects (Open / Hack / Take on computers, safes and boxes: the menu and 80 c7 uses are
+  built and unit-tested), Escort / Protect (FollowActiveTracker is read; nothing drives it), Upload / Search / Put / Use
+  goals, a loot window with items (81 19 came with 0 items), and level-up feedback (no level was crossed: the seed's
+  XP is already past level 10's). Tyndall offers a level-10 Zion character only Welcome to the Matrix and Courier; the
+  other mission files (469 in `data/missions`) need other contacts, levels or neighbourhood contacts. Next: a run per
+  goal type with `?e2e=mission&mission=...` on a character set up for it.
+- **Defeat targets are a guess** (the hostile created since the accept nearest the mission's NPCs, within 40 m): the
+  server sends nothing that links a goal to its NPC (Server proposal 1). An ambient mob spawned closer than the
+  mission's own hostile would be picked instead.
+- **Contacts List header:** `Msn_Image_BusinessCard` sits over the start of "Contacts List" (both where the layout puts
+  them; the original's text offset for that label isn't known).
+- `?e2e=fight` and `?e2e=travel` not re-run on `ad8aa10bd` from this branch (disk stop line). This lane's play.ts edits
+  are the mount call (now with a `frame` callback) and the `?e2e=mission` branch; neither mode goes through them.
 
 - **Neighbourhood contacts can't be called.** No capture has an 80 94 for a neighbourhood contact, and the server
   answers only org contacts; their list comes from using them in the street (80 c7 … 02). The Contacts List shows
@@ -76,4 +152,11 @@ All layouts are mxo-hd's writers (read-only reference) and are unit-tested with 
 
 ## Server proposal
 
-(none yet)
+1. **Mark a mission's hostile NPCs, or say which NPC a Defeat goal wants.** What: a dev-only command (for example
+   `?missionnpcs`, listing the active mission's spawned NPC views with their goals), or the retail marker if a capture
+   ever shows one. Why: `Mob.cs` gives hostile mission NPCs no MissionKey (on purpose: with it the client stayed locked
+   in close combat) and 80 a0 carries only the text, so the client can't tell "Kill the simulacrum"'s Watchman from an
+   ambient mob; the e2e and the tracker's distance use a proximity guess. Evidence: run C above; the creation
+   attributes in `hds/world/Structures/Mob.cs` (lines 510 to 570 at `ad8aa10bd`).
+2. **Neighbourhood contacts' lists over 80 94** (already a gap): no capture shows it, so no change is proposed until one
+   does; listed so the next agent doesn't re-investigate.
