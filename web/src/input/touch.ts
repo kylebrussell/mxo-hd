@@ -36,11 +36,11 @@ body.mxo-touch-ui #panel .hint, body.mxo-touch-ui #log { display: none; }
 .mxo-touch .knob { position: absolute; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; background: rgba(143,227,155,.5);
   border: 1px solid #8fe39b; pointer-events: none; }
 .mxo-touch .base[hidden], .mxo-touch .knob[hidden] { display: none; }
-.mxo-touch .btns { position: absolute; right: max(8px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); display: grid;
+.mxo-touch-btns .btns { position: absolute; right: max(8px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom), calc(60px * var(--mxo-ui-scale, 1))); display: grid;
   grid-template-columns: repeat(3, 58px); gap: 8px; pointer-events: auto; }
-.mxo-touch .btns button { width: 58px; height: 58px; border-radius: 50%; border: 1px solid #3a7a48; background: rgba(4,20,10,.62); color: #cfe8d0;
+.mxo-touch-btns .btns button { width: 58px; height: 58px; border-radius: 50%; border: 1px solid #3a7a48; background: rgba(4,20,10,.62); color: #cfe8d0;
   font: 11px/1.1 Tahoma, Verdana, sans-serif; touch-action: none; padding: 0; }
-.mxo-touch .btns button.down { background: rgba(40,110,60,.8); border-color: #8fe39b; }
+.mxo-touch-btns .btns button.down { background: rgba(40,110,60,.8); border-color: #8fe39b; }
 .mxo-touch .hint { position: absolute; left: 12px; bottom: 12px; color: rgba(207,232,208,.6); font: 11px Tahoma, sans-serif; pointer-events: none; }
 `;
 
@@ -91,13 +91,13 @@ export class TouchControls implements AnalogSource {
 
     l.addEventListener('pointerdown', (e) => {
       if (this.stick) return;
-      e.preventDefault(); l.setPointerCapture?.(e.pointerId);
+      e.preventDefault(); try { l.setPointerCapture?.(e.pointerId); } catch { /* synthetic or gone */ }
       this.stick = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY };
       this.showStick();
     });
     r.addEventListener('pointerdown', (e) => {
       if (this.lookId !== null) return;
-      e.preventDefault(); r.setPointerCapture?.(e.pointerId);
+      e.preventDefault(); try { r.setPointerCapture?.(e.pointerId); } catch { /* synthetic or gone */ }
       this.lookId = e.pointerId; this.lookX = e.clientX; this.lookY = e.clientY;
     });
     const move = (e: PointerEvent) => {
