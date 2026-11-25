@@ -2,7 +2,7 @@
  * Read-only probe for character creation: parses the install's StartingCharacterData.xml, resolves every clothing
  * choice through its gameobjects.gob record into library.rsia (category, article ordinal, colour) for its sex and every
  * body, and checks the bodies, heads and hairs the screen offers. With the server's data folder (read-only; default
- * the vendored build's `.local/src-93bd36ca4/data`, or MXO_SERVER_DATA) it also compares the install's mapping with the
+ * the vendored build's `.local/src-ad8aa10bd/data`, or MXO_SERVER_DATA) it also compares the install's mapping with the
  * server's newrsiIDs.csv / mxoClothing.csv and runs the server's resolver (serverRsiRow) on every choice. Prints only.
  *   npx vite-node tools/probe-starting.ts [verbose]
  */
@@ -60,8 +60,8 @@ for (const sex of ['male', 'female'] as Sex[]) {
 }
 
 // ---------------------------------------------------------------- against the server's data (read-only)
-const dataDir = process.env.MXO_SERVER_DATA ?? join(import.meta.dirname ?? '.', '..', '..', '..', '.local', 'src-93bd36ca4', 'data');
-const csvAt = (n: string) => [join(dataDir, n), join('C:/Users/russe/Developer/mxo-web/.local/src-93bd36ca4/data', n)].find(existsSync);
+const dataDir = process.env.MXO_SERVER_DATA ?? join(import.meta.dirname ?? '.', '..', '..', '..', '.local', 'src-ad8aa10bd', 'data');
+const csvAt = (n: string) => [join(dataDir, n), join('C:/Users/russe/Developer/mxo-web/.local/src-ad8aa10bd/data', n)].find(existsSync);
 const rsiCsv = csvAt('newrsiIDs.csv'), clothCsv = csvAt('mxoClothing.csv');
 if (!rsiCsv || !clothCsv) {
   console.log(`\nno server data folder (${dataDir}): skipping the server comparison`);

@@ -5,6 +5,17 @@
  *
  *   cloud_dome_7day <- SKYBOX_7DAY_TEX (the sky picture)    sky_dome <- DOME1 clouds   sky_pan <- DOME2 clouds
  *   fog_geom        <- SKYBOX_FOGRIM_TEX tinted by FOGRIM_COLOR (horizon band)
+ *   sky_dome        <- SKYBOX_STARS_TEX at SKYBOX_STARS_ALPHA (night; drawn first, under the sky picture)
+ * plus the sun and moon billboards (src/world/sky-bodies.ts). Draw order, back to front:
+ *   stars, sky picture, sun (additive), moon, DOME1 clouds, DOME2 clouds, fog rim.
+ * Why: the night picture is translucent (SKYBOX_7DAY_ALPHA ~0.38 at midnight in the blue skies, over a black clear
+ * colour), so the stars belong beneath it; the day picture is near opaque (~0.87), so the sun and moon go over it,
+ * and the clouds and the horizon fog pass in front of them. The stars' mesh and order are inferred (medium-low): the
+ * star texture is opaque black with point stars (alpha 1 everywhere), which only reads right beneath the picture,
+ * and the tiling sky_dome uvs (+-1.8) keep the stars round where the 0..1 picture dome would stretch them 4:1.
+ *
+ * Time: `clock` pins a time (the viewer's ?time=); otherwise the sky follows `gameClock` (src/world/game-clock.ts,
+ * the page's shared clock by default: wall clock or the server's sim time, ?time= / ?daylength= overrides).
  */
 import type { Drawable, FrameContext, Renderer } from '../render/renderer';
 import { DEPTH_FORMAT, FRAME_WGSL } from '../render/renderer';
@@ -13,6 +24,8 @@ import { RGB, SkyState, Tsec, skyAt } from '../formats/sky';
 import type { StaticMesh } from '../formats/mesh';
 import type { Executor } from '../workers/pool';
 import type { SkyAssets } from '../workers/protocol';
+import { SkyBodies } from './sky-bodies';
+import { GameClock, defaultGameClock, isNight } from './game-clock';
 
 const SHADER = FRAME_WGSL + /* wgsl */ `
 struct Layer { tint: vec4f, uv: vec4f }; // tint rgb * alpha in a; uv.xy scroll offset
@@ -32,7 +45,11 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
   return vec4f(c.rgb * toScene(layer.tint.rgb), c.a * layer.tint.a);
 }`;
 
-type LayerName = 'cloudDome' | 'skyDome' | 'skyPan' | 'fogRim';
+type LayerName = 'stars' | 'cloudDome' | 'skyDome' | 'skyPan' | 'fogRim';
+/** Which .txb mesh each layer draws on. */
+const LAYER_MESH: Record<LayerName, 'cloudDome' | 'skyDome' | 'skyPan' | 'fogRim'> = {
+  stars: 'skyDome', cloudDome: 'cloudDome', skyDome: 'skyDome', skyPan: 'skyPan', fogRim: 'fogRim',
+};
 interface GpuLayer { mesh: StaticMesh; vbuf: GPUBuffer; ibuf: GPUBuffer; ubuf: GPUBuffer; texture: number; group?: GPUBindGroup; groupFor?: number; ver?: number }
 
 export interface SkyClock {
@@ -47,14 +64,24 @@ export class Sky implements Drawable {
   tsec: Tsec | null = null;
   tsecRid = 0;
   state: SkyState | null = null;
-  /** Fixed time of day, or null to follow the local clock. */
-  clock: SkyClock | null = { day: 0, fraction: 0.5 };
+  /** Fixed time (the viewer's ?time=), or null to follow `gameClock`. */
+  clock: SkyClock | null = null;
+  /** The game clock the sky follows when `clock` is null (default: the page's shared clock). */
+  gameClock: GameClock = defaultGameClock();
+  /** Draw the sun, moon and stars (off: the Stage 1 sky). */
+  bodiesEnabled = true;
   /** World units the tsec fog fractions are relative to (the far clip). */
   fogDistance = 60000;
   private layers = new Map<LayerName, GpuLayer>();
   private pipeline?: GPURenderPipeline;
   private layout?: GPUBindGroupLayout;
   private wantTextures = new Set<number>();
+  private bodies?: SkyBodies;
+  /** Day and time of day of the last update. */
+  reading: SkyClock = { day: 0, fraction: 0.5 };
+
+  /** Night for gameplay (music, lights): see isNight in game-clock.ts. */
+  get night(): boolean { return isNight(this.state); }
 
   private constructor(private r: Renderer) {}
 
@@ -86,7 +113,7 @@ export class Sky implements Drawable {
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
       multisample: { count: sampleCountFor(this.r.format) }, // [render] the scene's MSAA
     });
-    for (const name of ['cloudDome', 'skyDome', 'skyPan', 'fogRim'] as LayerName[]) {
+    for (const name of ['cloudDome', 'skyDome', 'skyPan', 'fogRim'] as const) {
       const mesh = a.meshes[name];
       if (!mesh) continue;
       const vbuf = d.createBuffer({ size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -97,12 +124,17 @@ export class Sky implements Drawable {
       const ubuf = d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.layers.set(name, { mesh, vbuf, ibuf, ubuf, texture: 0 });
     }
+    // stars: the sky dome's buffers with their own tint / texture
+    const dome = this.layers.get(LAYER_MESH.stars);
+    if (dome) this.layers.set('stars', { ...dome, ubuf: d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), texture: 0, group: undefined });
+    this.bodies = new SkyBodies(this.r);
   }
 
   /** Frees the layers' GPU buffers (the World disposes its sky with it). */
   dispose(): void {
-    for (const l of this.layers.values()) { l.vbuf.destroy(); l.ibuf.destroy(); l.ubuf.destroy(); }
+    for (const [name, l] of this.layers) { if (LAYER_MESH[name] === name) { l.vbuf.destroy(); l.ibuf.destroy(); } l.ubuf.destroy(); }
     this.layers.clear();
+    this.bodies?.dispose(); this.bodies = undefined;
   }
 
   /** Texture rids the sky needs now (the World loads them through its texture queue). */
@@ -111,10 +143,8 @@ export class Sky implements Drawable {
   /** Sample the tsec for the current clock and push lighting + fog into the renderer. */
   update(): void {
     if (!this.tsec) return;
-    let { day, fraction } = this.clock ?? (() => {
-      const n = new Date();
-      return { day: 0, fraction: (n.getHours() * 3600 + n.getMinutes() * 60 + n.getSeconds()) / 86400 };
-    })();
+    const { day, fraction } = this.clock ?? this.gameClock.read(this.tsec.days);
+    this.reading = { day, fraction };
     const s = skyAt(this.tsec, day, fraction);
     this.state = s;
     const L = this.r.lighting;
@@ -150,14 +180,20 @@ export class Sky implements Drawable {
     set('skyDome', s.dome1.texture, [1, 1, 1], s.dome1.alpha, pan(s.dome1.pan, s.dome1.speed));
     set('skyPan', s.dome2.texture, [1, 1, 1], s.dome2.alpha, pan(s.dome2.pan, s.dome2.speed));
     set('fogRim', s.fogRim.texture, s.fogRim.color, 1, [0, 0]);
+    const stars = this.bodiesEnabled && s.stars.alpha > 0.002 ? s.stars.texture : 0;
+    set('stars', stars, [1, 1, 1], s.stars.alpha, [0, 0]);
+    if (this.bodies && this.bodiesEnabled) this.bodies.update(s, want);
     this.wantTextures = want;
   }
 
   drawBackground(f: FrameContext): void {
     if (!this.pipeline || !this.layout) return;
-    f.pass.setPipeline(this.pipeline);
-    f.pass.setBindGroup(0, f.frameGroup);
-    for (const name of ['cloudDome', 'skyDome', 'skyPan', 'fogRim'] as LayerName[]) {
+    const bodies = this.bodiesEnabled ? this.bodies : undefined;
+    for (const name of ['stars', 'cloudDome', 'sun', 'moon', 'skyDome', 'skyPan', 'fogRim'] as const) {
+      if (name === 'sun' || name === 'moon') {
+        if (bodies) { if (name === 'sun') bodies.drawSun(f); else bodies.drawMoon(f); }
+        continue;
+      }
       const g = this.layers.get(name);
       if (!g || !g.texture) continue;
       const view = this.r.textures.view(g.texture);
@@ -166,6 +202,8 @@ export class Sky implements Drawable {
         g.group = this.r.device.createBindGroup({ layout: this.layout, entries: [{ binding: 0, resource: view }, { binding: 1, resource: { buffer: g.ubuf } }] });
         g.groupFor = g.texture; g.ver = this.r.textures.epoch;
       }
+      f.pass.setPipeline(this.pipeline);
+      f.pass.setBindGroup(0, f.frameGroup);
       f.pass.setBindGroup(1, g.group);
       f.pass.setVertexBuffer(0, g.vbuf);
       f.pass.setIndexBuffer(g.ibuf, 'uint32');
