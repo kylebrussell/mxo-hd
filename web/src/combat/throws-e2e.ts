@@ -114,6 +114,9 @@ export async function throwsE2e(h: ThrowsHost) {
       await goHome(h, home);
       let motion: ReturnType<CombatMount['checks']>['motions'][number] | undefined, target = -1, castAt = 0, shotsAtCast = 0;
       const tries: { view: number; name?: string | null; distance: number; motion: boolean; refused: number[] }[] = [];
+      const motionsAtStart = c.checks().motions.length;
+      // Ours, for this ability, since its first cast: a late record (a throttled background page) still counts.
+      const ours = () => c.checks().motions.slice(motionsAtStart).find((m) => m.caster === h.selfId && m.ability === t.ability);
       for (let i = 0; i < 5 && !motion; i++) {
         const n = pick(h, used, home);
         if (!n) break;
@@ -129,14 +132,15 @@ export async function throwsE2e(h: ThrowsHost) {
         h.hud.send.target(n.view);
         await sleep(400);
         shotsAtCast = c.controller.stats.shots;
-        const refusals0 = st.refusals.length, motions0 = c.checks().motions.length;
+        const refusals0 = st.refusals.length;
         castAt = performance.now();
         h.hud.send.cast(t.ability);
         // Casting time 2 s, then the landing's record.
-        motion = await until(() => c.checks().motions.slice(motions0).find((m) => m.caster === h.selfId && m.ability === t.ability), 7000, 50);
+        motion = await until(ours, 10000, 50);
         const refused = st.refusals.slice(refusals0).map((r) => r.error);
         tries.push({ view: n.view, name: n.name, distance: r1(flat(h.feet(), now)), motion: !!motion, refused });
-        if (motion) { target = n.view; used.add(n.view); break; }
+        // (A late record may answer an earlier try: its target is the one it names.)
+        if (motion) { target = motion.target ?? n.view; used.add(n.view); break; }
         // 21: the last NPC's retaliation (a ranged session) still holds us in combat: let it lapse, same target again.
         if (refused.includes(21)) { await sleep(6000); continue; }
         used.add(n.view);
@@ -149,7 +153,7 @@ export async function throwsE2e(h: ThrowsHost) {
       const ov = h.observerView();
       const theirs = seen.filter((s) => s.at >= castAt && s.view === ov && s.ability === t.ability);
       run.motion = { action: motion.action, name: motion.name, clip: motion.clip, target: motion.target, afterCastMs: Math.round(motion.at - castAt),
-        match: motion.action === t.action && motion.target === target };
+        match: motion.action === t.action && tries.some((x) => x.view === motion!.target) };
       run.clip = { played: clipPlayed };
       run.observer = { view: ov, records: theirs.length, action: theirs[0]?.action ?? null, clip: theirs[0] ? specialMotionClip(theirs[0].action) ?? null : null,
         ok: theirs.length > 0 && theirs.every((s) => s.action === t.action) };

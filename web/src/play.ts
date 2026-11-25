@@ -617,11 +617,13 @@ function stepFeet(to: V3, dt: number) {
 }
 
 /** Scripted walk: straight towards (x, z) at walking speed over the nav mesh, sending updates as the keyboard does. */
-async function walkTo(x: number, z: number, speed = WALK) {
+async function walkTo(x: number, z: number, speed = WALK, maxMs = Infinity) {
   if (!net.feet || !net.inWorld) throw new Error('not in world');
   cam.yaw = Math.atan2(x - net.feet[0], z - net.feet[2]);
   let last = performance.now(), stuck = 0;
+  const until = last + maxMs; // a leg sliding along a wall never counts as stuck: callers that must go on cap it
   for (;;) {
+    if (performance.now() > until) { log(`walk stopped after ${Math.round(maxMs / 1000)} s at ${fmt(net.feet!)}`); break; }
     await new Promise((r) => setTimeout(r, 25));
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
     last = now;
@@ -680,7 +682,7 @@ function landSelf(to: V3): V3 | null {
 function openers() {
   if (!combat || !gameHud || !client) throw new Error('not in world');
   return openerE2e({
-    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
+    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN, 20000),
     face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log,
     observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, ownPositions: () => net.ownPositions, pose: drawnPose,
     only: params.get('openers') ?? undefined, serverLog,
@@ -691,7 +693,7 @@ function openers() {
 function throwsRun() {
   if (!combat || !gameHud || !client) throw new Error('not in world');
   return throwsE2e({
-    combat, world, watch, hud: gameHud, client, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
+    combat, world, watch, hud: gameHud, client, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN, 20000),
     face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log, observerView: () => net.observerView,
     only: params.get('throws') ?? undefined,
     home: [17320 - 300, 495, 2693], // beside the observer WebWatcher's seeded spot (proxy/DevServer.cs Seeds)

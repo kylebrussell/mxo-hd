@@ -171,18 +171,10 @@ export async function openerE2e(h: OpenerHost) {
     const endAt = rec.endedAt ?? Infinity;
     const duringRound = st.refusals.slice(refusalsAtCast).filter((r) => r.ability === op.ability && probedAt !== undefined && r.at >= probedAt - 50 && r.at <= endAt);
     const secondOpener = c.checks().openers.filter((x) => x.startedAt > opener0.startedAt).length;
-    await until(() => { watchRetaliation(); return retaliatedAt !== undefined; }, 4000, 50); // it starts as the round ends
-    await sleep(900); // the server's pose (it follows the delete) and the 400 ms release blend
-    const held = h.serverLog ? (await h.serverLog('retaliation held').catch(() => [] as string[])).filter((l) => l.includes(npcName(h, target))).at(-1) ?? null : null;
-    const heldS = held ? Number(/held ([\d.]+)\s*s/.exec(held)?.[1]) : NaN;
-    run.retaliationHold = {
-      serverLog: held, heldS: Number.isFinite(heldS) ? heldS : null,
-      retaliation: retaliation || null, afterStartMs: retaliatedAt !== undefined ? Math.round(retaliatedAt - rec.startedAt) : null,
-      afterEndMs: retaliatedAt !== undefined && rec.endedAt !== undefined ? Math.round(retaliatedAt - rec.endedAt) : null,
-      // The round's end (final record, delete) and the retaliation leave the server on the same tick.
-      ok: retaliatedAt === undefined || (rec.endedAt !== undefined && retaliatedAt >= rec.endedAt - 300),
-    };
-    run.recastDuringRound = { refusals: duringRound.map((r) => r.error), secondOpener, ok: !duringRound.some((r) => r.error === 21) && secondOpener === 0 };
+    // The poses after the release (the server's pose follows the delete; the release blend is 400 ms). The NPC's
+    // retaliation starts about then and turns it towards us (gunfire) or opens its interlock (melee), so the drawn pose
+    // has to agree with the server's latest within 1.5 s of the end rather than at one fixed moment.
+    await sleep(Math.max(0, endAt + 400 - performance.now()));
     const k = c.checks();
     const self = h.selfId;
 
@@ -193,24 +185,33 @@ export async function openerE2e(h: OpenerHost) {
     run.clips = { planned: rec.clips, missing: missingClips, casterClips: rec.clips.filter((x) => x.entity === self).length, targetClips: rec.clips.filter((x) => x.entity === target).length };
 
     // Facing and positions after the end: the NPC's `0e` update, our player view as the observer sees it.
-    const npc = h.world.entities.get(target);
-    const npcDrawn = h.pose(target);
-    const npcServerYaw = npc?.yaw != null ? byteToYaw(npc.yaw & 0xff) : undefined;
-    const npcSample = npc ? h.world.sample(npc, performance.now()) : null;
-    const npcOk = !!npc && !npc.dead && npcServerYaw !== undefined && npcDrawn?.yaw != null && angle(npcDrawn.yaw, npcServerYaw) < 3 * DEG
-      && !!npcSample && !!npcDrawn.pos && flat(npcDrawn.pos as Vec3, npcSample.pos) < 5;
     const ov = h.observerView();
     const seen = ov != null ? h.watch.entities.get(ov) : undefined;
-    const selfServerYaw = seen?.yaw != null ? byteToYaw(seen.yaw & 0xff) : h.lastSentYaw() != null ? byteToYaw(h.lastSentYaw()!) : undefined;
-    const selfDrawn = h.pose(self);
-    const selfOk = selfServerYaw !== undefined && selfDrawn?.yaw != null && angle(selfDrawn.yaw, selfServerYaw) < 3 * DEG
-      && !!selfDrawn.pos && flat(selfDrawn.pos as Vec3, h.feet()) < 2;
-    run.facing = {
-      npc: { view: target, name: npc?.name, dead: npc?.dead ?? null, serverYawByte: npc?.yaw ?? null, drawnDeg: r1((npcDrawn?.yaw ?? NaN) / DEG),
-        serverDeg: r1((npcServerYaw ?? NaN) / DEG), updatedAfterEnd: !!npc && npc.updated >= (rec.endedAt ?? 0) - 1500, posOff: npcSample && npcDrawn?.pos ? r1(flat(npcDrawn.pos as Vec3, npcSample.pos)) : null, ok: npcOk },
-      self: { serverYawByte: seen?.yaw ?? h.lastSentYaw(), from: seen ? 'observer' : 'last sent', drawnDeg: r1((selfDrawn?.yaw ?? NaN) / DEG),
-        serverDeg: r1((selfServerYaw ?? NaN) / DEG), observerUpdatedAfterStart: !!seen && seen.updated >= rec.startedAt, ok: selfOk },
+    const measure = () => {
+      const npc = h.world.entities.get(target);
+      const npcDrawn = h.pose(target);
+      const npcServerYaw = npc?.yaw != null ? byteToYaw(npc.yaw & 0xff) : undefined;
+      const npcSample = npc ? h.world.sample(npc, performance.now()) : null;
+      const npcOk = !!npc && !npc.dead && npcServerYaw !== undefined && npcDrawn?.yaw != null && angle(npcDrawn.yaw, npcServerYaw) < 3 * DEG
+        && !!npcSample && !!npcDrawn.pos && flat(npcDrawn.pos as Vec3, npcSample.pos) < 5;
+      const selfServerYaw = seen?.yaw != null ? byteToYaw(seen.yaw & 0xff) : h.lastSentYaw() != null ? byteToYaw(h.lastSentYaw()!) : undefined;
+      const selfDrawn = h.pose(self);
+      const selfOk = selfServerYaw !== undefined && selfDrawn?.yaw != null && angle(selfDrawn.yaw, selfServerYaw) < 3 * DEG
+        && !!selfDrawn.pos && flat(selfDrawn.pos as Vec3, h.feet()) < 2;
+      return {
+        npc: { view: target, name: npc?.name, dead: npc?.dead ?? null, serverYawByte: npc?.yaw ?? null, drawnDeg: r1((npcDrawn?.yaw ?? NaN) / DEG),
+          serverDeg: r1((npcServerYaw ?? NaN) / DEG), updatedAfterEnd: !!npc && npc.updated >= (rec.endedAt ?? 0) - 1500, posOff: npcSample && npcDrawn?.pos ? r1(flat(npcDrawn.pos as Vec3, npcSample.pos)) : null, ok: npcOk },
+        self: { serverYawByte: seen?.yaw ?? h.lastSentYaw(), from: seen ? 'observer' : 'last sent', drawnDeg: r1((selfDrawn?.yaw ?? NaN) / DEG),
+          serverDeg: r1((selfServerYaw ?? NaN) / DEG), observerUpdatedAfterStart: !!seen && seen.updated >= rec!.startedAt, ok: selfOk },
+      };
     };
+    const facing = (await until(() => { const m = measure(); return m.npc.ok && m.self.ok ? m : undefined; }, Math.max(0, endAt + 1500 - performance.now()), 50)) ?? measure();
+    run.facing = { ...facing, afterEndMs: Math.round(performance.now() - endAt) };
+    // An opener that kills its target: the server re-sends no pose for it, and it keeps its spot for the death pose (not
+    // released); a dead NPC doesn't retaliate either. The e2e prefers sturdy targets, but stealth damage can still kill.
+    const killed = !!h.world.entities.get(target)?.dead;
+    const npcOk = killed ? !(rec.released ?? []).includes(target) : facing.npc.ok, selfOk = facing.self.ok;
+    if (killed) run.killed = { keptSpot: npcOk };
 
     // The running opener: our position is the root motion's end, on the floor, and the server's echo of it.
     let travelOk = true;
@@ -229,8 +230,22 @@ export async function openerE2e(h: OpenerHost) {
         from: before.map(r1), rootEnd: rec.arrived?.pos.map(r1) ?? null, landed: landed?.map(r1) ?? null, feet: f.map(r1), moved: r1(flat(before, f)),
         serverEcho: echo ? (echo as Vec3).map(r1) : null, observerSees: seen?.pos?.map(r1) ?? null,
         floor: hit ? r1(hit.floorY + POSITION_ABOVE_FLOOR) : null, travels: k.controller.travels, travelsMissing: k.controller.travelsMissing, ok: travelOk,
+        // A hidden page's timers are throttled: the clip-end arrival can come after the server's stance reset (5.6 s).
+        arrivedAfterStartMs: rec.arrived ? Math.round(rec.arrived.at - rec.startedAt) : null, page: document.visibilityState,
       };
     }
+
+    await until(() => { watchRetaliation(); return retaliatedAt !== undefined; }, 4000, 50); // it starts as the round ends
+    const held = h.serverLog ? (await h.serverLog('retaliation held').catch(() => [] as string[])).filter((l) => l.includes(npcName(h, target))).at(-1) ?? null : null;
+    const heldS = held ? Number(/held ([\d.]+)\s*s/.exec(held)?.[1]) : NaN;
+    run.retaliationHold = {
+      serverLog: held, heldS: Number.isFinite(heldS) ? heldS : null,
+      retaliation: retaliation || null, afterStartMs: retaliatedAt !== undefined ? Math.round(retaliatedAt - rec.startedAt) : null,
+      afterEndMs: retaliatedAt !== undefined && rec.endedAt !== undefined ? Math.round(retaliatedAt - rec.endedAt) : null,
+      // The round's end (final record, delete) and the retaliation leave the server on the same tick.
+      ok: retaliatedAt === undefined || (rec.endedAt !== undefined && retaliatedAt >= rec.endedAt - 300),
+    };
+    run.recastDuringRound = { refusals: duringRound.map((r) => r.error), secondOpener, ok: !duringRound.some((r) => r.error === 21) && secondOpener === 0 };
 
     // No fight from the opener: its combat view never became one (no combatStart for it) and its presentation is over.
     // A melee NPC's retaliation (MobAggro.Retaliate) can open its own interlock at once: another combat view, reported.
@@ -243,7 +258,7 @@ export async function openerE2e(h: OpenerHost) {
     run.ended = { reason: rec.reason ?? null, released: rec.released ?? [], ms: rec.endedAt ? Math.round(rec.endedAt - rec.startedAt) : null };
     run.pass = !!(run.move as any).match && missingClips.length === 0 && rec.clips.length > 0 && rec.endedAt !== undefined && noFight
       && npcOk && selfOk && travelOk && (run.retaliationHold as any).ok && (run.recastDuringRound as any).ok;
-    h.log(`opener ${op.ability} (${rec.name}) on ${npc?.name}: ${run.pass ? 'pass' : 'FAIL'}`);
+    h.log(`opener ${op.ability} (${rec.name}) on ${npcName(h, target)}: ${run.pass ? 'pass' : 'FAIL'}`);
     used.add(target);
     run.retaliation = await disengage(h, target, shotsAtCast);
     fightsBefore = c.checks().fights.started;
@@ -273,9 +288,14 @@ export async function disengage(h: Pick<OpenerHost, 'combat' | 'world' | 'feet' 
     await until(() => !c.inFight, 60000, 250);
   }
   if (c.controller.stats.shots > shots0 || shot) {
-    const f = h.feet(), p = h.world.entities.get(npc)?.pos ?? f;
-    const d = Math.hypot(f[0] - p[0], f[2] - p[2]) || 1;
-    await h.runTo(p[0] + ((f[0] - p[0]) / d) * 4500, p[2] + ((f[2] - p[2]) / d) * 4500);
+    // Away from it, else sideways (a wall in the way: runTo gives up after 20 s), until 25 m off (gun range is 16–22 m).
+    const p = h.world.entities.get(npc)?.pos ?? h.feet();
+    for (const turn of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+      const f = h.feet();
+      if (Math.hypot(f[0] - p[0], f[2] - p[2]) > 2500) break;
+      const a = Math.atan2(f[0] - p[0], f[2] - p[2]) + turn;
+      await h.runTo(p[0] + Math.sin(a) * 4500, p[2] + Math.cos(a) * 4500);
+    }
     let last = c.controller.stats.shots, quietSince = performance.now();
     await until(() => {
       if (c.controller.stats.shots !== last) { last = c.controller.stats.shots; quietSince = performance.now(); }

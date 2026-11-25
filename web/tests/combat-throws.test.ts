@@ -110,5 +110,10 @@ describe('cast-time animation batched with other updates', () => {
     expect(p.events.map((e) => e.type === 'update' && e.state && { block: e.state.block?.action, anim: e.state.block?.anim, stance: e.state.stance })).toEqual([
       { block: 0x29, anim: 0x280000a5, stance: undefined }, { block: undefined, anim: undefined, stance: 0x0c },
     ]);
+    // Alone at the end of its section (the proxy strips only the list's own closing id).
+    const alone = parseViewList(new Uint8Array(cast), { goidOf: () => undefined });
+    expect(alone.errors).toEqual([]);
+    expect(alone.closings).toBe(1);
+    expect(alone.events).toHaveLength(1);
   });
 });

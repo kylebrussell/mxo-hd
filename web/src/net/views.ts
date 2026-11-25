@@ -281,10 +281,10 @@ export function parseViewList(section: Uint8Array, ctx: ViewContext): ViewParse 
   const memo = new Map<number, boolean>();
   while (c.o < section.length) {
     const at = c.o;
-    // A closing view id with more to come: a message that brought its own list end, batched with others into one 03
-    // (mxo-hd PlayerPackets.sendPlayerAnimation ends with `00 00`: the cast-time animation of every ability with a
-    // casting time, then the same flush's attribute updates). The entries after it read as usual.
-    if (section[at] === 0 && section[at + 1] === 0 && at + 2 < section.length) { c.o = at + 2; out.closings = (out.closings ?? 0) + 1; continue; }
+    // A closing view id the proxy left in: a message that brought its own list end (mxo-hd PlayerPackets.sendPlayerAnimation
+    // ends with `00 00`: the cast-time animation of every ability with a casting time), at the section's end or batched
+    // with the same flush's other updates into one 03. The entries after it read as usual.
+    if (section[at] === 0 && section[at + 1] === 0 && at + 2 <= section.length) { c.o = at + 2; out.closings = (out.closings ?? 0) + 1; continue; }
     try {
       let ev: ViewEvent;
       try { ev = readEntry(c, local); } catch (e) {
