@@ -67,6 +67,13 @@ e.g. `Withdraw Sideroll SS/SP/SD`) instead of an ordinary "dodged" exchange.
 
 ## 4. Investigate: a level-50 character can't move from spawn (possible bug, or incomplete seed data)
 
+**Status: resolved, not a server bug** (mxo-hd PR 1168, `a75fecbc`). Agent Lee stands about 2 m from the seed spawn
+(17020, 2693), and Agents attack players of level 50 and above. The seed gave the level-50 character only 500 HP, against
+the 2,600 of a real level-50 character, so one hit of 889 killed it. A dead character can't move, so every move snapped
+back; hypothesis 1 below (seeded maxima wrong for the level) was the root of it. mxo-hd now guards this with a
+`level-fifty-seed-moves` headless scenario. The browser seed stays at level 10, which is below the Agent threshold. A
+future level-50 seed needs the level-derived maxima (2,600 HP, 247 IS), a spawn away from Agents, or `MXO_AGGRO=0`.
+
 **What happened:** with the test characters seeded at level 50, the server rejected every self-view move from the spawn
 and the HUD showed the character dead. Seeding the same rows at level 10 works. The browser client uses the level-10
 seed as a workaround (`proxy/DevServer.cs`, commit `580e28d`).
@@ -115,6 +122,8 @@ update, and watch for repeated self-position handoffs. Checking `playerData.isDe
 spawn unable to move.
 
 ## 5. Don't open a close-combat round with an NPC the first shot killed (combat)
+
+**Status:** fixed in mxo-hd PR 1168 (`a75fecbc`). Close-combat requests aimed at a dead NPC are ignored.
 
 **What:** in the three-record fire batch, the trailing `40` starts a close-combat round even when the first shot has
 already killed the NPC. Skip it when the target is dead.
