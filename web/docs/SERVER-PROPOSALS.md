@@ -159,3 +159,29 @@ though no damage was applied. The browser client now shows the applied value (`s
 health unchanged.
 
 **Scope:** one cast in the round-result writer.
+
+## 8. Drop the trailing `00 00` from `sendPlayerAnimation` (protocol, small)
+
+**What:** `PlayerPackets.sendPlayerAnimation` (the cast-time animation sent before every ability with a casting time)
+ends its own-view record with `AddUint16(0)`, a closing view id. The same flush can batch other updates after it into
+one `03`, so a reader that stops at view id 0 loses those updates. Drop the trailing zero (the queue closes the list
+itself), after checking what the stock client does with it.
+
+**Why:** the browser client read it as an entry, which gave 4 view errors in the first `?e2e=throws` run. It now reads
+past a closing id that has more bytes after it (`src/net/views.ts`, `closings`). If retail's reader stops there, updates
+batched after the animation would be lost on the retail client too.
+
+**Evidence:** `docs/COMBAT.md` (Server proposal 5, and the PlayThrow section).
+
+**Scope:** one line in the packet writer.
+
+## 9. Look at Deadly Shot's late at-rest record (combat, investigate)
+
+**What:** the PlayThrow record for Deadly Shot (454, action 0x60) came 6.9 s after the cast in one run and 2.9 s in
+another. The throws (279, 280) and Hindering Shot (130) land about 2.1 s after theirs, against a CastingTime of 2.0.
+
+**Why:** unexplained; the rifle path may hold the landing. Not investigated server-side.
+
+**Evidence:** `docs/COMBAT.md` (Server proposal 6); `?e2e=throws` runs on mxo-hd `2dbcea49b` + PR 1203.
+
+**Scope:** investigation.
