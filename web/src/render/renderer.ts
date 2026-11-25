@@ -259,6 +259,11 @@ export class Renderer {
   /** The last frame's view-projection, for projecting world points to the screen (nameplates). */
   lastViewProj: Float32Array | null = null;
   get colorFormat(): GPUTextureFormat { return this.format; }
+  /**
+   * The last frame's depth (depth32float, reversed Z), stored after the pass and bindable as a texture, for
+   * nameplate occlusion (src/game/occlusion.ts). With an external RenderTarget this is the caller's depth instead.
+   */
+  get depthTexture(): GPUTexture | undefined { return this.depth; }
   /** Colour target 1 for motion vectors, when configured (RendererOptions.motionFormat). */
   motionFormat?: GPUTextureFormat;
   /** Sub-pixel projection jitter in pixels (TAA). Set before render(); [0, 0] = none. */
@@ -478,7 +483,7 @@ export class Renderer {
     const w = target?.width ?? canvas.width, h = target?.height ?? canvas.height;
     if (!target && (!this.depth || this.depth.width !== w || this.depth.height !== h)) {
       this.depth?.destroy();
-      this.depth = d.createTexture({ size: [w, h], format: DEPTH_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      this.depth = d.createTexture({ size: [w, h], format: DEPTH_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     }
     const jit: [number, number] = [(this.jitter[0] * 2) / w, (this.jitter[1] * 2) / h];
     const vp = this.viewProjection(cam, w / h, jit);
@@ -509,7 +514,7 @@ export class Renderer {
         { view: target?.color ?? this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [...L.clearColor, 1] as [number, number, number, number] },
         ...(target?.motion ? [{ view: target.motion, loadOp: 'clear' as const, storeOp: 'store' as const, clearValue: [0, 0, 0, 0] as [number, number, number, number] }] : []),
       ],
-      depthStencilAttachment: { view: target?.depth ?? this.depth!.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: target?.storeDepth ? 'store' : 'discard' },
+      depthStencilAttachment: { view: target?.depth ?? this.depth!.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: !target || target.storeDepth ? 'store' : 'discard' },
       ...(q ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {}),
     });
     const f: FrameContext = {
