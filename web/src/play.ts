@@ -790,6 +790,8 @@ async function teardownWorld(why: string) {
   cooked = null;
   objects?.reset();
   world.clear(); world.own = null; ownSeen = 0;
+  // Our own avatar too: a death pose (or any one-shot clip) must not follow us into the next world.
+  if (avatars) { avatars.remove(SELF_MARKER); avatars.set(SELF_MARKER, { kind: 'self' }); }
   const pruned = avatars?.prune();
   if (pruned) log(`unload: ${pruned.models} cached looks and ${pruned.textures} character textures released`);
   boothAt = null; elevatorAt = null;
