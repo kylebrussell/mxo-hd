@@ -381,14 +381,15 @@ async function startCombat() {
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
 }
 
-/** The scripted fight (src/combat/e2e.ts); ?ability=&slot=&gun=&weaken= override the defaults. */
+/** The scripted fight (src/combat/e2e.ts): Awakened + Cheap Shot loaded; ?ability=&slot=&gun=&weaken= override the defaults. */
 function fight() {
   if (!combat || !gameHud || !client) throw new Error('not in world');
   return fightE2e({
     combat, world, hud: gameHud, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z, RUN), chat: (t) => client!.chat(t), log,
-    ability: { id: Number(params.get('ability') ?? 198), slot: Number(params.get('slot') ?? 5) },
+    abilities: [{ id: 2, level: 10, slot: 0 }, { id: Number(params.get('ability') ?? 198), level: 1, slot: Number(params.get('slot') ?? 5) }],
+    use: Number(params.get('ability') ?? 198),
     gunGoid: params.get('gun') === '0' ? undefined : Number(params.get('gun') ?? 2565),
-    weaken: Number(params.get('weaken') ?? 60),
+    weaken: Number(params.get('weaken') ?? 12),
   });
 }
 

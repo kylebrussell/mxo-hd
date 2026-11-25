@@ -21,8 +21,12 @@ export interface FightHost {
   walkTo(x: number, z: number): Promise<unknown>;
   chat(text: string): void;
   log(s: string): void;
-  /** Ability to load and use in the fight (Stage 6's Cheap Shot), with the slot to load it into. */
-  ability?: { id: number; slot: number };
+  /**
+   * Abilities to load before the fight, in order (prerequisites first: Cheap Shot 198 needs Awakened 2 at level 1,
+   * data/ability_catalog.json), and the one to use in it.
+   */
+  abilities?: { id: number; level: number; slot: number }[];
+  use?: number;
   gunGoid?: number;
   /** NPC health for ?weaken. */
   weaken?: number;
@@ -63,11 +67,13 @@ export async function fightE2e(h: FightHost) {
   await sleep(800);
 
   // ---- abilities: test characters start with everything unloaded; load the one the fight uses
-  if (h.ability) {
-    h.hud.send.load(h.ability.id, 0, h.ability.slot);
-    const loaded = await until(() => [...h.hud.state.loaded.values()].some((a) => a.id === h.ability!.id), 5000);
-    out.abilityLoaded = !!loaded;
+  const loadedIds = () => new Set([...h.hud.state.loaded.values()].map((a) => a.id));
+  for (const a of h.abilities ?? []) {
+    if (loadedIds().has(a.id)) continue;
+    h.hud.send.load(a.id, a.level, a.slot);
+    await until(() => loadedIds().has(a.id), 4000);
   }
+  out.abilitiesLoaded = (h.abilities ?? []).map((a) => ({ id: a.id, loaded: loadedIds().has(a.id) }));
 
   // ---- close combat (an NPC that won't fight, e.g. a friendly one, is skipped: up to three tries)
   const tried: unknown[] = [];
@@ -91,13 +97,16 @@ export async function fightE2e(h: FightHost) {
   // two rounds at Speed, then Power and the ability
   await until(() => c.checks().rounds.length >= before.rounds.length + 2, 15000);
   c.act.tactic(Tactic.Power);
-  if (h.ability) h.hud.send.cast(h.ability.id);
+  if (h.use !== undefined && loadedIds().has(h.use)) h.hud.send.cast(h.use);
+  // Withdraw rather than die (a dead test character would have to go through the Loading Area).
+  const maxHealth = h.hud.state.self.maxHealth || 500;
+  const low = () => (h.hud.state.self.health ?? maxHealth) < maxHealth * 0.35;
   const ended = await until(() => {
     const k = c.checks();
-    return k.deaths.includes(npc) || k.fights.ended > before.fights.ended;
+    return k.deaths.includes(npc) || k.fights.ended > before.fights.ended || low();
   }, 90000);
   let withdrew = false;
-  if (!ended) {
+  if (!ended || (low() && c.checks().fights.ended === before.fights.ended)) {
     // too long: withdraw (44 01, rolled each round)
     withdrew = true;
     c.act.withdraw();
@@ -113,6 +122,7 @@ export async function fightE2e(h: FightHost) {
     standAt: Math.round(standAt), rounds: k1.rounds.length - before.rounds.length, results: k1.rounds.slice(before.rounds.length).map((r) => r.names.join('+') || 'oneHit'),
     entries: k1.controller.entries - before.controller.entries, hitSources: k1.controller.hitSources,
     npcDied, withdrew, withdrawResolved, healthBefore, healthAfter, damageToNpc: toNpc,
+    // Informational: the server doesn't push an NPC's health when ?weaken sets it, so healthBefore can be stale.
     healthMatches: healthBefore !== undefined && healthAfter !== undefined ? healthBefore - toNpc === healthAfter || (npcDied && healthAfter === 0) : null,
   });
 
@@ -141,7 +151,10 @@ export async function fightE2e(h: FightHost) {
     } else g.error = slot ? 'no second NPC' : 'the gun never arrived (5e) or is not a gun';
   }
 
-  await sleep(500);
+  // Let every fight end and its scheduled steps (damage at the hit times, death poses) run out.
+  await until(() => c.controller.fights.size === 0, 20000);
+  await until(() => { const x = c.checks(); return x.damage.shown.length >= x.damage.server.length; }, 8000);
+  await sleep(1000);
   const k = c.checks();
   out.checks = summary(k);
   out.decode = { combatRpcFailures: k.controller.decodeFailures, errors: k.controller.decodeErrors, viewErrors: h.world.stats.errors, viewLastErrors: h.world.lastErrors.slice(-5) };

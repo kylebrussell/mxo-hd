@@ -19,7 +19,9 @@ export const COMBAT_CSS = `
 .mxo-cp h3 { margin: 0; padding: 2px 8px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #8fe39b; background: #0d2a15; border-bottom: 1px solid #2f6b3c; }
 .mxo-combat > .clog { left: 8px; bottom: 236px; width: 340px; }
 .mxo-cp.clog .lines { height: 120px; overflow: auto; padding: 3px 6px; font-size: 11px; }
-.mxo-cp.clog.framed .lines { height: 100%; }
+/* In a host panel the log fills its rect and scrolls (the lines box must be the scroll container). */
+.mxo-cp.clog.framed { height: 100%; display: flex; flex-direction: column; }
+.mxo-cp.clog.framed .lines { flex: 1; min-height: 0; height: auto; }
 .mxo-cp .hit { color: #ff9a7a; } .mxo-cp .got { color: #ff5a5a; } .mxo-cp .miss { color: #8a9a8a; }
 .mxo-cp .round { color: #e0e090; } .mxo-cp .buffl { color: #8fd0ff; } .mxo-cp .sys { color: #b0c0b0; }
 .mxo-combat > .cbar { left: 50%; bottom: 92px; transform: translateX(-50%); }
@@ -188,7 +190,7 @@ export class CombatHud {
       case 'modifier': this.modifier(e); break;
       case 'combatLog': this.log(e.text, e.hit ? (e.attackerIsYou ? 'hit' : 'got') : 'miss'); break;
       case 'shot':
-        this.log(`${n(e.shooter)} fires at ${n(e.target)}${e.hit === undefined ? '' : e.hit ? ': hit' : ': miss'}`, e.hit ? (e.shooter === this.o.self ? 'hit' : 'got') : 'miss');
+        this.log(`${n(e.shooter)} ${e.shooter === this.o.self ? 'fire' : 'fires'} at ${n(e.target)}${e.hit === undefined ? '' : e.hit ? ': hit' : ': miss'}`, e.hit ? (e.shooter === this.o.self ? 'hit' : 'got') : 'miss');
         if (e.hit === false && e.target !== undefined) this.floater(e.target, 'miss', 'miss');
         break;
       case 'loot': this.log('Loot available'); break;

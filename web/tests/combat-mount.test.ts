@@ -101,3 +101,15 @@ describe('controller: gunfire damage and decode failures', () => {
     expect(c.stats.decodeErrors.length).toBe(1);
   });
 });
+
+describe('hit time for moves without an outcome bit', () => {
+  it('uses the first hit marker on either track (opportunity attacks)', async () => {
+    const { hitTiming } = await import('../src/combat/choreography');
+    const { decodeFlags } = await import('../src/formats/ilb');
+    const anim = (timeMs: number, animId: number) => ({ kind: 'anim' as const, tag: 'ANIM', timeMs, animId });
+    const main = { flags: 0x800, flagInfo: decodeFlags(0x800), durationMs: 2000, aggressor: [anim(0, 1), anim(666, 2)], defender: [anim(666, 3)] } as never;
+    const ev = (id: number) => (id === 3 ? [{ time: 0, text: 'MC Hit_HL' }, { time: 1.28, text: 'ProneState_End_FaceUp' }] : [{ time: 0.42, text: 'mc fist_swing300ms' }]);
+    expect(hitTiming(main, 0.5, ev)).toEqual({ ms: 666, source: 'marker', track: 'defender' });
+    expect(hitTiming(main, 0.5)).toMatchObject({ source: 'fraction', ms: 1000 });
+  });
+});

@@ -41,6 +41,7 @@ import type { FxLibrary } from '../combat/fxlib';
 import { FxEffect, FxKey, FxProp, propIdList, propU32 } from '../formats/fxb';
 import { parseTxa } from '../formats/txa';
 import { txaToRgba } from '../ui/install/pixels';
+import { sampleCountFor } from './post/contract';
 
 export type V3 = [number, number, number];
 export type FxBlend = 'add' | 'alpha';
@@ -691,7 +692,7 @@ export class FxRenderer implements Drawable {
   readonly sim: FxSimulation;
   private pipelines: Record<FxBlend, GPURenderPipeline>;
   private pipelineKey: string;
-  private makePipelines: (fmt: GPUTextureFormat, motion?: GPUTextureFormat) => Record<FxBlend, GPURenderPipeline>;
+  private makePipelines: (fmt: GPUTextureFormat, motion?: GPUTextureFormat, samples?: number) => Record<FxBlend, GPURenderPipeline>;
   private uniform: GPUBuffer;
   private group0: GPUBindGroup;
   private texLayout: GPUBindGroupLayout;
@@ -720,7 +721,7 @@ export class FxRenderer implements Drawable {
     ] });
     this.texLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [bgl0, this.texLayout] });
-    this.makePipelines = (fmt: GPUTextureFormat, motion?: GPUTextureFormat) => {
+    this.makePipelines = (fmt: GPUTextureFormat, motion?: GPUTextureFormat, samples = sampleCountFor(fmt)) => {
       const make = (blend: GPUBlendState) => d.createRenderPipeline({
         layout,
         vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: INST_FLOATS * 4, stepMode: 'instance', attributes: [
@@ -733,13 +734,15 @@ export class FxRenderer implements Drawable {
           ...(motion ? [{ format: motion, writeMask: 0 }] : [])] },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater' },
+        // The scene pass's sample count (MSAA presets: 4; docs/RENDER.md, post/contract.ts).
+        multisample: { count: samples },
       });
       return {
         add: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
         alpha: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
       };
     };
-    this.pipelineKey = format + '|';
+    this.pipelineKey = format + '||' + sampleCountFor(format);
     this.pipelines = this.makePipelines(format);
     this.uniform = d.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
@@ -825,8 +828,10 @@ export class FxRenderer implements Drawable {
 
   /** Blended effects, after the opaque world and characters (Stage 1 FrameContext). */
   drawTransparent(f: FrameContext): void {
-    const key = f.format + '|' + (f.motionFormat ?? '');
-    if (key !== this.pipelineKey) { this.pipelineKey = key; this.pipelines = this.makePipelines(f.format, f.motionFormat); }
+    // Match the pass: its colour format (HDR scene), its motion target (write mask 0) and its sample count.
+    const samples = sampleCountFor(f.format);
+    const key = f.format + '|' + (f.motionFormat ?? '') + '|' + samples;
+    if (key !== this.pipelineKey) { this.pipelineKey = key; this.pipelines = this.makePipelines(f.format, f.motionFormat, samples); }
     this.drawQuads(f.pass, f.viewProj, f.eye);
   }
 
