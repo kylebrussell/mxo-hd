@@ -235,6 +235,7 @@ async function login() {
     walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
     viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: canvas.clientWidth, h: canvas.clientHeight }),
     snap: params.has('snap') ? snap : undefined, combat: () => combat,
+    frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
   });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;

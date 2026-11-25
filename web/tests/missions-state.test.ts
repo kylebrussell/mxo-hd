@@ -90,6 +90,16 @@ describe('MissionState over a Courier run (synthetic server records)', () => {
     const leto = s.npcFor(s.openObjectives()[0])!;
     expect(leto).toMatchObject({ view: 0x31, spawn: 5, name: 'Leto', giver: true, hostile: false, pos: [23200, 2495, 14150] });
     expect(s.actionsFor(leto)).toEqual(['talk', 'get']);
+
+    // A Defeat goal that names nobody: the hostile created since the accept nearest the mission's NPCs (not an ambient
+    // mob down the street, not a friendly).
+    const at = (x: number, y: number, z: number) => hex(f64(f64(f64(new W(), x), y), z).bytes());
+    c.create({ t: 'creation', src: 'self', view: 0x40, goid: 599, spawn: 9, name: 'Lupine Scrapper', attrs: { IsEnemy: '01', Position: at(23300, 495, 14100) } });
+    c.create({ t: 'creation', src: 'self', view: 0x41, goid: 599, spawn: 10, name: 'Watchman', attrs: { IsEnemy: '01', Position: at(23250, 2495, 14300) } });
+    const kill = { goal: 9, text: 'Kill the simulacrum', state: 0, openedAt: 0, phase: 0 } as Parameters<MissionState['npcFor']>[0];
+    expect(s.npcFor(kill)).toMatchObject({ view: 0x41, name: 'Watchman', hostile: true });
+    expect(s.npcFor({ ...kill, text: 'Defeat Lupine Scrapper' })).toMatchObject({ view: 0x40 });
+    expect(s.npcFor({ ...kill, text: 'Talk to the simulacrum' })).toBeUndefined();
     s.use(leto.view, leto.spawn, 0x09);
     expect(c.sent.at(-1)).toBe('80 c7 31 00 05 00 09 00');
 

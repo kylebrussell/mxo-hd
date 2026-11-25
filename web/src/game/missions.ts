@@ -54,6 +54,8 @@ export type MissionEvent =
   | { t: 'npc'; npc: MissionNpc } | { t: 'contacts' };
 
 const NPC_GOID = 599;
+/** Goals that are won by a kill. */
+const DEFEAT = /^(kill|defeat|eliminate|destroy|take out)\b/i;
 const CONTACT_GOID = 6520;
 let txnSeed = 0x200;
 
@@ -75,6 +77,12 @@ export class MissionState {
   log: MissionLog[] = [];
   steps: Step[] = [];
   npcs = new Map<number, MissionNpc>();
+  /**
+   * Hostile NPCs created while a mission is active. The server marks nothing on a mission's hostiles (Mob.cs gives
+   * them no MissionKey, unlike its talkable NPCs, and 80 a0 names no target), so a Defeat goal's NPC is looked for
+   * among these (npcFor). Ambient mobs are in here too.
+   */
+  hostiles = new Map<number, MissionNpc & { at: number }>();
   teleports: { at: number; pos: V3; source: string }[] = [];
   levels: (M.LevelUp & { at: number })[] = [];
   exp: number | null = null;
@@ -139,10 +147,24 @@ export class MissionState {
   /** The current phase index (one per briefing). */
   get phase() { return this.active ? Math.max(0, this.active.briefings.length - 1) : 0; }
   openObjectives() { return this.active ? [...this.active.objectives.values()].filter((o) => o.state === M.OBJECTIVE.open) : []; }
-  /** The mission NPC a goal names, by the name in its text ("Talk to Leto", "Give the data disk to Neris"). */
+  /**
+   * The mission NPC a goal names, by the name in its text ("Talk to Leto", "Give the data disk to Neris"). A Defeat
+   * goal often names none ("Kill the simulacrum"): then the hostile created since the accept that stands nearest the
+   * mission's own NPCs (else its waypoint), within 40 m. That is our guess: the server sends no link (Server proposal).
+   */
   npcFor(row: ObjectiveRow): MissionNpc | undefined {
-    const living = [...this.npcs.values()].sort((a, b) => b.view - a.view);
-    return living.find((n) => n.name && new RegExp(`\\b${n.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(row.text));
+    const named = (n: MissionNpc) => !!n.name && new RegExp(`\\b${n.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(row.text);
+    const living = [...this.npcs.values(), ...this.hostiles.values()].sort((a, b) => b.view - a.view);
+    const hit = living.find(named);
+    if (hit || !DEFEAT.test(row.text) || !this.active) return hit;
+    const friends = [...this.npcs.values()].filter((n) => n.pos && !n.usable);
+    const anchor: V3 | null = friends.length
+      ? ([0, 1, 2].map((i) => friends.reduce((t, n) => t + n.pos![i], 0) / friends.length) as V3)
+      : this.active.waypoints.get(0)?.pos ?? null;
+    if (!anchor) return undefined;
+    const d = (n: MissionNpc) => Math.hypot(n.pos![0] - anchor[0], n.pos![1] - anchor[1], n.pos![2] - anchor[2]);
+    const since = this.active.acceptedAt;
+    return [...this.hostiles.values()].filter((n) => n.pos && n.at >= since && d(n) < 4000).sort((a, b) => d(a) - d(b))[0];
   }
   /** Uses a mission item may have: Give shows only with an item whose key matches the NPC's MissionKey (MISSIONS.md). */
   actionsFor(n: MissionNpc): M.UseName[] {
@@ -173,12 +195,22 @@ export class MissionState {
     const a = c.attrs;
     const flag = (n: string) => (hexAttrUint(a[n]) ?? 0) !== 0;
     if (c.goid === CONTACT_GOID) return; // street contacts: their list comes back on use (80 c7 … 02)
+    this.noteHostile(c);
     if (c.goid !== NPC_GOID || !('MissionKey' in a || 'TalkActiveTracker' in a || 'GiverActiveTracker' in a)) {
       // Mission objects (computers, safes, boxes …): objects with a MissionKey and a use.
       if (a.MissionKey && c.goid !== NPC_GOID && c.goid !== 12) this.addNpc(c, false, flag);
       return;
     }
     this.addNpc(c, true, flag);
+  }
+  private noteHostile(c: Extract<ProxyEvent, { t: 'creation' }>) {
+    const a = c.attrs;
+    const flag = (n: string) => (hexAttrUint(a[n]) ?? 0) !== 0;
+    if (!this.active || c.goid !== NPC_GOID || 'MissionKey' in a || !flag('IsEnemy') || flag('DontAttack')) return;
+    this.hostiles.set(c.view, {
+      view: c.view, spawn: c.spawn, goid: c.goid, name: c.name ?? hexAttrText(a.CharacterName) ?? `goid ${c.goid}`, pos: posOf(a.Position),
+      missionKey: null, talk: false, giver: false, taker: false, hostile: true, usable: false, follow: false, attrs: a, at: performance.now(),
+    });
   }
   private addNpc(c: Extract<ProxyEvent, { t: 'creation' }>, isNpc: boolean, flag: (n: string) => boolean) {
     const a = c.attrs;
@@ -209,7 +241,7 @@ export class MissionState {
       this.emit({ t: 'levelUp', level: lv });
     }
     // Deleted views: drop mission NPCs that went away (01 00 01 <count u16> <view u16>… on the master view).
-    for (const v of findViewDeletes(b)) this.npcs.delete(v);
+    for (const v of findViewDeletes(b)) { this.npcs.delete(v); this.hostiles.delete(v); }
   }
 
   onRpc(b: Uint8Array, at: number) {
@@ -241,7 +273,7 @@ export class MissionState {
           ...a, acceptedAt: at, briefings: [], waypoints: new Map(), objectives: new Map(), items: new Map(),
           description: this.info?.title === a.title ? this.info.description : undefined,
         };
-        if (!same) { this.npcs.clear(); this.note('accept', `Accepted ${a.title}.`, at); }
+        if (!same) { this.npcs.clear(); this.hostiles.clear(); this.note('accept', `Accepted ${a.title}.`, at); }
         this.step('809c', `${a.title} instance ${a.instance} templates ${a.templates.join(',')}`, at);
         this.emit({ t: 'accept', mission: this.active });
         break;
@@ -306,7 +338,7 @@ export class MissionState {
         if (e.contactMask !== null && e.status === M.END_STATUS.complete) { this.storyMask = e.contactMask; this.emit({ t: 'contacts' }); }
         this.note(e.status === M.END_STATUS.aborted ? 'abort' : 'end', e.status === M.END_STATUS.complete ? `Mission Completed! ${e.info} info, ${e.exp} XP.` : e.status === M.END_STATUS.aborted ? 'Mission aborted.' : 'Mission failed.', at);
         this.step('80a2', `status ${e.status} exp ${e.exp} info ${e.info} ${e.seconds} s`, at);
-        this.active = null; this.npcs.clear();
+        this.active = null; this.npcs.clear(); this.hostiles.clear();
         this.emit({ t: 'end', result });
         break;
       }

@@ -19,6 +19,7 @@ import type { MissionState, MissionNpc, ObjectiveRow, Step } from './missions';
 import type { MissionMountOptions } from './mission-mount';
 import type { NavHit } from '../world/nav';
 import * as M from '../net/mission';
+import { pageSnapshot, saveEvidence } from './page-snap';
 
 type V3 = [number, number, number];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -47,8 +48,15 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
   const waitStep = (op: string, since: number, what: string, pred?: (s: Step) => boolean, t = 15000) => waitFor(() => step(op, since, pred), what, t);
   const holding = new URLSearchParams(location.search).has('hold');
   /** A screenshot of the 3D view (?snap), and with ?hold a pause for a page screenshot: window.mxoMissionHold names it until cleared. */
-  const snap = async (name: string) => {
-    if (o.snap) await o.snap(name);
+  const prefix = title === 'Courier' ? '' : title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-';
+  const snap = async (name_: string) => {
+    const name = prefix + name_;
+    if (o.snap) {
+      // The whole page (3D view and the HUD's windows) when the frame can be had; else play.ts's 3D-only snap.
+      const f = o.frame ? await o.frame().catch(() => null) : null;
+      const saved = f ? await saveEvidence(name, await pageSnapshot(f.image, f.scene, { skip: ['#panel', '#hud'] }).catch(() => null)) : false;
+      if (saved !== true) await o.snap(name);
+    }
     if (!holding) return;
     (window as any).mxoMissionHold = name;
     for (let i = 0; i < 300 && (window as any).mxoMissionHold === name; i++) await sleep(100);
@@ -220,6 +228,8 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
           await waitStep('80a0', since, `"${row.text}" done (80 a0)`, (s) => s.detail.startsWith(`${row.goal} done`), 5000);
           g.doneMs = Math.round(step('80a0', since, (s) => s.detail.startsWith(`${row.goal} done`))!.at - since);
           await sleep(1500);
+          g.dialogue = ms.dialogue.filter((d) => d.at >= since).map((d) => `${d.speaker || '#' + d.nameId.toString(16)}: ${d.clientString ? '0x' + d.textId.toString(16) : d.text.slice(0, 60)}`);
+          await snap(`05-phase${phase}-goal${row.goal}-defeat-done`);
           continue;
         }
         await go(npc.pos!, `goal ${row.goal}: to ${npc.name}`, 150);
@@ -231,6 +241,7 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
         g.doneMs = Math.round(step('80a0', since, (s) => s.detail.startsWith(`${row.goal} done`))!.at - since);
         if (use === 'get') g.item = (await waitStep('5e', since, 'the mission item (5e)', undefined, 5000)).detail;
         if (use === 'give') g.item = (await waitStep('5f', since, 'the item handed over (5f)', undefined, 5000)).detail;
+        await sleep(600); // the goal's lines (80 a1) come in the records after its 80 a0
         const said = ms.dialogue.filter((d) => d.at >= since);
         g.dialogue = said.map((d) => `${d.speaker || '#' + d.nameId.toString(16)}: ${d.clientString ? '0x' + d.textId.toString(16) : d.text.slice(0, 60)}`);
         if (said.length && !ph.dialogueSnap) { ph.dialogueSnap = true; await sleep(400); await snap(`05-phase${phase}-goal${row.goal}-${use}-dialogue`); }

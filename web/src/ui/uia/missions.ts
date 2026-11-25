@@ -459,6 +459,9 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     else if (e.t === 'levelUp') levelUp(e.level.level);
     else if (e.t === 'loot') showLoot(e.loot);
     else if (e.t === 'modal') ask('', S(e.modal.stringId) ?? e.modal.text, [[S(e.modal.left) ?? 'Yes', () => ms.answer(e.modal.message, true)], [S(e.modal.right) ?? 'No', () => ms.answer(e.modal.message, false)]]);
+    // The page switches now (status on accept, the list at the end): the HUD's own re-render waits for an animation
+    // frame, which a background tab never gets.
+    if (e.t === 'accept' || e.t === 'end') render();
     core.state.changed();
   };
   cleanups.push(ms.on(onEvent));

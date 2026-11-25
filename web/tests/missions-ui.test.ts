@@ -40,3 +40,16 @@ describe('the shared use hook (src/world/interact.ts)', () => {
     expect(nearestUsable([0, 0, 0])).toBeNull();
   });
 });
+
+describe('page snapshot background boxes', () => {
+  it('maps the HUD sprite styles to a drawn box', async () => {
+    const { backgroundBox } = await import('../src/game/page-snap');
+    // A stretched skin.
+    expect(backgroundBox('100% 100%', '0px 0px', 40, 20, 8, 8)).toEqual({ x: 0, y: 0, w: 40, h: 20 });
+    // A sprite: the sheet scaled by 2, the cell at (-32, -16).
+    expect(backgroundBox('512px 256px', '-32px -16px', 32, 32, 256, 128)).toEqual({ x: -32, y: -16, w: 512, h: 256 });
+    // auto keeps the ratio; percentages place in the free room.
+    expect(backgroundBox('20px auto', '50% 100%', 40, 40, 10, 5)).toEqual({ x: 10, y: 30, w: 20, h: 10 });
+    expect(backgroundBox('contain', 'center center', 40, 20, 10, 10)).toEqual({ x: 10, y: 0, w: 20, h: 20 });
+  });
+});

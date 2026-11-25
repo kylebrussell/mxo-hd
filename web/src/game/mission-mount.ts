@@ -40,6 +40,8 @@ export interface MissionMountOptions {
   log(s: string): void;
   /** A screenshot into the evidence folder (play.ts snap), when ?snap is given. */
   snap?(name: string): Promise<unknown>;
+  /** The 3D view rendered now, copied to a 2D canvas, and the element it fills (for whole-page evidence snapshots). */
+  frame?(): Promise<{ image: CanvasImageSource; scene: Element } | null>;
   /** Points the camera at a spot for a screenshot (optional). */
   look?(at: V3): void;
   /** Stage 6 combat (play.ts's mount), for Defeat goals in the e2e. */
