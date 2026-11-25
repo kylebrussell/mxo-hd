@@ -1,7 +1,7 @@
 /**
  * The chat window's slash commands. The command words are the client's own (stringtable_client, read at runtime:
  * "/tell" is 0x2e000004, "/cc (crew chat)" 0x0200012a …; `tools/probe-social.ts grep '^/'` lists all 430 strings);
- * each maps to the record the server handles (mxo-hd 93bd36ca4 RpcManager.cs and the handlers named in
+ * each maps to the record the server handles (mxo-hd ad8aa10bd RpcManager.cs and the handlers named in
  * src/net/social.ts / economy.ts). Words with no server behaviour say so instead of failing silently.
  * `?anything` stays a server command (ChatHelper). Fallback words are used when the install's strings are missing.
  */

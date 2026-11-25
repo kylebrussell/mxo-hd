@@ -2,7 +2,7 @@
 
 **Result:** vendors, money, secure trade, compiling, the team, crew and faction windows, the client's chat channels
 and slash commands, the ignore list, chat rooms and emotes work in `play.html`. They are driven by mxo-hd
-`93bd36ca4`'s own handlers, and they use the client's `.uia` layouts and art. `play.html?e2e=social` exercises all of
+`ad8aa10bd`'s own handlers, and they use the client's `.uia` layouts and art. `play.html?e2e=social` exercises all of
 them against a disposable server, with a second client in an iframe and the proxy's observer.
 
 Evidence (live run numbers, screenshots in the notes folder `s8social-evidence/`) is in "Live evidence" below.
@@ -34,7 +34,7 @@ Evidence (live run numbers, screenshots in the notes folder `s8social-evidence/`
 - `src/ui/install/gob.ts` / `src/ui/data.ts`: the two item fields above. **Overlap with lane A:** no lane A item model
   had landed on `master` when this was written; if theirs has the same fields, keep one.
 
-## Protocol (all from mxo-hd 93bd36ca4, read-only)
+## Protocol (all from mxo-hd ad8aa10bd, read-only)
 
 ### Vendors and money
 
@@ -178,7 +178,33 @@ Drawing vendor NPCs is lane D's (props); see "Gaps".
 
 ## Live evidence
 
-_(filled in below from the live runs)_
+All runs on mxo-hd `ad8aa10bd` (`--repo .local\src-ad8aa10bd`), each on a fresh disposable server (`mxotest_web5_*`,
+`MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`), proxy observer WebWatcher, second client WebScout in an iframe.
+
+**`play.html?e2e=social`: pass** (2026-11-25 13:17 UTC; the full result is `s8social-evidence/e2e-social-ad8aa10bd.json`).
+
+| Step | Result |
+|---|---|
+| vendor | Stock of the Slums vendor opened by `80 c8 0x393001e8 02 00` (4 items). Appraise of EFGlasses (44010): 76,050, money unchanged. Sell: `80 e7` +76,050 (reason 7), total 77,050, the HUD and the window agree. Buy the cheapest (700): price 1,000 = GOB `VendorPrice`, money −1,000. Buy back: −100 (= what we were paid), the row clears. Second vendor (tools, 17 items): Code Compiler Tool bought, −1,000. Window closed with `81 10`. |
+| trade | Two clients: a Code Bit and 250 information from WebRunner to WebScout, both accept in Trading.uia. Both see `81 87` complete; given 1 / received 1; WebRunner −250, WebScout +250; both windows close. |
+| compile | **Native session.** Compile Items' chain loads bottom-up (Awakened; Write Code; then Coder Combat Style, Remote Proxy, Tinkering, Coder, Decompile, Cryptography, Repair Items, Programmer, Compile, in one batch). The Code Compiler Tool opens the session (`80 bd`, `80 bc` 969/968) and Compile.uia. Health Pill 1.0 (2399) from its five fragments: first try, `81 2f` result 1, "Compiled HealthReplenishPill.", information −8, pill in the bag, no fragments left. Close sends flag 0 and the server turns the session off. |
+| groups | Team: invite, accept, promote, boot. Crew: created with WebScout, captain, two members, bank deposit 100 (money −100), first mate, kick, disband. Faction: founded by the captain, the crew listed, disbanded. Team, crew and faction chat delivered to the other client. |
+| chat | Area, tell, team, crew, faction, broadcast (`?message`), a chat room (`/roomcreate`, WebScout `/roomenter`, `/room` line seen by both), ignore (WebScout `/ignore WebRunner`, `80 e1`; WebRunner's next area line never shows at WebScout; `/ignorex` clears it, `80 e3`), `/who`. |
+| emote | `/clap` (`30 0d 00 00 3a`): the server's block (action 4) on our view plays `stand_emote_clap`; WebScout's view of us plays the same clip; the observer WebWatcher sees action 4 on our view. Clip coverage 167 / 213. |
+
+**Regression runs on the same build, each on a fresh server:** `?e2e=fight` pass (melee kill and two gun shots,
+damage shown = server, 24 / 24 clips), `?e2e=travel` pass (hardline trips between districts,
+Loading Area respawn, elevator), `?e2e=relog` pass (respawned 0 units from where it walked, 28 / 28 avatars drawn).
+
+**Screenshots** (notes folder, not the repo): `s8social-evidence/02-live-native-compile-session-ad8aa10bd.jpg` (the
+live Compile.uia session with the recipe's ingredients and the "Compiled" line), `01-live-vendor-tools-and-two-client-trade.jpg`
+(Vendor.uia and Trading.uia on both clients), `00-preview-*.jpg` (the layouts on synthetic data).
+
+**Dev-server seed.** The template character has the Coder chain only up to Coder. `proxy/DevServer.cs` now also
+seeds Decompile (276), Cryptography (297), Repair Items (512), Programmer (275) and Compile (277), all known and unloaded,
+at level 10 (≥ every `ReqAbilityLevel` on the chain). Nothing is loaded by the seed, so other lanes' loadouts don't
+change. Without these, the server refuses the compile session: "Compile Items requires its loaded ability…". The
+e2e then still checks that refusal and the `81 2f` result 0, and falls back to the dev `?compile`.
 
 ## Gaps
 
@@ -196,4 +222,24 @@ _(filled in below from the live runs)_
 
 ## Server proposal
 
-_(see the end of this file after the live runs)_
+Nothing in lane C needs a server change to pass. These are gaps against the original, found while building it; none
+was made (mxo-hd is read-only here).
+
+1. **Vendor static ids don't match the client's statics.** `vendor_items.csv` keys vendors by static id, but most of
+   those ids name doors, benches or nothing in this install's sector statics (Slums 0x393001e8 is a bench; the Downtown
+   clothing merchant 0x11801fbe isn't in the statics at all). The client can only open a vendor by its id, so a
+   player can't find vendors by walking up to them. *Proposal:* key the vendor table by the NPC the server spawns
+   (or spawn the vendor NPCs at the statics the table names), so `80 c8` on a visible vendor opens its stock.
+   *Evidence:* `tools/probe-social.ts vendors`.
+2. **No emote-text record.** `/em <text>` has nothing to send, so the web client sends an area line `*Name text*`. If
+   the original relayed it as its own channel, the server needs that record (`28` with the emote channel type).
+3. **Ignore is client-side only.** `80 e0` / `80 e2` store the list, but the server still delivers ignored players'
+   tells and area lines; the client drops them. The original's server-side behaviour is unknown; a server-side filter
+   would save the traffic and match a client that trusts the server to filter.
+4. **Room RPCs the 7.6005 client never sent.** The server's ChatRoomHandler accepts `/room…` records the retail client
+   printed "Unrecognized command." for. The web client sends them; worth confirming they're meant to be reachable.
+5. **Faction war status, alignment and transaction history** aren't sent, so FactionStatus / FactionAlignment /
+   the bank's transaction list stay empty.
+6. **Compile prerequisites in the seed only.** Characters need the whole Coder → Programmer → Compile chain loaded
+   to compile (hds `AbilityLoadQualification`), which is faithful. A level-10 throwaway character only gets there
+   through the dev seed above; no server change is proposed, it's noted so nobody reads the seed as a server fix.
