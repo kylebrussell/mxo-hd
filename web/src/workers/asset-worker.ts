@@ -4,6 +4,7 @@
  */
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
+import { FileListFS } from '../platform/filelist-fs';
 import { DerivedCache, fingerprint } from '../cache/opfs';
 import { Handler, createHandler } from './handler';
 import type { FromWorker, InitOptions, ToWorker } from './protocol';
@@ -17,7 +18,7 @@ export async function installKey(fs: InstallFS): Promise<string> {
 }
 
 async function init(o: InitOptions): Promise<Handler> {
-  const fs: InstallFS = o.source.kind === 'http' ? new HttpRangeFS(o.source.base) : new DirectoryHandleFS(o.source.handle);
+  const fs: InstallFS = o.source.kind === 'http' ? new HttpRangeFS(o.source.base) : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([
     MxoWasm.load().catch(() => null),
     o.cache ? installKey(fs).then((k) => DerivedCache.open(k)).catch(() => null) : Promise.resolve(null),

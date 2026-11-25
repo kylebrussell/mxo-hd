@@ -27,6 +27,7 @@ import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from '
 import { DEFAULT_TIERS, TierParams, bundleTextures } from './sector-build';
 import { Sky } from './sky';
 import { MxoWasm } from '../wasm';
+import { FileListFS } from '../platform/filelist-fs';
 
 export interface WorldOptions {
   /** Environment name from RPC 06 (e.g. 'bluesky2'), a tsec rid in hex, or '' for the default sky. */
@@ -533,6 +534,7 @@ function tierParams(q: Quality): TierParams[] {
 export function installSource(fs: InstallFS): InstallSource | null {
   if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
   if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
+  if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };
   return null;
 }
 
