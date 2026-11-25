@@ -11,7 +11,8 @@
  *   x and z are sector-local: world x - the sector's min x, world z - its min z.
  *
  * Positions the server stores and relays stand 95 units above the floor (NavMesh.Locate: "retail's y is floor + 95").
- * Interiors (floor prefabs placed by .sidi, INAV meshes) are not handled here yet.
+ * Interiors: floor prefabs placed by the sector's .sidi carry INAV meshes (src/world/interior-nav.ts). They are moved
+ * into the sector's frame and appended as regions outdoor count + k, so locate and walking treat them like any region.
  */
 import type { SectorInfo } from '../formats/metr';
 
@@ -98,7 +99,15 @@ export function outside(p: NavPolygon, x: number, z: number): number {
   return worst;
 }
 
-export interface NavSector { info: SectorInfo; originX: number; originZ: number; nav: SectorNav }
+export interface NavSector {
+  info: SectorInfo; originX: number; originZ: number;
+  /** Outdoor regions first, then one region per interior prefab placement (src/world/interior-nav.ts), as the server. */
+  nav: SectorNav;
+  /** Regions below this are outdoors; region outdoorRegions + k is the sector's k-th interior placement. */
+  outdoorRegions: number;
+  /** What the server adds to our interior region numbers (interior-nav.ts serverPlacementShift). */
+  serverShift: number;
+}
 
 export interface NavHit {
   sector: NavSector; region: number; polygon: number; poly: NavPolygon;
@@ -137,14 +146,42 @@ export class NavWorld {
   private byIndex = new Map<number, NavSector>();
   vy = 0;
 
-  add(info: SectorInfo, nav: SectorNav) {
+  /** `outdoorRegions`: how many of nav.regions are outdoor (the rest are interior placements in sector-local space). */
+  add(info: SectorInfo, nav: SectorNav, outdoorRegions = nav.regions.length, serverShift = 0) {
     if (this.byIndex.has(info.index)) return;
-    const s: NavSector = { info, originX: info.min[0], originZ: info.min[2], nav };
+    const s: NavSector = { info, originX: info.min[0], originZ: info.min[2], nav, outdoorRegions, serverShift };
     this.sectors.push(s);
     this.byIndex.set(info.index, s);
   }
 
   has(index: number) { return this.byIndex.has(index); }
+
+  /**
+   * Blocks walking between outdoors and an interior (or between two interior placements) where this returns true:
+   * set by the world-objects layer to keep closed doors shut (src/world/objects.ts). World position, feet height.
+   */
+  gate: ((x: number, feet: number, z: number, from: NavHit, to: NavHit) => boolean) | null = null;
+
+  static indoors(h: NavHit) { return h.region >= h.sector.outdoorRegions; }
+
+  /** The region number the server's ?sector reports for a hit (its interior numbering can be shifted). */
+  static serverRegion(h: NavHit) { return NavWorld.indoors(h) ? h.region + h.sector.serverShift : h.region; }
+
+  /**
+   * Whether a walker may step over edge `e` of `from` onto `to` (found just beyond it, within a step).
+   * Outdoors the .nav links decide: 0xffff is a wall. INAV meshes link nothing (all 825,404 edges of the Slums
+   * prefabs are 0xffff, tools/probe-interior-nav.ts), so indoors, and at the doorways where an interior's edge meets an
+   * outdoor polygon, a floor just beyond the edge is what makes it open; an interior wall has none (or one a storey
+   * away). Crossings between outdoors and an interior, or between two placements (a room and an elevator core), pass
+   * the door gate.
+   */
+  private crossable(from: NavHit, e: NavEdge, to: NavHit, x: number, feet: number, z: number): boolean {
+    const a = NavWorld.indoors(from), b = NavWorld.indoors(to);
+    if (!a && !b) return e.region !== WALL;
+    const sameMesh = a && b && from.sector === to.sector && from.region === to.region;
+    if (sameMesh) return true;
+    return !this.gate?.(x, feet, z, from, to);
+  }
 
   sectorAt(x: number, z: number): NavSector | undefined {
     for (const s of this.sectors) {
@@ -207,13 +244,11 @@ export class NavWorld {
       const e = p.edges[exit.edge];
       const feetHere = floorAt(p, x - s.originX, z - s.originZ);
       let next: NavHit | null = null;
-      if (e.region !== WALL) {
-        // Step a hair past the edge and find the floor there, near this one.
-        const len = Math.hypot(rx, rz) || 1;
-        const px = x + (rx / len) * 0.5 + exit.nx * 0.05, pz = z + (rz / len) * 0.5 + exit.nz * 0.05;
-        const cand = this.locateFeet(px, feetHere, pz, Math.max(rules.stepUp, 400), p);
-        if (cand && cand.floorY - feetHere <= rules.stepUp) next = cand;
-      }
+      // Step a hair past the edge and find the floor there, near this one.
+      const len = Math.hypot(rx, rz) || 1;
+      const px = x + (rx / len) * 0.5 + exit.nx * 0.05, pz = z + (rz / len) * 0.5 + exit.nz * 0.05;
+      const cand = this.locateFeet(px, feetHere, pz, Math.max(rules.stepUp, 400), p);
+      if (cand && cand.floorY - feetHere <= rules.stepUp && this.crossable(cur, e, cand, px, feetHere, pz)) next = cand;
       if (next) { cur = next; dx = rx; dz = rz; continue; }
       // A wall: back off the edge a little and slide along it.
       blocked = true;
@@ -238,10 +273,14 @@ export class NavWorld {
   }
 }
 
-/** Where a segment from (x, z) by (dx, dz) leaves a convex polygon: the edge and the fraction t in [0, 1]. */
+/**
+ * Where a segment from (x, z) by (dx, dz) leaves a convex polygon: the edge and the fraction t in [0, 1]. Polygons
+ * often have several collinear edges (a side split where neighbours meet it, e.g. a doorway's link between two wall
+ * pieces), which all give the same t: the one whose segment holds the crossing point wins.
+ */
 function exitEdge(p: NavPolygon, x: number, z: number, dx: number, dz: number): { edge: number; t: number; nx: number; nz: number } | null {
   const n = p.edges.length;
-  let best: { edge: number; t: number; nx: number; nz: number } | null = null;
+  let best: { edge: number; t: number; nx: number; nz: number; on: boolean } | null = null;
   for (let j = 0; j < n; j++) {
     const v = p.edges[j], w = p.edges[(j + 1) % n];
     const ex = w.x - v.x, ez = w.z - v.z, len = Math.hypot(ex, ez);
@@ -253,7 +292,9 @@ function exitEdge(p: NavPolygon, x: number, z: number, dx: number, dz: number): 
     const t = (nx * (v.x - x) + nz * (v.z - z)) / denom;
     if (t >= 1) continue;
     const tc = Math.max(0, t);
-    if (!best || tc < best.t) best = { edge: j, t: tc, nx, nz };
+    const along = ((x + dx * tc - v.x) * ex + (z + dz * tc - v.z) * ez) / len;
+    const on = along >= -0.01 && along <= len + 0.01;
+    if (!best || tc < best.t - 1e-6 || (Math.abs(tc - best.t) <= 1e-6 && on && !best.on)) best = { edge: j, t: tc, nx, nz, on };
   }
-  return best;
+  return best && { edge: best.edge, t: best.t, nx: best.nx, nz: best.nz };
 }
