@@ -131,7 +131,7 @@ const net = {
   /** How long the last select waited for the server to release the character (ms), and how many tries. */
   release: null as null | { ms: number; tries: number },
 };
-const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[] };
+const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown };
 (window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
@@ -801,6 +801,7 @@ async function teardownWorld(why: string) {
     await renderer.device.queue.onSubmittedWorkDone();
   }
   memNote(`after unload (${why})`);
+  if (params.has('trace')) state.trace = leakTrace().slice(0, 12); // what the last unload left alive
 }
 
 /** The jack-out is over (80 fd, 80 fe 00): close the character's sessions and go back to character select. */
@@ -1071,6 +1072,7 @@ async function travelE2e() {
   if (!home) return { pass: false, error: `no hardline network in ${net.metr}` };
   if (home.logical !== 1) out.home = await hardlineTrip({ logical: 1, hardline: 152 });
   const rounds = Number(params.get('trips') ?? 2);
+  if (params.has('trace')) startLeakTrace();
   for (let i = 0; i < rounds; i++) {
     trips.push(await hardlineTrip({ logical: 2, hardline: 7 }));   // Downtown.South Vauxton (Central)
     if (i === 0 && params.get('intl') !== '0') trips.push(await hardlineTrip({ logical: 3, hardline: 2 })); // International.Murasaki (Central)
@@ -1108,14 +1110,15 @@ async function respawnCheck() {
   await sleep(1500);
   if (params.has('snap')) await snap('04-loading-area-picker');
   const la = { metr: net.metr, district: net.district, picker: panel.showing, hardlines: [...session.hardlines].map(([k, v]) => [k, v.length]), triangles: streaming?.stats().triangles ?? 0 };
-  const back = { logical: 1, hardline: 48 }; // Richland.Mara (West)
+  // Richland.Mara (Central), next to the dev observer, so the next run starts where it can see us.
+  const back = { logical: 1, hardline: 152 };
   const t1 = performance.now();
   if (!session.leaveLoadingArea(back)) return { pass: false, error: 'leaving the Loading Area refused', la };
   await waitPhase(['world'], 60000);
   const outMs = Math.round(performance.now() - t1);
   await sleep(1500);
   const text = await askSector();
-  const dest = (await hardlinesOf(1)).find((h) => h.id === 48)!;
+  const dest = (await hardlinesOf(1)).find((h) => h.id === back.hardline)!;
   const r = { laMs, la, outMs, spawn: net.spawn, spotDelta: +dist(net.spawn!, dest.spot).toFixed(2), sector: text, pass: false };
   r.pass = la.district === SN.LOADING_AREA && la.picker === 'picker' && /^Sector 1\//.test(text ?? '') && r.spotDelta < 2;
   return r;

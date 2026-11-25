@@ -1,6 +1,282 @@
 # Stage 7: the session lifecycle
 
-(Work in progress; sections are filled in as each part lands.)
+**Result:** `play.html` now follows a whole session the way the original client does, against the disposable mxo-hd
+server, without reloading the page:
+
+- log in;
+- character select, with the characters drawn as avatars, and character creation;
+- enter a world;
+- hardline travel between the Slums, Downtown and International, and back;
+- death, respawn into the Loading Area and its hardline picker, out to a hardline;
+- elevators;
+- jack-out (30 s), back to character select, enter again;
+- logout.
+
+Every world change tears the old world down and loads the next one. After the first change, GPU memory with no world
+loaded stays flat across changes (numbers below).
+
+Evidence is in the session notes folder `session-evidence/`, not in the repo. It holds screenshots and the JSON-lines
+captures of the exploration runs (`explore-*.jsonl`).
+
+## Code
+
+| Part | Code | Tests |
+|---|---|---|
+| Protocol records: world change, Loading Area, jack-out, booths, hardline travel, elevators | `src/net/session.ts` | `tests/session-net.test.ts` (7) |
+| The lifecycle state machine | `src/game/session.ts` | `tests/session.test.ts` (6) |
+| `.hdl` hardline networks | `src/formats/hdl.ts` | `tests/session-net.test.ts` (2) |
+| `cooked_cod` elevator floors (CODF TransportSpace) | `src/formats/codf.ts` | `tests/codf.test.ts` (2) |
+| Character select lineup, its looks | `src/game/select.ts` | — |
+| rsivalues row packed into RSIDescription | `src/game/rsi-pack.ts` | `tests/rsi-pack.test.ts` (3) |
+| Session panel: booth menu, hardline picker, prompts, jack-out countdown, floor list | `src/game/session-panel.ts` | — |
+| GPU memory accounting and leak tracing | `src/game/memory.ts` | — |
+| Booths drawn; elevator shafts; usable objects; index reset | `src/world/objects.ts` | `tests/codf.test.ts` |
+| The flaky indoor leg (see below) | `src/world/nav.ts` | `tests/nav.test.ts` |
+
+**Proxy** (`proxy/BrowserSession.cs`):
+- `deselect` goes back to character select: it closes the world and margin sessions and keeps the login.
+- `create` does margin 0a and 0c, then enters the world on the same margin.
+- Dev only, `/dev/rsi?user=` returns the account's rsivalues rows.
+
+**`play.ts`:**
+- `enterWorld` became select, then `enterLoaded`, then `loadInto`.
+- Every 06 after the first comes through `GameSession` and the same `loadInto`.
+- `teardownWorld` unloads, `leaveToSelect` returns to character select, plus `logout`.
+- The `?e2e=` modes `travel`, `jackout` and `create`.
+
+**Actions for the input layer** (`src/input/actions.ts`; unbound by default except `use`):
+
+| Action | What it does |
+|---|---|
+| `use` (E) | Uses the nearest door, hardline booth (opens the booth menu) or elevator panel |
+| `hardline.travel` | Opens the destination map of the nearest booth |
+| `session.jackOut` | Starts the 30 s jack-out |
+| `session.logout` | Jacks out, then closes the connection |
+
+The same functions are on `mxoPlay.actions`.
+
+Probes (read-only, print only):
+- `tools/probe-hdl.ts` checks every `.hdl` against mxo-hd's `hardline_network.csv`.
+- `tools/probe-booths.ts` checks booths, panels and elevator shafts against mxo-hd's `elevator_panels.csv`.
+- `tools/probe-flaky-leg.ts` reproduces the indoor leg.
+- `tools/session-explore.ts` is a Node driver of the protocol through the proxy, which printed the exchanges below.
+
+## The protocol, as the live server ran it
+
+Every exchange in this section came from `tools/session-explore.ts` against the disposable server.
+Captures: `session-evidence/explore-1.jsonl`, `explore-jackout.jsonl` and `explore-close.jsonl`.
+
+### World change
+
+Every world change goes this way: hardline travel, respawn, the Loading Area and back.
+
+```
+client 81 8e <src hardline u32> <src district u32> <dst hardline u32> <dst district u32>
+server 81 07                    (62–90 ms later)
+client 81 08 00 00 00 00
+server 81 08                    in packets flagged 0x40: the transport resets (the proxy's WorldSession answers 0x42)
+server [81 09] 06 <world>       the setup RPCs again (3a 05 settings, 80 e5, 80 b2 …); 81 09 only before the LA
+client 05                       → the self-view creation at the arrival spot; then 0c 01
+```
+
+The 06 arrived 192–219 ms after the request, and the self spawn 245–276 ms after it.
+
+- **Districts:** the 06 carries the district id as a u32 at offset 3: 1 Slums, 2 Downtown, 3 International,
+  901 the Loading Area.
+- **Logical keys:** 6c, 6d, 80 fa, 80 ff and 81 8e use the hardline network's logical keys, not district ids.
+- **Arrival:** the server places the player at the hardline's spot, which is the booth position plus the offset
+  stored in the `.hdl`.
+
+### Loading Area
+
+- After death: `81 4c` → `80 fa <district> <hardline> 01` + `80 fd 00 00 00 00 01 01` → client `80 fe 01` → the world
+  change above, with `81 09` and `06 la.metr` (district 901).
+- In the Loading Area, `05` gets no self spawn. The client asks for the lists with `6c <district>` and gets `6d`.
+- `80 ff <district> <hardline>` leaves the Loading Area through another world change.
+
+### Jack-out
+
+```
+client 80 fc 02
+server 80 fd 00 00 00 00 00 00          30.17 s later
+client 80 fe 00
+server 80 fd 00 00 00 00 00 00          again
+```
+
+The proxy's `deselect` then closes the character's sessions.
+
+### Booths
+
+- `80 c8 <booth> 03` (jack out) or `05` (exit to the Loading Area) → `80 fb <hardline> <00|01>` → client
+  `80 fc 00|01` → `80 fd`.
+- `04` uploads.
+- Travel does not use the booth: it is `81 8e` from the booth's hardline.
+- The booth's hardline is the nearest named hardline in the district's `.hdl`, as the server picks it.
+
+### Elevators
+
+```
+client 80 c8 <panel> 00 00
+server 81 3f <sector u16> <region u16>
+client 81 40 <button u16>
+server 81 42 2a 06 00 22 … <region u16> <sector u16>     the ding
+```
+
+The server moves its own copy of the position but sends no position. The client moves itself by the height between
+the two panels.
+
+## What the client knows from the install
+
+- **Hardline networks** (`.hdl`, packed, found by path in `rezmap.lta`): 149 hardlines in 9 networks, with names from
+  `st_hardlinenames`. All 149 match mxo-hd's `hardline_network.csv` in id, booth, arrival spot and name.
+- **Elevator floors** (`<world>.cooked_cod`, loose, one CODF chunk per sector): the k-th ElevatorPanel of a sector by
+  static id is TransportSpace k. Its group is the shaft, `TSSI` the floor, the button is `TSSI` + 1, and `TSPI` is the
+  region 81 3f sends. Against mxo-hd's `elevator_panels.csv` (`tools/probe-booths.ts`):
+
+  | | Panels | Floor | Shaft size | Region |
+  |---|---|---|---|---|
+  | Slums | 8,111 | 8,111 | 8,111 | 8,111 |
+  | Downtown | 9,639 | 9,639 | 9,639 | 9,639 |
+
+  - **Floor order:** ordering by height alone got 95% right. Shafts that go underground are numbered from the top.
+    Ordering by static id was worse.
+- **Booths:** goid 592, `Hardline_PhoneBooth`, model `phonebooth`. They are drawn like doors. The server's booth view
+  (class 592, spawned with the player, before the sector's statics load) is matched to its static once the statics
+  arrive.
+- **Panels:** goid 6952 has no model of its own; it is part of the building.
+
+## Live results (disposable server, `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`)
+
+### `?e2e=travel`
+
+The base e2e runs first, then hardline trips, then a respawn through the Loading Area, then an elevator ride.
+
+**Hardline trips.** For each trip the client stands at the source hardline's spot, uses its booth (drawn, matched
+to the server's booth view), sends 81 8e, and checks the arrival with `?sector`.
+
+| Trip | Booth | Time to the new world | Server `?sector` | Spot Δ | Nav = server |
+|---|---|---|---|---|---|
+| Slums 152 → Downtown 7 | 0x393001ea, view 32 | 4,298 ms | `Sector 2/38 dt_313 … Hardline 7` | 0 | yes |
+| Downtown 7 → Slums 152 | 0x26018f9, view 72 | 3,764 ms | `Sector 1/915 slums_476_0 … Hardline 152` | 0 | yes |
+| Slums 152 → Downtown 7 | 0x393001ea, view 101 | 4,146 ms | `Sector 2/38` | 0 | yes |
+| Downtown 7 → Slums 152 | 0x26018f9, view 103 | 3,680 ms | `Sector 1/915` | 0 | yes |
+
+The times include streaming the new district to full detail and its nav. The International leg is in the final run
+below.
+
+**Respawn.**
+- `?die`, then the HUD's Respawn sends 81 4c.
+- The Loading Area loaded 3.4 s later: `la.metr`, district 901, 36 triangles.
+- The picker showed 54 Slums, 63 Downtown and 23 International hardlines from the server's 6d.
+- 80 ff to Slums 48 put us in the world 3.8 s later at the spot (Δ 0); `?sector` said `Sector 1/261 … Hardline 48`.
+
+**Elevator.**
+- Panel 0x16000b9 in sector 22, a shaft of 6 floors.
+- The server's 81 3f region was 43, the same as ours from the cooked_cod.
+- Floor 5 → 6: the ding came 60 ms after 81 40. We moved up 400.
+- `?sector` at the new floor: region 5, polygon 30, floor 2400, the same as ours.
+
+### Memory across world changes
+
+- **GPU:** every buffer and texture made and not destroyed (`src/game/memory.ts`).
+- **JS:** Chrome's `usedJSHeapSize`. The page can't force a collection, so these are approximate.
+
+The canvas was 3072×2304. The post chain's targets are the ~313 MiB that stay with no world loaded.
+
+| After unload # | GPU MiB | Buffers | Textures | JS heap MiB |
+|---|---|---|---|---|
+| 1 (Slums → Downtown) | 313.57 | 87 | 39 | 436 |
+| 2 (Downtown → Slums) | 313.61 | 101 | 39 | 505 |
+| 3 (Slums → Downtown) | 313.65 | 115 | 39 | 1,148 |
+| 4 (Downtown → Slums) | 313.70 | 129 | 39 | 634 |
+
+In the world, GPU use was 459.26 / 459.32 MiB in the Slums (first and second visit) and 456.68 / 456.77 MiB in
+Downtown. The JS heap rises and falls with collection and shows no trend.
+
+**What a world change releases:**
+- the streaming world: GPU buffers, workers and sky;
+- textures no geometry references, through `TextureCache.evict(0)`;
+- nav and interiors;
+- statics, doors, booths and elevator data;
+- every entity and its avatar;
+- combat;
+- character textures no model on the GPU uses (`CharacterRenderer.pruneTextures`);
+- cached looks no entity uses (`Avatars.prune`);
+- the renderer's lighting, reset from the sky's to its own.
+
+**Leaks found and fixed:**
+- Material uniform buffers were never destroyed when a character model was released.
+- Character textures and cached looks were kept for good. Before the pruning, unload #3 of a run held 7.3 MiB and
+  78 textures more than unload #2.
+
+**Left:** 14 small buffers (about 10 KB) per change. Their creation sites are traced by `?trace` (results below).
+
+### `?e2e=jackout` (fresh DB)
+
+The base e2e first; then:
+
+| Step | Result |
+|---|---|
+| 80 fc 02 → the countdown panel | shown |
+| Server's 80 fd after the request | 29.9 s |
+| Back at character select | 30.2 s, 3 characters drawn as avatars (looks from `/dev/rsi`) |
+| Select again until the server releases the character | 16 tries, 32.4 s |
+| Re-entered at | 18574.0, 495, 3892.4, Δ 0.001 from where we jacked out |
+| Avatars after re-entering | pass |
+| GPU at character select (no world, no HUD) | 314.5 MiB: 143 buffers 0.36 MiB, 48 textures 314.1 MiB (post chain) |
+
+### Release after jack-out against closing the socket
+
+Measured by retrying select every second (`tools/session-explore.ts`):
+
+| Leaving by | Server finish | Character released after |
+|---|---|---|
+| Jack-out: 80 fc 02 … 80 fd, 80 fe 00, close | 30.17 s | 31.5 s after the close |
+| Closing the socket | — | 30.8 s |
+
+A proper jack-out does not release the character any sooner. `80 fe 00` sets the character offline in the database,
+but the margin's in-use entry goes only when the world thread reaps the UDP endpoint after 30 s of silence.
+`TeleportHandler.processGameFinish` says so: "the endpoint may linger until normal reap". The mxo-hd
+character-creation doc records the same thing. A logout therefore costs the 30 s jack-out plus a 30 s wait before
+that character can be selected again. See the server proposal below.
+
+### `?e2e=create`
+
+Margin 0a and 0c in the throwaway DB:
+
+- Handle `Web789233`, trait 304, charId 4202.
+- Created and in the world in 5.0 s, spawned at 17020, 495, 2693 (`?sector`: Sector 1/915).
+- The self view's RSIDescription `0280114208c8003123000000000000` equals the new rsivalues row packed by
+  `src/game/rsi-pack.ts`, which checks the packing against the server.
+- The avatar was drawn.
+- After a jack-out it is in the select lineup with its look.
+
+### Regression
+
+| Run | Result |
+|---|---|
+| `?e2e=relog` (fresh DB) | pass: indoor 0 legs blocked, 0 retries; relayed 33/33; relog distance 0; observer deleted our view after 30.3 s; select pass |
+| `?e2e=fight` | pass (after the nav fix; rerun after the merge below) |
+
+## Character select
+
+The auth reply lists handles and ids only. The margin gives a character's data, including its appearance, only by
+loading it, which marks the character in use for 30 s. So the lineup takes looks from, in order:
+
+1. the dev server's `/dev/rsi` (the rsivalues rows, packed as `PacketsUtils.getRSIBytes` packs them);
+2. what this browser saw of the character in the world last time (its self-view RSIDescription, in localStorage per
+   proxy URL and charId);
+3. a marker.
+
+The characters stand in a row at the origin, with the renderer's own lighting. Hovering a name steps that character
+forward. Screenshots:
+- `01-character-select.jpg`: WebRunner and WebScout;
+- `07-select-after-jackout-3-characters.jpg`: the lineup after a jack-out, with the created character.
+
+**Creation** (the Create… form):
+- Fields: handle, first and last name, trait (the ten UI indexes mapped to TraitIDs, per
+  CHARACTER-CREATION-PERSONALITY.md).
+- It uses HeadlessClient's male appearance defaults. The female body and the clothing choices are not offered yet.
 
 ## The flaky indoor leg (fixed)
 
@@ -35,3 +311,38 @@ After the fix:
   slow frames could end early.
 - When a leg stops short with no door near, the indoor check tries it once more and reports it under `retriedLegs`. A
   second miss still fails the check.
+
+## Other fixes on the way
+
+- **`AnimationPlayer.update(0)` after a cut.** The cut is `fade: 0`, so `fadeRate` is Infinity, and `0 × Infinity`
+  gave NaN layer weights for good. A character drawn once with dt 0, as `avatarCheck` and `tick` do, then vanished.
+  This hid the select lineup. Now covered by a test in `tests/chars.test.ts`.
+- **`navCheck`** compares floors within a unit. The server prints `(int)floorY`, and 7199.996 is its 7200: the elevator
+  test's terrace floor.
+
+## Gaps
+
+- **Character select looks** for a character neither the dev endpoint nor this browser has seen show the marker (see
+  above and the server proposal).
+- **Creation:** male defaults only. No appearance editor yet: the 16 appearance fields would need
+  `StartingCharacterData.xml`'s choices.
+- **Canvas snapshots** (`mxoPlay.snap`, `/__evidence/`) capture the world but not the characters. Character evidence
+  uses the browser's own screenshots.
+- **Loading Area:** drawn from its `.metr` (36 triangles) with a fixed camera; the retail LA effects aren't drawn.
+- **Hardline upload and synchronize** (`80 c8 <booth> 04 / 08`) are wired to the booth menu but not checked by an e2e.
+- **14 small GPU buffers per world change** remain (see the trace).
+
+## Server proposal
+
+**Release the character on a proper jack-out.**
+- **What:** in `TeleportHandler.processGameFinish`, after `80 fe 00`, reap the client at once: mark it not alive
+  (`client.Alive = false`) so `ViewVisibleThread` runs its cleanup on the next pass, which deletes its views for others,
+  calls `SetOnlineStatus(0)` and `Store.margin.RemoveClientsByCharId`. Don't wait for 30 s of UDP silence.
+- **Why:** a logout costs the 30 s jack-out plus another 30 s before the character can be selected again. Measured:
+  31.5 s after a proper jack-out against 30.8 s after just closing the socket, so the jack-out buys nothing. Retail
+  sent the jack-out finish after 30 s and let the player back in at once. A character-select screen that loads
+  appearances could then use the margin without leaving characters in use.
+- **Evidence:** `session-evidence/explore-jackout.jsonl` and `explore-close.jsonl`, and the `?e2e=jackout` row above
+  (16 select retries over 32.4 s).
+- **Optional:** a margin request (or auth field) with each character's appearance for the select screen, so a client
+  can show characters it has never seen in the world without loading them.
