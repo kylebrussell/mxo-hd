@@ -392,7 +392,8 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   function renderTarget() {
     const en = state.target != null ? state.entities.get(state.target) : undefined;
     const f = game.position();
-    target.text('Target_Label_Name', en ? en.name : 'No target', en ? color(en.kind === 'npc' ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
+    const stat = !en ? state.staticTarget : null; // [s8social] a vendor NPC (a static, no server view)
+    target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
     target.text('Target_Label_Level', en?.level != null ? String(en.level) : '');
     target.progress('Target_Progress_Health', en?.maxHealth ? (en.health ?? 0) / en.maxHealth : 0);
     // NPCRank (view attribute; the server sends 1 for mobs, retail 1–3): one, two or three chevrons.
@@ -472,10 +473,10 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   for (const n of ['Chat_Text_Button_Skip', 'Chat_AOL_Icon', 'Chat_Popup_BG']) chat.show(n, false);
   const CH_STYLE: Record<string, string> = {
     area: 'Text_Chat_Area', team: 'Text_Chat_Team', crew: 'Text_Chat_Crew', faction: 'Text_Chat_Faction', tell: 'Text_Chat_Directed_Matrix',
-    system: 'Text_Chat_System', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self', ability: 'Text_Chat_System_Ability',
+    emote: 'Text_Chat_Area', system: 'Text_Chat_System', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self', ability: 'Text_Chat_System_Ability',
   };
   /** Chat stream of a line's channel (Chat_Streams.uia rows). */
-  const streamOf = (ch: string) => (ch === 'modal' ? 'broadcast' : ch === 'self' ? 'system' : CHAT_STREAMS.some((s) => s.id === ch) ? ch : 'system');
+  const streamOf = (ch: string) => (ch === 'emote' ? 'area' : ch === 'modal' ? 'broadcast' : ch === 'self' ? 'system' : CHAT_STREAMS.some((s) => s.id === ch) ? ch : 'system');
   let sendChannel = 'area';
   const sysList = chat.content('Chat_SystemList_Anchor', 'uia-chatlines')!;
   const textList = chat.content('Chat_List_Anchor', 'uia-chatlines')!;
@@ -551,7 +552,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       if (!st.on) continue;
       const time = new Date(Date.now() - (performance.now() - at)).toTimeString().slice(0, 5);
       const text = l.stringId ? core.clientString(l.stringId, l.text) : l.text;
-      const who = l.kind === 'player' ? `[${l.channel}] ${l.from}: ` : '';
+      const who = G.chatPrefix(l); // [s8social] emotes: "Name text"
       const c = color(CH_STYLE[l.channel] ?? 'Text_Chat_System');
       const list = st.panel === 'system' ? sysList : textList;
       const dis = hex6(color('Text_Disabled', '#888'));
@@ -604,13 +605,22 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     if (!list.classList.contains('uia-noscrollbar')) buddy.bindScroll('Chat_Slider_BuddyList', list);
     let rows = list.querySelector(':scope > .uia-rows') as HTMLElement | null;
     if (!rows) { rows = h('div', { class: 'uia-rows' }); list.append(rows, buddyInput); }
-    const key = [...state.buddies].map(([k, v]) => k + v.online).join('|');
+    const key = [...state.buddies].map(([k, v]) => k + v.online).join('|') + '#' + [...state.ignored.values()].join('|');
     if (key === buddyKey && rows.childElementCount) return;
     buddyKey = key;
     const all = [...state.buddies].sort((a, b) => Number(b[1].online) - Number(a[1].online) || a[0].localeCompare(b[0]));
     rows.replaceChildren(...(all.length ? all.map(([handle, b]) => h('div', { class: 'uia-row', title: b.online ? 'online · double-click: tell' : 'offline', ondblclick: () => { minimize(false); input.value = `/t ${handle} `; input.focus(); } },
       txt(handle, b.online ? color('Text_Chat_Team', '#8cf') : color('Text_Disabled', '#888')),
       h('span', { class: 'uia-x', title: 'remove', onclick: (e: MouseEvent) => { e.stopPropagation(); send.removeBuddy(handle); } }, '×'))) : [line('No buddies yet.', '', { color: color('Text_Disabled') })]));
+    // [s8social] The tree's Ignore group, each row with the stock Un-Ignore (80 e2): the client's only way to un-ignore.
+    if (state.ignored.size) {
+      rows.append(line(data.str(0x01000052) ?? 'Ignore', '', { color: color('Status_Headers', '#9cf') }));
+      for (const handle of [...state.ignored.values()].sort((a, b) => a.localeCompare(b))) {
+        rows.append(h('div', { class: 'uia-row uia-ignored', title: 'ignored', 'data-ignored': handle },
+          txt(handle, color('Text_Disabled', '#888')),
+          h('span', { class: 'uia-x uia-unignore', title: data.str(0xaa00005c) ?? 'Un-Ignore', onclick: (e: MouseEvent) => { e.stopPropagation(); send.unignore(handle); } }, data.str(0xaa00005c) ?? 'Un-Ignore')));
+      }
+    }
   }
 
   // ---------------------------------------------------------------- chat streams (Chat_Streams.uia, rows from ChatStreamListItem.uia)
@@ -795,18 +805,19 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       const spent = bg?.spent.get(id);
       stBase.text(`StatusBase_${nm}Text`, `${state.attributes.get(id) ?? '?'}${spent ? `  (${spent} spent)` : ''}`);
     }
+    // The original draws your 3D character here (src/game/character-preview.ts puts a canvas in this widget); the
+    // margin's background details, which have no widget of their own, are its tooltip.
     const ph = stBase.node('StatusBase_CharacterRenderPlaceholder');
     if (ph) {
-      const c = stBase.content('StatusBase_CharacterRenderPlaceholder', 'uia-list')!;
-      c.innerHTML = '';
-      c.classList.add('uia-onwhite');
-      const dark = '#1d2a24';
+      const lines: string[] = [];
       if (bg) {
-        c.append(line(`CQ points ${bg.cq} · trait ${bg.trait} · ${bg.inWorld ? 'in world' : 'Loading Area'}`, '', { color: dark }), line('Reputation', '', { color: color('Status_Headers', '#9cf') }));
-        for (const [k, v] of Object.entries(bg.reputation)) c.append(line(`${k}: ${v}`, '', { color: dark }));
-        if (bg.background) c.append(line('Background', '', { color: color('Status_Headers', '#9cf') }), line(bg.background, '', { color: dark }));
+        lines.push(`CQ points ${bg.cq} · trait ${bg.trait} · ${bg.inWorld ? 'in world' : 'Loading Area'}`, 'Reputation');
+        for (const [k, v] of Object.entries(bg.reputation)) lines.push(`  ${k}: ${v}`);
+        if (bg.background) lines.push('Background', bg.background);
       }
-      c.append(line(`${state.margin?.hardlines.length ?? 0} hardlines, ${state.margin?.recipes.length ?? 0} recipes · character ${s.charId}`, '', { color: '#56635c' }));
+      lines.push(`${state.margin?.hardlines.length ?? 0} hardlines, ${state.margin?.recipes.length ?? 0} recipes · character ${s.charId}`);
+      ph.el.title = lines.join('\n');
+      ph.el.classList.add('uia-char-preview');
     }
   }
   windows.character = { ids: ['statusCommon', 'statusBase'], render: renderCharacter };

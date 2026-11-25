@@ -191,13 +191,52 @@ Its only use of the client's `81 8d` CLIENT_SHORTCUT_ADDED is the tutorial (`Rpc
    only the loadout does, and a browser client can't fall back to local files across devices. Evidence:
    `hds/world/Client/RpcManager.cs` 143–144 (dispatch only to the tutorial), no table in `SQL/reality_hd.sql`
    (`grep -i shortcut` is empty). Until then mxo-web derives the bar from the loadout.
-2. **Take a single item from a corpse.** What: a handler for the client's per-item loot take (the Container window's
+2. *(Done by mxo-hd PR 1189; see Follow-up 2.)* **Take a single item from a corpse.** What: a handler for the client's per-item loot take (the Container window's
    item click; `CLIENT_LOOT_ALL` 0x117 is declared in `NetworkProtocolHeaders.cs` but nothing dispatches it), answering
    with `81 20` for that item. Why: today only Take All (`81 1f`) exists, so the window can't leave an unwanted item.
    Evidence: `RpcManager.cs` 386 handles only `CLIENT_LOOT_ACCEPT`.
 3. **Send a status line with storage refusals.** Minor: `81 18` refusals come without a SYSTEM line; retail's client
    shows its own LTPS string, which mxo-web maps by code. No change needed if the client strings are the intended
    path; listed so the mapping in `STORAGE_STATUS` is checked against a retail capture when one exists.
+
+## Follow-up 2 (mxo-hd `aef3bbaca`)
+
+### Single-item corpse loot (PR 1189)
+
+- **Server route.** `81 1b <ListID u32> <ObjectID u32 = GOID> <InstanceData u32>` (14 bytes) is live in the vendored
+  build (`.local/src-aef3bbaca` `RpcManager.cs` case `0x11b` → `NpcLoot.TryTakeOne`). InstanceData is the window row's
+  leading u32 from `81 19` (`00 00 00 <flags>`, so `0x08000000` for the mission item, which goes through
+  `MissionRuntime.OnMissionItemLooted`). ListID isn't read; we send the `81 19` u32 at offset 12 (0). The reply is the
+  same `81 20` as Take All, with InfoAmount always 0: **Information comes only with Take All**.
+- **Not a stock action.** client.dll 7.6005 compiles `81 1b` but never sends it (mxo-hd docs/CLIENT-ACTIONS.md
+  "Looting single items"); the stock Container window has Take All only. This is a server route only non-stock
+  clients use, and **Take All stays the faithful default**; the per-row Take is a web-client extra.
+- **Client.** Each Container row has a Take button (`0x0100001b` "Take") and double-click: `I.lootTakeOneRecord`. The
+  model removes the claimed row (the mission row by its 0x08 flag, an item by GOID, one copy) and keeps the corpse's
+  Information unless the pending request was Take All (`ItemsModel.lootPending`).
+- **Live** (`?e2e=items`, fresh server): E Pluribus Neo Crusader's corpse, 4,345 Information and Code Bit 8 (7339).
+  The row's Take button: `5e` + `81 20` claimed [7339], bag 0 → 1, our Information 800 → 800, the corpse kept its 4,345;
+  then Take All: `80 e4` + `81 20`, 800 → 5,145. All nine phases pass. A corpse rolls no item about a quarter of the
+  time (`NpcLoot.Roll`), so the e2e then kills more of the weakened NPCs (up to six) until one has an item. The mission
+  row path is covered by unit tests only (no mission corpse in the e2e).
+
+### The 3D character in the Status and Inventory windows
+
+- The original draws your character in `StatusBase_CharacterRenderPlaceholder` (Status_Base.uia, 192 × 258) and in the
+  paper doll (`Inventory_PaperDoll_Background`, 107 × 179, behind the worn-slot buttons); ours showed a white panel
+  of text there. `src/game/character-preview.ts` now draws **your own avatar's CharacterModel** (the one the world
+  draws, so the RSI and equipment follow the server's own-view RSIDescription) idling, into a canvas inside each widget.
+  The Status panel's background text moved to that widget's tooltip.
+- **Cost.** It renders only while one of the widgets is on screen (polled at about 3 Hz otherwise), at the widget's CSS
+  size (capped at 256 px), at most 30 fps, no MSAA or post chain; its own CharacterRenderer on the shared device; the
+  model's buffers and textures go 10 s after the windows close. Measured live: 0.2 ms CPU per frame for both canvases.
+- Screenshots: `followup2-evidence/02-status-and-inventory-character-preview.jpg`, `03-inventory-character-preview.jpg`.
+
+### Live runs
+
+Server 1: `?e2e=social`, `?e2e=relog`, `?e2e=items` pass (that corpse held only Information, which led to the retry
+kills). Server 2: `?e2e=social`, then `?e2e=items` pass with the single take above.
+`followup2-evidence/e2e-results-aef3bbaca.txt`.
 
 ## Gaps and next steps
 

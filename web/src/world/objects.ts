@@ -96,7 +96,7 @@ export interface StaticObject {
   quat: Quat;
   /** Heading about +Y in radians, as the character renderer takes it. */
   yaw: number;
-  source: 'prefab' | 'sector' | 'interior';
+  source: 'prefab' | 'sector' | 'interior' | 'designer';
   door: boolean;
 }
 
@@ -159,14 +159,34 @@ export function parseSectorStatics(buf: Uint8Array): GameObjectStatic[] {
   return out;
 }
 
+/**
+ * [s8social vendors] A sector's `.sidgo` (the metr's SIDG reference): the designer-placed statics, among them the
+ * merchant NPCs (Slums 847's static 0x89b, GO 7068 21_30_Stano_AbilityMerchant, is here and in no .sid / .sidi).
+ * Layout: 'SIDG' u32 version, u32 size, u32; a DSHD chunk at 16 ('DSHD' u32 version, u32 body size, u32 -1, the
+ * schema body); after it the same list as .sid buffer 3 (u32 k ISHD blocks, u32 count, count x 74-byte statics,
+ * sector-local). Measured over every sector of the three districts by tools/probe-merchants.ts (mxo-hd reads the same
+ * file the same way: research/world-data/static_objects_small03.py, 'designer').
+ */
+export function parseDesignerStatics(buf: Uint8Array): GameObjectStatic[] {
+  if (buf.length < 32) return [];
+  const tag = (o: number) => String.fromCharCode(buf[o], buf[o + 1], buf[o + 2], buf[o + 3]);
+  if (tag(0) !== 'SIDG') throw new Error('sidgo: no SIDG header');
+  if (tag(16) !== 'DSHD') throw new Error('sidgo: no DSHD chunk at 16');
+  const size = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(24, true);
+  const end = 32 + size;
+  if (end > buf.length) throw new Error('sidgo: DSHD overruns the file');
+  return parseSectorStatics(buf.subarray(end));
+}
+
 /** Every game-object static of a sector, in world coordinates. */
-export function sectorStatics(sector: SectorInfo, sid: Uint8Array | null, sidi: Uint8Array | null): StaticObject[] {
+export function sectorStatics(sector: SectorInfo, sid: Uint8Array | null, sidi: Uint8Array | null, sidg: Uint8Array | null = null): StaticObject[] {
   const out: StaticObject[] = [];
   if (sid) {
     for (const p of parseSid(sid).prefabs) for (const g of p.gameObjects) out.push(place(g, p.pivot, p.rotation, sector, 'prefab'));
     for (const g of parseSectorStatics(osidBuffers(sid)[3])) out.push(place(g, [0, 0, 0], 0, sector, 'sector'));
   }
   if (sidi) for (const ii of parseInteriorInstances(sidi)) for (const g of ii.gameObjects) out.push(place(g, ii.pivot, ii.rotation, sector, 'interior'));
+  if (sidg) for (const g of parseDesignerStatics(sidg)) out.push(place(g, [0, 0, 0], 0, sector, 'designer'));
   out.forEach((o, i) => { o.key = `${sector.index}:${i}`; });
   return out;
 }
@@ -181,9 +201,14 @@ export interface ObjectLook {
   /** Model/AnimationID0..3 (0 where unset). */
   anims: number[];
   halfExtents: V3 | null;
+  /** [s8social vendors] Model/AutoAnimLoopedRezListID: the .rlb of looping idles (seated vendors: Male_SittingVendor_Looping), 0 if none. */
+  loopList?: number;
+  /** [s8social vendors] Vendor/VendorWelcomeAnimID: set on the GOs with a Vendor component (the merchants), 0 otherwise. */
+  welcome?: number;
 }
 
-const FIELDS = ['Model/DescriptionID', 'Model/AnimationID0', 'Model/AnimationID1', 'Model/AnimationID2', 'Model/AnimationID3', 'Model/HalfExtents'] as const;
+const FIELDS = ['Model/DescriptionID', 'Model/AnimationID0', 'Model/AnimationID1', 'Model/AnimationID2', 'Model/AnimationID3', 'Model/HalfExtents',
+  'Model/AutoAnimLoopedRezListID', 'Vendor/VendorWelcomeAnimID'] as const;
 const FIELD_LENGTHS = new Set(FIELDS.map((f) => f.length));
 
 /** Per attribute table: the storage offsets of FIELDS (-1 if the table has none). */
@@ -197,7 +222,7 @@ export function parseModelFields(b: Uint8Array): Int32Array[] {
     const f = new Int32Array(FIELDS.length).fill(-1);
     for (let r = 0; r < rows; r++) {
       const len = dv.getUint32(p, true); p += 4;
-      if (FIELD_LENGTHS.has(len) && b[p] === 0x4d /* M */) {
+      if (FIELD_LENGTHS.has(len) && (b[p] === 0x4d /* M */ || b[p] === 0x56 /* V */)) {
         let s = '';
         for (let i = 0; i < len; i++) s += String.fromCharCode(b[p + i]);
         const k = (FIELDS as readonly string[]).indexOf(s);
@@ -224,7 +249,7 @@ export function readLook(goid: number, b: Uint8Array, tables: Int32Array[]): Obj
   const f = tables[table];
   const u32 = (k: number) => (f && f[k] >= 0 && f[k] + 4 <= stored && storage + f[k] + 4 <= b.length ? dv.getUint32(storage + f[k], true) : 0);
   const he = f && f[5] >= 0 && f[5] + 12 <= stored ? [0, 1, 2].map((i) => dv.getFloat32(storage + f[5] + 4 * i, true)) as V3 : null;
-  return { goid, name, model: u32(0), anims: [u32(1), u32(2), u32(3), u32(4)], halfExtents: he };
+  return { goid, name, model: u32(0), anims: [u32(1), u32(2), u32(3), u32(4)], halfExtents: he, loopList: u32(6), welcome: u32(7) };
 }
 
 /** Looks of goids, from the install's gameobjects.gob (tables read once, records on demand). */
@@ -517,7 +542,14 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     const mark: StaticObject[] = [];
     this.bySector.set(s.index, mark);
     const read = async (rid: number) => (rid && this.store.has(rid) ? this.store.read(rid) : null);
-    const list = sectorStatics(s, await read(s.sid), await read(s.sidi));
+    // [s8social vendors] the designer statics (.sidgo) too: the merchant NPCs stand there. A bad .sidgo costs only them.
+    const sidg = await read(s.sidg).catch(() => null);
+    let list: StaticObject[];
+    try { list = sectorStatics(s, await read(s.sid), await read(s.sidi), sidg); } catch (e) {
+      if (!sidg) throw e;
+      this.log(`objects: sector ${s.index} .sidgo unreadable (${(e as Error).message}); without its designer statics`);
+      list = sectorStatics(s, await read(s.sid), await read(s.sidi));
+    }
     // reset() while reading (a world change): these are the old world's statics, not the next one's.
     if (this.bySector.get(s.index) !== mark) return 0;
     this.addStatics(s.index, list);
