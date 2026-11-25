@@ -124,6 +124,15 @@ loot phase.
 - The step-back, driven live with the same functions: 120 → 700 units in one try.
 - The forced-deflect run above failed as it should: three deflects, then the refusal of a dead caster.
 - On the same build: `?e2e=travel` (×3), `relog` and `fight` passed. `items` ran last on each server.
+- **After merging master (followup2: per-row loot, up to six kills for a single-item corpse).** That phase casts
+  through the same `castUntilHit`: a deflected NPC is cast at again after the cooldown instead of being left shooting.
+  - One fresh server: `?e2e=travel`, then `?e2e=items`, both passed.
+  - The items run also met a second silent failure: the first cast (E Pluribus Neo Crusader, 597 units) logged
+    `[ABILITY] Sight blocked ability 57 on view 16` (`AbilityTargets.Land` → `CombatSight.Between`): no line, no
+    refusal.
+  - The phase saw no outcome within 10 s and moved on to the next NPC: Blood Noble at 952, a hit (83/36) and the
+    kill.
+  - The single-item take passed.
 
 ## One `.uia` module registry (merge with master, 2026-11-25)
 
