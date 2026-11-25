@@ -258,3 +258,17 @@ describe('emotes', () => {
     expect(hex(S.stanceRecord(S.STANCE.sit))).toBe('34 0a');
   });
 });
+
+import { parseCookbook } from '../src/formats/cookbook';
+describe('Cookbook.cbb', () => {
+  it('parses recipes to the last byte', () => {
+    const w = new W().u32(1).u32(2);
+    w.u32(0).u32(1).str('ICP0').u32(0x28000b6f).u32(0x5e000029).u32(5).u32(2399).u32(2435).u32(2438).u32(7458).u32(2472).u32(2454);
+    w.u32(0).u32(2).str('FFC0').u32(0).u32(0).u32(2).u32(7458).u32(7336).u32(7336);
+    const book = parseCookbook(w.bytes());
+    expect(book.get(2399)).toEqual({ result: 2399, level: 1, type: 'ICP0', ingredients: [2435, 2438, 7458, 2472, 2454] });
+    expect(book.get(7458)!.ingredients).toEqual([7336, 7336]);
+    expect(() => parseCookbook(new Uint8Array([...w.bytes(), 0]))).toThrow(/trailing/);
+    expect(() => parseCookbook(w.bytes().subarray(0, 30))).toThrow(/past the end/);
+  });
+});

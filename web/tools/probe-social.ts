@@ -55,7 +55,7 @@ if (mode === 'vendors') {
 if (mode === 'gob') {
   const { Gob, GOB_PACK } = await import('../src/ui/install/gob');
   const gob = await Gob.open(await store.fs.open(GOB_PACK));
-  for (const id of process.argv.slice(3).map(Number)) { const r = await gob.record(id); console.log(id, r?.name, r?.infoId?.toString(16), r?.infoId ? strings.get(r.infoId) : ''); }
+  for (const id of process.argv.slice(3).map(Number)) { const r = await gob.record(id); console.log(id, r?.name, r?.infoId?.toString(16), r?.infoId ? strings.get(r.infoId) : '', 'price', r?.price, 'complexity', r?.complexity); }
 }
 
 if (mode === 'uia') {
@@ -71,4 +71,13 @@ if (mode === 'uia') {
     };
     for (const r of l.roots) walk(r, 0);
   }
+}
+
+if (mode === 'cookbook') {
+  const { parseCookbook, COOKBOOK_PATH } = await import('../src/formats/cookbook');
+  const t = performance.now();
+  const bytes = await store.readPath(COOKBOOK_PATH);
+  const book = parseCookbook(bytes);
+  console.log(`${COOKBOOK_PATH}: ${bytes.length} bytes, ${book.size} distinct results in ${(performance.now() - t).toFixed(0)} ms`);
+  for (const id of (a ? [a, b] : ['2399', '7458']).filter(Boolean).map(Number)) console.log(id, book.get(id));
 }
