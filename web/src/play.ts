@@ -7,20 +7,26 @@
  * other players, NPCs and objects appear as placeholder markers (src/render/markers.ts) with nameplates, move with
  * interpolation and disappear on view delete. The dev observer's stream goes through a second store, which is how the
  * e2e run checks what the server relays about us.
+ *
+ * Avatars (docs/AVATARS.md): entities with an RSIDescription are drawn as Stage 3 characters (src/game/avatars.ts),
+ * our own from the self-view creation (third person, V); markers stay as the fallback.
  */
 import { AssetStore } from './assets';
 import type { SectorInfo } from './formats/metr';
 import { ProxyClient } from './net/client';
-import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw } from './net/protocol';
+import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
 import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
 import { MarkerRenderer } from './render/markers';
+import { Avatars } from './game/avatars';
+import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
-import { loadDistrict, loadWorldIndex, nearestSectors } from './world/district';
+import { loadWorldIndex, nearestSectors } from './world/district';
+import { World } from './world/world';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
 import { mountHud, type Hud } from './ui';
 
@@ -42,11 +48,18 @@ const log = (s: string) => {
 const EYE = 70;
 const WALK = 450, RUN = 1600;
 const SEND_MS = 100;      // position updates at 10 Hz while moving
-const SELF_MARKER = -2;   // marker id of our own body (third person)
+const SELF_MARKER = -2;   // marker / avatar id of our own body (third person)
 
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
+let streaming: World | undefined;
+let avatars: Avatars | undefined;
+let occlusion: PlateOcclusion | undefined;
+/** This frame's nameplates (anchors for the occlusion test after rendering). */
+let framePlates = new Map<number, Plate>();
+/** Plate occlusion on (?plates=all turns it off). */
+let occludePlates = params.get('plates') !== 'all';
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
@@ -77,20 +90,22 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
 const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').replace(/\/ws$/, '');
 
-// ---------------------------------------------------------------- entities → markers
+// ---------------------------------------------------------------- entities → avatars (markers as the fallback)
 world.on((what, e) => {
-  if (!markers) return;
+  if (!avatars) return;
   if (what === 'add') {
-    markers.add(e.view, { kind: e.kind });
+    avatars.set(e.view, { kind: e.kind, rsi: e.attrs.RSIDescription, name: e.name });
     if (e.name) log(`sees ${e.kind} ${e.name} (view ${e.view}, goid ${e.goid}) at ${e.pos ? fmt(e.pos) : '?'}`);
+  } else if (what === 'update') {
+    avatars.set(e.view, { kind: e.kind, rsi: e.attrs.RSIDescription, name: e.name }); // no-op unless the RSI changed
   } else if (what === 'remove') {
-    markers.remove(e.view);
+    avatars.remove(e.view);
     if (e.name) log(`view ${e.view} (${e.name}) deleted`);
   }
 });
@@ -118,9 +133,15 @@ async function useInstall(fs: InstallFS) {
   if (!markers) {
     markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
     renderer.drawables.add(markers);
-    markers.add(SELF_MARKER, { kind: 'self' });
   }
   store = await AssetStore.open(fs);
+  if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
+  const w = wasm;
+  avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  avatars.log = log;
+  renderer.drawables.add(avatars);
+  occlusion ??= new PlateOcclusion(renderer.device);
+  avatars.set(SELF_MARKER, { kind: 'self' });
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
 }
@@ -198,21 +219,17 @@ async function enterWorld(charId: number, handle: string) {
   net.spawn = spawn; net.feet = [...spawn]; net.inWorld = false; net.lastSent = [...spawn];
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
+  avatars?.set(SELF_MARKER, { kind: 'self', rsi: self.attrs.RSIDescription ? unhex(self.attrs.RSIDescription) : null, name: handle });
 
   const here = sectorAt(spawn) ?? net.sectors[0];
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
-  const g = await loadDistrict(store, wasm, net.sectors, { sectors: pick.map((s) => s.index), includeProps: true });
-  renderer.setGeometry(g);
-  const queue = [...g.textures];
-  const worker = async () => {
-    for (let rid; (rid = queue.pop()) !== undefined;) {
-      if (!store!.has(rid) || renderer!.hasTexture(rid)) continue;
-      renderer!.addTexture(rid, await store!.read(rid), wasm!);
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts).
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? 'medium', log });
+  await streaming.ready(spawn);
+  const g = { stats: { triangles: streaming.stats().triangles } };
   const t2 = performance.now();
   const navCount = await loadNav(pick);
   net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
@@ -404,6 +421,68 @@ function npcCheck() {
   return { npcs: npcs.length, onMesh, onFloor, moving: npcs.filter((e) => e.updates > 0).length, sample };
 }
 
+/**
+ * Avatars against entities: every entity with an RSIDescription has a loaded avatar (not the marker fallback), and
+ * each avatar stands where the entity is drawn: feet at the interpolated server position − 95, placed this frame.
+ * NPC feet are also compared with the nav floor under them. Our own avatar comes from the self-view creation.
+ */
+async function avatarCheck(timeoutMs = 20000) {
+  if (!avatars) return { pass: false, error: 'no avatars' };
+  await Promise.race([avatars.settled(), new Promise((r) => setTimeout(r, timeoutMs))]);
+  // Place everything for this moment (draws one frame directly: rAF may not run in a hidden tab).
+  const now = performance.now();
+  drawFrame(now, 0);
+  const rows: any[] = [];
+  let withRsi = 0, withAvatar = 0, maxFeet = 0, maxSample = 0, maxFloor = 0, onFloor = 0;
+  const missing: unknown[] = [];
+  for (const e of world.entities.values()) {
+    const rsi = e.attrs.RSIDescription;
+    if (!rsi || rsi.every((b) => b === 0)) continue;
+    withRsi++;
+    const i = avatars.info(e.view);
+    if (!i || !i.avatar || !i.feet || !i.pos) { if (missing.length < 10) missing.push({ view: e.view, name: e.name, look: i?.look, failed: i?.failed }); continue; }
+    withAvatar++;
+    const feetD = Math.hypot(i.feet[0] - i.pos[0], i.feet[1] - (i.pos[1] - POSITION_ABOVE_FLOOR), i.feet[2] - i.pos[2]);
+    const s = world.sample(e, now);
+    const sampleD = s ? Math.hypot(s.pos[0] - i.pos[0], s.pos[1] - i.pos[1], s.pos[2] - i.pos[2]) : 0;
+    maxFeet = Math.max(maxFeet, feetD); maxSample = Math.max(maxSample, sampleD);
+    const h = nav.locate(i.pos[0], i.pos[1], i.pos[2]);
+    if (h) { const fd = Math.abs(i.feet[1] - h.floorY); maxFloor = Math.max(maxFloor, fd); if (fd < 2) onFloor++; }
+    if (rows.length < 8) rows.push({ view: e.view, name: e.name, kind: e.kind, look: i.look, model: i.model, state: i.state, speed: i.speed, groundOffset: i.groundOffset, height: i.height, feet: i.feet.map((v) => +v.toFixed(1)), floor: h ? +h.floorY.toFixed(1) : null });
+  }
+  const self = avatars.info(SELF_MARKER);
+  const selfOk = !!self?.avatar && !!self.feet && !!net.feet && Math.hypot(self.feet[0] - net.feet[0], self.feet[1] - (net.feet[1] - POSITION_ABOVE_FLOOR), self.feet[2] - net.feet[2]) < 0.01;
+  const offsets = avatars.ids().map((id) => avatars!.info(id)?.groundOffset).filter((v): v is number => v != null);
+  const r = {
+    entities: world.entities.size, withRsi, withAvatar, missing, failures: [...avatars.failures],
+    maxFeetDelta: +maxFeet.toFixed(4), maxSampleDelta: +maxSample.toFixed(2), npcsOnNavFloor: onFloor, maxFloorDelta: +maxFloor.toFixed(2),
+    groundOffset: offsets.length ? { min: +Math.min(...offsets).toFixed(1), max: +Math.max(...offsets).toFixed(1) } : null,
+    self: self && { look: self.look, model: self.model, avatar: self.avatar, feet: self.feet?.map((v) => +v.toFixed(1)), ok: selfOk },
+    stats: avatars.stats, plates: occlusion ? { ...occlusion.last, at: undefined } : null, sample: rows, pass: false,
+  };
+  r.pass = withRsi > 0 && withAvatar === withRsi && maxFeet < 0.01 && maxSample < 60 && selfOk;
+  return r;
+}
+
+/** Frame times over `ms` (rAF), with the avatar stats at the end. */
+async function perf(ms = 5000, lod = true) {
+  if (avatars) avatars.lod = lod;
+  const times: number[] = [], upd: number[] = [], cpu: number[] = [];
+  const t0 = performance.now();
+  let prev = t0;
+  while (performance.now() - t0 < ms) {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const t = performance.now();
+    times.push(t - prev); prev = t;
+    upd.push(avatars?.stats.updateMs ?? 0); cpu.push(lastRenderCpuMs);
+  }
+  if (avatars) avatars.lod = true;
+  const q = (a: number[], f: number) => { const b = [...a].sort((x, y) => x - y); return +b[Math.min(b.length - 1, Math.floor(f * b.length))].toFixed(2); };
+  const mean = (a: number[]) => +(a.reduce((x, y) => x + y, 0) / Math.max(1, a.length)).toFixed(2);
+  return { lod, frames: times.length, frameMs: { mean: mean(times), p50: q(times, 0.5), p95: q(times, 0.95) }, avatarUpdateMs: { mean: mean(upd), p95: q(upd, 0.95) },
+    renderCpuMs: { mean: mean(cpu), p95: q(cpu, 0.95) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
+}
+
 // ---------------------------------------------------------------- end-to-end check (?e2e)
 async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
@@ -436,13 +515,14 @@ async function e2e() {
     };
     out.views = { self: { ...world.stats }, observer: { ...watch.stats }, entities: world.entities.size, errors: world.lastErrors.slice(-5) };
     out.npcs = npcCheck();
+    out.avatars = await avatarCheck();
     const saved = await saveAndCheck();
     if (saved) out.saved = { pos: [saved.X, saved.Y, saved.Z], distanceFromClient: +Math.hypot(saved.X - net.feet![0], saved.Z - net.feet![2]).toFixed(3) };
     out.problems = [...client!.problems];
     const rel = out.observerRelayed as any;
     const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
     const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
-    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass);
+    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass);
     if (params.get('e2e') === 'relog') {
       // Log out and back in: the server should spawn us where we walked to. It releases a character only after
       // 30 s without UDP (there's no instant logout without the 30 s jack-out), so wait that out first. Meanwhile
@@ -470,6 +550,9 @@ async function e2e() {
       await enterWorld(ch.charId, ch.handle);
       out.relogSpawn = net.spawn;
       out.relogDistance = +dist(net.spawn!, final).toFixed(3);
+      await new Promise((r) => setTimeout(r, 3000)); // let the views around the new spawn arrive
+      out.relogAvatars = await avatarCheck();
+      out.pass = out.pass && (out.relogAvatars as any).pass;
       out.pass = out.pass && (out.relogDistance as number) < 1 && (!client!.hello!.observer || (out.observerDelete as any).gone);
     }
   } catch (e) {
@@ -536,34 +619,77 @@ const wrap = (t: string) => t.replace(/(.{1,64})(\s|$)/g, '$1\n    ').trimEnd();
 const age = (t: number) => `${((performance.now() - t) / 1000).toFixed(1)} s ago`;
 
 /** Positions this frame: markers and nameplates for every entity with a position. */
-function drawEntities(now: number) {
-  if (!markers) return;
+function drawEntities(now: number, dt: number) {
+  if (!avatars) return;
   const pl = new Map<number, Plate>();
   for (const e of world.entities.values()) {
     const s = world.sample(e, now);
     if (!s) continue;
-    markers.update(e.view, { pos: s.pos, yaw: byteToYaw(s.yaw) });
-    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: s.pos });
+    avatars.place(e.view, s.pos, byteToYaw(s.yaw), now);
+    // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
+    const top = avatars.headTop(e.view);
+    const at: V3 = top !== null ? [s.pos[0], top + PLATE_GAP - plates.lift, s.pos[2]] : s.pos;
+    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at, occluded: occludePlates && !!occlusion?.occluded(e.view) });
   }
-  if (net.feet) markers.update(SELF_MARKER, { pos: net.feet, yaw: cam.yaw });
-  if (thirdPerson) markers.hidden.delete(SELF_MARKER); else markers.hidden.add(SELF_MARKER);
+  if (net.feet) avatars.place(SELF_MARKER, net.feet, cam.yaw, now);
+  avatars.setHidden(SELF_MARKER, !thirdPerson);
+  avatars.update(dt, cam.pos, renderer?.lastViewProj);
   if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
+  framePlates = pl;
 }
+/** Gap between the top of the head and the bottom of the nameplate. */
+const PLATE_GAP = 12;
+const avatarLine = () => {
+  const s = avatars!.stats;
+  return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws` +
+    (occlusion ? `
+plates         ${occlusion.last.occluded}/${occlusion.last.tested} hidden behind the world (depth test, read back in ${occlusion.last.ms} ms)` : '');
+};
 const label = (e: Entity) => (e.name ?? `${e.kind} ${e.goid}`) + (e.dead ? ' (dead)' : '');
 
 let last = performance.now();
+let lastRenderCpuMs = 0;
+/** Entities, avatars and the world for one frame. */
+function drawFrame(now: number, dt: number) {
+  drawEntities(now, dt);
+  if (renderer) {
+    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
+      canvas.width = Math.max(1, canvas.clientWidth * devicePixelRatio);
+      canvas.height = Math.max(1, canvas.clientHeight * devicePixelRatio);
+    }
+    streaming?.update(cam.pos);
+    lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
+    // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
+    if (occludePlates && occlusion) {
+      occlusion.test(renderer.depthTexture, renderer.lastViewProj,
+        [...framePlates].map(([id, p]) => ({ id, pos: [p.pos[0], p.pos[1] + plates.lift, p.pos[2]] as V3 })));
+    }
+  }
+}
+
+/**
+ * Draws n frames directly (no rAF: the browser pane throttles rAF when hidden), dt apart in entity time, and returns
+ * the CPU cost of each part. For checks and benchmarks; the GPU time is the renderer's timestamp query, if any.
+ */
+async function tick(n = 1, dt = 1 / 60) {
+  const upd: number[] = [], cpu: number[] = [], total: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now();
+    drawFrame(t0, dt);
+    total.push(performance.now() - t0);
+    upd.push(avatars?.stats.updateMs ?? 0); cpu.push(lastRenderCpuMs);
+    if (renderer && i % 10 === 9) await renderer.device.queue.onSubmittedWorkDone();
+  }
+  if (renderer) await renderer.device.queue.onSubmittedWorkDone();
+  const mean = (a: number[]) => +(a.reduce((x, y) => x + y, 0) / Math.max(1, a.length)).toFixed(3);
+  const p95 = (a: number[]) => +[...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(0.95 * a.length))].toFixed(3);
+  return { frames: n, cpuFrameMs: { mean: mean(total), p95: p95(total) }, avatarUpdateMs: { mean: mean(upd), p95: p95(upd) }, renderCpuMs: { mean: mean(cpu), p95: p95(cpu) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
+}
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   move(dt);
-  drawEntities(now);
-  if (renderer) {
-    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
-      canvas.width = canvas.clientWidth * devicePixelRatio;
-      canvas.height = canvas.clientHeight * devicePixelRatio;
-    }
-    renderer.render(cam, canvas);
-  }
+  drawFrame(now, dt);
   const f = net.feet, h = net.navHit, rel = net.relayed;
   const ents = [...world.entities.values()];
   const count = (k: string) => ents.filter((e) => e.kind === k).length;
@@ -577,6 +703,7 @@ function frame(now: number) {
     f ? (h ? `nav            sector ${h.sector.info.index} region ${h.region} polygon ${h.polygon} floor ${h.floorY.toFixed(1)}${net.grounded ? '' : '  [falling]'}` : 'nav            no polygon (free move)') : '',
     f ? `sent ${net.movesSent} position updates${net.lastSent ? '; last ' + fmt(net.lastSent) : ''}` : '',
     rel.last ? `observer sees  ${fmt(rel.last)}  Δ ${f ? dist(rel.last, f).toFixed(1) : '?'}  (${rel.matched}/${rel.count} = sent, ${age(rel.at)})` : '',
+    avatars ? avatarLine() : '',
     `entities       ${count('player')} players, ${count('npc')} NPCs, ${count('object')} objects  (views parsed ${world.stats.sections}, errors ${world.stats.errors}, deletes ${world.stats.deletes})`,
     net.saved ? `DB saved       ${fmt([net.saved.X, net.saved.Y, net.saved.Z])}  (${age(net.saved.at)})` : '',
     net.sector ? `server ?sector: ${wrap(net.sector.text)}  (${age(net.sector.at)})` : '',

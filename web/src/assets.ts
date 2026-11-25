@@ -32,7 +32,8 @@ export class AssetStore {
       if (!p) { p = this.fs.open('packmaps/' + name); this.packs.set(name, p); }
       src = await p;
     } else {
-      src = await this.fs.open(r.path!);
+      // Loose records' path components omit the leading "resource/" (e.g. environment/calendar/clearday.tsec).
+      src = await this.fs.open(r.path!).catch(() => this.fs.open('resource/' + r.path!));
       const data = await src.read(0, src.size);
       this.bytesRead += data.length; this.reads++;
       return data;

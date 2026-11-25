@@ -1,0 +1,280 @@
+/**
+ * The combat controller: takes decoded combat traffic (src/net/combat.ts: server RPCs and view events) and drives the
+ * animation, placement, FX, audio, camera and HUD interfaces (src/combat/types.ts).
+ *
+ * What it does with each input:
+ *  - combat init (master-view sized message) -> a fight: centre, fighter slots -> handles -> entities; HUD combatStart.
+ *  - combat view round record -> each new entry (deduplicated by sequence, as client.dll 625f7350 does) is planned
+ *    (choreography.ts) and scheduled from the fight's anchor (local time of the init ~ the combat view's StartTime;
+ *    entries carry startMs relative to it and arrive about 200 ms ahead). A late entry starts at once with its
+ *    clips offset, like the client's late-time correction (entry flag bit). The final record (removal mask) or the
+ *    combat view's delete ends the fight.
+ *  - RPC 45 -> HUD round (outcome names, rolls, damage); its damage is shown at the hit time of the entry that comes
+ *    with it (or after `damageFallbackMs`).
+ *  - RPC 47 / 46 / 80 ac / 80 ba / 80 bc / 80 bd / 81 68 / 81 19 -> HUD events.
+ *  - own/NPC/player view attributes -> HUD health, IS, death, conditions, combatant mode; EffectID with a new counter ->
+ *    FX + audio on that entity; animation blocks with a target (gunshots) -> HUD shot.
+ *  - `clipEvent(entity, command)` -> the host calls it for `.ana` event strings as Stage 3 plays clips
+ *    (`mc hit_mf`, `wc Shot_MF`, `sound left_footstep`, `fx name`) -> FX + audio by name.
+ */
+import { animCommandCandidates, parseAnimFxCommands } from '../formats/fxb';
+import {
+  CombatRpc, CombatViewEvent, Condition, RoundEntry, RoundRecord, RoundResult, decodeCombatRpc,
+} from '../net/combat';
+import { ChoreographyPlan, planEntry } from './choreography';
+import type { Clock, CombatSinks, EntityId, EntityResolver, FxNames, MoveSource, Vec3 } from './types';
+
+export interface ControllerOptions {
+  sinks: CombatSinks;
+  moves: MoveSource;
+  entities: EntityResolver;
+  clock?: Clock;
+  fxNames?: FxNames;
+  /** Ground surface for footsteps until materials map to surfaces (fx_footsteps_*_<surface>). */
+  surface?: string;
+  /** Show a round's damage this long after RPC 45 when no round entry follows it. */
+  damageFallbackMs?: number;
+  /** Fraction of the main exchange at which the hit lands when the ILDB doesn't tell (choreography.hitTime). */
+  hitFraction?: number;
+  /** The own player's entity (view 2). */
+  selfEntity?: EntityId;
+}
+
+interface Fight {
+  combatView: number;
+  centre: Vec3;
+  /** slot -> handle */
+  slots: Map<number, number>;
+  anchor: number;
+  seen: Set<number>;
+  timers: unknown[];
+  plans: ChoreographyPlan[];
+}
+
+const realClock: Clock = {
+  now: () => performance.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
+export const RESULT_NAMES: [number, string][] = [
+  [RoundResult.ONE_HIT, 'oneHit'], [RoundResult.NO_HIT, 'noHit'], [RoundResult.BOTH_HIT, 'bothHit'], [RoundResult.DRAW, 'draw'],
+  [RoundResult.FINISHING_MOVE, 'finishingMove'], [RoundResult.SPECIAL_MOVE, 'specialMove'], [RoundResult.WITHDRAW, 'withdraw'],
+  [RoundResult.OPPORTUNITY_ATTACK, 'opportunityAttack'],
+];
+export const resultNames = (r: number) => RESULT_NAMES.filter(([b]) => r & b).map(([, n]) => n);
+export const conditionNames = (f: number) => ([
+  [Condition.DAZE, 'dazed'], [Condition.OFF_BALANCE, 'offBalance'], [Condition.STAGGERED, 'staggered'], [Condition.IN_COMBAT, 'inCombat'],
+  [Condition.SITTING, 'sitting'], [Condition.PVP, 'pvp'],
+] as [number, string][]).filter(([b]) => f & b).map(([, n]) => n);
+
+export class CombatController {
+  readonly fights = new Map<number, Fight>();
+  /** Diagnostics: entries planned, steps run, moves / animation ids the data couldn't resolve. */
+  readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0 };
+  private readonly clock: Clock;
+  private readonly effectCounters = new Map<EntityId, number>();
+  private pendingDamage: { amount: number; absorbed: number; entity: EntityId }[] = [];
+  private damageTimer: unknown;
+  private readonly self: EntityId;
+
+  constructor(private readonly o: ControllerOptions) {
+    this.clock = o.clock ?? realClock;
+    this.self = o.selfEntity ?? 2;
+  }
+
+  // ---------------------------------------------------------------- inputs
+
+  /** A raw server RPC record; non-combat ones are ignored. */
+  rpcRecord(rec: Uint8Array) {
+    const d = decodeCombatRpc(rec);
+    if (d) this.rpc(d);
+  }
+
+  rpc(r: CombatRpc) {
+    this.stats.rpcs++;
+    const hud = this.o.sinks.hud;
+    switch (r.op) {
+      case 'targetLock': hud?.emit({ type: 'targetLock', target: this.o.entities.entityOfHandle(r.target), locked: r.locked }); break;
+      case 'roundState': {
+        const m = r.next ?? r.move;
+        hud?.emit({ type: 'nextMove', kind: r.kind, tactic: m.tactic, ability: m.ability || null, withdrawing: m.flag === 2 });
+        break;
+      }
+      case 'roundResult': {
+        const target = this.o.entities.entityOfHandle(r.target);
+        hud?.emit({ type: 'round', round: r.round, won: r.won === 1, result: r.result, resultNames: resultNames(r.result),
+          damageToPlayer: r.damageToPlayer, playerAbsorbed: r.playerAbsorbed, damageToTarget: r.damageToTarget, targetAbsorbed: r.targetAbsorbed,
+          playerTactic: r.player.tactic, opponentTactic: r.opponent.tactic, playerRoll: r.player.attackRoll, opponentRoll: r.opponent.attackRoll,
+          ability: r.player.ability || null, target });
+        if (r.damageToTarget > 0 && target !== undefined) this.pendingDamage.push({ entity: target, amount: r.damageToTarget, absorbed: r.targetAbsorbed });
+        if (r.damageToPlayer > 0) this.pendingDamage.push({ entity: this.self, amount: r.damageToPlayer, absorbed: r.playerAbsorbed });
+        if (this.pendingDamage.length) {
+          if (this.damageTimer !== undefined) this.clock.clearTimeout(this.damageTimer);
+          this.damageTimer = this.clock.setTimeout(() => this.flushDamage(), this.o.damageFallbackMs ?? 600);
+        }
+        break;
+      }
+      case 'castBar': hud?.emit({ type: 'cast', ability: r.ability, seconds: r.seconds }); break;
+      case 'abilityRefused': hud?.emit({ type: 'refused', ability: r.ability, error: r.error }); break;
+      case 'modifier': hud?.emit({ type: 'modifier', ability: r.ability, stat: r.stat, value: r.value, on: !r.off, record: r.record, kind: r.kind }); break;
+      case 'timer': if (r.timerType === 1) hud?.emit({ type: 'cooldown', id: r.id, seconds: r.seconds, start: r.start }); break;
+      case 'combatLog': hud?.emit({ type: 'combatLog', hit: r.result === 3, damage: r.damage, attackerIsYou: r.attackerIsYou,
+        text: `${r.attackerName} ${r.result === 3 ? 'hits' : 'misses'} ${r.defenderName}${r.result === 3 ? ` for ${r.damage}` : ''}` }); break;
+      case 'lootWindow': hud?.emit({ type: 'loot', info: r.info }); break;
+      default: break;
+    }
+  }
+
+  view(events: CombatViewEvent[]) {
+    for (const e of events) this.viewEvent(e);
+  }
+
+  viewEvent(e: CombatViewEvent) {
+    this.stats.viewEvents++;
+    const { hud, fx, audio } = this.o.sinks;
+    const ent = (v: number) => this.o.entities.entityOfView(v);
+    switch (e.type) {
+      case 'combatInit': this.startFight(e.combatView, e.record); break;
+      case 'combatView': if (e.record) this.roundRecord(e.view, e.record); break;
+      case 'deleted': if (this.fights.has(e.view)) this.endFight(e.view, 'deleted'); break;
+      case 'health': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'health', entity: id, health: e.health, max: e.max }); break; }
+      case 'innerStrength': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'innerStrength', entity: id, value: e.value }); break; }
+      case 'dead': { const id = ent(e.view); if (id !== undefined && e.dead) hud?.emit({ type: 'death', entity: id }); break; }
+      case 'conditions': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'conditions', entity: id, flags: e.flags, names: conditionNames(e.flags) }); break; }
+      case 'combatantMode': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'combatantMode', entity: id, ready: e.mode === 0x21 }); break; }
+      case 'effect': {
+        const id = ent(e.view);
+        if (id === undefined || !e.effectId) break;
+        // A repeated EffectID with the same counter is the same effect (the counter changes per trigger).
+        if (e.counter !== undefined && this.effectCounters.get(id) === e.counter) break;
+        if (e.counter !== undefined) this.effectCounters.set(id, e.counter);
+        fx?.play(e.effectId, { entity: id });
+        audio?.playFx(e.effectId, { entity: id });
+        break;
+      }
+      case 'action': {
+        const id = ent(e.view);
+        if (id !== undefined && e.target !== undefined && e.kind === 0x01) {
+          hud?.emit({ type: 'shot', shooter: id, target: this.o.entities.entityOfHandle(e.target), hit: e.hit });
+        }
+        break;
+      }
+      default: break;
+    }
+  }
+
+  /**
+   * An event string from a playing `.ana` clip (Stage 3 exposes clip events): plays the effects it names. Returns the
+   * effect ids played.
+   */
+  clipEvent(entity: EntityId, command: string): number[] {
+    const names = this.o.fxNames;
+    if (!names) return [];
+    const played: number[] = [];
+    for (const cmd of parseAnimFxCommands(command)) {
+      for (const cand of animCommandCandidates(cmd, this.o.surface)) {
+        const ids = names.find(cand);
+        if (!ids.length) continue;
+        const id = ids[0];
+        this.o.sinks.fx?.play(id, { entity });
+        this.o.sinks.audio?.playFx(id, { entity });
+        played.push(id);
+        break;
+      }
+    }
+    return played;
+  }
+
+  /** Cancels every scheduled step (leaving the world, tests). */
+  dispose() {
+    for (const f of this.fights.values()) for (const t of f.timers) this.clock.clearTimeout(t);
+    this.fights.clear();
+    if (this.damageTimer !== undefined) this.clock.clearTimeout(this.damageTimer);
+  }
+
+  // ---------------------------------------------------------------- fights
+
+  private startFight(combatView: number, rec: RoundRecord) {
+    let f = this.fights.get(combatView);
+    if (!f) {
+      f = { combatView, centre: rec.centre, slots: new Map(), anchor: this.clock.now(), seen: new Set(), timers: [], plans: [] };
+      this.fights.set(combatView, f);
+    }
+    for (const s of rec.fighters) f.slots.set(s.slot, s.handle);
+    this.o.sinks.hud?.emit({ type: 'combatStart', combatView, centre: f.centre,
+      fighters: [...f.slots].map(([slot, handle]) => ({ slot, handle, entity: this.o.entities.entityOfHandle(handle) })) });
+    this.entries(f, rec.entries);
+  }
+
+  private roundRecord(view: number, rec: RoundRecord) {
+    let f = this.fights.get(view);
+    if (!f) { this.startFight(view, rec); return; } // joined mid-fight: the record names the changed fighters
+    for (const s of rec.fighters) f.slots.set(s.slot, s.handle);
+    for (const s of rec.removedSlots) f.slots.delete(s);
+    this.entries(f, rec.entries);
+    if (rec.removedSlots.length && f.slots.size === 0) this.endFight(view, 'final');
+  }
+
+  private endFight(view: number, reason: 'final' | 'deleted') {
+    const f = this.fights.get(view);
+    if (!f) return;
+    // Scheduled steps keep running: the last exchange (often the finishing move) plays out after the teardown.
+    this.fights.delete(view);
+    this.o.sinks.hud?.emit({ type: 'combatEnd', combatView: view, reason });
+  }
+
+  private entries(f: Fight, entries: RoundEntry[]) {
+    for (const e of [...entries].sort((a, b) => a.sequence - b.sequence)) {
+      if (f.seen.has(e.sequence)) continue;
+      f.seen.add(e.sequence);
+      this.schedule(f, e);
+    }
+  }
+
+  private schedule(f: Fight, e: RoundEntry) {
+    const ent = (slot: number) => { const h = f.slots.get(slot); return h === undefined ? undefined : this.o.entities.entityOfHandle(h); };
+    const plan = planEntry(e, { first: ent(e.firstSlot), second: ent(e.secondSlot) }, f.centre, this.o.moves, { hitFraction: this.o.hitFraction });
+    f.plans.push(plan);
+    this.stats.entries++;
+    this.stats.missingMoves += plan.missing.moves.length;
+    this.stats.missingAnimIds += plan.missing.animIds.length;
+    const start = f.anchor + e.startMs;
+    const late = Math.max(0, this.clock.now() - start);
+    if (late > 0) this.stats.lateEntries++;
+    const { anim, place, camera } = this.o.sinks;
+    // Damage from the RPC 45 that came with this entry lands at the hit.
+    const damage = this.pendingDamage;
+    if (damage.length) {
+      this.pendingDamage = [];
+      if (this.damageTimer !== undefined) { this.clock.clearTimeout(this.damageTimer); this.damageTimer = undefined; }
+    }
+    const run = (fn: () => void, at: number) => {
+      const delay = start + at - this.clock.now();
+      if (delay <= 0) fn(); else f.timers.push(this.clock.setTimeout(fn, delay));
+    };
+    for (const s of plan.steps) {
+      const offsetMs = Math.max(0, late - s.at);
+      run(() => {
+        this.stats.steps++;
+        switch (s.kind) {
+          case 'place': place?.place(s.entity, s.position, s.yaw, { overMs: Math.max(0, s.overMs - offsetMs) }); break;
+          case 'clip': anim.play(s.entity, s.clip, { keepRootMotion: true, fade: 0.1, offsetMs: offsetMs || undefined }); break;
+          case 'camera': camera?.camera(s.event, { aggressor: plan.first, defender: plan.second, centre: f.centre }); break;
+          case 'dilate': camera?.dilateTime?.(s.duration, s.scale); break;
+          case 'hit': break;
+        }
+      }, s.at);
+    }
+    if (damage.length) {
+      run(() => { for (const d of damage) this.o.sinks.hud?.emit({ type: 'damage', entity: d.entity, amount: d.amount, absorbed: d.absorbed }); }, plan.hitAt);
+    }
+  }
+
+  private flushDamage() {
+    this.damageTimer = undefined;
+    const d = this.pendingDamage;
+    this.pendingDamage = [];
+    for (const x of d) this.o.sinks.hud?.emit({ type: 'damage', entity: x.entity, amount: x.amount, absorbed: x.absorbed });
+  }
+}
