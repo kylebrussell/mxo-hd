@@ -1,6 +1,7 @@
 # Combat in the browser client (play.html)
 
-**Status (2026-11-24):** playable end to end against the disposable server. Close combat with animated interlock,
+**Status (2026-11-25):** playable end to end against the disposable server; at-rest sneak openers (`?e2e=opener`) and
+at-rest special motions (knife throws, Hindering Shot, Deadly Shot: `?e2e=throws`) on mxo-hd 2dbcea49b + PR 1203. Close combat with animated interlock,
 FX, sound, damage numbers, combat log, buff bar, round and tactic display; a gunfight with a gun from `?additem`;
 NPC and own death poses. `play.html?e2e=fight` passes (below); `?e2e=relog` still passes.
 
@@ -157,7 +158,7 @@ No combat mode, RPC 45 or interlock RPCs come with it.
 | Fight kind, release, travel | `src/combat/controller.ts` (`kind`, `endOpener`, the travel steps in `schedule`) | same |
 | Clip root motion | `src/combat/clip-events.ts` (`rootMotion`, `MoveSource.clipRoot`) | same |
 | HUD / checks / host hooks | `src/combat/mount.ts` (`openerStart` / `openerEnd`, `inOpener`, `moveSelf`), `play.ts` `landSelf` | — |
-| E2E | `src/combat/opener-e2e.ts`, `play.html?e2e=opener` | live |
+| E2E | `src/combat/opener-e2e.ts`, `play.html?e2e=opener`; shared steps `src/combat/e2e-abilities.ts` (load, `?addexp`) | live |
 | Probe | `tools/probe-openers.ts` (the 27 moves' clips, durations and root motion) | — |
 | Seed | `proxy/DevServer.cs` `SpyChain` | — |
 
@@ -182,53 +183,174 @@ No combat mode, RPC 45 or interlock RPCs come with it.
   which then echoes that spot. Every other opener puts the fighters back where the server holds them (their short
   F50 / B90 root motions are not applied, as in fights).
 
-**Retaliation is not the opener.** hds answers any landed hostile ability with `MobAggro.Retaliate`, whatever
-`MXO_AGGRO` says: a gun NPC opens fire (a ranged session; the server refuses the next opener with 21
-MustBeOutsideCombat while it lasts), a melee one chases into close combat. The e2e walks out of a gunman's range (or
-withdraws) between openers, and keeps the test character up with `?health 30000`: a level-10 body dies of the return
-fire in a few shots.
+**Retaliation comes after the round (mxo-hd PR 1203).** hds answers any landed hostile ability with
+`MobAggro.Retaliate`, whatever `MXO_AGGRO` says: a gun NPC opens fire (a ranged session: the server refuses the next
+opener with 21 MustBeOutsideCombat while it lasts), a melee one chases into close combat. Since PR 1203 an at-rest
+opener holds that retaliation for the move's duration + 0.7 s (`SneakOpenerRound.Hold` / `RetaliationHold`), the
+moment the round's final record and delete go out; the server logs `[SNEAK-OPENER-ROUND] <npc> retaliation held N s for
+the exchange`. Measured on 2dbcea49b + PR 1203 (`throws-evidence/opener-e2e.json`):
+
+| Opener | Move | Move ms | Server hold | Round end (client, after its start) | First retaliation seen |
+|---|---|---|---|---|---|
+| 286 | 19593 Twist Throw | 2900 | 3.6 s | 3607 ms | gunfire, after the end (≤ 0.6 s) |
+| 387 | 19591 Running Bulldog | 4900 | 5.6 s | 5637 ms | gunfire, after the end (≤ 0.4 s) |
+| 287 | 19597 Suplex | 4166 | 4.9 s | 4941 ms | gunfire, after the end (≤ 0.5 s) |
+
+(and a melee NPC, Gray Kunoichi in an earlier run: its interlock opened 0.7 s after the round's end.) Nothing shoots or
+interlocks while the round plays, so the round plays in full. A recast of the opener during the round is refused with
+23 (CasterStateRequired: the landing broke stealth), never 21. After the round, once the NPC fights, 21 is expected.
+Other abilities still retaliate at once (the throws below).
 
 ### E2E (`play.html?e2e=opener`)
 
-Runs the normal `?e2e` first, then `openerE2e`: loads the Spy core (12 abilities) one root at a time, prerequisites
-first, switches to Spy Style (`80 b9 1112`), then per opener (286 Twist Throw, then 387 Running Bulldog; `&openers=286`
-picks):
-1. loads its branch (unloading the other's: both together are 51 MB of memory, level 10 has 40);
-2. walks 230 units behind the nearest sturdy non-Agent NPC (outside its view), faces it, `?health 30000`,
-   `?stealth invis`, targets and casts; a refused cast tries the next NPC;
-3. checks: the round named the expected move id and name; every planned clip played on its fighter; no `combatStart`,
-   never `inFight`, no combat view left; after the end, the NPC is drawn at its own position facing the yaw of its
-   `0e` update and we face the heading the observer has for us, both within 3°; for 387, our position is the root
-   motion's end landed on the nav floor (floor + 95), the server's stance reset (flags 0x28) echoes it, the observer
-   sees it, and we moved more than 200 units;
-4. ends any retaliation, then the next opener (casting it is the "next opener can be cast" check).
+Runs the normal `?e2e` first, then `openerE2e`: `?addexp` to level 15 when Suplex runs (its closure is 42 memory,
+level 10 has 40, level 15 45), `?health 30000` once, loads the Spy core (12 abilities) one root at a time,
+prerequisites first, switches to Spy Style (`80 b9 1112`), then per opener (286 Twist Throw, 387 Running Bulldog, 287
+Suplex; `&openers=286,287` picks):
+1. loads its branch (unloading the others': the core is 28 memory);
+2. walks 230 units behind the nearest sturdy non-Agent NPC (outside its view), faces it, `?stealth invis`, targets and
+   casts; a refused cast tries the next NPC;
+3. while the round plays, watches for retaliation (a shot from anyone, another combat view) and, 1 s in, casts the
+   same opener again (the recast probe);
+4. checks: the round named the expected move id and name; every planned clip played on its fighter; no `combatStart`,
+   never `inFight`, no combat view left; within 1.5 s of the end, the NPC is drawn at its own position facing the yaw
+   of its latest `0e` update and we face the heading the observer has for us, both within 3° (polled from +0.4 s: the
+   retaliation starts then and turns the NPC or opens its interlock); an opener that killed its target instead keeps
+   the target on its spot (not released); for 387, our position is the root motion's end landed on the nav floor
+   (floor + 95), the server's stance reset (flags 0x28) echoes it, the observer sees it, and we moved more than 200
+   units; retaliation no earlier than the round's end (300 ms slack); the recast probe never refused with 21 and no
+   second round; the server's `retaliation held` line for the target is recorded (`/dev/debuglog`);
+5. disengages (withdraw from an interlock; run 25 m out of a gunman's range, sideways if a wall is in the way), then
+   the next opener: casting it is the "next opener can be cast" check.
+
+What stayed, and why: disengaging between openers (the retaliation still comes, just later, and its ranged session
+refuses the next opener with 21); `?health 30000` (the return fire during the disengage); targets with 900+ health
+(an opener that kills its target leaves no resync to check, which has nothing to do with retaliation). What went: the
+fixed 2.5 s wait before disengaging (retaliation now starts as the round ends), the per-opener `?health`.
 
 The facing checks read the pose the frame loop would draw (`drawnPose` in play.ts) rather than the avatars' last
-placement, which goes stale when the page runs in a background tab (no animation frames).
+placement, which goes stale when the page runs in a background tab (no animation frames). A hidden page also throttles
+timers: in one run 387's clip-end arrival fired 7.7 s after the start (the clip is 4.9 s), after the server's stance
+reset at 5.6 s, so the server echoed the old spot (`travel.arrivedAfterStartMs` and `travel.page` show it). It passed
+on the rerun (arrival 5.1 s).
 
-**Seed.** The test characters own the Spy chain (`proxy/DevServer.cs` `SpyChain`): the two openers' closures from hds
-`data/ability_catalog.json`, at the training levels their dependants need (164 at 17, 284 at 20, 120 at 17, 175 at 19).
-Loading one root at a time avoids the server's batch rule against archived parents trained above the character's level.
-The template also puts Hyper Sprint (184) and Combat Insight (113) in archive slot 1, and the server never loads from
-an ambiguous slot, so the seed moves chain rows out of shared slots.
+**Seed.** The test characters own the Spy chain (`proxy/DevServer.cs` `SpyChain`): the openers' closures from hds
+`data/ability_catalog.json`, at the training levels their dependants need (164 at 17, 284 at 20, 120 at 17, 175 at 19,
+Wicked Aim 278 at 27 for Suplex), plus the throws' chains (below). Loading one root at a time avoids the server's
+batch rule against archived parents trained above the character's level. The template also puts Hyper Sprint (184)
+and Combat Insight (113) in archive slot 1, and the server never loads from an ambiguous slot, so the seed moves chain
+rows out of shared slots.
 
-**Result** (2026-11-25 17:12–17:14 UTC, after merging master 6fdfab4, `preset=medium`; `openers-evidence/opener-e2e.txt`):
+**Result** (2026-11-25 18:56–19:00 UTC, mxo-hd 2dbcea49b + PR 1203, `preset=medium`; `throws-evidence/opener-e2e.json`):
 pass, with the base e2e (nav, avatars, indoor, DB save 0, observer relay 33/33, 0 view errors, 0 decode failures).
-- 286 on Gray Kunoichi: move 19593 Twist Throw, both clips played, released 3.6 s after the start; NPC drawn at its
-  own spot facing its `0e` yaw (130.8°), we face the observer's yaw for us (310.8°). Its retaliation opened its own
-  interlock (another combat view): withdrawn in 8 s.
-- 387 on Lupine Scrapper: move 19591 Running Bulldog; 493 units from where we stood (−70 to the interlock spot, +563
-  root motion) to 19032.8, 495, 4242.7 on the nav floor; the server's stance reset (0x28) and the observer both at that
-  spot; facings within 0°. Its return fire (3 shots) ended by running out of range.
-- Earlier runs on other targets: Twist Throw on E Pluribus Neo Crusader (return fire), Running Bulldog on Sati (the
-  opener killed it: no resync, its death pose kept — why the e2e now prefers NPCs with 900+ health).
+- 286 on E Pluribus Neo Crusader: 19593 Twist Throw, both clips, round over at 3.6 s; NPC facing its `0e` yaw (288.3°),
+  we face the observer's yaw for us (108.3°); recast during the round refused 23; return fire after the end.
+- 387 on Lupine Scrapper: 19591 Running Bulldog, 493 units to 21217.9, 495, 5524.9 on the nav floor, server echo there;
+  facings within 0°.
+- 287 on Accelerated Machine: 19597 Suplex (`Stand_Sneak_Suplex` 4.166 s on us, `V_Stand_Sneak_Suplex_B230` on it),
+  round over at 4.9 s; facings within 0°; recast refused 23; return fire after the end.
+- Earlier runs on this build: Suplex killed Blackwood Mushfake (kept its spot: now accepted); Twist Throw on Gray
+  Kunoichi (melee retaliation 0.7 s after the end, which the old fixed +0.9 s facing check caught mid-interlock).
 
-Kept green on the same branch (`openers-evidence/keep-green.txt`): `?e2e=fight` (8 rounds, Crusader died on a finishing
-move, 103/103 clips, 10/10 damage numbers), `?e2e=relog` (distance 0, observer delete after 30.5 s) and `?e2e=items` (last
-on its server), each pass; `npm test` 519/519, `tsc` and `npm run build` clean.
+Kept green on branch `throws` (2dbcea49b + PR 1203, one fresh server; `throws-evidence/keep-green.txt`): `?e2e=fight`
+(10 rounds with the Crusader ending in a withdraw, 3 shots on Blood Noble, 132/132 clips, 8/8 damage numbers, 0 decode
+failures), `?e2e=relog` (distance 0, observer delete after 30.5 s) and `?e2e=items` (last on its server), each pass;
+`npm test` 526/526, `tsc` and `npm run build` clean.
+
+## At-rest special motions (PlayThrow, mxo-hd PR 1200)
+
+Some specials landed at rest (no fight, no interlock) are shown by one targeted animation block on the caster, naming
+one of the client's built-in actions in the Aggro stance (`StealthShieldAbilities.BuildThrow` / `PlayThrow`, called by
+`AtRestSpecialMotion.Landed` and, with the knife throw, by the Spy throw / sneak abilities):
+
+```
+own view:   02 00 | 01 20 <counter> 01 0c <action> <ability u16> <target handle u32>
+observers:  <caster's view u16> | 01 20 <counter> 01 0c <action> <ability u16> <target handle u32>   (BuildViewUpdate)
+```
+
+State part (mask 01), flags 0x20 (animation block only), kind 01 (targeted: the handle is the receiver's own view +
+spawn of the target), stance 0x0c Aggro. It is a gunshot's shape (`… 01 0c <class 37–3b> 81 00 | 00 10 <target>`);
+the action byte tells them apart: gunshots name FreeAttack<weapon> 0x37–0x3b with a hit/miss marker in the ability
+field, special motions a FreeAttackWeaponSM* action and the ability id. The server's action is the ability's
+`Ability/CastingScript` (279/280 64 = 0x40, 130 93 = 0x5d, 454 96 = 0x60; `CastingScriptIsAggroStance` 1). After
+`MotionSeconds` (1.5 s) the server resets the stance (`DeathPresentation.Build`, own view and watchers).
+
+| Ability | Action | Clip (`tools/probe-throws.ts`) | `.ana` events | Style / weapon |
+|---|---|---|---|---|
+| 279 Deadly Throw, 280 Crippling Throw | 0x40 KnifeThrow | `Aggro_FreeAttackWeaponSMKnifeThrow` 1.5 s | `fx knife_throw` at 0, `mc arm_swoosh` | Spy Style 1112 |
+| 130 Hindering Shot | 0x5d PistolHinderingShot | `Aggro_FreeAttackWeaponSMPistolHinderingShot` | `WC Weapon_Fire 1 LGun NoHitFX` | Handguns 129, a handgun (IWHg) |
+| 454 Deadly Shot | 0x60 RifleDeadlyShot | `Aggro_FreeAttackWeaponSMRifleDeadlyShot` 2.666 s | `WC Weapon_Fire 1 RGun NoHitFX` at 1.423 s | Rifles 147, a rifle (IWRf) |
+
+The decoder (`src/net/combat.ts` `SPECIAL_MOTIONS`, `specialMotionOf`, `specialMotionClip`) knows every FreeAttackWeaponSM*
+entry of the client's built-in action list (hds `ClientDB.AnimationList`, from the mxoemu action.txt dump): 0x40 and
+0x54–0x60, 0x79–0x7e (Pistol Evasion / Barrage / Disarming Shot, Rifle Body / Immobilizing / Three-Round Burst / Steady
+Aim / Crippling Shot, SubM Bullet Spray / Suppression / Controlled Burst / Covering Fire, Dual SubM Direct / Full Auto /
+Full Auto Redux / Pinning, Mini Flash Bomb). The server sends only 0x40, 0x5d and 0x60 today. The probe resolves 19 of the
+20 clips in animations.tbl; 0x5b's `Aggro_FreeAttackWeaponSMSubMSuppressionFire` isn't there (hds data/animations.txt
+lists it with a trailing space).
+
+**What the client does.** `combatEventsFromView` turns the block into `specialMotion` (not a gunshot: `stats.shots`
+stays put). The controller plays the action's Aggro clip on the caster (`Aggro_` + the action's name), with the clip's
+`.ana` events: `fx knife_throw` plays `fx_weapon_knife_throw` (the clip names the projectile effect; it plays on the
+caster, as every effect does: the FX renderer has no flight to a target), and at each `wc Weapon_Fire` key the weapon
+class's generic muzzle flash (pistol `fx_weapon_semiauto_pistol1_muzzle_flash`, rifle `…automaticrifle1…`, SMG
+`…submachinegun1…`; one per gun named on the key; NoHitFX: no impact). HUD: a log line "You: Deadly Throw at <NPC>", and
+`checks().motions`.
+
+**Cast-time animation.** Every ability with a casting time (these four have 2 s) is preceded by the server's own-view
+cast animation (`PlayerPackets.sendPlayerAnimation`: `02 00 01 28 <ctr> 40 00 29 <anim u32> 00 01 <xyz> 20 9f 1e 20 00
+00`). Its trailing `00 00` is a list end; batched with the same flush's attribute updates it lands inside the section,
+and views.ts read it as an entry ("view id 0 inside the list", 4 view errors in the first throws run). `parseViewList`
+now reads past a closing view id with more bytes after it (`closings` counts them).
+
+### E2E (`play.html?e2e=throws`)
+
+Runs the normal `?e2e` first, then `throwsE2e` (`src/combat/throws-e2e.ts`; `&throws=279,454` picks):
+1. `?addexp` to level 46 (Deadly Shot's closure is 56 memory; Rifle Mastery 441 has `ReqCharLevel` 33), `?health 30000`;
+2. per ability: unload what its closure doesn't need, load the closure one root at a time; `?additem` its weapon
+   (Revolver0 2565 for 130, AutomaticRifle1 692 for 454: hds data/weapons.csv, no level requirement) and equip it into
+   the weapon slot (`63 <bag slot> 69`: `CombatSpecials.HinderingShotRefusal` and `HasEquippedRifle` read
+   EquippedItemID); switch to its style (`80 b9 <style>`; special moves need their `CastRequiredCombatStance` style);
+3. from beside the observer (its seeded spot, `?gotopos` back there if a disengage took us far), walk to 8 m of the
+   nearest non-Agent NPC, face it, `?weaken 1`, target and cast. The ability kills its target, so the NPC doesn't
+   retaliate (a gunman's ranged session would refuse the next cast with 21, and running off loses the observer's view
+   of us); a 21 anyway waits 6 s and retries the same target;
+4. checks: our view's record has the expected action, the ability and the target's handle; the action's Aggro clip
+   started on our avatar; the observer's lists carry the same record for our player view (its own decode: the action
+   and so the clip are the same; the observer runs no avatars, so "played on the observer's view" is the record that
+   would play it); no decode failure, no view error.
+
+**Prerequisites** (hds data/ability_catalog.json closures, seeded in `SpyChain`): 279 / 280 through Wicked Aim 278
+(20 / 25 / 27 for 279 / 280 / 287) on the Spy core; 130 through Combat Insight 113, with Handguns 129 (Firearms Expert
+125, Combat Toughness 116 …, the Soldier branch); 454 through Rifle Mastery 441 at 46 (Rifles 147 at 17, Advanced
+Riflery 252 at 30, Firearms Expert 125 at 15). Dev commands used: `?addexp`, `?health`, `?additem`, `?weaken`,
+`?gotopos` (MXO_DEV_COMMANDS=1).
+
+**Result** (2026-11-25 19:05–19:08 UTC, mxo-hd 2dbcea49b + PR 1203, `preset=medium`; `throws-evidence/throws-e2e.json`):
+pass, with the base e2e (nav, avatars, indoor, DB save 0, observer relay 33/33, 0 view errors on either side, 0 decode
+failures).
+
+| Ability | Target | Record (ours) | After the cast | Clip on our avatar | Observer's record for us |
+|---|---|---|---|---|---|
+| 279 Deadly Throw | E Pluribus Neo Crusader | 0x40 → `Aggro_FreeAttackWeaponSMKnifeThrow` | 2.09 s | played | 0x40, view 31 |
+| 280 Crippling Throw | Blood Noble | 0x40 → knife throw | 2.10 s | played | 0x40 |
+| 130 Hindering Shot (Revolver0) | Gray Kunoichi | 0x5d → `Aggro_FreeAttackWeaponSMPistolHinderingShot` | 2.07 s | played | 0x5d |
+| 454 Deadly Shot (AutomaticRifle1) | Merovingian Operative | 0x60 → `Aggro_FreeAttackWeaponSMRifleDeadlyShot` | 6.90 s | played | 0x60 |
+
+The server logged `[AT-REST-MOTION] 279 action 0x40`, `280 action 0x40`, `130 action 0x5d`, `454 action 0x60`. 0 gunshots
+counted, 4 special motions, 7 effects played (0 failures). Deadly Shot's record came 2.9 s after the cast in an
+earlier run and 6.9 s in this one (not understood; the e2e waits 10 s and also takes a late record). Earlier runs on
+this build: without `?weaken` the first throw's gunman kept a ranged session going and the next cast was refused 21
+three times; the cast-time animation's `00 00` gave 4, then 2 view errors (fixed above).
 
 ## Our own bugs fixed
 
+- **A closing view id inside a section** (the cast-time animation's `00 00`, see "At-rest special motions") read as a
+  bad entry: `parseViewList` now reads past it (`tests/combat-throws.test.ts`).
+- **A PlayThrow record counted as a gunshot**: it has a gunshot's shape, and the controller played the pistol free
+  attack for it (action 0x40 isn't a weapon class). Now a `specialMotion`.
+- **e2e runs stuck against a wall**: `walkTo` never gives up on a leg that slides along a wall; the e2es' runs now stop
+  after 20 s (`maxMs`) and the disengage tries sideways.
 - **The bare `null` WebSocket frame** (STAGE6 server proposal 2). Measured with a raw-frame probe against the proxy: the
   proxy never sends a text `null`. ASP.NET Core 8's `KeepAliveInterval` (15 s) sends an *unsolicited Pong* (opcode 10,
   empty), and Node 20's experimental WebSocket hands that to `message` listeners as `data === null` (0.1 s hello, then
@@ -255,6 +377,9 @@ on its server), each pass; `npm test` 519/519, `tsc` and `npm run build` clean.
 - **Withdraw** plays whatever exchange the server names; mxo-hd sends an ordinary tactic exchange, not a Withdraw
   move (proposal 1).
 - **Bystanders** seeing someone else's interlock: untested (one client per fight).
+- **Thrown projectiles** (`fx knife_throw` on the knife throw) play on the caster: the FX renderer anchors effects on an
+  entity and has no flight to a target. The observer's view of our special motion is checked as the record it decodes
+  (the observer session has no avatars).
 
 ## Server proposal
 
@@ -268,9 +393,13 @@ Not made; for mxo-hd to consider.
    on the kill. Suggest also ignoring `40` (ForcedInterlock 0) for a dead target, or for a target the player just shot.
 3. **`?weaken` doesn't push the NPC's new health** to clients (they see the old value until the fight's first update).
    Dev-only and harmless; noted because the e2e's health check is informational for that reason.
-4. **An at-rest opener on a melee NPC becomes a fight at once.** `AbilityTargets` lands the opener (presenting its
-   round), then `MobAggro.Retaliate` runs for any wounded NPC regardless of `MXO_AGGRO`: a melee NPC in reach opens close
-   combat while the opener's round is still playing (seen live: Gray Kunoichi, a second combat view with its own opening
-   round), a gun NPC starts a ranged session that refuses the next opener with 21 MustBeOutsideCombat. If "nothing
-   enters combat" is meant for the presentation, consider retaliating after it (the move's duration + 0.7 s, when the
-   pose is re-sent). The client handles either: the opener's view never becomes a fight.
+4. ~~**An at-rest opener on a melee NPC becomes a fight at once.**~~ Done in mxo-hd PR 1203: the retaliation is held for
+   the move's duration + 0.7 s (measured: 3.6 / 5.6 / 4.9 s for Twist Throw / Running Bulldog / Suplex, no shot or
+   interlock before the round's end).
+5. **`PlayerPackets.sendPlayerAnimation` ends its own-view record with `00 00`** (a closing view id), and the same
+   flush can batch other updates after it into one 03. Read strictly, everything after it is outside the list (the
+   cast-time animation precedes every ability with a casting time). mxo-web reads past it now (`parseViewList`
+   `closings`); if retail's reader stops at a 0 view id, the updates batched after it would be lost there. Suggest
+   dropping the trailing `AddUint16(0)` (the queue closes the list itself), after checking what the stock client does.
+6. **Deadly Shot's at-rest record came 6.9 s after the cast in one run** (2.9 s in another; the throws land about 2.1 s
+   after theirs, CastingTime 2.0). Not investigated server-side; noted in case the rifle path holds the landing.
