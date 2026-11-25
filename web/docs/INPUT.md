@@ -258,9 +258,85 @@ Screenshots are in the notes folder, under `input-evidence/`.
 The rebinding was also checked by reloading: `use` was still `['KeyG', null]` and `combat.engage` still `[null, null]`.
 The test was then reset to the defaults.
 
-Live runs are below (disposable server, label `web3`, `MXO_MOBS=world MXO_AGGRO=0`).
+| `05-touch-controls-mobile-walk.jpg` | The 375×812 mobile viewport, `?walk=slums`: touch stick zones, the action buttons, the compact debug panel |
+| `06-mobile-in-world-hud-scale-0.5-touch.jpg` | Phone in the world: first-run Classic preset, `.uia` HUD at scale 0.5, touch buttons above the toolbar |
+| `07-bc0-wasm-decode-world.jpg` | `?bc=0`: "BC textures decoded in WASM", the world drawn from decoded textures |
+
+Live runs were on a disposable server (label `web3`, `MXO_MOBS=world MXO_AGGRO=0`), in the browser pane's hidden tab.
+
+**`?e2e=pad&gamepad=shim&char=WebScout&indoor=0`: every pad step passed.**
+
+| Step | What happened |
+|---|---|
+| Walk | The sticks walked 544–1,525 units to an NPC |
+| Target | 1–2 presses of RB |
+| Engage | X; the fight started |
+| Tactic | d-pad up |
+| Ability | RT+B (bar slot 2, Cheap Shot) cast 198 through the HUD's own key |
+| Fight | The NPC died in each run (Lupine Scrapper, Dick Berman); the damage shown matched the server's |
+| Menu | Back opened the ring; A on `Button_Item1` cast; the d-pad reached the chat input; A sent `?sector`, which the server answered; B closed the ring |
+| Door | Walked the nav route to sector 137's interior with the sticks; A used door `0x8900006`, which opened 118 ms later |
+
+The run had 0 keyboard and 0 mouse inputs.
+
+The first runs turned up four things the e2e script had to handle:
+- **Taps between polls:** a fixed 120 ms tap can fall between two polls when a hidden tab throttles rAF. Taps now wait
+  until the poll has seen the press.
+- **The dead zone stalled steering:** the steering now inverts the dead zone and the response curve.
+- **Turning on the spot isn't being blocked.**
+- **Throttled frames made walking crawl:** a hidden tab can drop to about 1–2 fps, and the walk speed fell with it.
+  During scripted runs, input steps are pumped every 30 ms; the real frame loop is unchanged.
+
+**The base checks in the pad run:** the first run's base checks passed: nav, avatars, relay 32/32 and the save. In the
+later runs the test character had wandered (its saved position, over 3,000 units from the spawn) out of the observer's
+view, so the base relay check saw 0 updates. That is test hygiene, not input. A fresh-DB rerun is pending (below).
+
+**`?e2e=relog`:**
+- Nav 3/3 plus 8/8 samples, avatars pass, relay 33/33, saved position Δ 0.
+- The relog distance was 0, the observer deleted our view after 30.5 s, and the relog avatars passed.
+- The indoor check stopped one leg about 20 units short, at `18619,495,3947` against the waypoint `18629,3930`. This is
+  the known open item in `PROGRESS.md`.
+- **The same failure happens on master's code:** the run was repeated with master's `play.ts` and `mount.ts` swapped
+  into this worktree, then restored. That run stopped the same leg at the same coordinates, so it is not from Stage 7.
+
+**`?e2e=fight`:**
+- **Fight checks:** pass. Melee against Gray Kunoichi, 7 rounds, the NPC died. The gunfight fired 3 shots. Clips,
+  damage match and melee were all OK.
+- **Base checks:** relay 49/49.
+- **Overall `pass` is false**, only because of the same indoor leg.
+
+**Keyboard through the action layer** (`?walk=slums`, synthetic KeyboardEvents):
+- W walked;
+- Shift+D ran sideways at about 3× the distance;
+- F toggled fly on and off.
+
+**Touch** (375×812 mobile viewport):
+- **First-run defaults:** the Classic preset and HUD scale 0.5 were applied ("mobile device: first-run defaults
+  classic preset, HUD scale 0.5").
+- **Touches:** touch PointerEvents on the left zone walked (26 units at partial tilt in 1.2 s) and ran at full tilt
+  (160 units in 1.2 s). The right zone turned the camera 0.29 rad. The View button toggled third person.
+- **The HUD stays tappable:** `elementFromPoint` hits the HUD's widget, not the stick zone, at the ability cell, the
+  chat input and the nearby row. The bare view hits the stick zone.
+
+**Fallbacks:**
+- **No WebGPU:** `?webgpu=0` shows the message (screenshot 01).
+- **No BC textures:** `?bc=0` logs "BC textures decoded in WASM", and the world draws with no errors.
+- **The webkitdirectory path on the real install:** `tools/probe-filelist.ts` lists the install as the input would,
+  2,670 files, choosing the folder above `MxO`. `FileListFS` found the root, and `AssetStore` opened 119,359 records.
+  The probe read 72 MB and parsed 20 `.txa` files. The worker form (path and file pairs) round-trips.
+- **Not tested:** the native folder dialog of `<input webkitdirectory>` (Chromium has the directory picker; `?picker=input`
+  forces the fallback).
+
+`npm test`: 311 tests, 27 of them new in `tests/input.test.ts`. `npx tsc --noEmit` and `npm run build` are green.
 
 ## Gaps
+
+- **A clean full-pass `?e2e=pad`** on a fresh database is still to run. Every pad step has already passed; the clean
+  run would also pass the base relay check with the character at its spawn.
+- **The indoor leg 20 units short** in `?e2e` and `?e2e=relog` is pre-existing (above). It belongs to the
+  world-objects/nav owners.
+- **The stray tab:** a tab on another agent's port (5181) connected to this agent's proxy (5193) and tried to select
+  WebRunner. That stray connection is why the pad runs used WebScout.
 
 - **No physical gamepad was tested.** Everything gamepad was tested through the shim. Button indices follow the W3C
   standard mapping; pads without `mapping: 'standard'` may need a per-pad remap. Gamepad presses alone don't count as a
