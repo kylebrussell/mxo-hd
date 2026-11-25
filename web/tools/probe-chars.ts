@@ -1,7 +1,7 @@
 /**
  * Read-only coverage probe for the character formats: runs every parser over every .ska/.mga/.moa/.ana/.tbl in the
  * install (listed by rezmap.lta) plus library.rsia, and prints statistics only. Writes nothing.
- *   npx vite-node tools/probe-chars.ts [ext...]
+ *   npx vite-node tools/probe-chars.ts [ska mga moa ana tbl rsia] [assemble]
  */
 import { openStore, listExt } from './charlib';
 import { parseSkeleton } from '../src/formats/ska';
@@ -12,7 +12,7 @@ import { parseAnimTable } from '../src/formats/animtbl';
 import { parseRsiLibrary, RSI_LIBRARY_RID } from '../src/formats/rsil';
 
 const want = new Set(process.argv.slice(2));
-const on = (e: string) => !want.size || want.has(e);
+const on = (e: string) => ![...want].some((w) => w !== 'assemble') || want.has(e);
 const store = await openStore();
 const t0 = performance.now();
 
@@ -77,3 +77,45 @@ if (on('rsia')) {
     `${Math.round(performance.now() - t)} ms`);
 }
 console.log(`total ${Math.round(performance.now() - t0)} ms`);
+
+// Assembly: every character .moa through CharacterLibrary.loadMoa, and every RSI item on every body.
+if (want.has('assemble')) {
+  const { CharacterLibrary } = await import('../src/character/library');
+  const { RSI_FIELDS } = await import('../src/formats/rsil');
+  const lib = new CharacterLibrary(store);
+  const t = performance.now();
+  let ok = 0, fail = 0, withNotes = 0, pieces = 0, idle = 0, walk = 0, run = 0;
+  const list = listExt('moa', '/characters');
+  const noteKinds = new Map<string, number>();
+  for (const [rid] of list) {
+    if (!store.has(rid)) continue;
+    try {
+      const m = await lib.loadMoa(rid);
+      ok++; pieces += m.pieces.length; if (m.notes.length) withNotes++;
+      for (const n of m.notes) noteKinds.set(n.replace(/[0-9a-f]{8}/g, 'X'), (noteKinds.get(n.replace(/[0-9a-f]{8}/g, 'X')) ?? 0) + 1);
+      if (m.rig.find('Left_foot') >= 0) {
+        if (await m.loadClip('Stand_Idle1') ?? await m.loadClip('Stand')) idle++;
+        if (await m.loadClip('Stand_WalkF')) walk++;
+        if (await m.loadClip('Stand_RunF')) run++;
+      }
+    } catch (e) { fail++; if (fail < 5) console.log('  moa', rid.toString(16), (e as Error).message); }
+  }
+  console.log(`assemble moa: ${ok} ok, ${fail} failed, ${withNotes} with notes, ${pieces} pieces; humanoids with idle ${idle} walk ${walk} run ${run}  ${Math.round(performance.now() - t)} ms`);
+  console.log('  notes', Object.fromEntries(noteKinds));
+  const rsi = await lib.rsiLibrary();
+  let rok = 0, rfail = 0, rnotes = 0, rpieces = 0;
+  for (const [sex, s] of [[0, rsi.male], [1, rsi.female]] as const) {
+    for (let body = 0; body < s.bodies.filter((b) => b.id).length; body++) {
+      for (let cat = 0; cat < 11; cat++) {
+        for (let item = 0; item < (s.items[cat]?.length ?? 0); item++) {
+          if (!s.items[cat][item].id) continue;
+          const v: any = Object.fromEntries(RSI_FIELDS.map((f) => [f, 0]));
+          Object.assign(v, { sex, body, [RSI_FIELDS[cat]]: item });
+          try { const m = await lib.loadRsi(v); rok++; rpieces += m.pieces.length; if (m.notes.some((n) => !n.includes('FACIAL_HAIR'))) rnotes++; }
+          catch (e) { rfail++; if (rfail < 5) console.log('  rsi', sex, body, cat, item, (e as Error).message); }
+        }
+      }
+    }
+  }
+  console.log(`assemble rsi (one item varied at a time, every body): ${rok} ok, ${rfail} failed, ${rnotes} with missing pieces, avg ${(rpieces / Math.max(1, rok)).toFixed(1)} pieces`);
+}

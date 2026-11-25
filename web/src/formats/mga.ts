@@ -37,6 +37,8 @@ export interface MgaLod {
   positions: Float32Array; // 3 per vertex
   normals: Float32Array; // 3 per vertex
   uvs: Float32Array; // 2 per vertex (first set)
+  /** Second uv set (decals), or a copy of the first when the mesh has one set. */
+  uvs2: Float32Array;
   /** 4 skeleton bone indices per vertex. */
   joints: Uint16Array;
   /** 4 weights per vertex, summing to 1. */
@@ -91,7 +93,7 @@ function parseLod(r: Reader, kind: number, distance: number): MgaLod {
   }
   const nw = kind === 4 ? 0 : (flag ? b : a) - 1;
   if (nw < 0 || nw > 3) throw new Error(`mga: ${nw + 1} influences`);
-  const positions = new Float32Array(nv * 3), normals = new Float32Array(nv * 3), uvs = new Float32Array(nv * 2);
+  const positions = new Float32Array(nv * 3), normals = new Float32Array(nv * 3), uvs = new Float32Array(nv * 2), uvs2 = new Float32Array(nv * 2);
   const joints = new Uint16Array(nv * 4), weights = new Float32Array(nv * 4);
   const local = new Uint8Array(nv * 4);
   for (let v = 0; v < nv; v++) {
@@ -102,7 +104,8 @@ function parseLod(r: Reader, kind: number, distance: number): MgaLod {
     if (flag) for (let k = 0; k < 4; k++) local[v * 4 + k] = r.u8();
     normals[v * 3] = r.f32(); normals[v * 3 + 1] = r.f32(); normals[v * 3 + 2] = r.f32();
     uvs[v * 2] = r.f32(); uvs[v * 2 + 1] = r.f32();
-    r.skip((uvSets - 1) * 8);
+    if (uvSets > 1) { uvs2[v * 2] = r.f32(); uvs2[v * 2 + 1] = r.f32(); } else { uvs2[v * 2] = uvs[v * 2]; uvs2[v * 2 + 1] = uvs[v * 2 + 1]; }
+    r.skip(Math.max(0, uvSets - 2) * 8);
   }
   const indices = new Uint16Array(nt * 3);
   for (let i = 0; i < nt * 3; i++) {
@@ -142,5 +145,5 @@ function parseLod(r: Reader, kind: number, distance: number): MgaLod {
     if (covered !== nv) throw new Error(`mga: vertex groups cover ${covered} of ${nv}`);
   }
   if (r.remaining) throw new Error(`mga: LOD has ${r.remaining} trailing bytes`);
-  return { kind, distance, format, uvSets, vertexCount: nv, positions, normals, uvs, joints, weights, indices, bones: [...used].sort((x, y) => x - y) };
+  return { kind, distance, format, uvSets, vertexCount: nv, positions, normals, uvs, uvs2, joints, weights, indices, bones: [...used].sort((x, y) => x - y) };
 }
