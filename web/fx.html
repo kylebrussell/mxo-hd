@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mxo-web · fx viewer (dev)</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #panel { position: fixed; top: 8px; left: 8px; background: rgba(0,0,0,.75); padding: 8px 10px; border: 1px solid #2a4; border-radius: 6px; max-width: 520px; }
+    #panel input, #panel button, #panel select { background: #102; color: #cfe; border: 1px solid #385; border-radius: 3px; font: inherit; padding: 2px 6px; }
+    #info { white-space: pre; margin-top: 6px; color: #9b9; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <div>
+      <input id="fx" list="names" size="40" placeholder="effect name or 0x id" />
+      <datalist id="names"></datalist>
+      <button id="play">Play</button>
+      <label><input id="loop" type="checkbox" checked /> loop</label>
+      <label><input id="body" type="checkbox" checked /> body</label>
+    </div>
+    <div id="info">loading…</div>
+  </div>
+  <script type="module" src="/src/fxview.ts"></script>
+</body>
+</html>
