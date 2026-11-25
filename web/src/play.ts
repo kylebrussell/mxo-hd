@@ -35,6 +35,7 @@ import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
+import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
@@ -170,6 +171,10 @@ watch.on((what, e) => {
     net.observerView = null;
   }
 });
+
+// [items] Stage 8 lane A: the own avatar follows equip / unequip, ability effects play, ?e2e=items (src/ui/items/mount.ts)
+const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log });
+(window as any).mxoItemsMount = items;
 
 // ---------------------------------------------------------------- install
 let gfxPanel: SettingsPanel | undefined;
@@ -1328,6 +1333,10 @@ async function e2e() {
       if (!combat) throw new Error('combat did not mount');
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
+    }
+    if (params.get('e2e') === 'items') {
+      out.items = await items.e2e();
+      out.pass = out.pass && (out.items as any).pass;
     }
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();

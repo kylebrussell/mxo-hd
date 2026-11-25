@@ -187,3 +187,18 @@ describe('items model', () => {
     expect(model.rsiChanges.length).toBe(1);
   });
 });
+
+import { EffectWatcher } from '../src/combat/effects';
+describe('ability effects', () => {
+  it('plays an effect once per new EffectCounter, never on creation', () => {
+    const plays: [number, number][] = [];
+    const w = new EffectWatcher((e, fx) => { plays.push([e, fx]); });
+    expect(w.observe(5, 0x280005b9, 3, true)).toBe(false);
+    expect(w.observe(5, 0x280005b9, 3)).toBe(false);
+    expect(w.observe(5, 0x280005b9, 4)).toBe(true);
+    expect(w.observe(5, 0, 5)).toBe(false);
+    w.forget(5);
+    expect(w.observe(5, 0x28000656, 9)).toBe(false);
+    expect(plays).toEqual([[5, 0x280005b9]]);
+  });
+});
