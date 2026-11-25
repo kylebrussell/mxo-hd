@@ -1,6 +1,10 @@
 import { Character, CharacterTransform } from '../character/character';
 import type { CharacterModel, CharacterPiece } from '../character/library';
 import { parseTxa } from '../formats/txa';
+// [render] HDR scene targets, features (shadows, colour space), motion vectors, shadow casting
+import { MOTION_DEPTH_STATE, MOTION_FORMAT, MOTION_WGSL, scene, sampleCountFor, type MotionContext } from './post/contract';
+import { FrameFeatures, featuresWgsl } from './post/features';
+import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
 
 /**
  * GPU-skinned, textured characters. Owns its pipelines and draws into a render pass it is given, so it can sit
@@ -13,6 +17,11 @@ import { parseTxa } from '../formats/txa';
  *   characters.draw(pass, viewProj, eye);                  // inside the caller's pass (depth32float, reversed Z)
  *
  * Skinning: one storage buffer of mat4 per character (the rig palette), 4 influences per vertex.
+ *
+ * [render] With the world renderer's HDR scene format (renderer.colorFormat), it is a full Drawable:
+ * `renderer.drawables.add(characters)` also gives it motion vectors for TAA (drawMotion, using the previous
+ * frame's palette and model matrix), sun shadow casting (drawShadow), the shared shadows / colour space / enhanced
+ * shading (post/features.ts) and the scene's MSAA sample count. With any other format (chars.html) it draws as before.
  */
 const SHADER = /* wgsl */ `
 struct Frame { viewProj: mat4x4f, eye: vec4f, sun: vec4f, ambient: vec4f };
@@ -26,6 +35,7 @@ struct Mat { tint: vec4f, flags: vec4u };   // flags: colorMod, decal, decalUV2,
 @group(2) @binding(1) var baseTex: texture_2d<f32>;
 @group(2) @binding(2) var maskTex: texture_2d<f32>;
 @group(2) @binding(3) var decalTex: texture_2d<f32>;
+${featuresWgsl(3)}
 
 struct VIn {
   @location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) uv: vec2f, @location(3) uv2: vec2f,
@@ -47,22 +57,38 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1)
 }
 
 fn shade(i: VOut) -> vec4f {
-  var c = textureSample(baseTex, samp, i.uv);
+  let b = mipBias();
+  var c = textureSampleBias(baseTex, samp, i.uv, b);
+  let m = textureSampleBias(maskTex, samp, i.uv, b).r;
+  let duv = select(i.uv, i.uv2, mat.flags.z != 0u);
+  let dc = textureSampleBias(decalTex, samp, duv, b);
   if (mat.flags.x != 0u) {
-    let m = textureSample(maskTex, samp, i.uv).r;
-    c = vec4f(mix(c.rgb, c.rgb * mat.tint.rgb, m), c.a);
+    c = vec4f(mix(c.rgb, c.rgb * toScene(mat.tint.rgb), m), c.a);
   }
   if (mat.flags.y != 0u) {
-    let duv = select(i.uv, i.uv2, mat.flags.z != 0u);
-    let d = textureSample(decalTex, samp, duv);
-    c = vec4f(mix(c.rgb, d.rgb, d.a), c.a);
+    c = vec4f(mix(c.rgb, dc.rgb, dc.a), c.a);
   }
-  var light = 1.0;
-  if ((mat.flags.w & 2u) == 0u) {
-    let n = normalize(i.n);
-    light = frame.ambient.x + frame.ambient.y * max(dot(n, normalize(frame.sun.xyz)), 0.0) + frame.ambient.z * (n.y * 0.5 + 0.5);
+  if ((mat.flags.w & 2u) != 0u) { return vec4f(c.rgb * feat.light.z, c.a); }
+  let n = normalize(i.n);
+  let toEye = normalize(frame.eye.xyz - i.wpos);
+  let L = normalize(frame.sun.xyz);
+  let ndl = dot(n, L);
+  let sky = frame.ambient.z * (n.y * 0.5 + 0.5);
+  if (feat.light.w < 0.5) {
+    // the original's model: ambient + direct + sky
+    let light = lightTerm(vec3f(frame.ambient.x + sky), vec3f(frame.ambient.y * max(ndl, 0.0)), 1.0);
+    return vec4f(c.rgb * light, c.a);
   }
-  return vec4f(c.rgb * light, c.a);
+  // enhanced: wrapped diffuse with sun shadows, a Blinn-Phong highlight, a soft sky rim
+  var sh = 1.0;
+  if (ndl > -0.2) { sh = shadowFactor(i.wpos, n); }
+  let wrap = max((ndl + 0.35) / 1.35, 0.0);
+  let light = lightTerm(vec3f(frame.ambient.x + sky), vec3f(frame.ambient.y * wrap), sh);
+  let h = normalize(L + toEye);
+  let spec = pow(max(dot(n, h), 0.0), 28.0) * feat.sun.w * sh * max(ndl, 0.0);
+  let rim = pow(1.0 - max(dot(n, toEye), 0.0), 3.0) * 0.18 * (n.y * 0.5 + 0.5);
+  let lum = dot(c.rgb, vec3f(0.3, 0.6, 0.1));
+  return vec4f(c.rgb * light + toScene(vec3f(spec * (0.35 + lum) + rim * lum)), c.a);
 }
 
 @fragment fn fsOpaque(i: VOut) -> @location(0) vec4f {
@@ -76,11 +102,54 @@ fn shade(i: VOut) -> vec4f {
   return c;
 }`;
 
+/** Skinning with the current and the previous frame's palette / model matrix. */
+const SKIN_COMMON = /* wgsl */ `
+struct Inst { model: mat4x4f };
+@group(1) @binding(0) var<uniform> inst: Inst;
+@group(1) @binding(1) var<storage, read> bones: array<mat4x4f>;
+@group(1) @binding(2) var<uniform> prevInst: Inst;
+@group(1) @binding(3) var<storage, read> prevBones: array<mat4x4f>;
+struct VIn {
+  @location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) uv: vec2f, @location(3) uv2: vec2f,
+  @location(4) weights: vec4f, @location(5) joints: vec4u,
+};
+fn skinned(v: VIn) -> vec4f {
+  let s = bones[v.joints.x] * v.weights.x + bones[v.joints.y] * v.weights.y + bones[v.joints.z] * v.weights.z + bones[v.joints.w] * v.weights.w;
+  return inst.model * s * vec4f(v.pos, 1.0);
+}
+fn skinnedPrev(v: VIn) -> vec4f {
+  let s = prevBones[v.joints.x] * v.weights.x + prevBones[v.joints.y] * v.weights.y + prevBones[v.joints.z] * v.weights.z + prevBones[v.joints.w] * v.weights.w;
+  return prevInst.model * s * vec4f(v.pos, 1.0);
+}`;
+const MOTION_SHADER = MOTION_WGSL(0) + SKIN_COMMON + /* wgsl */ `
+struct MOut { @builtin(position) pos: vec4f, @location(0) cur: vec4f, @location(1) prev: vec4f };
+@vertex fn vs(v: VIn) -> MOut {
+  let w = skinned(v);
+  var o: MOut;
+  o.pos = motionClip(mf.viewProj * w);
+  o.cur = mf.curViewProj * w;
+  o.prev = mf.prevViewProj * skinnedPrev(v);
+  return o;
+}
+@fragment fn fs(i: MOut) -> @location(0) vec4f { return motionVector(i.cur, i.prev); }`;
+const CASTER_SHADER = /* wgsl */ `
+struct C { lightViewProj: mat4x4f };
+@group(0) @binding(0) var<uniform> c: C;
+` + SKIN_COMMON + /* wgsl */ `
+@vertex fn vs(v: VIn) -> @builtin(position) vec4f { return c.lightViewProj * skinned(v); }
+@fragment fn fs() {}`;
+
 const STRIDE = 64; // pos 12, normal 12, uv 8, uv2 8, weights 16, joints u16x4 8
 
-interface GpuPiece { piece: CharacterPiece; vbuf: GPUBuffer; ibuf: GPUBuffer; count: number; group: GPUBindGroup; blend: boolean; twoSided: boolean }
+interface TexViews { gamma: GPUTextureView; linear: GPUTextureView }
+interface GpuPiece { piece: CharacterPiece; vbuf: GPUBuffer; ibuf: GPUBuffer; count: number; group: GPUBindGroup; linearGroup: GPUBindGroup; blend: boolean; twoSided: boolean }
 interface GpuModel { model: CharacterModel; pieces: GpuPiece[]; refs: number }
-interface GpuInstance { character: Character; gpu: GpuModel; uniform: GPUBuffer; bones: GPUBuffer; group: GPUBindGroup; matrix: Float32Array }
+interface GpuInstance {
+  character: Character; gpu: GpuModel; uniform: GPUBuffer; bones: GPUBuffer; group: GPUBindGroup; matrix: Float32Array;
+  /** previous frame's model matrix and palette (motion vectors) */
+  prevUniform: GPUBuffer; prevBones: GPUBuffer; prevMatrix: Float32Array; prevPalette: Float32Array;
+  lastPalette: Float32Array | null; uploaded: boolean;
+}
 
 export interface CharacterRendererOptions {
   depthFormat?: GPUTextureFormat;
@@ -91,21 +160,28 @@ export interface CharacterRendererOptions {
   /** Front-face winding of the source meshes (D3D: clockwise). */
   frontFace?: GPUFrontFace;
   cullBackFaces?: boolean;
+  /** MSAA sample count of the target pass (default: the scene's for the scene format, see post/contract.ts). */
+  sampleCount?: number;
 }
 
 export class CharacterRenderer {
   readonly characters: Character[] = [];
   private instances = new Map<Character, GpuInstance>();
   private models = new Map<CharacterModel, GpuModel>();
-  private textures = new Map<number, GPUTextureView>();
+  private textures = new Map<number, TexViews>();
   private pipes: { opaque: GPURenderPipeline; opaque2: GPURenderPipeline; blend: GPURenderPipeline };
+  private motionPipe?: GPURenderPipeline;
+  private casterPipe?: GPURenderPipeline;
+  /** Shared scene features (shadows, colour space) or a private default when drawing outside the post chain. */
+  private features: FrameFeatures;
+  private ownFeatures: boolean;
   private frameBuf: GPUBuffer;
   private frameGroup: GPUBindGroup;
   private bgl1: GPUBindGroupLayout;
   private bgl2: GPUBindGroupLayout;
-  private white: GPUTextureView;
-  private black: GPUTextureView;
-  private clear: GPUTextureView;
+  private white: TexViews;
+  private black: TexViews;
+  private clear: TexViews;
   private bc: boolean;
   gpuBytes = 0;
   sun: [number, number, number] = [0.4, 0.8, -0.3];
@@ -123,6 +199,8 @@ export class CharacterRenderer {
     this.bgl1 = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: {} },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
     ] });
     this.bgl2 = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
@@ -130,7 +208,10 @@ export class CharacterRenderer {
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     ] });
-    const layout = d.createPipelineLayout({ bindGroupLayouts: [bgl0, this.bgl1, this.bgl2] });
+    this.ownFeatures = !(format === scene.format && scene.features);
+    this.features = this.ownFeatures ? new FrameFeatures(d) : scene.features!;
+    const sampleCount = o.sampleCount ?? sampleCountFor(format);
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [bgl0, this.bgl1, this.bgl2, this.features.layout] });
     const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: [{ arrayStride: STRIDE, attributes: [
       { shaderLocation: 0, offset: 0, format: 'float32x3' },
       { shaderLocation: 1, offset: 12, format: 'float32x3' },
@@ -149,16 +230,31 @@ export class CharacterRenderer {
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } } : {}) }] },
       primitive: { topology: 'triangle-list', cullMode: cull, frontFace },
       depthStencil: { format: depthFormat, depthWriteEnabled: !blend, depthCompare },
+      multisample: { count: sampleCount },
     });
     const cull: GPUCullMode = o.cullBackFaces ? 'back' : 'none';
     this.pipes = { opaque: mk('fsOpaque', cull, false), opaque2: mk('fsOpaque', 'none', false), blend: mk('fsBlend', 'none', true) };
+    if (!this.ownFeatures) {
+      const mm = d.createShaderModule({ code: MOTION_SHADER });
+      this.motionPipe = d.createRenderPipeline({
+        layout: d.createPipelineLayout({ bindGroupLayouts: [motionLayout(d), this.bgl1] }),
+        vertex: { ...vertex, module: mm }, fragment: { module: mm, entryPoint: 'fs', targets: [{ format: MOTION_FORMAT }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: MOTION_DEPTH_STATE,
+      });
+      const cm = d.createShaderModule({ code: CASTER_SHADER });
+      this.casterPipe = d.createRenderPipeline({
+        layout: d.createPipelineLayout({ bindGroupLayouts: [this.features.shadows.casterLayout, this.bgl1] }),
+        vertex: { ...vertex, module: cm }, fragment: { module: cm, entryPoint: 'fs', targets: [] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: SHADOW_DEPTH_STATE,
+      });
+    }
     this.frameBuf = d.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 4 });
+    const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 16 });
     this.frameGroup = d.createBindGroup({ layout: bgl0, entries: [{ binding: 0, resource: { buffer: this.frameBuf } }, { binding: 1, resource: samp }] });
-    const solid = (rgba: number[]) => {
-      const t = d.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const solid = (rgba: number[]): TexViews => {
+      const t = d.createTexture({ size: [1, 1], format: 'rgba8unorm', viewFormats: ['rgba8unorm-srgb'], usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
       d.queue.writeTexture({ texture: t }, new Uint8Array(rgba), { bytesPerRow: 4 }, [1, 1]);
-      return t.createView();
+      return { gamma: t.createView(), linear: t.createView({ format: 'rgba8unorm-srgb' }) };
     };
     this.white = solid([200, 200, 200, 255]); this.black = solid([0, 0, 0, 255]); this.clear = solid([0, 0, 0, 0]);
   }
@@ -171,18 +267,28 @@ export class CharacterRenderer {
     gpu.refs++;
     const d = this.device;
     const uniform = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const bones = d.createBuffer({ size: Math.max(64, character.model.rig.bones.length * 64), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const group = d.createBindGroup({ layout: this.bgl1, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: bones } }] });
-    this.instances.set(character, { character, gpu, uniform, bones, group, matrix: new Float32Array(16) });
+    const boneBytes = Math.max(64, character.model.rig.bones.length * 64);
+    const bones = d.createBuffer({ size: boneBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const prevUniform = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const prevBones = d.createBuffer({ size: boneBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const group = d.createBindGroup({ layout: this.bgl1, entries: [
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: bones } },
+      { binding: 2, resource: { buffer: prevUniform } }, { binding: 3, resource: { buffer: prevBones } },
+    ] });
+    const inst: GpuInstance = {
+      character, gpu, uniform, bones, group, matrix: new Float32Array(16),
+      prevUniform, prevBones, prevMatrix: new Float32Array(16), prevPalette: new Float32Array(0), lastPalette: null, uploaded: false,
+    };
+    this.instances.set(character, inst);
     this.characters.push(character);
-    this.upload(this.instances.get(character)!);
+    this.upload(inst);
     return character;
   }
 
   remove(c: Character): void {
     const inst = this.instances.get(c);
     if (!inst) return;
-    inst.uniform.destroy(); inst.bones.destroy();
+    inst.uniform.destroy(); inst.bones.destroy(); inst.prevUniform.destroy(); inst.prevBones.destroy();
     this.instances.delete(c);
     this.characters.splice(this.characters.indexOf(c), 1);
     if (--inst.gpu.refs === 0) {
@@ -198,8 +304,70 @@ export class CharacterRenderer {
 
   private upload(inst: GpuInstance): void {
     const q = this.device.queue;
-    q.writeBuffer(inst.uniform, 0, inst.character.matrix(inst.matrix));
-    q.writeBuffer(inst.bones, 0, inst.character.player.palette);
+    const pal = inst.character.player.palette;
+    // What was current becomes previous (motion vectors); the very first upload has no motion.
+    if (!inst.lastPalette || inst.lastPalette.length !== pal.length) {
+      inst.lastPalette = new Float32Array(pal);
+      inst.prevPalette = new Float32Array(pal);
+      inst.character.matrix(inst.matrix);
+      inst.prevMatrix.set(inst.matrix);
+    } else {
+      inst.prevPalette.set(inst.lastPalette);
+      inst.prevMatrix.set(inst.matrix);
+      inst.character.matrix(inst.matrix);
+      inst.lastPalette.set(pal);
+    }
+    q.writeBuffer(inst.prevUniform, 0, inst.prevMatrix);
+    q.writeBuffer(inst.prevBones, 0, inst.prevPalette);
+    q.writeBuffer(inst.uniform, 0, inst.matrix);
+    q.writeBuffer(inst.bones, 0, pal);
+    inst.uploaded = true;
+  }
+
+  /** Motion vectors for the TAA pass (Drawable.drawMotion; post/contract.ts). */
+  drawMotion(ctx: MotionContext): void {
+    if (!this.motionPipe) return;
+    const q = this.device.queue;
+    const { pass } = ctx;
+    pass.setPipeline(this.motionPipe);
+    pass.setBindGroup(0, ctx.group);
+    for (const inst of this.instances.values()) {
+      if (!inst.uploaded && inst.lastPalette) {
+        // not animated since the last frame: no motion
+        inst.prevMatrix.set(inst.matrix); inst.prevPalette.set(inst.lastPalette);
+        q.writeBuffer(inst.prevUniform, 0, inst.prevMatrix); q.writeBuffer(inst.prevBones, 0, inst.prevPalette);
+      }
+      inst.uploaded = false;
+      if (!inst.character.visible) continue;
+      pass.setBindGroup(1, inst.group);
+      for (const p of inst.gpu.pieces) {
+        if (p.blend) continue;
+        pass.setVertexBuffer(0, p.vbuf);
+        pass.setIndexBuffer(p.ibuf, 'uint16');
+        pass.drawIndexed(p.count);
+      }
+    }
+  }
+
+  /** Sun shadow casting (Drawable.drawShadow; post/shadows.ts). */
+  drawShadow(ctx: ShadowContext): void {
+    if (!this.casterPipe) return;
+    const { pass } = ctx;
+    pass.setPipeline(this.casterPipe);
+    pass.setBindGroup(0, ctx.group);
+    for (const inst of this.instances.values()) {
+      if (!inst.character.visible) continue;
+      const p0 = inst.character.position;
+      if (!ctx.visible([p0[0] - 150, p0[1] - 50, p0[2] - 150], [p0[0] + 150, p0[1] + 250, p0[2] + 150])) continue;
+      pass.setBindGroup(1, inst.group);
+      for (const p of inst.gpu.pieces) {
+        if (p.blend) continue;
+        pass.setVertexBuffer(0, p.vbuf);
+        pass.setIndexBuffer(p.ibuf, 'uint16');
+        pass.drawIndexed(p.count);
+        ctx.stats.drawCalls++; ctx.stats.triangles += p.count / 3;
+      }
+    }
   }
 
   /** Draw all visible characters into the caller's pass. viewProj is column-major (src/render/math.ts). */
@@ -207,11 +375,16 @@ export class CharacterRenderer {
     const u = new Float32Array(28);
     u.set(viewProj, 0);
     u.set([eye[0], eye[1], eye[2], 1], 16);
-    u.set([...this.sun, 0], 20);
+    // in the world: the scene's sun (shadows come from it too)
+    const sd = this.ownFeatures ? this.sun : this.features.values.sunDir;
+    u.set([sd[0], sd[1], sd[2], 0], 20);
     u.set([...this.lighting, 0], 24);
     this.device.queue.writeBuffer(this.frameBuf, 0, u);
+    if (this.ownFeatures) this.features.write({ ...this.features.values, eye, sunDir: this.sun, linear: false, enhancedCharacters: false });
+    const linear = this.features.values.linear;
     let draws = 0, tris = 0;
     pass.setBindGroup(0, this.frameGroup);
+    pass.setBindGroup(3, this.features.group);
     for (const phase of ['opaque', 'blend'] as const) {
       let bound: GPURenderPipeline | undefined;
       for (const inst of this.instances.values()) {
@@ -221,7 +394,7 @@ export class CharacterRenderer {
           if ((phase === 'blend') !== p.blend) continue;
           const pipe = p.blend ? this.pipes.blend : p.twoSided ? this.pipes.opaque2 : this.pipes.opaque;
           if (pipe !== bound) { pass.setPipeline(pipe); bound = pipe; }
-          pass.setBindGroup(2, p.group);
+          pass.setBindGroup(2, linear ? p.linearGroup : p.group);
           pass.setVertexBuffer(0, p.vbuf);
           pass.setIndexBuffer(p.ibuf, 'uint16');
           pass.drawIndexed(p.count);
@@ -264,20 +437,21 @@ export class CharacterRenderer {
       new Float32Array(mb, 0, 4).set([...m.tint, 1]);
       new Uint32Array(mb, 16, 4).set([(tr.colorMod || m.token === '0000') && m.cmap ? 1 : 0, tr.decal && m.decal ? 1 : 0, tr.decalUV2 ? 1 : 0, (tr.alphaTest ? 1 : 0) | (tr.fullbright ? 2 : 0)]);
       d.queue.writeBuffer(mu, 0, mb);
-      const group = d.createBindGroup({ layout: this.bgl2, entries: [
+      const views = (k: 'gamma' | 'linear') => d.createBindGroup({ layout: this.bgl2, entries: [
         { binding: 0, resource: { buffer: mu } },
-        { binding: 1, resource: (m.base && this.textures.get(m.base)) || this.white },
-        { binding: 2, resource: (m.cmap && this.textures.get(m.cmap)) || this.black },
-        { binding: 3, resource: (m.decal && this.textures.get(m.decal)) || this.clear },
+        { binding: 1, resource: ((m.base && this.textures.get(m.base)) || this.white)[k] },
+        // the colour-mod mask is data, never sRGB-decoded
+        { binding: 2, resource: ((m.cmap && this.textures.get(m.cmap)) || this.black).gamma },
+        { binding: 3, resource: ((m.decal && this.textures.get(m.decal)) || this.clear)[k] },
       ] });
-      return { piece, vbuf, ibuf, count: l.indices.length, group, blend: tr.alphaBlend, twoSided: tr.twoSided };
+      return { piece, vbuf, ibuf, count: l.indices.length, group: views('gamma'), linearGroup: views('linear'), blend: tr.alphaBlend, twoSided: tr.twoSided };
     });
     g = { model, pieces, refs: 0 };
     this.models.set(model, g);
     return g;
   }
 
-  private texture(rid: number, bytes: Uint8Array): GPUTextureView | undefined {
+  private texture(rid: number, bytes: Uint8Array): TexViews | undefined {
     const have = this.textures.get(rid);
     if (have) return have;
     let t;
@@ -285,8 +459,10 @@ export class CharacterRenderer {
     const d = this.device;
     const bcFmt = ({ bc1: 'bc1-rgba-unorm', bc2: 'bc2-rgba-unorm', bc3: 'bc3-rgba-unorm' } as Record<string, GPUTextureFormat>)[t.format];
     let tex: GPUTexture;
+    let fmt: GPUTextureFormat;
     if (bcFmt && this.bc && t.width % 4 === 0 && t.height % 4 === 0) {
-      tex = d.createTexture({ size: [t.width, t.height], format: bcFmt, mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      fmt = bcFmt;
+      tex = d.createTexture({ size: [t.width, t.height], format: bcFmt, viewFormats: [(bcFmt + '-srgb') as GPUTextureFormat], mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
       const bb = t.format === 'bc1' ? 8 : 16;
       t.mips.forEach((m, level) => {
         const bw = Math.ceil(m.width / 4), bh = Math.ceil(m.height / 4);
@@ -294,8 +470,8 @@ export class CharacterRenderer {
         this.gpuBytes += m.size;
       });
     } else if (t.format === 'bgra8' || (bcFmt && this.o.decodeBC)) {
-      const fmt: GPUTextureFormat = t.format === 'bgra8' ? 'bgra8unorm' : 'rgba8unorm';
-      tex = d.createTexture({ size: [t.width, t.height], format: fmt, mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      fmt = t.format === 'bgra8' ? 'bgra8unorm' : 'rgba8unorm';
+      tex = d.createTexture({ size: [t.width, t.height], format: fmt, viewFormats: [(fmt + '-srgb') as GPUTextureFormat], mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
       t.mips.forEach((m, level) => {
         const src = t.data.subarray(m.offset, m.offset + m.size);
         const px = t.format === 'bgra8' ? src : this.o.decodeBC!(({ bc1: 1, bc2: 2, bc3: 3 } as const)[t.format as 'bc1'], src, m.width, m.height);
@@ -303,8 +479,15 @@ export class CharacterRenderer {
         this.gpuBytes += m.width * m.height * 4;
       });
     } else return undefined;
-    const view = tex.createView();
-    this.textures.set(rid, view);
-    return view;
+    const views = { gamma: tex.createView({ format: fmt }), linear: tex.createView({ format: (fmt + '-srgb') as GPUTextureFormat }) };
+    this.textures.set(rid, views);
+    return views;
   }
+}
+
+let sharedMotionLayout: { d: GPUDevice; l: GPUBindGroupLayout } | undefined;
+/** Same shape as PostChain.motionLayout (one uniform at binding 0), so the chain's motion group binds to it. */
+function motionLayout(d: GPUDevice): GPUBindGroupLayout {
+  if (sharedMotionLayout?.d !== d) sharedMotionLayout = { d, l: d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] }) };
+  return sharedMotionLayout.l;
 }

@@ -17,6 +17,7 @@ import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
 import { MarkerRenderer } from './render/markers';
 import { Renderer } from './render/renderer';
+import { SettingsPanel } from './render/settings-panel';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
@@ -47,6 +48,7 @@ const SELF_MARKER = -2;   // marker id of our own body (third person)
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
+let gfxPanel: SettingsPanel | undefined;
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
@@ -115,6 +117,7 @@ watch.on((what, e) => {
 async function useInstall(fs: InstallFS) {
   wasm ??= await MxoWasm.load();
   renderer ??= await Renderer.create(canvas);
+  gfxPanel ??= new SettingsPanel(renderer.settings, { chain: () => renderer?.host.chain }); // [render] F10
   if (!markers) {
     markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
     renderer.drawables.add(markers);
@@ -558,10 +561,7 @@ function frame(now: number) {
   move(dt);
   drawEntities(now);
   if (renderer) {
-    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
-      canvas.width = canvas.clientWidth * devicePixelRatio;
-      canvas.height = canvas.clientHeight * devicePixelRatio;
-    }
+    // [render] canvas sizing (device pixels), render scale and post chain happen in renderer.render
     renderer.render(cam, canvas);
   }
   const f = net.feet, h = net.navHit, rel = net.relayed;

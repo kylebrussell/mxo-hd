@@ -9,6 +9,7 @@
  * plus Drawable.draw(pass, viewProj, eye), called by the Renderer inside its pass.
  */
 import type { Drawable } from './renderer';
+import { DEPTH_FORMAT, sampleCountFor, scene } from './post/contract';
 
 export type V3 = [number, number, number];
 export type MarkerKind = 'player' | 'npc' | 'object' | 'self';
@@ -46,7 +47,9 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1)
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
   let l = 0.55 + 0.45 * max(dot(normalize(i.n), normalize(vec3f(0.4, 0.8, 0.3))), 0.0);
-  return vec4f(i.c * l, 1.0);
+  let c = i.c * l;
+  // eye.w = 1: the scene is linear light (HDR settings), so decode the sRGB-authored colour
+  return vec4f(select(c, pow(c, vec3f(2.2)), u.eye.w > 0.5), 1.0);
 }`;
 
 /** Unit column: octagon radius 1, y 0..1, plus a nose wedge at the front (local +z). Non-indexed triangles. */
@@ -94,7 +97,7 @@ export class MarkerRenderer implements Drawable {
 
   constructor(private device: GPUDevice, format: GPUTextureFormat) {
     const module = device.createShaderModule({ code: SHADER });
-    const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] });
+    const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
     this.pipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
       vertex: {
@@ -109,7 +112,8 @@ export class MarkerRenderer implements Drawable {
       },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
+      multisample: { count: sampleCountFor(format) },
     });
     this.uniform = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.group = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: this.uniform } }] });
@@ -143,7 +147,7 @@ export class MarkerRenderer implements Drawable {
     if (!this.count) return;
     const u = new Float32Array(20);
     u.set(viewProj, 0);
-    u.set([eye[0], eye[1], eye[2], 1], 16);
+    u.set([eye[0], eye[1], eye[2], scene.features?.values.linear ? 1 : 0], 16);
     this.device.queue.writeBuffer(this.uniform, 0, u);
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.group);

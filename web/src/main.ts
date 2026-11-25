@@ -2,6 +2,11 @@ import { AssetStore } from './assets';
 import { WORLDS } from './formats/metr';
 import type { SectorInfo } from './formats/metr';
 import { Renderer } from './render/renderer';
+import { SettingsPanel } from './render/settings-panel';
+import { PRESET_NAMES, type PresetName } from './render/settings';
+import { CharacterRenderer } from './render/skinned';
+import { CharacterLibrary } from './character/library';
+import type { Character } from './character/character';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
@@ -21,6 +26,8 @@ let sectors: SectorInfo[] = [];
 let geo: DistrictGeometry | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.2 };
 let speed = 1500; // units per second (1 unit ~ 1 cm)
+let panel: SettingsPanel | undefined;
+let chars: CharacterRenderer | undefined;
 
 const state = {
   frame: { fps: 0, frameMs: 0, cpuMs: 0, gpuMs: null as number | null, drawCalls: 0, triangles: 0 },
@@ -56,6 +63,52 @@ const state = {
     log('throughput: ' + JSON.stringify(r));
     return r;
   },
+  get settings() { return renderer?.settings; },
+  /**
+   * Frame cost per preset: for each preset, `frames` uncapped orbit frames at a fixed render scale (dynamic
+   * resolution off so the numbers compare), GPU time from timestamp queries (per pass) and CPU encode time.
+   */
+  async benchPresets(frames = 240, presets: PresetName[] = PRESET_NAMES, radius = 6000) {
+    if (!renderer || !geo) throw new Error('load a world first');
+    const store = renderer.settings;
+    const saved = { ...store.settings };
+    const out: Record<string, unknown> = {};
+    for (const p of presets) {
+      store.usePreset(p);
+      store.set({ dynamicResolution: false }, false);
+      // warm up: pipelines, targets, TAA history
+      for (let i = 0; i < 30; i++) { renderer.render(cam, canvas); await renderer.device.queue.onSubmittedWorkDone(); }
+      const gpu: number[] = [], cpu: number[] = [], wall: number[] = [];
+      const passes: Record<string, number[]> = {};
+      const c = geo.sectors.length ? geo.sectors : [];
+      const cx = c.reduce((a, s) => a + (s.min[0] + s.max[0]) / 2, 0) / Math.max(1, c.length);
+      const cz = c.reduce((a, s) => a + (s.min[2] + s.max[2]) / 2, 0) / Math.max(1, c.length);
+      let lastSeen: unknown = null;
+      for (let i = 0; i < frames; i++) {
+        const a = (i / frames) * Math.PI * 2;
+        cam.pos = [cx + Math.sin(a) * radius, 1500, cz - Math.cos(a) * radius]; cam.yaw = -a + Math.PI * 0.5; cam.pitch = -0.12;
+        const t0 = performance.now();
+        const st = renderer.render(cam, canvas);
+        await renderer.device.queue.onSubmittedWorkDone();
+        wall.push(performance.now() - t0); cpu.push(st.cpuMs);
+        const last = renderer.host.chain.timer.last;
+        if (last && last !== lastSeen) {
+          lastSeen = last; gpu.push(last.total);
+          for (const [k, v] of Object.entries(last.passes)) (passes[k] ??= []).push(v);
+        }
+      }
+      const avg = (xs: number[]) => xs.length ? +(xs.reduce((x, y) => x + y, 0) / xs.length).toFixed(3) : null;
+      const p95 = (xs: number[]) => xs.length ? +[...xs].sort((x, y) => x - y)[Math.floor(xs.length * 0.95)].toFixed(3) : null;
+      const st = renderer.host.chain.stats;
+      out[p] = { gpuMs: avg(gpu), gpuP95: p95(gpu), cpuEncodeMs: avg(cpu), wallMs: avg(wall), samples: gpu.length,
+        render: `${st.renderWidth}x${st.renderHeight}`, output: `${st.outputWidth}x${st.outputHeight}`,
+        passes: Object.fromEntries(Object.entries(passes).map(([k, v]) => [k, avg(v)])) };
+      log(`bench ${p}: ` + JSON.stringify(out[p]));
+    }
+    store.set(saved);
+    return out;
+  },
+  spawnWalkers: (n = 6) => spawnWalkers(n),
   async loadWorld(world: string, centre: number | undefined, count: number, props = true) {
     $<HTMLSelectElement>('world').value = world;
     await pickWorld();
@@ -74,6 +127,7 @@ async function useInstall(fs: InstallFS) {
   try {
     wasm ??= await MxoWasm.load();
     renderer ??= await Renderer.create(canvas);
+    panel ??= new SettingsPanel(renderer.settings, { chain: () => renderer?.host.chain });
     const t0 = performance.now();
     store = await AssetStore.open(fs);
     log(`install: ${fs.label}; rezmap ${store.rez.records.size} records in ${(performance.now() - t0).toFixed(0)} ms; BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
@@ -126,6 +180,59 @@ async function load() {
   const cx = (centre.min[0] + centre.max[0]) / 2, cz = (centre.min[2] + centre.max[2]) / 2;
   cam.pos = [cx, 1800, cz - 3000]; cam.yaw = 0; cam.pitch = -0.25;
   if (params.has('bench')) bench(Number(params.get('bench')) || 20, cx, cz);
+  if (params.has('npcs')) await spawnWalkers(Number(params.get('npcs')) || 6);
+}
+
+/**
+ * ?npcs=N: animated pedestrians walking in circles in front of the camera, to check motion vectors on skinned
+ * meshes (no ghosting behind them with TAA), character shadows and character shading.
+ */
+const walkers: { c: Character; r: number; a: number; w: number; cx: number; cz: number; y: number }[] = [];
+async function spawnWalkers(n: number) {
+  if (!store || !renderer) return;
+  const lib = new CharacterLibrary(store);
+  chars ??= new CharacterRenderer(renderer.device, renderer.colorFormat, { decodeBC: renderer.supportsBC ? undefined : (f, d, w, h) => wasm!.decodeBC(f, d, w, h) });
+  renderer.drawables.add(chars);
+  const rids = [0x13000000, 0x13000003, 0x58000989, 0x580002c6];
+  for (let i = 0; i < n; i++) {
+    const model = await lib.loadMoa(rids[i % rids.length]);
+    const ccx = cam.pos[0] + Math.sin(cam.yaw) * 1500, ccz = cam.pos[2] + Math.cos(cam.yaw) * 1500;
+    const y = floorAt(ccx, ccz, cam.pos[1]) ?? cam.pos[1] - 1000;
+    const w = { c: chars.add(model, {}), r: 250 + 120 * (i % 3), a: (i / n) * Math.PI * 2, w: (i % 2 ? 1 : -1) * (0.5 + 0.15 * (i % 3)), cx: ccx, cz: ccz, y };
+    walkers.push(w);
+  }
+  log(`spawned ${n} walkers`);
+}
+/** Highest floor under (x, z) below `top`: a vertical ray against the loaded triangles. */
+function floorAt(x: number, z: number, top: number): number | null {
+  if (!geo) return null;
+  const v = geo.vertices, idx = geo.indices;
+  let best: number | null = null;
+  for (const b of geo.batches) {
+    if (x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2] || b.min[1] > top) continue;
+    for (let i = b.firstIndex; i < b.firstIndex + b.indexCount; i += 3) {
+      const a = (idx[i] + b.baseVertex) * 8, c = (idx[i + 1] + b.baseVertex) * 8, e = (idx[i + 2] + b.baseVertex) * 8;
+      const ax = v[a], az = v[a + 2], bx = v[c], bz = v[c + 2], ex = v[e], ez = v[e + 2];
+      const d = (bz - ez) * (ax - ex) + (ex - bx) * (az - ez);
+      if (Math.abs(d) < 1e-6) continue;
+      const l1 = ((bz - ez) * (x - ex) + (ex - bx) * (z - ez)) / d, l2 = ((ez - az) * (x - ex) + (ax - ex) * (z - ez)) / d, l3 = 1 - l1 - l2;
+      if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+      const y = l1 * v[a + 1] + l2 * v[c + 1] + l3 * v[e + 1];
+      if (y <= top && (best === null || y > best)) best = y;
+    }
+  }
+  return best;
+}
+function moveWalkers(dt: number) {
+  for (const w of walkers) {
+    w.a += w.w * dt;
+    const x = w.cx + Math.sin(w.a) * w.r, z = w.cz + Math.cos(w.a) * w.r;
+    // tangent heading: d/da (sin a, cos a) = (cos a, -sin a), times the direction of travel
+    const yaw = Math.atan2(Math.cos(w.a) * Math.sign(w.w), -Math.sin(w.a) * Math.sign(w.w));
+    w.c.setTransform({ position: [x, w.y, z], yaw });
+    w.c.setSpeed(Math.abs(w.w) * w.r);
+  }
+  chars?.update(dt);
 }
 
 // ---------------------------------------------------------------- input
@@ -171,11 +278,9 @@ function frame(now: number) {
     cam.pos = [benchRun.cx + Math.sin(a) * 6000, 1500 + 600 * Math.sin(a * 3), benchRun.cz - Math.cos(a) * 6000];
     cam.yaw = -a + Math.PI * 0.5; cam.pitch = -0.12;
   } else move(dt);
+  moveWalkers(dt);
   if (renderer) {
-    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
-      canvas.width = canvas.clientWidth * devicePixelRatio;
-      canvas.height = canvas.clientHeight * devicePixelRatio;
-    }
+    // [render] canvas sizing (device pixels) happens in renderer.render (CanvasSizer)
     const s = renderer.render(cam, canvas);
     ring.push(dt * 1000);
     if (ring.length > 120) ring.shift();
