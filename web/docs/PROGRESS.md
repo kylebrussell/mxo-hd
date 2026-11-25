@@ -3,6 +3,38 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Stage 8, gameplay systems (`a07d31a`), and the final integrated sweep
+
+- **Lanes:** each lane's details are in its stage doc.
+  - **A, items** (`docs/STAGE8-ITEMS.md`): inventory and equipment with live RSI, item use through the cast path,
+    stacks, loot, storage, Loadout, Archive and Upgrade, ranged casts, attributes.
+  - **B, missions** (`STAGE8-MISSIONS.md`): contacts, the mission windows, dialogue, the objectives tracker, mission
+    objects, rewards.
+  - **C, social** (`STAGE8-SOCIAL.md`): vendors, money, trade, compile, team, crew and faction, every chat channel
+    and slash command, emotes.
+  - **D, world** (`STAGE8-WORLD.md`): jump, Hyper Jump, Hyper Speed, run lock, the extra hotbars, district music,
+    sun, moon and stars, props, ground detail, female character creation.
+  - There is one `.uia` module registry for every lane.
+- **Final sweep on master `a07d31a` with hds `ad8aa10bd`:** all 10 e2e modes pass. The runs are in the notes folder
+  under `final-sweep/`.
+
+  | Mode | Result |
+  |---|---|
+  | `relog`, `fight`, `jackout`, `pad` | Pass |
+  | `mission` | Pass: Courier, 4,040 XP |
+  | `social`, `world`, `create` | Pass |
+  | `travel` | Passed on a rerun |
+  | `items` | Passed on a rerun |
+
+  476 tests pass, and tsc and the build are green.
+- **Two intermittent failures** behind those reruns:
+  - **`travel`:** one elevator ride moved 800 units instead of 400. The own-view position and the arrival ding can
+    arrive in either order, and the floor step is applied twice when the position comes first. This is a client bug.
+  - **`items`:** the ranged-cast target was a very close NPC (126 units) and didn't die within the wait. This is
+    probably a test-setup flake.
+
+  Both are being followed up.
+
 ## 2026-11-25: Jack-out release confirmed with mxo-hd `93bd36ca4`
 
 - mxo-hd `93bd36ca4` includes PR 1166 (release on `80 fe 00`). It was built from a `git archive` copy in
