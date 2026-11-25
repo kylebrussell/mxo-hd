@@ -280,7 +280,8 @@ Margin 0a and 0c in the throwaway DB:
 
 | Run | Result |
 |---|---|
-| `?e2e=relog` (fresh DB) | pass: indoor 0 legs blocked, 0 retries; relayed 33/33; relog distance 0; observer deleted our view after 30.3 s; select pass |
+| `?e2e=relog` (final run, after the merge of master) | pass: indoor 0 legs blocked, 0 retries; relayed 49/49; relog distance 0; observer deleted our view after 30.1 s; select pass |
+| `?e2e=create` (final run) | pass: `Web468527`, in the world in 4.2 s, self-view RSI = packed DB row |
 | `?e2e=fight` (fresh DB, after the merge of master) | pass: indoor 0 legs blocked, 0 retries; fight pass; select pass |
 
 ## Character select
