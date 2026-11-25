@@ -3,6 +3,27 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Final integrated sweep on master (`bd864f9`)
+
+- **Fixes merged:** a world-generation guard (`2c590b4`). The server's late views between `81 07` and `06`, and loads
+  that finish after an unload, are now dropped instead of adopted by the next world. Character select now retries
+  through the server's 30 s hold. The leak check now compares asset memory, since render targets are resized by
+  dynamic resolution.
+- **Every e2e mode passes on integrated master,** against fresh disposable servers, run by the coordinator:
+
+  | Mode | What it checked |
+  |---|---|
+  | `relog` | 33/33 relayed moves; relog Δ 0; the indoor route with 0 blocked legs |
+  | `fight` | melee and gun kills; 90/90 clips; damage = server |
+  | `travel` | 5 hardline trips at the spot (Δ 0); respawn; elevator; leak check passes, with asset memory 0.01 MiB after every unload |
+  | `jackout` | 30 s countdown; select with avatars; re-entry Δ 0 |
+  | `pad` | a full session on the scripted gamepad |
+
+  The session agent ran `create` on its branch.
+- **Tests:** 338 unit tests, tsc and the build are green.
+- **Open:** listed per stage below and in each stage doc. Server-side items are in `docs/SERVER-PROPOSALS.md`:
+  #1, #3, #5 and #6 are open; #7 is fixed in mxo-hd PR 1162; #2 is assigned.
+
 ## 2026-11-25: Stage 7, the session lifecycle (`d2ec99e`)
 
 - **Works** (in `play.html`, against the disposable server, no page reload):
