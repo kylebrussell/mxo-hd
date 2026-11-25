@@ -8,6 +8,11 @@ import * as G from '../net/game';
 import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
+import { ignoreRecord } from '../net/social';
+
+/** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
+export const BLOCKING_STRING = 0x02000148;
+export const BLOCKING_TEXT = 'You are currently blocking communication with this user. Check your ignore list or your chat options.';
 import type { SettingsStore } from '../render/settings';
 import type { PostChain } from '../render/post/chain';
 
@@ -38,12 +43,14 @@ export interface HudSend {
   invite(handle: string): void; answerInvite(inviter: string, accept: boolean): void; useItem(slot: number): void; moveItem(from: number, to: number): void;
   whereAmI(): void; respawn(): void; leaveTeam(): void;
   addBuddy(handle: string): void; removeBuddy(handle: string): void;
+  /** [s8social] Buddy List > Ignore > Un-Ignore: 80 e2 (the stock client has no /ignorex command). */
+  unignore(handle: string): void;
   /** Sends the 81 4d echo; the reply sets state.latency. */
   ping(): void;
 }
 
 export const CHANNEL_OF: Record<string, number> = { area: G.CHANNEL.area, say: G.CHANNEL.area, team: G.CHANNEL.team, crew: G.CHANNEL.crew, faction: G.CHANNEL.faction };
-export const CHANNEL_NAME: Record<number, string> = { [G.CHANNEL.area]: 'area', [G.CHANNEL.team]: 'team', [G.CHANNEL.crew]: 'crew', [G.CHANNEL.faction]: 'faction', [G.CHANNEL.tell]: 'tell' };
+export const CHANNEL_NAME: Record<number, string> = { [G.CHANNEL.area]: 'area', [G.CHANNEL.team]: 'team', [G.CHANNEL.crew]: 'crew', [G.CHANNEL.faction]: 'faction', [G.CHANNEL.tell]: 'tell', [G.CHANNEL.emote]: 'emote' };
 
 export interface HudCore {
   client: ProxyClient;
@@ -96,11 +103,14 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
       state.changed();
     },
     tell(handle, text) {
+      // [s8social] A tell to someone you ignore stays here, with the stock client's own line (stringtable 0x02000148).
+      if (state.ignored.has(handle.toLowerCase())) { state.sys(data.str(BLOCKING_STRING) ?? BLOCKING_TEXT); state.changed(); return; }
       rpc(G.tellTo(handle, text, tellCounter++ & 0xff));
       state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: G.CHANNEL.tell, channel: 'tell', charId: 0, from: `to ${handle}`, text } });
       state.changed();
     },
     target(view) {
+      state.staticTarget = null; // [s8social]
       const en = view == null ? undefined : state.entities.get(view);
       state.target = en ? en.view : null;
       rpc(G.targetRecord(en ? en.view : 0, en ? en.spawn : 0));
@@ -125,6 +135,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     leaveTeam() { rpc(G.leaveGroupRecord(3)); },
     addBuddy(handle) { rpc(buddyAddRecord(handle)); },
     removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); state.buddies.delete(handle); state.changed(); },
+    unignore(handle) { rpc(ignoreRecord(handle, false)); },
     ping() {
       if (!client.open) return;
       const now = performance.now();

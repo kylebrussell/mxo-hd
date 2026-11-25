@@ -127,7 +127,13 @@ describe('game RPCs', () => {
     expect(hex(G.targetRecord(0x0f, 0x51))).toBe('81510f005100');
     const where = new W().u8(0x81).u8(0x54).f32(17020).f32(495).f32(2693).u8(7).u8(1).u8(0).bytes();
     expect(G.parseWhereAmI(where)).toEqual([17020, 495, 2693]);
-    expect(G.parseTellResult(bytes(0x2c, 3, 0x41, 0, 0, 0x0e))).toEqual({ counter: 3, delivered: false });
+    expect(G.parseTellResult(bytes(0x2c, 3, 0x41, 0, 0, 0x0e))).toEqual({ counter: 3, delivered: false, status: 0x0e000041 });
+    // mxo-hd PR 1193: the recipient ignores you (LTOBJSRV_SOECHAT_IGNORING); the line is our wording (stock unrecorded)
+    const ign = G.parseTellResult(bytes(0x2c, 9, 0x54, 0, 0, 0x0e))!;
+    expect(ign).toEqual({ counter: 9, delivered: false, status: G.TELL_STATUS.ignoring });
+    expect(G.tellFailureText(ign.status)).toBe('Your message could not be delivered.');
+    expect(G.tellFailureText(G.TELL_STATUS.noSuchHandle)).toMatch(/not online/);
+    expect(G.parseTellResult(bytes(0x2c, 1, 0x84, 0, 0, 0x8e))).toMatchObject({ delivered: true, status: G.TELL_STATUS.delivered });
   });
 
   it('reads exp, information and attributes / ability loads', () => {

@@ -51,9 +51,15 @@ describe('corpse loot', () => {
   it('parses the loot window, the accepted list and the close', () => {
     const win = new W().u8(0x81).u8(0x19).u32(0).u16(0x10).u32(250).u32(0).u16(2)
       .raw([0, 0, 0, 0]).u32(7332).raw([0, 0, 0, 8]).u32(9001).bytes();
-    expect(I.parseLootWindow(win)).toEqual({ titleId: 0, info: 250, items: [{ flags: 0, goid: 7332, mission: false }, { flags: 8, goid: 9001, mission: true }] });
+    expect(I.parseLootWindow(win)).toEqual({ titleId: 0, info: 250, listId: 0, items: [{ flags: 0, goid: 7332, mission: false, instance: 0 }, { flags: 8, goid: 9001, mission: true, instance: 0x08000000 }] });
     const acc = new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 0]).u32(7332).bytes();
-    expect(I.parseLootAccepted(acc)).toEqual({ status: 0, info: 0, claimed: [7332] });
+    expect(I.parseLootAccepted(acc)).toEqual({ status: 0, info: 0, claimed: [7332], rows: [{ goid: 7332, instance: 0 }] });
+    // 81 1b take one (PR 1189): ListID, ObjectID = GOID, InstanceData = the row's leading u32 (0x08 flag: mission item)
+    expect(hex(I.lootTakeOneRecord(0, 7332, 0))).toBe('81 1b 00 00 00 00 a4 1c 00 00 00 00 00 00');
+    expect(hex(I.lootTakeOneRecord(0, 9001, 0x08000000))).toBe('81 1b 00 00 00 00 29 23 00 00 00 00 00 08');
+    expect(I.lootTakeOneRecord(0, 1, 0).length).toBe(14);
+    // the server's own reply bytes for a single take (NpcLootTests): one claimed row, no Information
+    expect(I.parseLootAccepted(new Uint8Array([0x81, 0x20, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0xa4, 0x1c, 0, 0]))).toMatchObject({ info: 0, claimed: [7332] });
     expect(I.isLootClosed(new Uint8Array([0x81, 0x1a]))).toBe(true);
     expect(hex(I.lootTakeAllRecord())).toBe('81 1f');
     expect(hex(I.corpseOpenRecord(17, 3))).toBe('80 c7 11 00 03 00 05 00');
@@ -179,6 +185,19 @@ describe('items model', () => {
     expect(model.loot).toMatchObject({ open: true, info: 40, items: [{ goid: 7332 }] });
     emitRpc(new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 0]).u32(7332).bytes());
     expect(model.loot).toMatchObject({ items: [], taken: [7332], infoTaken: 40, info: 0 });
+    // A single take (81 1b → 81 20): that row only, the mission row by its flag; the Information stays for Take All.
+    emitRpc(new W().u8(0x81).u8(0x19).u32(0).u16(0x10).u32(40).u32(0).u16(3).raw([0, 0, 0, 0]).u32(7332).raw([0, 0, 0, 8]).u32(9001).raw([0, 0, 0, 0]).u32(7332).bytes());
+    model.lootPending = 'one';
+    emitRpc(new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 0]).u32(7332).bytes());
+    expect(model.loot).toMatchObject({ info: 40, infoTaken: 0, taken: [7332] });
+    expect(model.loot!.items.map((i) => [i.goid, i.mission])).toEqual([[9001, true], [7332, false]]);
+    model.lootPending = 'one';
+    emitRpc(new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 8]).u32(9001).bytes());
+    expect(model.loot!.items.map((i) => i.goid)).toEqual([7332]);
+    expect(model.loot!.info).toBe(40);
+    model.lootPending = 'all';
+    emitRpc(new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 0]).u32(7332).bytes());
+    expect(model.loot).toMatchObject({ items: [], info: 0, infoTaken: 40 });
 
     hud.attributes.set(0x51, 28);
     model.pendingRaise = [{ attribute: 0x51, points: 2 }];

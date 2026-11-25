@@ -384,14 +384,30 @@ async function lootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => nu
   if (!l) return { pass: false, error: 'no loot window', npc };
   await sleep(500);
   const shown = { info: l.info, items: l.items.map((i) => i.goid), visible: !!w.loot && (w.loot.view.el as HTMLElement).offsetParent !== null };
+  // One row first (its Take button: 81 1b, mxo-hd PR 1189): only that item comes, the Information stays on the corpse.
+  let single: Record<string, unknown> | null = null;
+  const row = l.items[0];
+  if (row) {
+    const b0 = bagOfCount(w, row.goid), i0 = st.info, info1 = l.info, sm = rpcMark(), t0 = l.taken.length, n0 = l.items.length;
+    const btn = (w.loot!.view.el as HTMLElement).querySelector<HTMLElement>(`.uia-loot-row[data-goid="${row.goid}"] .uia-loot-take`);
+    if (btn) btn.click(); else cx.send.lootOne(row);
+    await until(() => (l.taken.length > t0 ? true : undefined), 8000);
+    await until(() => (bagOfCount(w, row.goid) > b0 ? true : undefined), 4000);
+    single = {
+      goid: row.goid, mission: row.mission, instance: row.instance, button: !!btn, rpc: [...new Set(opsSince(sm))], claimed: l.taken.slice(t0),
+      bag: [b0, bagOfCount(w, row.goid)], rows: [n0, l.items.length], info: [i0, st.info], corpseInfo: [info1, l.info],
+    };
+    single.pass = (single.claimed as number[]).includes(row.goid) && bagOfCount(w, row.goid) > b0 && st.info === i0 && l.info === info1 && l.items.length === n0 - 1;
+  }
   const bag0 = new Map(bagOf(w).map((i) => [i.goid, (bagOfCount(w, i.goid))]));
   const info0 = st.info, mark = rpcMark(), taken0 = l.taken.length;
+  shown.items = l.items.map((i) => i.goid);
   (w.loot!.view.node('Container_Button_TakeAll')!.el as HTMLElement).click();
   await until(() => (l.taken.length > taken0 || l.infoTaken > 0 || !l.open ? true : undefined), 8000);
   await sleep(800);
   const gained = shown.items.filter((g) => bagOfCount(w, g) > (bag0.get(g) ?? 0));
-  const out = { npc, shown, rpc: [...new Set(opsSince(mark))], info: [info0, st.info], claimed: l.taken.slice(taken0), gained, left: l.items.map((i) => i.goid), open: l.open, pass: false };
-  out.pass = shown.visible && (st.info - info0 === shown.info) && shown.items.every((g) => gained.includes(g) || out.left.includes(g));
+  const out = { npc, shown, single, rpc: [...new Set(opsSince(mark))], info: [info0, st.info], claimed: l.taken.slice(taken0), gained, left: l.items.map((i) => i.goid), open: l.open, pass: false };
+  out.pass = shown.visible && (st.info - info0 === shown.info) && shown.items.every((g) => gained.includes(g) || out.left.includes(g)) && (!single || !!single.pass);
   // Close it (81 1a) if the server left it open.
   if (l.open) cx.send.lootClose();
   return out;

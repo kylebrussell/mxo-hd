@@ -136,35 +136,46 @@ export const lootCloseRecord = () => new Uint8Array([0x81, 0x1a]);
 /** Client 80 c7 use a dynamic object with action 05: reopen a corpse's loot (ObjectInteractionHandler 327-431). */
 export const corpseOpenRecord = (view: number, spawn: number) => cat([0x80, 0xc7], u16(view), u16(spawn), [0x05, 0x00]);
 
-export interface LootItem { goid: number; flags: number; mission: boolean }
+/** A loot row: its leading u32 (`instance`: 0, or 0x08000000 for the mission item) and its GOID. */
+export interface LootItem { goid: number; flags: number; mission: boolean; instance: number }
+
+/**
+ * Client 81 1b loot one item (mxo-hd PR 1189 NpcLoot.TryTakeOne, RpcManager 0x11b): `81 1b <ListID u32> <ObjectID u32
+ * = GOID> <InstanceData u32 = the row's leading u32>`, 14 bytes; flag 0x08 in InstanceData's top byte takes the mission
+ * item. The server answers with the same 81 20 as Take All (InfoAmount 0: Information still comes only with Take
+ * All). client.dll 7.6005 compiles this record but never sends it (mxo-hd docs/CLIENT-ACTIONS.md "Looting single
+ * items"): it is a server route only non-stock clients use; Take All stays the faithful default.
+ */
+export const lootTakeOneRecord = (listId: number, goid: number, instance: number) => cat([0x81, 0x1b], u32(listId), u32(goid), u32(instance));
 /**
  * Server 81 19 loot window (NpcLoot.BuildLootWindow): `81 19 <title string id u32> 1000 <info u32> 00000000 <count u16>`
  * then per item `00 00 00 <flags> <goid u32>` (flags 08 = mission item). The server sends `81 1a` just before it. A
  * corpse's title is 0; a mission container's names it (retail's wardrobe: 0x76000287, src/net/mission.ts parseLoot).
  */
-export function parseLootWindow(rec: Uint8Array): { titleId: number; info: number; items: LootItem[] } | null {
+export function parseLootWindow(rec: Uint8Array): { titleId: number; info: number; items: LootItem[]; listId: number } | null {
   if (!is2(rec, 0x81, 0x19) || rec.length < 18) return null;
   const v = dv(rec);
   const info = v.getUint32(8, true);
   const n = v.getUint16(16, true);
   if (18 + n * 8 > rec.length) return null;
   const items: LootItem[] = [];
-  for (let i = 0, o = 18; i < n; i++, o += 8) items.push({ flags: rec[o + 3], goid: v.getUint32(o + 4, true), mission: rec[o + 3] === 0x08 });
-  return { titleId: v.getUint32(2, true), info, items };
+  for (let i = 0, o = 18; i < n; i++, o += 8) items.push({ flags: rec[o + 3], goid: v.getUint32(o + 4, true), mission: rec[o + 3] === 0x08, instance: v.getUint32(o, true) });
+  // The u32 at 12 (0 from NpcLoot) is taken as the list's id for 81 1b; the server doesn't read ListID.
+  return { titleId: v.getUint32(2, true), info, items, listId: v.getUint32(12, true) };
 }
 
 /**
  * Server 81 20 loot accepted (LootPackets.BuildLootAccepted): `81 20 0c00 <status u32> <info u32> <count u16>` then
  * per claimed item `<4 bytes> <goid u32>`; items that did not fit stay on the corpse and are not listed.
  */
-export function parseLootAccepted(rec: Uint8Array): { status: number; info: number; claimed: number[] } | null {
+export function parseLootAccepted(rec: Uint8Array): { status: number; info: number; claimed: number[]; rows: { goid: number; instance: number }[] } | null {
   if (!is2(rec, 0x81, 0x20) || rec.length < 14) return null;
   const v = dv(rec);
   const n = v.getUint16(12, true);
   if (14 + n * 8 > rec.length) return null;
-  const claimed: number[] = [];
-  for (let i = 0, o = 14; i < n; i++, o += 8) claimed.push(v.getUint32(o + 4, true));
-  return { status: v.getUint32(4, true), info: v.getUint32(8, true), claimed };
+  const claimed: number[] = [], rows: { goid: number; instance: number }[] = [];
+  for (let i = 0, o = 14; i < n; i++, o += 8) { claimed.push(v.getUint32(o + 4, true)); rows.push({ instance: v.getUint32(o, true), goid: v.getUint32(o + 4, true) }); }
+  return { status: v.getUint32(4, true), info: v.getUint32(8, true), claimed, rows };
 }
 export const isLootClosed = (rec: Uint8Array) => is2(rec, 0x81, 0x1a);
 

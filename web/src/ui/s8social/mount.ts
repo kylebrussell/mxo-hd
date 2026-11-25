@@ -23,6 +23,8 @@ import { runCommand, type CommandHost } from './commands';
 import { confirmBox } from './dialogs';
 import { PAIRED_IDS } from './emotes';
 import type { UiaCtx } from '../uia/render';
+import { VendorNpcs, type StaticLike, type VendorNpc } from './vendor-npcs';
+import { pickEntity } from '../../combat/mount';
 
 type V3 = [number, number, number];
 export interface SocialOptions {
@@ -36,8 +38,10 @@ export interface SocialOptions {
   /** The avatar id of your own body (view 2 on the wire). */
   selfId: number;
   position(): V3 | null;
-  /** World statics near you (vendor NPCs are static objects the server opens with 80 c8 <id> 02). */
-  statics?(): { mxoId: number; goid: number; pos: V3 }[];
+  /** The world's statics (vendor NPCs are designer statics the server opens with 80 c8 <id> 02): src/world/objects.ts. */
+  statics?(): readonly StaticLike[];
+  /** The last frame's view-projection and the game canvas, for clicking a vendor NPC to target it. */
+  screen?(): { viewProj: Float32Array | null | undefined; canvas: HTMLElement } | null;
   jackOut?(): void;
   logout?(): void;
   log?(s: string): void;
@@ -123,6 +127,8 @@ export function mountSocial(o: SocialOptions) {
   let notices = model.notices.length;
   let seenRequests = model.emoteRequests.length;
   const sync = () => {
+    // The ignore list for the HUD (Buddy List > Ignore, and core.send.tell's local block).
+    if (state.ignored.size !== model.ignored.size || [...model.ignored.keys()].some((k) => !state.ignored.has(k))) state.ignored = new Map(model.ignored);
     for (; notices < model.notices.length; notices++) state.sys(model.notices[notices].text, model.notices[notices].at);
     if (model.vendor && !vendor.isOpen) void vendor.open();
     if (!model.vendor && vendor.isOpen) vendor.win!.show(false);
@@ -156,26 +162,63 @@ export function mountSocial(o: SocialOptions) {
     offs.push(inp.register('ui.faction', () => { void faction.toggle(); }));
     offs.push(inp.register('ui.teamManage', () => { void team.toggle(); }));
     offs.push(inp.register('ui.emotes', () => emoteWin.toggle()));
-    // E / Use: a vendor NPC static near you (the GOB names them …Merchant / …Vendor): 80 c8 <id> 02 00.
+    // E / Use: the vendor NPC you clicked (if near), else the nearest one: 80 c8 <id> 02 00.
     offs.push(inp.register('use', () => { void useVendorNear(); }));
+    // Click a vendor NPC to target it (after the combat module's pick: a character under the cursor wins).
+    offs.push(inp.register('target.select', (e: any) => {
+      const before = state.target;
+      const v = pickVendor(e?.x, e?.y);
+      if (v) setTimeout(() => { if (state.target === before) targetVendor(v); }, 0);
+    }));
+  }
+
+  // ---- vendor NPCs (./vendor-npcs.ts): drawn by the props layer; targeted, named and used here
+  const vendors = new VendorNpcs(() => o.statics?.() ?? [], { record: async (g) => (data.gob ? data.gob.record(g) : null), str: (id) => data.str(id) });
+  /** Vendors near you for E: within this many units (XZ) of your feet. */
+  const USE_RANGE = 400;
+  function targetVendor(v: VendorNpc) {
+    if (state.target != null) hud.send.target(null);
+    state.staticTarget = { mxoId: v.mxoId, name: v.label, pos: v.pos };
+    state.sys(`Target: ${v.label}`);
+    state.changed();
+  }
+  function pickVendor(cx?: number, cy?: number): VendorNpc | null {
+    const sc = o.screen?.();
+    if (!sc?.viewProj) return null;
+    const rect = sc.canvas.getBoundingClientRect();
+    const centre = document.pointerLockElement === sc.canvas || cx === undefined || cy === undefined;
+    const x = centre ? rect.width / 2 : cx! - rect.left, y = centre ? rect.height / 2 : cy! - rect.top;
+    const f = o.position();
+    const list = f ? vendors.near(f, 4000, 1500) : vendors.all();
+    const id = pickEntity(sc.viewProj, rect.width, rect.height, x, y, list.map((v, i) => ({ id: i, feet: v.pos, top: v.pos[1] + 150 })));
+    return id === undefined ? null : list[id];
+  }
+  /** The vendor E uses: the targeted one within range, else the nearest within range. */
+  function vendorForUse(): VendorNpc | null {
+    const f = o.position();
+    if (!f) return null;
+    const t = state.staticTarget && vendors.byId(state.staticTarget.mxoId);
+    if (t && Math.hypot(t.pos[0] - f[0], t.pos[2] - f[2]) <= USE_RANGE && Math.abs(t.pos[1] - f[1]) < 400) return t;
+    return vendors.near(f, USE_RANGE, 400)[0] ?? null;
   }
   async function useVendorNear() {
-    const f = o.position(), list = o.statics?.();
-    if (!f || !list || !data.gob) return false;
-    const near = list.filter((s) => Math.hypot(s.pos[0] - f[0], s.pos[2] - f[2]) < 300 && Math.abs(s.pos[1] - f[1]) < 300);
-    for (const s of near) {
-      const r = await data.gob.record(s.goid);
-      if (r && /merchant|vendor/i.test(r.name)) { rpc(useVendorRecord(s.mxoId)); o.log?.(`talk to vendor 0x${s.mxoId.toString(16)} (${r.name})`); return true; }
-    }
-    return false;
+    const v = vendorForUse();
+    if (!v) return false;
+    rpc(useVendorRecord(v.mxoId));
+    o.log?.(`use vendor 0x${v.mxoId.toString(16)} (${v.label})`);
+    return true;
+  }
+  /** Nameplates for the vendors near a point (play.ts adds them to the frame's plates). */
+  function vendorPlates(eye: readonly number[], radius = 2500) {
+    return vendors.near(eye, radius, 2000).map((v) => ({ mxoId: v.mxoId, text: v.label, pos: v.pos, targeted: state.staticTarget?.mxoId === v.mxoId }));
   }
 
   sync();
   const api = {
     model, vendor, trade, compile, crew, faction, team, invites, emoteWin, player, commands: cmd,
-    /** Opens a vendor through the server's static NPC interaction (80 c8 <vendor static id> 02 00). */
+    /** [tests only] Opens a vendor by id (80 c8 <id> 02 00) without walking to it; players use E on a drawn vendor. */
     talkToVendor(staticId: number) { rpc(useVendorRecord(staticId)); },
-    emote, startTrade, openWindow, useVendorNear,
+    emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor,
     /** Every chat channel byte this module sends on (for the e2e). */
     paired: PAIRED_IDS,
     destroy() {

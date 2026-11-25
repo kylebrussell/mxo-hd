@@ -18,6 +18,7 @@ import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToB
 import { hintFrom } from './net/views';
 import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
+import { CharacterPreview } from './game/character-preview';
 import { MarkerRenderer } from './render/markers';
 import { Avatars } from './game/avatars';
 import { PlateOcclusion } from './game/occlusion';
@@ -212,6 +213,13 @@ async function useInstall(fs: InstallFS) {
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   avatars.log = log;
   renderer.drawables.add(avatars);
+  // [s8social] your 3D character in the Status and Inventory windows (src/game/character-preview.ts)
+  {
+    const mp = (window as any).mxoPlay;
+    mp.preview?.dispose();
+    const av = avatars;
+    mp.preview = new CharacterPreview(renderer.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  }
   if (objects) { renderer.drawables.delete(objects); objects.clear(); }
   objects = new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   objects.log = log;
@@ -641,10 +649,12 @@ function startSocial() {
   social = mountSocial({
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
+    screen: () => ({ viewProj: renderer?.lastViewProj, canvas }),
   });
 }
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
+  props: () => (window as any).mxoPlay.props, snap: (n) => snap(n),
   peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
 });
 
@@ -1694,6 +1704,11 @@ function drawEntities(now: number, dt: number) {
     const at: V3 = top !== null ? [pos[0], top + PLATE_GAP - plates.lift, pos[2]] : pos;
     if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at, occluded: occludePlates && !!occlusion?.occluded(e.view) });
   }
+  // [s8social] vendor NPCs (statics, no server view): their GOB nameplate above the seated model.
+  for (const v of social?.vendorPlates(cam.pos) ?? []) {
+    const id = VENDOR_PLATE + (v.mxoId & 0xffffff);
+    pl.set(id, { text: v.text, kind: v.targeted ? 'vendor-target' : 'vendor', pos: [v.pos[0], v.pos[1] + VENDOR_HEAD + PLATE_GAP - plates.lift, v.pos[2]], occluded: occludePlates && !!occlusion?.occluded(id) });
+  }
   if (net.feet) {
     const cp = combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw });
     avatars.place(SELF_MARKER, cp?.pos ?? net.feet, cp?.yaw ?? cam.yaw, now);
@@ -1705,6 +1720,8 @@ function drawEntities(now: number, dt: number) {
 }
 /** Gap between the top of the head and the bottom of the nameplate. */
 const PLATE_GAP = 12;
+/** [s8social] Nameplate ids of vendor NPCs (above any view id), and their head height above the static's floor (seated). */
+const VENDOR_PLATE = 0x40000000, VENDOR_HEAD = 160;
 const avatarLine = () => {
   const s = avatars!.stats;
   return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws` +

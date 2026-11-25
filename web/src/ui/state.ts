@@ -37,6 +37,10 @@ export class HudState {
   inventory = new Map<number, InventoryEntry>();
   entities = new Map<number, Entity>();
   target: number | null = null;
+  /** [s8social] A static NPC you clicked (a vendor: no server view, so not `target`); cleared by any `send.target`. */
+  staticTarget: { mxoId: number; name: string; pos: V3 } | null = null;
+  /** [s8social] Your ignore list (80 e1 / 80 e3, kept by the social model): lower-case handle → handle. */
+  ignored = new Map<string, string>();
   chat: ChatEntry[] = [];
   casting: { id: number; seconds: number; at: number } | null = null;
   cooldowns = new Map<number, { until: number; seconds: number }>();
@@ -186,7 +190,7 @@ export class HudState {
     let ok = true;
     switch (op) {
       case 0x2e: { const l = G.parseChatLine(b); if (l) { if (!this.chatFilters.some((f) => !f(l))) this.chat.push({ at, line: l }); } else ok = false; break; }
-      case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: 'That player is not online (tell not delivered).' } }); break; }
+      case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: G.tellFailureText(r.status) } }); break; }
       case 0x80e5: { const x = G.parseExp(b); if (x) this.exp = x.exp; break; }
       case 0x80e6: { const x = G.parseExpGain(b); if (x) this.sys(`You gained ${x.gain} experience${x.type === 2 ? ' (mission)' : ''}.`, at); break; }
       case 0x80e4: { const x = G.parseInfo(b); if (x) this.info = x.info; break; }

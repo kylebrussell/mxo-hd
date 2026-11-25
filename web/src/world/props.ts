@@ -24,6 +24,7 @@
  */
 import type { AssetStore } from '../assets';
 import { parseAna } from '../formats/ana';
+import { parseRlb } from '../formats/rlb';
 import { parseProp, type Prop } from '../formats/mesh';
 import { bindClip, type Clip } from '../character/animation';
 import { Character } from '../character/character';
@@ -276,6 +277,13 @@ export class WorldProps implements Drawable {
         if (!model.pieces.length) throw new Error(`goid ${goid}: model has no pieces`);
         const clip = async (rid: number, i: number) => (rid && this.store.has(rid) ? bindClip(`anim${i}`, parseAna(await this.store.read(rid)), model.rig) : undefined);
         const clips = prop ? [] : await Promise.all(look.anims.map((rid, i) => clip(rid, i).catch(() => undefined)));
+        // [s8social vendors] A GO with a looping idle list (Model/AutoAnimLoopedRezListID: the seated merchants'
+        // Male_SittingVendor_Looping.rlb) idles on that list's first clip; AnimationID0 is their standing Stand_Idle1.
+        if (!prop && look.loopList && this.store.has(look.loopList)) {
+          const first = await this.store.read(look.loopList).then((b) => parseRlb(b)[0]).catch(() => 0);
+          const idle = first ? await clip(first, 0).catch(() => undefined) : undefined;
+          if (idle) clips[0] = idle;
+        }
         // A rigged character standing in as a prop ("NPC_…_Prop") holds its AnimationID0 pose in a loop.
         const animated = !prop && !!clips[0] && model.rig.bones.length > 8;
         const r = Math.max(...model.min.map(Math.abs), ...model.max.map(Math.abs), 10);

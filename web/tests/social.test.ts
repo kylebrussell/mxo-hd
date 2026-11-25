@@ -302,6 +302,35 @@ describe('slash commands and emotes', () => {
     expect(runCommand('/nosuchthing', t.h)).toBe(true);
     expect(t.sys.pop()).toMatch(/Unrecognized/);
   });
+  it('sends free-text emotes as 28 type 0x20 and un-ignores only through the buddy list', () => {
+    const t = host();
+    expect(runCommand('/em waves happily', t.h)).toBe(true);
+    expect(runCommand('/emote nods', t.h)).toBe(true);
+    expect(t.said).toEqual([['waves happily', 0x20], ['nods', 0x20]]);
+    expect(hex(G.chatTo(G.CHANNEL.emote, 'waves'))).toBe('28 20 00 08 00 00 00 00 06 00 77 61 76 65 73 00'); // mxo-hd's own test bytes
+    // the stock client registers no /ignorex: un-ignore is Buddy List > Ignore > Un-Ignore (80 e2)
+    expect(runCommand('/ignorex Bob', t.h)).toBe(true);
+    expect(t.sys.pop()).toMatch(/Unrecognized/);
+    expect(hex(S.ignoreRecord('Bob', false))).toBe('80 e2 04 00 04 00 42 6f 62 00');
+    // /ignore with no name ignores the targeted player, else the stock hint
+    expect(runCommand('/ignore', t.h)).toBe(true);
+    expect(t.sys.pop()).toMatch(/specify a name or have a player targeted/);
+    const u = host();
+    u.h.target = () => ({ view: 5, spawn: 1, name: 'Bob', kind: 'player' });
+    runCommand('/ignore', u.h);
+    expect(u.sent).toEqual(['80 e0 04 00 04 00 42 6f 62 00']);
+  });
+  it('reads relayed emote lines and writes them as "Name text"', () => {
+    const rec = new W().u8(0x2e).u8(0x20).u8(0).u32(7).u16(15).u16(0).u16(0);
+    const at = rec.length; rec.u16(10).str('WebRunner').u8(0);
+    const msg = rec.length; rec.u16(14).str('waves happily').u8(0);
+    const b = rec.bytes(); new DataView(b.buffer).setUint16(11, msg, true); new DataView(b.buffer).setUint16(7, at, true);
+    const l = G.parseChatLine(b)!;
+    expect(l).toMatchObject({ kind: 'player', type: 0x20, channel: 'emote', from: 'WebRunner', text: 'waves happily' });
+    expect(G.chatPrefix(l) + l.text).toBe('WebRunner waves happily');
+    expect(G.chatPrefix({ kind: 'player', channel: 'area', from: 'Bob' })).toBe('[area] Bob: ');
+    expect(G.chatPrefix({ kind: 'system', channel: 'system', from: null })).toBe('');
+  });
   it('maps actions back to emotes and emotes to clips', () => {
     expect(emoteOfAction(4)).toEqual({ id: 0x3a00000d });
     expect(emoteOfAction(202)).toEqual({ id: 0x58000dfd, paired: 'accept' });

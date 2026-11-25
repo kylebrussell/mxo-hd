@@ -74,7 +74,7 @@ describe('world objects', () => {
     row(t, 'Model/AnimationID1', 19, 12);
     row(t, 'Model/HalfExtents', 11, 16);
     const tables = parseModelFields(t.bytes());
-    expect(Array.from(tables[1])).toEqual([4, 8, 12, -1, -1, 16]);
+    expect(Array.from(tables[1])).toEqual([4, 8, 12, -1, -1, 16, -1, -1]);
     const name = 'Door Test';
     const rec = new W().u32(name.length).str(name).u32(0).u32(0).u32(1).u32(0).u8(1).u32(5);
     const stored = new W().u32(0).u32(0x28000704).u32(0x28000196).u32(0x28000198).f32(80).f32(145).f32(15);
