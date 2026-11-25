@@ -22,6 +22,7 @@ import type { Camera } from '../render/math';
 import type { InputManager } from './manager';
 import type { VirtualGamepad } from './gamepad-shim';
 import type { FocusRing } from './focus-ring';
+import { climbingInterior } from '../world/objects-e2e';
 
 type V3 = [number, number, number];
 
@@ -39,6 +40,11 @@ export interface PadHost {
   chat(t: string): void;
   log(s: string): void;
   doorState(d: StaticObject): string;
+  /**
+   * Run an input step now if the frame loop hasn't lately (a hidden tab throttles rAF to a few frames a second, which
+   * would make every stick walk crawl). Called every 30 ms during the run; the real frame loop is unchanged.
+   */
+  pump?(): void;
   /** The server's last ?sector reply time (performance.now), to see a chat line sent from the pad answered. */
   sectorAt?(): number;
 }
@@ -48,6 +54,17 @@ async function until<T>(f: () => T | undefined | null | false, ms: number, step 
   const end = performance.now() + ms;
   for (;;) { const v = f(); if (v) return v; if (performance.now() > end) return undefined; await sleep(step); }
 }
+/**
+ * A pad button press the game is sure to see: held until the InputManager's frame poll has read it, then released
+ * until it has read that too (a fixed-length tap can fall between two polls when frames are slow, e.g. a hidden tab).
+ */
+async function tap(h: PadHost, b: Parameters<VirtualGamepad['hold']>[0]) {
+  const seen = (on: boolean) => () => (h.input.padState?.held.has(b) ?? false) === on;
+  h.pad.hold(b);
+  await until(seen(true), 3000, 10);
+  h.pad.release(b);
+  await until(seen(false), 3000, 10);
+}
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const TOO_STRONG = /^Agent /;
 
@@ -55,7 +72,7 @@ const TOO_STRONG = /^Agent /;
  * Steer with the sticks to (x, z): the right stick turns the camera towards it, the left stick walks forward (runs
  * when far). Returns the distance left; stops when within `stop`, blocked for 2 s, or after `ms`.
  */
-export async function steerTo(h: PadHost, x: number, z: number, stop: number, ms = 30000): Promise<{ left: number; walked: number; blocked: boolean }> {
+export async function steerTo(h: PadHost, x: number, z: number, stop: number, ms = 30000, precise = false): Promise<{ left: number; walked: number; blocked: boolean }> {
   const t0 = performance.now();
   let last = h.feet()!, lastMoveAt = t0, walked = 0, blocked = false;
   for (;;) {
@@ -67,10 +84,16 @@ export async function steerTo(h: PadHost, x: number, z: number, stop: number, ms
     if (d < stop || performance.now() - t0 > ms) break;
     if (performance.now() - lastMoveAt > 2000) { blocked = true; break; }
     const err = wrap(Math.atan2(x - f[0], z - f[2]) - h.cam.yaw);
-    h.pad.stick('right', Math.max(-1, Math.min(1, err * 1.6)), 0);
+    // Turn rate proportional to the error: invert the dead zone and response curve to get the stick tilt for it.
+    const st = h.input.store.settings;
+    const t = Math.min(1, Math.abs(err) * 4 / st.padLookSpeed);
+    h.pad.stick('right', t < 0.004 ? 0 : Math.sign(err) * (st.stickDeadZone + 0.01 + (1 - st.stickDeadZone - 0.01) * Math.pow(t, 1 / st.padLookCurve)), 0);
     // Forward only when roughly facing it; full tilt (run) when far, a walk near the end.
-    const ahead = Math.abs(err) < 0.5 ? (d > 900 ? 1 : 0.8) : Math.abs(err) < 1.2 ? 0.45 : 0;
+    // Precise (along a nav route indoors): turn on the spot until lined up, so the walk follows the route's lines.
+    const ahead = precise ? (Math.abs(err) < 0.12 ? (d > 300 ? 0.8 : 0.6) : 0)
+      : Math.abs(err) < 0.5 ? (d > 900 ? 1 : 0.8) : Math.abs(err) < 1.2 ? 0.45 : 0;
     h.pad.stick('left', 0, -ahead);
+    if (!ahead) lastMoveAt = performance.now(); // turning on the spot is not being blocked
     await sleep(40);
   }
   h.pad.stick('left', 0, 0); h.pad.stick('right', 0, 0);
@@ -96,6 +119,7 @@ export async function padE2e(h: PadHost) {
   const origCast = send.cast;
   send.cast = (id: number) => { casts.push(id); origCast.call(h.hud.send, id); };
   h.pad.reset();
+  const pump = setInterval(() => h.pump?.(), 30);
   try {
     // ---- abilities (setup, as the fight e2e): Awakened in slot 1, Cheap Shot in slot 6
     const loaded = () => new Set([...h.hud.state.loaded.values()].map((a) => a.id));
@@ -121,11 +145,11 @@ export async function padE2e(h: PadHost) {
       const walk = d > stand + 20 ? await steerTo(h, p[0] + (f0[0] - p[0]) / d * stand, p[2] + (f0[2] - p[2]) / d * stand, 40) : { left: 0, walked: 0, blocked: false };
       // ---- 2. target with RB (cycles the HUD's nearby list)
       let presses = 0;
-      while (h.hud.state.target !== n.e.view && presses < 20) { await h.pad.tap('RB', 90); presses++; }
+      while (h.hud.state.target !== n.e.view && presses < 20) { await tap(h, 'RB'); presses++; }
       const targeted = h.hud.state.target === n.e.view;
       // ---- 3. engage with X
       const before = c.checks();
-      if (targeted) await h.pad.tap('X');
+      if (targeted) await tap(h, 'X');
       const started = targeted ? await until(() => c.checks().fights.started > before.fights.started, 8000) : undefined;
       fights.push({ npc: n.e.view, name: n.e.name, distance: Math.round(d), walk, targetPresses: presses, targeted, started: !!started });
       if (started) engaged = n.e.view;
@@ -135,8 +159,13 @@ export async function padE2e(h: PadHost) {
     const before = c.checks();
     await until(() => c.checks().rounds.length >= before.rounds.length + 1, 15000);
     const rpcs0 = c.controller.stats.rpcs;
-    await h.pad.tap('Up'); // Next Tactic
-    h.pad.hold('LT', 1); await sleep(120); await h.pad.tap('B'); h.pad.release('LT'); // LT+B: ability slot 6 (Cheap Shot)
+    await tap(h, 'Up'); // Next Tactic
+    // Cheap Shot from the ability bar: its bar position's slot action, on that slot's pad chord (RT+B for slot 2 …).
+    const barIndex = h.hud.core.barAbilities().findIndex((a) => a?.[1].id === 198);
+    const chord = barIndex >= 0 ? h.input.store.padOf(`hotbar.slot${barIndex + 1}`) : null;
+    const m = chord && /^Pad:(LT|RT)\+(\w+)$/.exec(chord);
+    if (m) { h.pad.hold(m[1] as 'LT' | 'RT', 1); await until(() => h.input.padState?.held.has(m[1] as 'RT'), 3000, 10); await tap(h, m[2] as 'A'); h.pad.release(m[1] as 'LT' | 'RT'); }
+    else if (chord) await tap(h, chord.slice(4) as 'A');
     await sleep(300);
     const tacticSent = c.controller.stats.rpcs >= rpcs0; // informational (the controller counts received RPCs)
     const low = () => (h.hud.state.self.health ?? 500) < (h.hud.state.self.maxHealth || 500) * 0.35;
@@ -144,20 +173,20 @@ export async function padE2e(h: PadHost) {
     let withdrew = false;
     if (!ended || (low() && c.checks().fights.ended === before.fights.ended)) {
       withdrew = true;
-      await h.pad.tap('Left'); // Withdraw
+      await tap(h, 'Left'); // Withdraw
       await until(() => c.checks().fights.ended > before.fights.ended, 60000);
     }
     await sleep(2500);
     const k = c.checks();
     out.fight = {
       npc: engaged, rounds: k.rounds.length - before.rounds.length, npcDied: k.deaths.includes(engaged), withdrew,
-      ended: k.fights.ended > before.fights.ended, casts: [...casts], castFromPad: casts.includes(198), tacticSent,
+      ended: k.fights.ended > before.fights.ended, casts: [...casts], castFromPad: casts.includes(198), abilityChord: chord, tacticSent,
       damageMatch: k.damage.match,
     };
 
     // ---- 4. menu navigation (Back), to the chat input; A sends a typed line
     await until(() => c.controller.fights.size === 0, 15000);
-    await h.pad.tap('Back');
+    await tap(h, 'Back');
     const ringOpened = h.focusRing.active;
     const groups = new Set<string>();
     const seen: string[] = [];
@@ -171,9 +200,9 @@ export async function padE2e(h: PadHost) {
     // Sweep: right along the bar, then down/left towards chat, up to the target list.
     for (const dir of ['Right', 'Right', 'Left', 'Down', 'Down', 'Left', 'Left', 'Left', 'Down', 'Up', 'Up', 'Up', 'Right', 'Right', 'Down', 'Left', 'Down', 'Left'] as const) {
       groups.add(group()); seen.push(group());
-      if (group() === 'abilities' && !abilityClicked) { await h.pad.tap('A'); abilityClicked = true; }
+      if (group() === 'abilities' && !abilityClicked) { await tap(h, 'A'); abilityClicked = true; }
       if (group() === 'chat') break;
-      await h.pad.tap(dir, 100);
+      await tap(h, dir);
     }
     groups.add(group());
     const abilityFromRing = casts.length > castsBefore;
@@ -182,15 +211,16 @@ export async function padE2e(h: PadHost) {
       const inp = h.focusRing.current as HTMLInputElement;
       const t = performance.now();
       inp.value = '?sector'; // what a player would type; the pad sends it
-      await h.pad.tap('A');
+      await tap(h, 'A');
       chatSent = !!(await until(() => (h.sectorAt?.() ?? 0) >= t, 8000));
     }
-    if (h.focusRing.active) await h.pad.tap('B');
+    if (h.focusRing.active) await tap(h, 'B');
     out.menu = { ringOpened, groups: [...groups], path: seen, abilityFromRing, chatSent, closed: !h.focusRing.active, log: h.focusRing.log.slice(-6) };
 
     // ---- 5. a door: route there over the nav mesh and steer along it, then A
     out.door = await padDoor(h);
   } finally {
+    clearInterval(pump);
     send.cast = origCast;
     h.pad.reset();
   }
@@ -207,38 +237,49 @@ export async function padE2e(h: PadHost) {
   return out;
 }
 
+/**
+ * The door step, on the path the indoor check proved (src/world/objects-e2e.ts): route into the nearest climbing
+ * interior over the nav mesh and steer along it with the sticks. Where a closed door stops us (the nav gate), A uses
+ * it and the server's door view must go open; then on through it.
+ */
 async function padDoor(h: PadHost) {
-  const f = h.feet()!;
-  const doors = h.objects.doorsNear(f[0], f[1] - 95, f[2], 4000, 300).slice(0, 8);
-  const r: Record<string, any> = { candidates: doors.length };
-  for (const d of doors) {
-    let waypoints: [number, number][] = [[d.pos[0], d.pos[2]]];
-    if (h.nav) {
-      const route = h.nav.route(h.feet()!, (n) => {
-        const p = (n as any).poly as { edges: { x: number; z: number }[] } | undefined;
-        if (!p) return null;
-        const cx = p.edges.reduce((a, e) => a + e.x, 0) / p.edges.length + n.sector.originX, cz = p.edges.reduce((a, e) => a + e.z, 0) / p.edges.length + n.sector.originZ;
-        return -Math.hypot(cx - d.pos[0], cz - d.pos[2]);
-      }, 20000);
-      if (route) waypoints = [...route.waypoints, [d.pos[0], d.pos[2]]];
-    }
-    let blocked = false;
-    for (const [x, z] of waypoints) {
-      const s = await steerTo(h, x, z, 60, 20000);
+  const r: Record<string, any> = { pass: false };
+  if (!h.nav) { r.error = 'no nav'; return r; }
+  const f0 = h.feet()!;
+  const target = climbingInterior(h.nav, f0);
+  if (!target) { r.error = 'no interior near'; return r; }
+  const inTarget = (n: { sector: { info: { index: number } }; region: number }) => n.sector.info.index === target.sector && n.region === target.region;
+  const route = h.nav.route(f0, (n) => (inTarget(n) ? Infinity : null), 60000);
+  if (!route) { r.error = 'no route in'; return r; }
+  r.route = { sector: target.sector, region: target.region, polygons: route.polygons, waypoints: route.waypoints.length };
+  const doors: any[] = [];
+  let blocked = 0;
+  for (const [x, z] of route.waypoints) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const s = await steerTo(h, x, z, 20, 20000, true);
+      if (s.left < 30) break;
+      r.stoppedAt = { at: h.feet()!.map((v) => Math.round(v)), waypoint: [Math.round(x), Math.round(z)], left: Math.round(s.left), blocked: s.blocked };
       const p = h.feet()!;
-      if (Math.hypot(p[0] - d.pos[0], p[2] - d.pos[2]) < 180) break;
-      if (s.blocked) { blocked = true; break; }
+      const d = h.objects.doorsNear(p[0], p[1] - 95, p[2], 220, 150)[0];
+      if (!d) { blocked++; break; }
+      const before = h.doorState(d);
+      const t = performance.now();
+      await tap(h, 'A'); // Use
+      const opened = await until(() => (/open/.test(h.doorState(d)) ? h.doorState(d) : null), 6000);
+      doors.push({ mxoId: '0x' + d.mxoId.toString(16), goid: d.goid, before, after: h.doorState(d), openedAfterMs: opened ? Math.round(performance.now() - t) : null });
+      if (!opened) { blocked++; break; }
     }
-    const p = h.feet()!;
-    const dist = Math.hypot(p[0] - d.pos[0], p[2] - d.pos[2]);
-    if (dist > 240) { r.tried = [...(r.tried ?? []), { mxoId: '0x' + d.mxoId.toString(16), dist: Math.round(dist), blocked }]; continue; }
-    const before = h.doorState(d);
-    const t = performance.now();
-    await h.pad.tap('A'); // Use
-    const opened = await until(() => /open/i.test(h.doorState(d)) && !/clos/i.test(h.doorState(d)) ? h.doorState(d) : null, 6000);
-    Object.assign(r, { mxoId: '0x' + d.mxoId.toString(16), goid: d.goid, distance: Math.round(dist), before, after: h.doorState(d), opened: !!opened, ms: opened ? Math.round(performance.now() - t) : null });
-    return r;
+    if (blocked) break;
+    if (doors.some((d) => d.openedAfterMs !== null) && doors.length >= 1) {
+      // through the first door and a step inside is enough for this check
+      const p = h.feet()!, n = h.nav.locate(p[0], p[1], p[2]);
+      if (n && inTarget(n)) { r.inside = true; break; }
+    }
   }
-  r.error = 'no door reached';
+  const p = h.feet()!, n = h.nav.locate(p[0], p[1], p[2]);
+  r.inside = !!n && inTarget(n);
+  r.doors = doors; r.blocked = blocked;
+  r.opened = doors.some((d) => d.openedAfterMs !== null);
+  r.pass = r.opened;
   return r;
 }

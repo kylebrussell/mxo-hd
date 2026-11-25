@@ -728,6 +728,15 @@ bindings.subscribe(syncTouch);
 const pad = params.get('gamepad') === 'shim' ? new VirtualGamepad().install() : undefined;
 offerKeyBindingsInOptions();
 
+/** Input and movement for one step (the frame loop's; scripted runs pump it when rAF is throttled in a hidden tab). */
+let lastInputAt = performance.now();
+function inputStep(now: number) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastInputAt) / 1000));
+  lastInputAt = now;
+  input.poll(now);
+  move(dt);
+}
+
 function move(dt: number) {
   input.mode = fly ? 'fly' : null;
   // Mouse look (pointer locked), turn keys, right stick and touch drag, in radians.
@@ -781,6 +790,7 @@ async function runPadE2e() {
   return padE2e({
     pad: p, input, hud: gameHud, world, objects, nav, combat: () => combat, cam, feet: () => net.feet, focusRing, log, sectorAt: () => net.sector?.at ?? 0,
     chat: (t) => client!.chat(t), doorState: (d) => doorStateName(objects!.doorState(d)),
+    pump: () => { if (performance.now() - lastInputAt > 40) inputStep(performance.now()); },
   });
 }
 
@@ -877,8 +887,7 @@ async function tick(n = 1, dt = 1 / 60) {
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  input.poll(now); // [input] gamepad: buttons to actions, sticks to move/look
-  move(dt);
+  inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
   drawFrame(now, dt);
   const f = net.feet, h = net.navHit, rel = net.relayed;
   const ents = [...world.entities.values()];
