@@ -17,7 +17,7 @@ import type { CombatMount } from '../../combat/mount';
 import { EffectWatcher } from '../../combat/effects';
 import { attrUint } from '../../net/attrs';
 import { opcodeOf } from '../../net/game';
-import { experienceForLevel, levelForExperience, rsiDiff, isAbilityDescriptor, EQUIP, PILLS } from '../../net/items';
+import { experienceForLevel, levelForExperience, rsiDiff, isAbilityDescriptor, EQUIP, PILLS, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import { decodeRsi } from '../../formats/rsil';
 import { currentItems, type ItemsWindows } from '.';
 
@@ -35,13 +35,25 @@ export interface ItemsHostOptions {
   handle(): string | null;
   selfPosition(): V3 | null;
   log?(s: string): void;
+  /** The 06's district (901 = the Loading Area), the session phase, and the way out of the Loading Area (80 ff). */
+  district?(): number | null;
+  phase?(): string;
+  leaveLoadingArea?(to: { logical: number; hardline: number }): boolean;
+}
+
+export interface ItemsE2eOptions {
+  coat?: number; pill?: number; abilities?: number[]; level?: number;
+  /** The ability upgraded and cast at an NPC from range (Logic Barrage 1.0, owned at level 0 by a new character). */
+  ranged?: number;
+  /** Skip the stack, ranged/loot and storage phases. */
+  short?: boolean;
 }
 
 export interface ItemsMount {
   readonly windows: ItemsWindows | undefined;
   readonly effects: EffectWatcher;
   readonly selfLooks: { at: number; rsi: string }[];
-  e2e(o?: { coat?: number; pill?: number; abilities?: number[]; level?: number }): Promise<Record<string, unknown>>;
+  e2e(o?: ItemsE2eOptions): Promise<Record<string, unknown>>;
   dispose(): void;
 }
 
@@ -99,7 +111,7 @@ export function mountItems(o: ItemsHostOptions): ItemsMount {
 const hexBytes = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16));
 
 
-async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: number; abilities?: number[]; level?: number }, looks: { at: number; rsi: string }[], effects: EffectWatcher) {
+async function itemsE2e(o: ItemsHostOptions, opts: ItemsE2eOptions, looks: { at: number; rsi: string }[], effects: EffectWatcher) {
   const log = o.log ?? (() => {});
   const client = o.client(), hud = o.hud();
   if (!client || !hud) throw new Error('not in world');
@@ -209,7 +221,9 @@ async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: numbe
   if (owned()) {
     const mk = rpcMark(), modal0 = m.modal.length;
     await w.abilities!.toggleLoad(pick); // the window's Load: one 80 ae with Awakened too when it isn't loaded
-    await client.waitFor(() => (loadedIds().has(pick) || m.modal.length > modal0 ? true : undefined), 'the load answer', 8000).catch(() => undefined);
+    // Loaded, or the server's MODAL refusal of the load (other MODAL lines, e.g. another player's jack-out, don't count).
+    const refused = () => m.modal.slice(modal0).some((x) => /abilit|memory|level|requir|prerequisite/i.test(x.text));
+    await client.waitFor(() => (loadedIds().has(pick) || refused() ? true : undefined), 'the load answer', 8000).catch(() => undefined);
     ab.load = { ok: loadedIds().has(pick), rpc: [...new Set(opsSince(mk))], sent: cx.log.slice(-1).map((l) => `${l.text}: ${l.rpc}`), refusal: m.modal.slice(modal0).map((x) => x.text) };
     if (loadedIds().has(pick)) {
       await sleep(600);
@@ -249,9 +263,183 @@ async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: numbe
   w.inventory!.activate(EQUIP.coat);
   await client.waitFor(() => (!st.inventory.has(EQUIP.coat) ? true : undefined), 'the coat back in the bag', 8000).catch(() => undefined);
   await sleep(500);
-  out.unequip = { rpc: opsSince(mark), rsiAfter: m.rsi && hex(m.rsi), restored: !!rsiBefore && !!m.rsi && hex(m.rsi) === hex(rsiBefore), looks: looks.length };
+  // The server zeroes the coat part (and its colour) rather than restoring the creation coat (processUnmountItem), so
+  // "restored" is informational; the check is that the coat is back in the bag and no longer on the RSI.
+  const coatNow = m.rsi ? decodeRsi(m.rsi).coat : undefined;
+  out.unequip = {
+    rpc: opsSince(mark), rsiAfter: m.rsi && hex(m.rsi), restored: !!rsiBefore && !!m.rsi && hex(m.rsi) === hex(rsiBefore), looks: looks.length,
+    inBag: !!has(coat), coat: coatNow, lookAfter: o.avatars()?.info(o.selfId)?.look ?? null,
+  };
+  (out.unequip as any).pass = !!has(coat) && !st.inventory.has(EQUIP.coat) && coatNow !== (eq.changed?.coat?.[1] ?? -1);
 
-  out.log = cx.log.slice(-20).map((l) => `${l.text}: ${l.rpc}`);
-  out.pass = !!((out.equip as any).pass && (out.pill as any).pass && (ab as any).pass && (out.attribute as any).pass);
+  let extra = true;
+  if (!opts.short) {
+    out.stack = await stackPhase(o, w, chat, rpcMark, opsSince);
+    out.ranged = await rangedPhase(o, w, chat, rpcMark, rpcsSince, opts.ranged ?? 57);
+    out.loot = await lootPhase(o, w, rpcMark, opsSince, (out.ranged as any).npc);
+    out.storage = await storagePhase(o, w, chat, rpcMark, opsSince);
+    extra = !!((out.stack as any).pass && (out.ranged as any).pass && (out.loot as any).pass && (out.storage as any).pass);
+  }
+
+  out.log = cx.log.slice(-30).map((l) => `${l.text}: ${l.rpc}`);
+  out.pass = !!((out.equip as any).pass && (out.pill as any).pass && (ab as any).pass && (out.attribute as any).pass && (out.unequip as any).pass && extra);
+  return out;
+}
+
+type Chat = (t: string) => void;
+const bagOf = (w: ItemsWindows) => [...w.cx.core.state.inventory.values()].filter((i) => i.slot >= 1 && i.slot <= 96);
+const until = async <T>(f: () => T | undefined | null | false, ms: number, step = 100): Promise<T | undefined> => {
+  const end = performance.now() + ms;
+  for (;;) { const v = f(); if (v) return v; if (performance.now() > end) return undefined; await sleep(step); }
+};
+
+/** Code Bit 1 ×3 through ?additem (5e, then 69 01 counts), split one off (68), merge it back (67), move the stack (65). */
+async function stackPhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcMark: () => number, opsSince: (m: number) => string[]) {
+  const st = w.cx.core.state, goid = 7332;
+  const stacks = () => bagOf(w).filter((i) => i.goid === goid);
+  const mark = rpcMark();
+  const count0 = stacks().reduce((n, i) => n + i.count, 0);
+  for (let i = 0; i < 3; i++) { chat(`?additem ${goid}`); await until(() => stacks().reduce((n, x) => n + x.count, 0) >= count0 + i + 1, 6000); }
+  const s0 = stacks()[0];
+  const out: Record<string, any> = { goid, added: s0 ? { slot: s0.slot, count: s0.count } : null };
+  if (!s0 || s0.count < 2) return { ...out, pass: false, error: 'no stack of Code Bits' };
+  // Split one off (shift-click splits half; one is what the client's split dialog would send for "1").
+  w.cx.send.split(s0.slot, 1);
+  const two = await until(() => (stacks().length >= 2 ? stacks() : undefined), 6000);
+  out.split = two?.map((i) => `${i.slot}×${i.count}`) ?? null;
+  // Merge it back by dropping it onto the stack (the inventory's drag path: same item → 67).
+  if (two) { const [a, b] = two.sort((x, y) => x.count - y.count); w.inventory!.drop(a.slot, b.slot); }
+  const merged = await until(() => (stacks().length === 1 ? stacks()[0] : undefined), 6000);
+  out.merge = merged ? `${merged.slot}×${merged.count}` : null;
+  // Move the stack to a free slot (65).
+  let to = 0;
+  for (let s = 96; s >= 1; s--) if (!st.inventory.has(s)) { to = s; break; }
+  if (merged && to) w.inventory!.drop(merged.slot, to);
+  const moved = await until(() => (st.inventory.get(to)?.goid === goid ? st.inventory.get(to) : undefined), 6000);
+  out.move = moved ? `${merged?.slot} → ${moved.slot}×${moved.count}` : null;
+  out.rpc = [...new Set(opsSince(mark))];
+  out.pass = !!(two && two.length === 2 && merged && merged.count === s0.count && moved && moved.count === s0.count);
+  return out;
+}
+
+/**
+ * Upgrade the ranged ability by one level in the Upgrade window (80 b7 → 80 e7 / 80 e4 / 80 b8), load it from the
+ * abilities window (80 ae; its prerequisite discipline comes along), weaken the NPCs (dev ?weaken 1) and cast it at the
+ * nearest one from where we stand: 80 ac cast bar, 80 bd cooldown, the hit (81 67 / NPC view update), the NPC's death.
+ */
+async function rangedPhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcMark: () => number, rpcsSince: (m: number) => Uint8Array[], id: number) {
+  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
+  const out: Record<string, any> = { ability: id };
+  const known = () => st.known.find((k) => k.id === id && isAbilityDescriptor(k.descriptor));
+  if (!known()) return { ...out, pass: false, error: 'ability not owned' };
+  // Upgrade (the window's + then Accept), when it is below level 1.
+  const level0 = known()!.level, info0 = st.info, up0 = m.upgrades.length;
+  if (level0 < 1) {
+    await cx.fields(id);
+    w.levelup!.open(id, 'abilities');
+    w.levelup!.request(id, 1);
+    (w.levelup!.view.node('LevelUp_ApplyUpgrade')!.el as HTMLElement).click();
+    await until(() => m.upgrades.length > up0, 8000);
+    w.toggle('upgrade', false);
+  }
+  out.upgrade = { from: level0, to: known()!.level, info: [info0, st.info], reply: m.upgrades.slice(up0) };
+  const loaded = () => [...st.loaded.values()].some((a) => a.id === id);
+  if (!loaded()) { await w.abilities!.toggleLoad(id); await until(loaded, 8000); }
+  out.loaded = loaded();
+  if (!out.loaded) return { ...out, pass: false, error: 'not loaded', modal: m.modal.slice(-2) };
+
+  chat('?weaken 1'); // dev: nearby NPCs to 1 health, so the hit kills (and drops loot)
+  await sleep(1000);
+  const f = o.selfPosition()!;
+  const npc = [...o.world.entities.values()]
+    .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !/^Agent /.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200)
+    .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
+    .sort((a, b) => a.d - b.d)[0];
+  if (!npc || npc.d > 1500) return { ...out, pass: false, error: 'no NPC in range', nearest: npc && Math.round(npc.d) };
+  out.npc = { view: npc.e.view, name: npc.e.name, distance: Math.round(npc.d) };
+  hud.send.target(npc.e.view);
+  await sleep(400);
+  const mark = rpcMark(), loot0 = m.loot?.at ?? 0, feet0 = [...o.selfPosition()!];
+  hud.send.cast(id);
+  await until(() => o.world.entities.get(npc.e.view)?.dead || (m.loot && m.loot.at !== loot0) || rpcsSince(mark).some((b) => b[0] === 0x80 && b[1] === 0xba), 12000);
+  await sleep(800);
+  const recs = rpcsSince(mark);
+  const cd = st.cooldowns.get(id);
+  out.cast = {
+    rpc: [...new Set(recs.map((b) => opcodeOf(b).toString(16)))], castBar: recs.some((b) => b[0] === 0x80 && b[1] === 0xac),
+    cooldown: cd ? +((cd.until - performance.now()) / 1000).toFixed(1) : null, refusals: recs.filter((b) => b[0] === 0x80 && b[1] === 0xba).map(hex),
+    npcDead: !!o.world.entities.get(npc.e.view)?.dead || o.combat()?.checks().deaths.includes(npc.e.view) || false,
+    loot: !!(m.loot && m.loot.at !== loot0),
+    // The cast-time animation (own view, action 0x29) must not move us: it carries our position (views.ts readState).
+    feetMoved: +Math.hypot(...o.selfPosition()!.map((v, i) => v - feet0[i]) as [number, number, number]).toFixed(2),
+  };
+  out.pass = out.upgrade.to >= 1 && !out.cast.refusals.length && out.cast.castBar && (out.cast.npcDead || out.cast.loot) && out.cast.feetMoved < 1;
+  return out;
+}
+
+/** The kill's loot window (81 1a + 81 19), Take All (81 1f → 80 e4 / 5e / 69 / 81 20), the window closing. */
+async function lootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[], npc?: { view: number }) {
+  const { cx } = w, st = cx.core.state, m = cx.model;
+  const l = await until(() => (m.loot && m.loot.open ? m.loot : undefined), 8000);
+  if (!l) return { pass: false, error: 'no loot window', npc };
+  await sleep(500);
+  const shown = { info: l.info, items: l.items.map((i) => i.goid), visible: !!w.loot && (w.loot.view.el as HTMLElement).offsetParent !== null };
+  const bag0 = new Map(bagOf(w).map((i) => [i.goid, (bagOfCount(w, i.goid))]));
+  const info0 = st.info, mark = rpcMark(), taken0 = l.taken.length;
+  (w.loot!.view.node('Container_Button_TakeAll')!.el as HTMLElement).click();
+  await until(() => (l.taken.length > taken0 || l.infoTaken > 0 || !l.open ? true : undefined), 8000);
+  await sleep(800);
+  const gained = shown.items.filter((g) => bagOfCount(w, g) > (bag0.get(g) ?? 0));
+  const out = { npc, shown, rpc: [...new Set(opsSince(mark))], info: [info0, st.info], claimed: l.taken.slice(taken0), gained, left: l.items.map((i) => i.goid), open: l.open, pass: false };
+  out.pass = shown.visible && (st.info - info0 === shown.info) && shown.items.every((g) => gained.includes(g) || out.left.includes(g));
+  // Close it (81 1a) if the server left it open.
+  if (l.open) cx.send.lootClose();
+  return out;
+}
+const bagOfCount = (w: ItemsWindows, goid: number) => bagOf(w).filter((i) => i.goid === goid).reduce((n, i) => n + i.count, 0);
+
+/**
+ * Central storage: a deposit outside the Loading Area is refused (81 18 InvalidTransaction, shown by the window); then
+ * ?die, respawn (81 4c) into the Loading Area, deposit the Code Bits (62 … 01 → 5f, 5e storage entry, 81 18 0),
+ * withdraw them (62 … 00 → 5f storage, 5e bag) and leave through Richland's hardline (80 ff).
+ */
+async function storagePhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcMark: () => number, opsSince: (m: number) => string[]) {
+  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!, goid = 7332;
+  const out: Record<string, any> = {};
+  const item = () => bagOf(w).find((i) => i.goid === goid);
+  if (!item()) return { pass: false, error: 'no Code Bits to store' };
+  w.toggle('storage', true);
+  let s0 = m.storageStatus.length;
+  cx.send.storage(item()!.slot, AUTO_SLOT, true);
+  await until(() => m.storageStatus.length > s0, 6000);
+  out.outside = { district: o.district?.() ?? null, status: m.storageStatus[s0]?.status.toString(16) ?? null, text: m.storageStatus[s0] ? STORAGE_STATUS[m.storageStatus[s0].status] : null };
+  if (!o.district || !o.leaveLoadingArea) return { ...out, pass: false, error: 'no Loading Area hooks' };
+  chat('?die');
+  await sleep(1500);
+  hud.send.respawn();
+  const la = await until(() => o.district!() === 901, 40000, 250);
+  out.loadingArea = !!la;
+  if (!la) return { ...out, pass: false, error: 'not in the Loading Area' };
+  await sleep(2500);
+  // Deposit.
+  const it = item()!, count = it.count;
+  let mark = rpcMark();
+  s0 = m.storageStatus.length;
+  w.toggle('storage', true);
+  cx.send.storage(it.slot, AUTO_SLOT, true);
+  const stored = await until(() => [...m.storage.values()].find((e) => e.goid === goid && e.count >= count), 8000);
+  out.deposit = { from: it.slot, stored: stored ?? null, bagLeft: item()?.count ?? 0, status: m.storageStatus.slice(s0).map((x) => x.status.toString(16)), rpc: [...new Set(opsSince(mark))] };
+  // Withdraw.
+  let to = 0;
+  for (let s = 1; s <= 96; s++) if (!st.inventory.has(s)) { to = s; break; }
+  mark = rpcMark();
+  if (stored) cx.send.storage(stored.slot, to, false);
+  const back = await until(() => (st.inventory.get(to)?.goid === goid ? st.inventory.get(to) : undefined), 8000);
+  out.withdraw = { to, back: back ? back.count : 0, storageLeft: [...m.storage.values()].filter((e) => e.goid === goid).length, rpc: [...new Set(opsSince(mark))] };
+  w.toggle('storage', false);
+  // Out through Richland.Mara (Central), next to the observer.
+  out.left = o.leaveLoadingArea({ logical: 1, hardline: 152 });
+  out.backInWorld = !!(await until(() => o.district!() === 1 && o.phase?.() === 'world', 60000, 250));
+  out.pass = out.outside.status === 'c00029c' && !!stored && out.deposit.bagLeft === 0 && back?.count === count && out.withdraw.storageLeft === 0 && out.backInWorld;
   return out;
 }

@@ -173,7 +173,7 @@ watch.on((what, e) => {
 });
 
 // [items] Stage 8 lane A: the own avatar follows equip / unequip, ability effects play, ?e2e=items (src/ui/items/mount.ts)
-const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log });
+const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log, district: () => net.district, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to) });
 (window as any).mxoItemsMount = items;
 
 // ---------------------------------------------------------------- install
@@ -1295,7 +1295,7 @@ async function e2e() {
       const handle = 'Itm' + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
       await createCharacter({ handle, first: 'Item', last: 'Tester', background: 'Created by the mxo-web items e2e', trait: 304 });
       if (client!.hello!.observer) await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
-      out.items = await items.e2e();
+      out.items = await items.e2e({ short: params.get('short') === '1' });
       out.pass = (out.items as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }

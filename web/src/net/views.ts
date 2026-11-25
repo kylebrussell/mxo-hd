@@ -35,7 +35,7 @@ export const GOID_NPC = 599;
 export const OWN_VIEW = 2;
 export const MASTER_VIEW = 1;
 
-export interface AnimBlock { counter: number; kind: number; stance: number; action: number; emote?: number; ability: number; target?: number; extra?: number[] }
+export interface AnimBlock { counter: number; kind: number; stance: number; action: number; emote?: number; anim?: number; ability: number; target?: number; extra?: number[] }
 
 export interface MoveState {
   flags: number;
@@ -162,6 +162,10 @@ function readState(c: Cursor, own: boolean): MoveState {
     const counter = c.u8(), kind = c.u8(), stance = c.u8(), action = c.u8();
     const blk: AnimBlock = { counter, kind, stance, action, ability: 0 };
     if (action === 0x25) blk.emote = c.u16('emote');
+    // [items] Action 0x29 plays an animation by id: a u32 before the ability context. The server's cast-time
+    // animation (PlayerPackets.sendPlayerAnimation: `28 <ctr> 40 00 29 <anim u32> 00 01 <pos> <time> 00 00`, sent on
+    // every ability with a casting time, and by ?playanim) — read without it, the position came out shifted (x 0).
+    if (action === 0x29) blk.anim = c.u32('animation');
     blk.ability = c.u16('ability context');
     if (kind === 0x01 || kind === 0x02) blk.target = c.u32('animation target');
     if (kind === 0x02) blk.extra = [c.f32(), c.f32(), c.f32(), c.f32()];

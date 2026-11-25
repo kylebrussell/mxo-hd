@@ -255,3 +255,15 @@ describe('entities: store and interpolation', () => {
     expect(st.entities.get(40)!.kind).toBe('object');
   });
 });
+
+describe('views: own-view cast animation (action 0x29)', () => {
+  it('reads the u32 animation before the ability context, so the position lands right', () => {
+    // PlayerPackets.sendPlayerAnimation: 02 00 01 28 <ctr> 40 00 29 <anim u32> 00 01 <x y z f32> <time u32> (then the list end, 00 00)
+    const list = new Uint8Array([...u16(2), 0x01, 0x28, 0xcf, 0x40, 0x00, 0x29, ...u32(0x280000a5), 0x00, 0x01, ...pos32(17000, 495, 2300), ...u32(0x201e9f20)]);
+    const r = parseViewList(list, { goidOf: () => 12 });
+    expect(r.errors).toEqual([]);
+    const u = r.events[0] as any;
+    expect(u.state.block).toMatchObject({ counter: 0xcf, kind: 0x40, action: 0x29, anim: 0x280000a5, ability: 0x0100 });
+    expect(u.state.pos).toEqual([17000, 495, 2300]);
+  });
+});

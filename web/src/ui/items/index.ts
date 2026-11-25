@@ -32,6 +32,8 @@ export interface ItemsWindows {
   loot?: ReturnType<typeof buildLoot>;
   storage?: ReturnType<typeof buildStorage>;
   toasts: { at: number; text: string }[];
+  /** Opens or closes one of the HUD's windows by name (the lane A ones too: storage, upgrade, loot). */
+  toggle(name: string, open?: boolean): void;
 }
 
 /** The windows of the HUD that is showing (for e2e checks and evidence), or undefined. */
@@ -52,7 +54,7 @@ function build(host: UiaHost) {
   // A timer, not rAF: the windows (and the level-up feedback) must follow the server while the page is in the background too.
   const rerender = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; render(); }, 16); } };
   const cx = createItemsContext(host.core, rerender);
-  const w: ItemsWindows = { cx, toasts: [] };
+  const w: ItemsWindows = { cx, toasts: [], toggle: (n, open) => host.toggle(n, open) };
   w.inventory = buildInventory(host, cx);
   w.levelup = buildLevelUp(host, cx);
   w.abilities = buildAbilities(host, cx, (id) => w.levelup?.open(id));

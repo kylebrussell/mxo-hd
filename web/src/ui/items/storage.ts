@@ -6,7 +6,7 @@
  * InvalidTransaction and a SYSTEM line, which the window shows. Only code and fragments can be stored.
  */
 import type { UiaHost } from '../uia/modules';
-import { BAGS, bagSlots, AUTO_SLOT } from '../../net/items';
+import { BAGS, bagSlots, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
 
@@ -51,9 +51,12 @@ export function buildStorage(host: UiaHost, cx: ItemsContext) {
     }
     view!.text('CS_Text_Items_Inv_InfoAvailible', state.info.toLocaleString());
     view!.text('CS_Text_Items_Inv_InfoCost', '0');
-    // The server's answer to the last move (a refusal outside the Loading Area, or a status line).
+    // The server's answer to the last move: 81 18 with a refusal status (e.g. outside the Loading Area), or a SYSTEM line.
+    const warn = { color: host.color('Text_Chat_System_Important', '#fd4') };
+    const st = model.storageStatus[model.storageStatus.length - 1];
+    if (st && st.status && sentAt && st.at >= sentAt && performance.now() - st.at < 15000) code.prepend(host.line(STORAGE_STATUS[st.status] ?? `Refused (status 0x${st.status.toString(16)}).`, '', warn));
     const last = [...state.chat].reverse().find((c) => c.line.kind === 'system' && !c.mine);
-    if (last && sentAt && last.at >= sentAt && performance.now() - last.at < 15000) code.prepend(host.line(last.line.text, '', { color: host.color('Text_Chat_System_Important', '#fd4') }));
+    if (last && sentAt && last.at >= sentAt && performance.now() - last.at < 15000) code.prepend(host.line(last.line.text, '', warn));
   }
   return { render, view };
 }

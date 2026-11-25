@@ -178,6 +178,11 @@ describe('items model', () => {
     expect(hud.inventory.has(9)).toBe(false); // not a bag item
     emitRpc(new Uint8Array([0x5f, 9, 0, 0]));
     expect(model.storage.has(9)).toBe(false);
+    // 81 18: a refused move outside the Loading Area (InvalidTransaction), then a done one.
+    emitRpc(new Uint8Array([0x81, 0x18, 0x00, 0x00, 0x9c, 0x02, 0x00, 0x0c]));
+    emitRpc(new Uint8Array([0x81, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]));
+    expect(model.storageStatus.map((s) => s.status)).toEqual([0x0c00029c, 0]);
+    expect(I.STORAGE_STATUS[0x0c00029c]).toMatch(/Loading Area/);
 
     // Own view: 02 00 02, group masks 80 01 = RSIDescription (attribute 7), 15 bytes.
     const rsi = encodeRsi({ sex: 0, body: 1, coat: 22, coatcolor: 10 });

@@ -180,6 +180,26 @@ export const isStoredCode = (value: number) => ((value >>> 0) & 0xfc000000) >>> 
 export const storedCode = (value: number) => ({ goid: ((value >>> 0) & 0x03ffffff) >>> 7, count: (value & 0x7f) + 1 });
 /** An ability row of margin 06/07 (not stored code or an attribute): `(v & 0xfc000000) == 0x80000000` (AbilityMemory.IsAbility). */
 export const isAbilityDescriptor = (value: number) => ((value >>> 0) & 0xfc000000) >>> 0 === 0x80000000;
+/**
+ * What the 81 18 statuses mean (CentralStorage.cs 35-49, the client's LTPS result codes). The client shows these as its
+ * own strings; the text here says the same in short. InvalidTransaction answers any move outside the Loading Area.
+ */
+export const STORAGE_STATUS: Record<number, string> = {
+  0x8e000085: 'Only part of the stack was stored.',
+  0x0c000259: 'Invalid central storage location.',
+  0x0c00025f: 'That item does not stack.',
+  0x0c000261: 'Invalid inventory location.',
+  0x0c00028e: 'Invalid inventory item.',
+  0x0c000294: 'That central storage slot is empty.',
+  0x0c000295: 'That central storage slot is not empty.',
+  0x0c00029c: 'Central storage is only open in the Loading Area.',
+  0x0c00029d: 'That inventory slot is empty.',
+  0x0c00029e: 'That inventory slot is not empty.',
+  0x0c00029f: 'Invalid central storage item.',
+  0x0c0002a7: 'Only code can be kept in central storage.',
+  0x0c0002c8: 'Central storage is full.',
+  0x0c0002ca: 'Your inventory is full.',
+};
 /** Server 81 18 storage status (CentralStorage.cs 35-49): `81 18 <single u8> <ability code u8> <status u32>`. */
 export function parseStorageStatus(rec: Uint8Array): { single: boolean; abilityCode: boolean; status: number } | null {
   if (!is2(rec, 0x81, 0x18) || rec.length < 8) return null;

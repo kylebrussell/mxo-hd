@@ -10,7 +10,7 @@ import { SELF_VIEW_ATTRS, findAttributeUpdates, attrUint } from '../../net/attrs
 import { unhex } from '../../net/protocol';
 import {
   parseLootWindow, parseLootAccepted, isLootClosed, parseUpgraded, parseAttributeReply, parseAdvice, parseStorageAdd,
-  parseItemRemoved, isStoredCode, storedCode, isAbilityDescriptor, abilityId, abilityLevel, parseExclusive, levelForExperience, attributePoints, FAILURE_STATUS, type LootItem,
+  parseItemRemoved, parseStorageStatus, isStoredCode, storedCode, isAbilityDescriptor, abilityId, abilityLevel, parseExclusive, levelForExperience, attributePoints, FAILURE_STATUS, type LootItem,
 } from '../../net/items';
 import type { HudState } from '../state';
 
@@ -35,6 +35,8 @@ export class ItemsModel {
   /** EffectID / EffectCounter changes on the own view (ability execution FX, level-up FX). */
   effects: { at: number; effect: number; counter: number }[] = [];
   equippedItem = 0;
+  /** The server's answers to central-storage moves (81 18): status 0 = done, else a refusal (net/items.ts STORAGE_STATUS). */
+  storageStatus: { at: number; status: number }[] = [];
   /** Abilities that entered the archive this session (code uploads). */
   archived: { at: number; id: number; slot: number }[] = [];
   private lastLevel = 0;
@@ -155,6 +157,7 @@ export class ItemsModel {
         this.pendingRaise = null;
         return true;
       }
+      case 0x8118: { const x = parseStorageStatus(b); if (!x) return false; this.storageStatus.push({ at, status: x.status }); return true; }
       case 0x818c: { const a = parseAdvice(b); if (!a) return false; this.advice.push({ at, stringId: a.stringId }); return true; }
       case 0x80bd: { const x = parseExclusive(b); if (!x) return false; this.exclusive.set(x.ability, x.on); return true; }
       case 0x5e: {
