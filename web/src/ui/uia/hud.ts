@@ -721,6 +721,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       msel.text('Msn_Label_ContactName', o ? (data.str(o.nameId) ?? 'Contact ' + o.contact) : `${G.MISSION_ORGS[org]}: ask for missions →`);
       msel.text('Msn_Label_ContactText', o ? `${o.list.length} missions offered${o.done ? '' : '…'}` : 'Use the arrow to ask a contact of the next organisation (Zion, Machines, Merovingian).');
       const tree = msel.content('Msn_Tree_Missions', 'uia-list')!;
+      if (!tree.classList.contains('uia-noscrollbar')) msel.bindScroll('Msn_Slider_Missions', tree);
       tree.innerHTML = '';
       if (o) for (const m of o.list) tree.append(h('div', { class: 'uia-row' + (state.missionInfo?.index === m.index ? ' sel' : ''), onclick: () => send.missionInfo(o.txn, m.index, m.org) }, txt(m.title), txt('#' + m.index, color('Text_Disabled'))));
       else tree.append(h('div', { class: 'uia-row', onclick: () => send.missions(org) }, txt(`Ask ${G.MISSION_ORGS[org]} for missions`)));
@@ -779,6 +780,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       crew.text('Crew_Label_Faction', state.self.factionId ? 'faction ' + state.self.factionId : '—');
       crew.text('Crew_Label_BankBalance', '');
       const list = crew.content('Crew_List_Members', 'uia-list')!;
+      if (!list.classList.contains('uia-noscrollbar')) crew.bindScroll('Crew_Slider_Members', list);
       list.innerHTML = '';
       for (const m of c?.members ?? []) list.append(line(m.handle, '', { color: color(m.online ? 'Text_Normal' : 'Text_Disabled') }));
       crew.disabled('Crew_Button_Leave', !state.team);
@@ -919,6 +921,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     abil.text('CS_Abilities_Description_Cost', sel ? `ability ${sel.id}` : '');
     abil.icon('CS_Abilities_Description_Icon', n?.icon);
     const d = abil.content('CS_Abilities_Description_List', 'uia-list')!;
+    if (!d.classList.contains('uia-noscrollbar')) abil.bindScroll('CS_Abilities_Description_Slider', d);
     d.innerHTML = '';
     if (n?.description) d.append(line(n.description));
     if (sel) d.append(artButton('Use', () => send.cast(sel.id), 60, 20));
@@ -1127,7 +1130,9 @@ const HUD_UIA_CSS = `
 .uia-listitem { position: relative !important; transform: none !important; display: block; }
 .uia-fx-pulse { animation: uia-fx-pulse 1s ease-in-out infinite; box-shadow: 0 0 6px 2px rgba(80, 255, 120, .8); border-radius: 4px; }
 @keyframes uia-fx-pulse { 50% { box-shadow: 0 0 1px 0 rgba(80, 255, 120, .1); } }
-.uia-options { padding: 2px 4px; }
+.uia-options { padding: 2px 4px; background: rgba(0, 0, 0, .55); min-height: 100%; }
+/* The options window (Tabs.uia, O) hosts the graphics panel, and Tabs sits where the floating gear button is. */
+body:has(.mxo-hud-uia) > .mxo-gfx-btn { display: none; }
 .uia-opt { display: flex; align-items: center; gap: 6px; margin: 3px 0; cursor: pointer; }
 .uia-opt input { accent-color: #40c040; margin: 0; }
 .uia-opt-head { margin: 8px 0 3px; border-bottom: 1px solid rgba(64, 255, 64, .25); }
