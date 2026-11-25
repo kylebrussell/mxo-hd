@@ -161,7 +161,7 @@ async function login() {
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   gameHud?.destroy();
-  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw });
+  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {

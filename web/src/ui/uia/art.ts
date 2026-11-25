@@ -26,7 +26,8 @@ export async function openUiArtCache(store: AssetStore): Promise<DerivedCache | 
   } catch { return null; }
 }
 
-export interface UiTexture { rid: number; url: string; width: number; height: number; canvas: HTMLCanvasElement }
+/** A decoded UI texture: a blob: URL for CSS backgrounds and a drawable image (canvas, or the cache's ImageBitmap). */
+export interface UiTexture { rid: number; url: string; width: number; height: number; canvas: HTMLCanvasElement | ImageBitmap }
 
 export class UiArt {
   private cache = new Map<number, Promise<UiTexture | undefined>>();
@@ -108,14 +109,11 @@ export class UiArt {
     if (!bytes) return undefined;
     try {
       const blob = new Blob([bytes as BlobPart], { type: 'image/png' });
+      // The browser decodes the PNG off the main thread; the bitmap is drawable as it is.
       const bmp = await createImageBitmap(blob);
-      const c = document.createElement('canvas');
-      c.width = bmp.width; c.height = bmp.height;
-      c.getContext('2d')!.drawImage(bmp, 0, 0);
-      bmp.close();
       const url = URL.createObjectURL(blob);
       this.urls.push(url);
-      return { rid, url, width: c.width, height: c.height, canvas: c };
+      return { rid, url, width: bmp.width, height: bmp.height, canvas: bmp };
     } catch { return undefined; }
   }
 

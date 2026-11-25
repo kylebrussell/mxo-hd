@@ -70,7 +70,8 @@ export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const t0 = performance.now();
   const errors: string[] = [];
   const layouts: HudLayouts['layouts'] = {};
-  for (const [key, d] of Object.entries(HUD_LAYOUTS) as [HudLayoutKey, (typeof HUD_LAYOUTS)[HudLayoutKey]][]) {
+  // Read in parallel (each is a range read of the same pack).
+  await Promise.all((Object.entries(HUD_LAYOUTS) as [HudLayoutKey, (typeof HUD_LAYOUTS)[HudLayoutKey]][]).map(async ([key, d]) => {
     try {
       if (!store.has(d.rid)) throw new Error('not in rezmap');
       const l = parseUia(await store.read(d.rid));
@@ -81,13 +82,15 @@ export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
       if (d.required) throw new Error(msg);
       errors.push(msg);
     }
-  }
+  }));
   const tLayouts = performance.now() - t0;
   let colors = new Map<string, ColorEntry>();
-  try { colors = parseColormap(new TextDecoder().decode(await store.readPath(COLORMAP_PATH))); } catch (e) { errors.push('colormap.xml: ' + (e as Error).message); }
-  const strings = parseSta(await store.read(STA.client));
+  const [colorBytes, staBytes, cache] = await Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), store.read(STA.client), openUiArtCache(store)]);
+  if (colorBytes instanceof Error) errors.push('colormap.xml: ' + colorBytes.message);
+  else try { colors = parseColormap(new TextDecoder().decode(colorBytes)); } catch (e) { errors.push('colormap.xml: ' + (e as Error).message); }
+  const strings = parseSta(staBytes);
   const t1 = performance.now();
-  const art = new UiArt(store, await openUiArtCache(store));
+  const art = new UiArt(store, cache);
   await art.preload(Object.values(layouts).flatMap((l) => layoutTextures(l!)));
   if (art.failed.size) errors.push(`${art.failed.size} UI textures unavailable: ${[...art.failed].map((r) => r.toString(16)).join(', ')}`);
   const tArt = performance.now() - t1;
@@ -1100,7 +1103,7 @@ const HUD_UIA_CSS = `
 .uia-row:hover { background: rgba(64, 255, 64, .12); }
 .uia-row.sel { background: rgba(64, 255, 64, .25); }
 .uia-x { color: #f87; padding: 0 3px; cursor: pointer; }
-.uia-nearby { position: absolute; left: 4px; top: 56px; width: 160px; max-height: 170px; overflow: auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }
+.uia-nearby { position: absolute; left: 4px; top: 56px; width: 160px; max-height: 170px; overflow: hidden auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }
 .uia-grid { display: grid; grid-template-columns: repeat(4, 34px); gap: 2px; padding: 2px; overflow: hidden !important; }
 .uia-cell { position: relative; width: 34px; height: 34px; border: 1px solid rgba(64, 255, 64, .22); background: rgba(0, 0, 0, .35) center / 32px 32px no-repeat; cursor: pointer; }
 .uia-cell:hover { border-color: rgba(64, 255, 64, .7); }

@@ -4,6 +4,13 @@
 `play.html` now uses the client's own layouts and UI art.** Every panel is still driven by live server traffic. The
 Stage 5 CSS HUD stays as the fallback and behind `?hud=css`.
 
+**Stage 7 (UI polish):**
+- The HUD text is drawn in the client's own `.ffa` bitmap fonts (13 of 13 decoded).
+- Windows are anchored by the layouts' own SnapTo fields (0x04c/0x050, identified here) and scaled by the page's single `--mxo-ui-scale`.
+- An options window hosts the graphics panel.
+- Experience pips, chevrons, the second hotbar row, the buddy list, chat streams and the lag meter are bound to server data.
+- The UI art is cached locally: 1.1–1.6 s of decoding becomes 0.1–0.16 s.
+
 Coverage, from `npx vite-node tools/probe-uia.ts cover` and `… refs` (read-only; writes nothing):
 
 | Measure | Result |
@@ -37,7 +44,7 @@ directly, so you'll find:
 | 0x000 / 0x004 | Text alignment: h (1 left, 2 right, 3 centre) and v (5 top, 6 bottom, 7 middle) | Distribution over 1,131 StaticTexts (3/7 for centred buttons, 1/7 for title bars, 1/5 for multi-line text). Matches what the renders show |
 | 0x00c–0x03c | Per-class parameters: slider range (0x24/0x2c), list sizes, text inset (0x14 = 0/2/4) | Histograms per class |
 | 0x040 | `u32` 19 (record version) | Constant in all 7,138 records; used as a check |
-| 0x04c | Small value (5–13). Probably a draw layer: the toolbar has 7, full-screen windows 13 | Correlation only (**low confidence**, not used) |
+| 0x04c / 0x050 | `SnapTo_TopLeft` / `SnapTo_BottomRight` (`UIA_SNAP`): the parent point each corner keeps its distance to when the parent (the screen, for a root) changes size. See "Placement" | Property names from client.dll (`cuiwidgetmanager.cpp`; the saved UI state writes `<SnapTo loc="%i"/>`). Values checked against where all 7,138 widgets sit (`tools/probe-anchor.ts pair`) |
 | 0x058 | 0x100 when the widget has text | |
 | 0x05c–0x068 | `i32` x, y, w, h in design pixels, **absolute** (not relative to the parent) | Chat buttons sit on the chat bar; 2,781 children fit their parent as absolute vs 28 as relative. The 28 are tab pages the client moves in code |
 | 0x06c | Text string id (stringtable_client). `0x01000003` (" ") means no text | All 2,445 resolve; for example 0x01000057 "Buddy List", 0x48000002 "Inventory" |
@@ -90,7 +97,8 @@ boundaries look shifted by 4 at first.
 **Confidence:**
 - **High** for the container, tree, rects, class ids, text ids, styles, image blocks and keys. Every byte is accounted for and every reference resolves.
 - **Medium** for the alignment pair (+0/+4) and the font class (0x78): both are consistent with sizes and renders, but no client code was read.
-- **Not identified:** 0x04c (layer?), the per-class parameter words beyond the slider range, and the screen anchoring (see below).
+- **High** for SnapTo (0x04c/0x050) as an enum of parent points: every root's value matches where the retail client draws it (Player 10 top-right, Target 9 top-left, ToolBar 7 top-centre, Chat 11 bottom-left, Map/Tabs/LagMeter 12 bottom-right, Compass 8 bottom-centre, dialogs 13 centre). Values 1 and 3 never occur and are inferred.
+- **Not identified:** the per-class parameter words beyond the slider range, and the gutters (0x14–0x20).
 
 ## UI art and fonts
 
@@ -99,14 +107,67 @@ boundaries look shifted by 4 at first.
   - The HUD's atlases are `_ingame_menus03` (player/target/close buttons), `_v2_buttons`/`_v2_buttons2` (frames, buttons), `_v3_toolbar`, `_v2_compass_ring`, `abl_frame*` and `_Circuitboard`.
   - `src/ui/uia/art.ts` decodes each texture once into a canvas and hands it to the DOM as a `blob:` URL (memory only).
   - RGB tints are pre-multiplied on a canvas; alpha fades use opacity or a CSS mask gradient.
-- **Fonts:** `resource/fonts/**/*.ffa` are bitmap fonts: a header with the size and line height, a glyph table, and a `_000.txa` page.
-  - Only the header sizes are used so far. Text is drawn with the system "Franklin Gothic Medium" (the client's face), falling back to Arial Narrow.
-  - Decoding the `.ffa` glyph table into canvas text is the next step for pixel-exact text.
+- **Fonts:** `resource/fonts/**/*.ffa` are bitmap fonts, decoded by `src/formats/ffa.ts` and drawn by `src/ui/uia/font.ts`. See ".ffa bitmap fonts" below.
+- **Art cache:**
+  - Decoded textures are kept as PNGs in this browser's OPFS derived-data cache (`src/cache/opfs.ts`). The cache is keyed by the install's rezmap fingerprint; each texture's key is `uiart1-<rid>`.
+  - A later load reads the PNG back as an `ImageBitmap` instead of decoding BC/ARGB on the CPU.
+  - `?nocache` bypasses the cache.
 
 **Where the rids come from:**
 - Packed `.uia` records in `rezmap.ltb` don't carry paths. `rezmap.lta` (the text twin, 10 MB) does, and the probe uses it.
-- The HUD uses fixed rids for its 16 layouts (`HUD_LAYOUTS` in `src/ui/uia/hud.ts`), as Stage 5 does for `stringtable_client`.
+- The HUD uses fixed rids for its 21 layouts (`HUD_LAYOUTS` in `src/ui/uia/hud.ts`), as Stage 5 does for `stringtable_client`.
 - Each layout is checked by its expected root widget name when it loads.
+
+## .ffa bitmap fonts (`src/formats/ffa.ts`)
+
+**Result:**
+- All 13 `.ffa` files of the install parse to the last byte (`npx vite-node tools/probe-ffa.ts cover`).
+- Every glyph rect lies inside its `_000.txa` page.
+- 0 ink pixels fall outside the rects in 7 fonts. In the other 6, a 1 px anti-alias bleed lands in the page's 2 px gutter, so the renderer copies glyphs with a 1 px margin.
+
+| Font | Size / line | Glyphs | Mapped codes | Page | Ink outside rects |
+|---|---|---|---|---|---|
+| FranklinGothic/frankgoth_tiny | 9 / 12 | 189 | 657 | 256² BC2 | 0 |
+| FranklinGothic/frankgoth_small | 10 / 15 | 189 | 657 | 256² BC2 | 10 px (cedillas, 1 px below) |
+| FranklinGothic/frankgoth_medium | 12 / 17 | 189 | 657 | 256² BC2 | 74 px (1 px left/right) |
+| FranklinGothic/frankgoth_large | 13 / 18 | 189 | 657 | 256² BC2 | 8 px |
+| FranklinGothicMedium/fgm10, fgm12 | 10 / 12, 11 / 14 | 189 | 658 | 256² | 351 / 293 px (1 px right) |
+| courier_bd_11pt / 13pt / 16pt | 8–11 / 13–19 | 189 | 1,258 | 256² | 0 |
+| console_lucida11, perf_counter | 8–9 / 12 | 95 / 94 | 663 | 256×128, 128² | 0 |
+| default_font | 16 / 21 | 189 | 1,440 | 256² | 0 |
+| matrix | 52 / 43 | 44 | 70 (a–z folded to A–Z) | 256² | 0 |
+
+**Layout:**
+
+| Offset | Field |
+|---|---|
+| 0x00 | `u8` 0/1, `u8` 0, `u8` 1, `u8` **space advance** (px; the space has no glyph) |
+| 0x04 | 2 × `u16` 0x100 or 0x80 (8.8 fixed? not used) |
+| 0x08 | `u16` **size**, `u16` **line height** (= the glyph cell height), `u16` first glyph code (0x21), `u16` ?, `i32` −1 |
+| 0x14 | 1024 × `u32`: stale editor heap pointers, non-zero for exactly the pages present below |
+| 0x1014 | **Character map:** 256 pages × (`u8` present; then 256 × `u16` = the code a character is drawn as). Mostly the identity; U+2013/2014 fold to '-', and matrix.ffa folds a–z to A–Z |
+| then | **Glyphs:** 256 pages × (`u8` present; then 256 × (`u8` present; then 8 bytes: `u8` 0, `u8` stale, `u8` **width**, `u8` 0, `u16` **x**, `u16` **y**)) |
+| last | `u8`: close to the baseline (11 for frankgoth_small, whose 'H' ends at row 13). Not used |
+
+**What the format doesn't have:**
+- No kerning and no per-glyph bearings: glyph rects are tight ink boxes, packed 2 px apart with rows `line + 2` apart.
+- Text is set 1 px apart (`FFA_TRACKING`). This matches the chat spacing in the retail screenshots.
+- The stale byte before the width changes in runs (0x44, 0x85, 0xbe …) with no relation to glyph shape, like the editor's other leftovers.
+
+**Confidence:**
+- **High** for the container, the map, the glyph rects (all checked against the pages) and the space advance.
+- **Medium** for the 1 px tracking.
+- **Low** for the last byte, which isn't used.
+
+**Rendering (`src/ui/uia/font.ts`):**
+- The .uia font class picks the face: 1 tiny, 0 small, 2 medium, 3 large → `frankgoth_*`.
+- Each text is a `<canvas>` whose backing store matches the device pixels it covers (design size × `--mxo-ui-scale` × devicePixelRatio).
+- Glyphs are copied from the page pre-scaled by the largest whole factor n ≤ that scale, using nearest-neighbour. Any remaining fraction is bilinear ("sharp bilinear"). The result is exact pixels at 1×, 2× and 3×, and the least blur in between.
+- Colours come from the widget's colormap style or `{c:RRGGBB}` markup; `{b}` is a 1 px double strike.
+- Lines wrap at the box width for boxes of about two lines or more (e.g. `Target_Label_Name`, 28 px), and at the container width for list and chat lines.
+- A screen-reader copy of every text stays in the DOM (`.uia-sr`).
+- The system font remains the fallback: the "Client bitmap fonts" option, a missing font, or `?hud=css`.
+- Text inputs (chat, invite, buddy) stay in the system font, because a caret over canvas glyphs would not line up.
 
 ## The HUD (`src/ui/uia/*`)
 
@@ -115,21 +176,30 @@ src/formats/uia.ts      parseUia(bytes) → {width, height, roots, widgets}; UIA
 src/ui/install/colormap.ts   colormap.xml
 src/ui/core.ts          HudCore: HudState + GameData + RPC actions (shared by both views)
 src/ui/css.ts           the Stage 5 CSS view (fallback, ?hud=css)
-src/ui/uia/art.ts       UiArt: texture rid → decoded canvas → blob URL; tints; spriteStyle()
-src/ui/uia/render.ts    UiaView: widget tree → DOM (states, nine-slice, progress, slider, text, flip-books)
-src/ui/uia/hud.ts       loadHudLayouts() + mountUiaHud(): the panels and their data bindings
+src/formats/ffa.ts      parseFfa(bytes) → {size, lineHeight, spaceWidth, map, glyphs}; ffaGlyph / ffaAdvance / ffaMeasure
+src/ui/uia/art.ts       UiArt: texture rid → decoded canvas → blob URL (OPFS-cached as PNG); tints; spriteStyle()
+src/ui/uia/font.ts      UiFonts (the four FranklinGothic .ffa + pages), BitmapText (canvas text, sharp-bilinear), layoutText
+src/ui/uia/render.ts    UiaView: widget tree → DOM (states, nine-slice, progress, slider, text, flip-books);
+                        resize() by SnapTo corners; bindScroll() drives a layout Slider from a list
+src/ui/uia/hud.ts       loadHudLayouts() + mountUiaHud(): placement, the panels, their data bindings, the options window
+src/ui/prefs.ts         per-browser preferences (window positions, options, chat streams); uiScale() / onUiScaleChange()
+src/ui/social.ts        buddy list (80 d6/da, 80 d7/de/df/db), the 81 4d latency echo, the level thresholds
 src/ui/index.ts         mountHud(): CSS view first, then swaps to the uia view once the install's layouts load
+hud.html + src/hud-preview.ts   dev page: the HUD over the install with synthetic data and no server
 ```
 
 **Panels and their layouts.** Data is the same `HudCore` state as the CSS view, so it's live server traffic only:
 
 | Panel | Layout (root) | Bound widgets |
 |---|---|---|
-| Vitals | Player.uia (`Player_Window`) | Name, level, the two-part health and IS bars (filled/empty halves resized to the value), numbers, Respawn on death |
-| Target | Target.uia (`Target_Window`, placed under the vitals) | Name, level, health `Progress`, nearby list (Tab / click) |
-| Ability bar | ToolBar.uia (`ToolBar_Background`) | `Button_Item1..10`: icons from the GOB, click to cast (`80 b9`), cooldown digits. Empty slots show the client's own scanline flip-book |
+| Vitals | Player.uia (`Player_Window`) | Name, level, the two-part health and IS bars (filled/empty halves resized to the value), and Respawn on death. The numbers show on hover; retail shows the bars alone. **Experience:** `Exp_1..10` light one per tenth of the level, and `Player_Progress_Experience` fills within the tenth. Both come from the `80 e5` total exp and the level thresholds of `PlayerProgression.cs` (`src/ui/social.ts`) |
+| Target | Target.uia (`Target_Window` and the three chevrons, top-left as in retail) | Name (two lines), level, health `Progress`, nearby list (Tab / click). **Chevrons:** 1–3 from the NPC's `NPCRank` view attribute (the server sends 1 for mobs) |
+| Ability bar | ToolBar.uia (`ToolBar_Background`, both rows) | `Button_Item1..10` and `_alt` hold the loaded abilities by slot, ten per pane. Previous/Next step the pane (`Text_ToolBar_Pane` 1–10); the second row shows the next pane. Icons come from the GOB; click to cast (`80 b9`); cooldown digits; 1–0 cast from the first row. Empty slots show the client's scanline flip-book |
 | Cast bar | Casting.uia | `Casting_Bar` fill and `Casting_Text` while `80 ac` runs |
-| Chat | Chat.uia (`Chat_Root` + `Chat_Window_Main`) | Lines in `Chat_List_Anchor` in colormap channel colours. `Chat_Text_Input`. Channel buttons filter and pick the send channel. Team invites use `Chat_Button_System_Accept/Decline` |
+| Chat | Chat_Text.uia (`Chat_Window_Main`, the retail chat); Chat_Toolbar.uia when minimised | Title "System / {channel}". System lines go in `Chat_SystemList_Anchor` and chat in `Chat_List_Anchor`; the Chat_Streams setting picks each stream's list. The "Area>" prompt shows the send channel; `/team`, `/crew`, `/faction` and `/area` switch it. The layout's sliders scroll the lists. The window resizes by its `RzBR` grip, and its children follow their SnapTo corners. Team invites and broadcasts show in `Chat_Popup_BG`. Minimised, `ChatToolbar_FXChat` pulses on new lines |
+| Buddy list | Chat_BuddyList.uia (the Community button) | Buddies online/offline from `80 d7` / `80 de` / `80 df` / `80 db`, add (`80 d6`) and remove (`80 da`), double-click to tell |
+| Chat streams | Chat_Streams.uia, rows drawn from ChatStreamListItem.uia | One row per stream (Area, Team, Crew, Faction, Tells, System, Abilities, Broadcasts), with a subscribe check and the panel it goes to (System or Text). A row reads "(none)" when you're not in that team, crew or faction. Accept and Default buttons; saved per browser |
+| Lag meter, options | LagMeter.uia, Tabs.uia | `Lag` fills with the round trip of the `81 4d` echo, sent every 3 s (browser → proxy → server → back). `Tab_Button_Options` (or O) opens the options window |
 | Inventory | Inventory.uia | `Inventory_List` 4×4 cells per bag (`Inventory_Option_Bag1..6`, 16 slots each), select/move (`65`), double-click or the button to use (`80 c6`). `Inventory_ShortName`, `Inventory_Info_Label` "Information: %U" |
 | Missions | MissionSelection.uia / MissionStatus.uia (`Msn_Base`) | Contact name, offers in `Msn_Tree_Missions`, briefing in `Msn_Label_Details`, Accept (`80 9b`); once active, the title and Objectives/Status/Log tabs |
 | Team / crew | MiniGroup.uia, Crew.uia | Team title and members, invite box (`80 8c`), Accept/Decline (`6f`), Leave. Crew name and members (`80 86`) |
@@ -138,11 +208,28 @@ src/ui/index.ts         mountHud(): CSS view first, then swaps to the uia view o
 | Abilities | InGame_Abilities.uia (`Frame`) | 133 known in the discipline area with Load/Unload (`80 ae`) and Use, the description pane (icon, name, level, text), loaded counter |
 | Compass, toolbars | Compass.uia, Chat_Toolbar.uia | Ring rotates with the camera; Character/Mission/Chat/Comm buttons open windows |
 
-**Placement:**
-- The layouts have absolute 800×600 rects and nothing in the file says how they follow a larger screen. The client does that in code.
-- The HUD scales each layout by `min(width/800, height/600)`, clamped to 1–2 (`?hudscale=` overrides it).
-- Each layout sticks to the screen edge (third) its design rect sits in. That's a **heuristic**, documented as such.
-- `Move` widgets drag their window, and a clicked window comes to the front.
+**Placement (SnapTo):**
+- **Top-left corner (0x04c):**
+  - Every widget's `SnapTo_TopLeft` names the parent point its top-left keeps its distance to. For a root, the parent is the screen.
+  - This is how the 800×600 layouts fit any screen, the same way the client fits them: Player stays flush top-right, the ToolBar top-centre, Chat bottom-left, Map bottom-right, and dialogs centred.
+  - It matches the retail 1024×768 screenshots (`close-combat-shots/` in the notes folder).
+- **Bottom-right corner (0x050):** `SnapTo_BottomRight` is used by resizable windows. `UiaView.resize()` and `snapRect()` lay out a resized window's children by both corners; the chat window uses this.
+- **HUD scale:**
+  - The page has a single `--mxo-ui-scale`, applied as CSS zoom on the `.mxo-hud` root. The graphics settings own it (`RenderSettings.uiScale`; 0 is automatic, which gives 1 up to about 1440 px of height and 2 at 2160).
+  - The uia view reads it (`uiScale()`) and treats the screen as `innerWidth/scale × innerHeight/scale` design px.
+  - It rounds each window to whole device pixels, and redraws its text when the scale, the window size or the device pixel ratio changes.
+  - It's independent of the 3D render scale.
+- **Moving windows:**
+  - `Move` widgets drag their window, and a clicked window comes to the front.
+  - On drop, the window is saved with the screen point it's now nearest (by thirds), as the client saves `<SnapTo loc>` with its `<Rect>`.
+  - Windows always keep at least a grip on screen.
+  - Status_Base is placed inside Status_Common and follows it.
+
+**The options window** opens with `Tab_Button_Options` or O. It's a framed panel with two parts:
+- the interface options: bitmap fonts on/off, the second hotbar row, reset windows, reset interface;
+- the graphics panel, embedded (`SettingsPanel` with `embedded: true`, same `SettingsStore`). Its "HUD scale" slider sets `--mxo-ui-scale`.
+
+Everything is saved per browser in localStorage (`mxo-web.hud.v1`, `src/ui/prefs.ts`).
 
 **For other HUD components** (combat log, buff bar, damage numbers):
 - `hud.addPanel(id, el, {rect, title?, frame?})` puts any element into the view that is showing. It follows the css → uia swap.
@@ -151,7 +238,8 @@ src/ui/index.ts         mountHud(): CSS view first, then swaps to the uia view o
   - colormap colours (`Text_Chat_System_Combat_Dmg_Self` …);
   - the client's buttons;
   - any texture sprite by rid and source rect;
-  - the font sizes.
+  - the font sizes;
+  - `skin.text(el, text, {color, size, wrap, shadow})`, which writes text in the client's bitmap font. It's new and optional; it falls back to plain text when the fonts are off.
 - `hud.onViewChange` reports the swap.
 - `BuffsHud.uia` (`BuffHud_List`) and `Player.uia`'s `BuffHud_CondFlag_List` are the client's own buff-bar slots, ready to bind.
 
@@ -194,20 +282,42 @@ Tests: `tests/uia.test.ts` has 9 synthetic tests:
 - colormap parsing;
 - parameter filling and sprite mapping.
 
+## Stage 7 (UI polish) evidence
+
+**Preview page** (`hud.html`): the HUD over the install with synthetic data and no server, in the built-in browser. Screenshots are in the notes folder `polishui-evidence/`, not in the repo:
+
+| File | Shows |
+|---|---|
+| `00-ffa-atlas-*-rects-x4.png` | Glyph pages with the decoded glyph rects outlined (frankgoth_small, fgm10) |
+| `01-chat-bitmap-font-crop-1to1.png` | Chat_Text in the client's bitmap font at scale 1, 1:1. Compare `close-combat-shots/a2.png` (retail) |
+| `02-preview-800x600-scale1-retail-layout.jpg` | 800×600: Target top-left with 2 chevrons, both toolbar rows, Player top-right, Chat_Text bottom-left, Compass, Tabs, LagMeter. It matches the retail layout |
+| `03-options-window-embedded-graphics-panel.jpg` | Options (O / Tabs button): interface options and the embedded graphics panel |
+| `04-1920x1080-hudscale-1.5.jpg`, `07-1366x768-laptop-auto-scale1.jpg`, `08-2560x1080-21x9-auto.jpg`, `09-3840x2160-4k-auto-scale2.jpg` | Anchoring at 16:9, 21:9, laptop and 4K (automatic scale 2) |
+| `05-chat-streams-window-slider-art-scroll.jpg`, `06-chat-resized-360x300-buddylist-streams.jpg` | Chat_Streams rows from ChatStreamListItem.uia; the buddy list; the chat resized to 360×300 by its SnapTo corners; the layout sliders tracking the lists |
+| `10-…scale1.5-dpr3-crop.png`, `11-…scale2-dpr3-crop.png` | Bitmap text at HUD scale 1.5 and 2 (DPR 3): crisp, no system-font fallback |
+
+**Art cache** (same page and install, built-in browser):
+
+| Load | Art decode |
+|---|---|
+| Cold, `?nocache` | 1,104–1,599 ms (32 textures) |
+| Warm (OPFS hit, 32/32) | **85–162 ms** |
+
+**Tests:**
+- `tests/ffa.test.ts` (3): the header, map and pages to the last byte, map folding, measuring, and the errors.
+- `tests/hud-polish.test.ts` (12): rich text, layout and wrap; SnapTo anchoring and its inverse; the snap-by-thirds drop; child layout on resize; prefs save/reset/sanitize; buddy records; the 81 4d echo; the exp thresholds.
+- `tests/uia.test.ts`: plus SnapTo decoding.
+
 ## Gaps and next steps
 
-1. **`.ffa` bitmap fonts:** decode the glyph table and draw text with the client's own glyphs, instead of the system's Franklin Gothic.
-2. **Screen anchoring:** the "nearest edge" placement is a guess; the client.dll code that positions layouts hasn't been read. Field 0x04c (5–13) is unidentified and may be a layer.
-3. **Unbound widgets:**
-   - experience pips (`Exp_1..10`) and the experience bar: no level thresholds in the HUD state;
-   - target vulnerabilities and chevrons;
-   - the buddy list and channel list windows (hidden);
-   - the hotbar's second row (`_alt`, hidden);
-   - the Status tabs other than Base.
-4. **FX widgets (308)** aren't drawn: they name particle effects in `fx.pkb`, not UI art.
+1. **Live data still to verify on a server** (the main session's QA lock was held during this stage): buddy replies, the 81 4d latency, NPCRank chevrons and exp pips against real traffic. See STAGE7 notes in the final report.
+2. **Target vulnerabilities** (`Target_*_Vulnerability`): the server sends no vulnerability data (`PunishingBlows.cs` notes the retail counter is unrecovered), so they stay hidden.
+3. **Hotbar contents** are the loaded abilities by slot, paged. The retail client keeps its own shortcut layout (`cui.cfg`, margin type 0x0c only for a QA account), and the server doesn't store it. Drag-to-hotbar with local storage would be next.
+4. **FX widgets:** 303 of 308 name particle effects by an id outside the rezmap (the FX library), and aren't drawn. The few with textured flip-book blocks (CUIFX-Code/-Codeswap) now draw. The chat FX (`ChatToolbar_FXChat`) is a CSS pulse.
 5. **Paper doll and character render areas** show the client's `whiteback` backdrop; the 3D character isn't rendered into them.
 6. **Missing texture `52000010`** (117 references, 32×32 placeholders) isn't in this install's rezmap.
-7. **Art decode time:** about 1.75 s on first load. The 512² A8R8G8B8 atlases could be decoded lazily per window instead.
+7. **Tint data URLs:** tinted art (`UiArt.tinted`) is still encoded on the main thread at mount; it could join the OPFS cache.
+8. **Italic** (`{i}`, 4 strings) is drawn upright.
 
 ## Server proposal
 
