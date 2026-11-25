@@ -20,7 +20,8 @@ struct Layer { tint: vec4f, uv: vec4f }; // tint rgb * alpha in a; uv.xy scroll 
 struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VOut {
   var o: VOut;
-  let w = f.viewProj * vec4f(p + f.eye.xyz, 1.0);
+  // The meshes' lowest rings sit ~2450 units above their origin (v = 0 of the sky picture): put that at eye level.
+  let w = f.viewProj * vec4f(p + f.eye.xyz - vec3f(0.0, 2450.0, 0.0), 1.0);
   o.pos = vec4f(w.xy, 0.0, w.w); // on the far plane (reversed Z: depth 0)
   o.uv = uv + layer.uv.xy;
   return o;
