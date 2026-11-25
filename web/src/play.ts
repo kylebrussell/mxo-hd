@@ -12,7 +12,7 @@
  * our own from the self-view creation (third person, V); markers stay as the fallback.
  */
 import { AssetStore } from './assets';
-import type { SectorInfo } from './formats/metr';
+import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient } from './net/client';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
@@ -29,7 +29,10 @@ import { loadWorldIndex, nearestSectors } from './world/district';
 import { World } from './world/world';
 import { SettingsPanel } from './render/settings-panel';
 import { worldQuality } from './render/settings';
-import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
+import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
+import { loadSectorNav } from './world/interior-nav';
+import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
+import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 
 type V3 = [number, number, number];
@@ -57,6 +60,8 @@ let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
 let streaming: World | undefined;
 let avatars: Avatars | undefined;
+/** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
+let objects: WorldObjects | undefined;
 let occlusion: PlateOcclusion | undefined;
 /** This frame's nameplates (anchors for the occlusion test after rendering). */
 let framePlates = new Map<number, Plate>();
@@ -92,7 +97,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -100,6 +105,7 @@ const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').re
 
 // ---------------------------------------------------------------- entities → avatars (markers as the fallback)
 world.on((what, e) => {
+  objects?.onEntity(what, e);
   if (!avatars) return;
   if (what === 'add') {
     avatars.set(e.view, { kind: e.kind, rsi: e.attrs.RSIDescription, name: e.name });
@@ -148,6 +154,11 @@ async function useInstall(fs: InstallFS) {
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   avatars.log = log;
   renderer.drawables.add(avatars);
+  if (objects) { renderer.drawables.delete(objects); objects.clear(); }
+  objects = new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  objects.log = log;
+  renderer.drawables.add(objects);
+  nav.gate = objects.gate;
   occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   $('install').textContent = `install: ${fs.label}`;
@@ -170,8 +181,8 @@ async function login() {
     if (e.t === 'creation') (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
     if (e.t === 'view') {
       const v = c.views[c.views.length - 1];
-      (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
-      if (e.src === 'self') onOwnCorrection();
+      const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
+      if (e.src === 'self') { objects?.noteCreations(r.events); onOwnCorrection(); }
     }
     if (e.t === 'rpc' && e.src === 'self') {
       const r = c.rpcs[c.rpcs.length - 1];
@@ -260,11 +271,18 @@ async function loadNav(sectors: SectorInfo[]) {
   let n = 0;
   await Promise.all(sectors.map(async (s) => {
     if (nav.has(s.index) || !s.nav || !store!.has(s.nav)) return;
-    try { nav.add(s, parseNav(await store!.read(s.nav))); n++; } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
+    try {
+      // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
+      const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache);
+      // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
+      nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
+      await objects?.addSector(s);
+    } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
   }));
   return n;
 }
 
+const inavCache = new Map<number, Promise<NavPolygon[] | null>>();
 let navLoading = false;
 /** Walking off the loaded area: load the nav of the sectors around the new one. */
 function ensureNav(p: V3) {
@@ -365,11 +383,11 @@ async function navCheck() {
   const r = {
     at: f.map((v) => +v.toFixed(2)),
     server: m ? { region: +m[2], polygon: +m[3], floor: +m[4] } : null,
-    client: ours ? { sector: ours.sector.info.index, region: ours.region, polygon: ours.polygon, floor: +ours.floorY.toFixed(2) } : null,
+    client: ours ? { sector: ours.sector.info.index, indoor: NavWorld.indoors(ours), region: ours.region, serverRegion: NavWorld.serverRegion(ours), polygon: ours.polygon, floor: +ours.floorY.toFixed(2) } : null,
     feetAboveFloor: ours ? +(f[1] - ours.floorY).toFixed(2) : null,
     match: false,
   };
-  r.match = !!(r.server && r.client && r.server.region === r.client.region && r.server.polygon === r.client.polygon &&
+  r.match = !!(r.server && r.client && r.server.region === NavWorld.serverRegion(ours!) && r.server.polygon === r.client.polygon &&
     r.server.floor === Math.trunc(ours!.floorY) && Math.abs(r.feetAboveFloor! - POSITION_ABOVE_FLOOR) < 0.5);
   return r;
 }
@@ -491,6 +509,45 @@ async function perf(ms = 5000, lod = true) {
     renderCpuMs: { mean: mean(cpu), p95: q(cpu, 0.95) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
 }
 
+/** E: use the nearest door (within 250) through the static interaction RPC; the server's door view drives it open. */
+function useDoor() {
+  const f = net.feet;
+  if (!client || !objects || !f || !net.inWorld) return null;
+  const d = objects.doorsNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200)[0];
+  if (!d) { log('no door within reach'); return null; }
+  client.rpc(staticUseRecord(d.mxoId, 3));
+  log(`use door 0x${d.mxoId.toString(16)} (goid ${d.goid}, now ${doorStateName(objects.doorState(d))})`);
+  return d;
+}
+
+/** Into the nearest climbing building, through its door, up its floors, against ?sector (src/world/objects-e2e.ts). */
+function runIndoorCheck() {
+  return indoorCheck({
+    nav, objects: objects!, feet: () => net.feet!, walkTo, navCheck, log,
+    setFeet: (p) => { net.feet = [...p]; nav.current = null; sendPosition(true); },
+    rpc: (b) => client!.rpc(b),
+  });
+}
+
+/**
+ * ?walk=<world>&at=x,y,z: no server. Streams the world and its nav (interiors, doors) around a position and walks
+ * there locally (nothing is sent), for checking indoor walking and the drawn objects without a disposable server.
+ */
+async function walkOffline(name: string, at: number[]) {
+  if (!store || !renderer) throw new Error('open an install first');
+  const metr = WORLDS[name] ?? name;
+  net.sectors = await loadWorldIndex(store, metr);
+  const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? 'medium', log });
+  await streaming.ready(spawn);
+  const here = sectorAt(spawn) ?? net.sectors[0];
+  await loadNav(nearestSectors(net.sectors, here, 25));
+  net.spawn = spawn; net.feet = [...spawn]; net.inWorld = true;
+  cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
+  log(`offline walk in ${name} at ${fmt(spawn)}: ${objects?.stats.doors ?? 0} doors among ${objects?.stats.statics ?? 0} statics`);
+}
+
 // ---------------------------------------------------------------- end-to-end check (?e2e)
 async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
@@ -524,13 +581,14 @@ async function e2e() {
     out.views = { self: { ...world.stats }, observer: { ...watch.stats }, entities: world.entities.size, errors: world.lastErrors.slice(-5) };
     out.npcs = npcCheck();
     out.avatars = await avatarCheck();
+    if (params.get('indoor') !== '0') out.indoor = await runIndoorCheck();
     const saved = await saveAndCheck();
     if (saved) out.saved = { pos: [saved.X, saved.Y, saved.Z], distanceFromClient: +Math.hypot(saved.X - net.feet![0], saved.Z - net.feet![2]).toFixed(3) };
     out.problems = [...client!.problems];
     const rel = out.observerRelayed as any;
     const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
     const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
-    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass);
+    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass && (!out.indoor || (out.indoor as any).pass));
     if (params.get('e2e') === 'relog') {
       // Log out and back in: the server should spawn us where we walked to. It releases a character only after
       // 30 s without UDP (there's no instant logout without the 30 s jack-out), so wait that out first. Meanwhile
@@ -578,6 +636,7 @@ addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyF') { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); }
   if (e.code === 'KeyV') { thirdPerson = !thirdPerson; }
+  if (e.code === 'KeyE') useDoor();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 canvas.addEventListener('click', () => canvas.requestPointerLock());
@@ -660,6 +719,7 @@ let lastRenderCpuMs = 0;
 /** Entities, avatars and the world for one frame. */
 function drawFrame(now: number, dt: number) {
   drawEntities(now, dt);
+  objects?.update(dt, cam.pos);
   if (renderer) {
     // [render] canvas sizing (device pixels), render scale and the post chain happen in renderer.render
     streaming?.update(cam.pos);
@@ -734,6 +794,7 @@ fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
   await useInstall(new HttpRangeFS());
   if (params.has('e2e')) await e2e();
+  else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
     // ?auto&user=…&char=…: log in and enter the world (for two-tab runs).
     const auth = await login();
