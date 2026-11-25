@@ -63,8 +63,8 @@ export const PAIRED_IDS = new Set(PAIRED_EMOTES.map((p) => p[0]));
 
 /** The command string id behind a server action number (first row wins, as the table has repeats). */
 export function emoteOfAction(action: number): { id: number; paired?: 'request' | 'accept' | 'refuse' } | undefined {
-  for (const [id, a] of EMOTES) if (a === action) return { id };
   for (const [id, r, a, f] of PAIRED_EMOTES) if (action === r || action === a || action === f) return { id, paired: action === r ? 'request' : action === a ? 'accept' : 'refuse' };
+  for (const [id, a] of EMOTES) if (a === action) return { id };
   return undefined;
 }
 

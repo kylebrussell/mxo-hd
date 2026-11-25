@@ -239,9 +239,10 @@ export class SocialModel {
       const r = S.parseRoomReply(b); if (!r) return false;
       const room = S.bare(r.strings[r.strings.length - 1] ?? '');
       const ok = r.status === S.ROOM_OK;
-      if (ok && (r.op === 0xc1 || r.op === 0xc3)) this.rooms.set(room.toLowerCase(), { joined: true });
+      // 81 c3 <player off: 0 = you> <room off> <status> …: only your own entry joins you (others' entries are announced).
+      if (ok && r.op === 0xc3 && r.strings.length === 1) this.rooms.set(room.toLowerCase(), { joined: true });
       if (ok && (r.op === 0xc8 || r.op === 0xca)) this.rooms.delete(room.toLowerCase());
-      const what: Record<number, string> = { 0xc1: 'created and joined', 0xc3: 'joined', 0xc8: 'left', 0xca: 'destroyed' };
+      const what: Record<number, string> = { 0xc1: 'created', 0xc3: 'joined', 0xc8: 'left', 0xca: 'destroyed' };
       if (what[r.op] || !ok) this.note(ok ? `Room ${room}: ${what[r.op]}.` : `Room ${room || '(?)'}: refused (0x${r.status.toString(16)}).`, at);
       return true;
     }

@@ -86,7 +86,7 @@ export async function socialE2e(o: SocialE2eOptions) {
     await until(() => !st.inventory.has(glasses.slot), 'the sold item to leave the bag (5f)');
     r.sell = { price: sold.price, delta: sm.delta, reason: sm.reason, total: sm.total, info: st.info };
     // Buy the cheapest item in stock.
-    const prices = v.items.map((g) => ({ g, p: hud.core.named('item', g).price ?? 100 })).sort((a, b) => a.p - b.p);
+    const prices = (await Promise.all(v.items.map(async (g) => ({ g, p: (await hud.data.item(g)).price ?? 100 })))).sort((a, b) => a.p - b.p);
     const pick = prices[0].g;
     const info1 = st.info;
     vw.sel = { kind: 'stock', id: pick }; vw.render();
@@ -199,8 +199,22 @@ export async function socialE2e(o: SocialE2eOptions) {
     const opened = await until(() => m.compile.open, 'the Compile session (80 bc 969/968)', 6000).catch(() => false);
     r.session = opened;
     if (!opened) {
-      const refusal = [...st.chat].reverse().find((e) => e.line.kind === 'system' && /Compile Items|compile/i.test(e.line.text));
-      return { pass: false, ...r, refusal: refusal?.line.text };
+      // The seeded characters don't own Compile Items (969, granted by CompileAbility 277, which needs the Coder
+      // chain): the server refuses the session. Check that refusal, that 81 2e without a session is refused by the
+      // server (81 2f result 0), then compile through the server's own dev path (?compile, CraftingHandler.Compile).
+      const refusal = [...st.chat].reverse().find((e) => e.line.kind === 'system' && /Compile Items requires/i.test(e.line.text));
+      r.refusal = refusal?.line.text;
+      let t = performance.now();
+      if (!(await c.compile(2399))) throw new Error('no recipe or tool for 81 2e');
+      const native = await until(() => m.compileResults.find((x) => x.at > t), 'the 81 2f refusal', 6000).catch(() => null);
+      const nativeMsg = [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t && /compile request/i.test(e.line.text));
+      r.native = native ? { result: native.result, item: native.item, message: nativeMsg?.line.text } : null;
+      t = performance.now();
+      chat('?compile 2399');
+      const dev = await until(() => [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t && /Compiled|Missing|full/i.test(e.line.text)), 'the ?compile answer', 6000);
+      await until(() => bagHas(2399), 'Health Pill 1.0 in the bag (5e)', 5000).catch(() => null);
+      r.dev = { message: dev.line.text, pill: !!bagHas(2399), fragmentsLeft: fragments.filter((g) => bagHas(g)).length };
+      return { pass: !!refusal && native?.result === 0 && native.item === 2399 && /Compiled/.test(dev.line.text) && !!bagHas(2399) && (r.dev as any).fragmentsLeft === 0, nativeSession: false, ...r };
     }
     await until(() => c.isOpen, 'Compile.uia');
     c.sel = 2399; c.render();
@@ -233,7 +247,7 @@ export async function socialE2e(o: SocialE2eOptions) {
     chat(`?message bc${tag}`);
     chatResults.broadcast = !!(await peerLine((l) => l.kind === 'system' && l.text.includes(`bc${tag}`), 'the broadcast').catch(() => null));
     chat(`/roomcreate r${tag}`);
-    await until(() => m.rooms.has(`r${tag}`), 'room created (81 c1)', 6000);
+    await until(() => m.rooms.has(`r${tag}`), 'room created and entered (81 c1, 81 c3)', 6000);
     P.hud.core.submitChat(`/roomenter r${tag}`, 'area');
     await until(() => pm.rooms.has(`r${tag}`), 'WebScout in the room (81 c3)', 6000);
     chat(`/room r${tag} room ${tag}`);
@@ -318,10 +332,11 @@ export async function socialE2e(o: SocialE2eOptions) {
     const f = (r: ViewParse) => { for (const e of r.events) if (e.type === 'update' && e.state?.block?.action === 0x25 && e.state.block.emote !== undefined) seen.push({ view: e.view, action: e.state.block.emote }); };
     o.watch.parsed.add(f);
     const t = performance.now();
+    const peerBefore = P.social.player.played.length; // the iframe has its own clock: count, don't compare times
     chat('/clap');
     const own = await until(() => social.player.played.find((p) => p.at > t && p.view === 2), 'our own view\'s clap block');
     const myViewAtPeer = [...pst.entities.values()].find((e) => e.kind === 'player' && e.name === 'WebRunner')?.view;
-    const atPeer = await until(() => P.social.player.played.find((p) => p.at > t && p.view === myViewAtPeer), "WebScout's view of our clap", 6000).catch(() => null);
+    const atPeer = await until(() => P.social.player.played.slice(peerBefore).find((p) => p.view === myViewAtPeer && p.action === own.action), "WebScout's view of our clap", 6000).catch(() => null);
     const atObserver = await until(() => seen.find((s) => s.view === ov && s.action === own.action), "the observer's view of our clap", 6000).catch(() => null);
     o.watch.parsed.delete(f);
     await sleep(600);

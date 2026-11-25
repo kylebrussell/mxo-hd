@@ -56,7 +56,7 @@ export const COMMANDS: Command[] = [
   { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (sent as an area line: the server has no emote-text record)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(`*${h.selfName()} ${a.trim()}*`, G.CHANNEL.area); } },
   // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
   { ids: [0x0200016d], words: ['room'], help: '/room <room> <text>', run: (a, h) => { const [room, text] = first(a); if (!room || !text) { h.sys('Usage: /room <room> <text>'); return; } h.rpc(S.roomChatRecord(room, text)); } },
-  { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomcreate <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.create, p[0], '', p[1] ?? '')); } },
+  { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomcreate <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.create, p[0], '', p[1] ?? '')); h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } }, // creating doesn't enter (ChatRoomHandler)
   { ids: [0x02000162], words: ['roomenter'], help: '/roomenter <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomenter <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } },
   { ids: [0x02000163], words: ['roomleave'], help: '/roomleave <room>', run: roomOp(S.ROOM_OP.leave, 1, '/roomleave <room>') },
   { ids: [0x02000161], words: ['roomdestroy'], help: '/roomdestroy <room>', run: roomOp(S.ROOM_OP.destroy, 1, '/roomdestroy <room>') },
@@ -142,8 +142,8 @@ export function runCommand(text: string, h: CommandHost): boolean {
   const word = m[1].toLowerCase(), args = m[2];
   for (const c of COMMANDS) if (wordsOf(c, h).includes(word)) { c.run(args, h, word); return true; }
   // An emote: the command's own string id is the emote id (client 30).
-  for (const [id] of EMOTES) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, false); return true; } }
   for (const id of PAIRED_IDS) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, true); return true; } }
+  for (const [id] of EMOTES) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, false); return true; } }
   h.sys(`Unrecognized command: /${word}. Type /commands for the list.`);
   return true;
 }

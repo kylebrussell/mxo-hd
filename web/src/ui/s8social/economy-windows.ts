@@ -182,7 +182,8 @@ export class CompileWindow {
     return true;
   }
   deactivate() { const s = this.c.model.compile.toolSlot ?? this.toolSlot(); if (s !== null) this.c.rpc(E.toolActivateRecord(E.COMPILE.ability, s, false)); }
-  compile(goid: number) {
+  async compile(goid: number) {
+    this.book ??= await this.c.cookbook();
     const r = this.book?.get(goid);
     const slot = this.c.model.compile.toolSlot ?? this.toolSlot();
     if (!r || slot === null) return false;

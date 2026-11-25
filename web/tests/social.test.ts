@@ -272,3 +272,43 @@ describe('Cookbook.cbb', () => {
     expect(() => parseCookbook(w.bytes().subarray(0, 30))).toThrow(/past the end/);
   });
 });
+
+import { runCommand, type CommandHost } from '../src/ui/s8social/commands';
+import { clipForEmote, emoteOfAction, commandWord } from '../src/ui/s8social/emotes';
+describe('slash commands and emotes', () => {
+  const strings: Record<number, string> = { 0x2e000004: '/tell', 0x600000c8: '/cc', 0x3a00000d: '/clap', 0x0200013b: '/ignore', 0x02000160: '/roomcreate', 0x58000dfd: '/hug' };
+  const host = () => {
+    const sent: string[] = [], said: [string, number][] = [], sys: string[] = [], emotes: [number, boolean][] = [];
+    const h: CommandHost = {
+      rpc: (b) => sent.push(hex(b)), chat: (t, c) => said.push([t, c]), tell: (who, t) => said.push([`${who}:${t}`, 0x11]), sys: (t) => sys.push(t),
+      str: (id) => strings[id], target: () => null, targetByName: () => false, selfName: () => 'WebRunner', position: () => null, lastTeller: () => null,
+      emote: (id, p) => emotes.push([id, p]), open: () => {}, trade: () => {}, afk: { on: false },
+    };
+    return { h, sent, said, sys, emotes };
+  };
+  it('maps the client\'s command words to the server records', () => {
+    const t = host();
+    expect(runCommand('/tell WebScout hi there', t.h)).toBe(true);
+    expect(runCommand('/cc crew line', t.h)).toBe(true);
+    expect(runCommand('/ignore Bob', t.h)).toBe(true);
+    expect(runCommand('/roomcreate lobby', t.h)).toBe(true);
+    expect(runCommand('/clap', t.h)).toBe(true);
+    expect(runCommand('/hug', t.h)).toBe(true);
+    expect(runCommand('hello', t.h)).toBe(false);
+    expect(t.said).toEqual([['WebScout:hi there', 0x11], ['crew line', 0x12]]);
+    expect(t.sent[0]).toBe('80 e0 04 00 04 00 42 6f 62 00');
+    expect(t.sent[1].startsWith('81 c0')).toBe(true);
+    expect(t.emotes).toEqual([[0x3a00000d, false], [0x58000dfd, true]]);
+    expect(runCommand('/nosuchthing', t.h)).toBe(true);
+    expect(t.sys.pop()).toMatch(/Unrecognized/);
+  });
+  it('maps actions back to emotes and emotes to clips', () => {
+    expect(emoteOfAction(4)).toEqual({ id: 0x3a00000d });
+    expect(emoteOfAction(202)).toEqual({ id: 0x58000dfd, paired: 'accept' });
+    expect(commandWord('/mood cold (L 16)')).toBe('mood cold');
+    const names = new Map(['stand_emote_clap', 'Stand_Emote_Beckon_Cautious', 'Stand_Emote_Beckon_Shy'].map((n) => [n.toLowerCase(), n]));
+    expect(clipForEmote('clap', names)).toBe('stand_emote_clap');
+    expect(clipForEmote('beckon', names)).toBe('Stand_Emote_Beckon_Shy');
+    expect(clipForEmote('nothing', names)).toBeUndefined();
+  });
+});
