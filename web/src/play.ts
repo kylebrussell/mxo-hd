@@ -39,7 +39,7 @@ import { fightE2e } from './combat/e2e';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
 import { SelectScreen, rememberLook, selectEntries } from './game/select';
-import { memorySnapshot, trackGpuMemory, type MemorySnapshot } from './game/memory';
+import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
 import * as SN from './net/session';
 import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
@@ -119,7 +119,7 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[] };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: {} as Record<string, (...a: any[]) => unknown>, memory: () => memNote('now'), hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: {} as Record<string, (...a: any[]) => unknown>, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -1043,6 +1043,7 @@ async function travelE2e() {
   const rounds = Number(params.get('trips') ?? 2);
   for (let i = 0; i < rounds; i++) {
     trips.push(await hardlineTrip({ logical: 2, hardline: 7 }));   // Downtown.South Vauxton (Central)
+    if (i === 0 && params.get('intl') !== '0') trips.push(await hardlineTrip({ logical: 3, hardline: 2 })); // International.Murasaki (Central)
     trips.push(await hardlineTrip({ logical: 1, hardline: 152 })); // Richland.Mara (Central)
   }
   out.trips = trips.map((t) => ({ ...t, memory: undefined }));

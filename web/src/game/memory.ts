@@ -42,6 +42,18 @@ export interface GpuMemory { buffers: number; bufferBytes: number; textures: num
 const live = new WeakMap<object, { bytes: number; kind: 'buffer' | 'texture' }>();
 const stats: GpuMemory = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0, created: 0, destroyed: 0 };
 let installed = false;
+/** While tracing: every resource created since startLeakTrace and not destroyed, with where it was made. */
+let trace: Map<object, string> | null = null;
+
+/** Starts recording where new GPU resources are made (for finding what a world change leaves behind). */
+export function startLeakTrace() { trace = new Map(); }
+/** What was made since startLeakTrace and is still alive, grouped by the creating call site. */
+export function leakTrace(): { site: string; count: number; kind: string }[] {
+  const by = new Map<string, number>();
+  for (const s of trace?.values() ?? []) by.set(s, (by.get(s) ?? 0) + 1);
+  return [...by].map(([site, count]) => ({ site, count, kind: site.split('|')[0] })).sort((a, b) => b.count - a.count);
+}
+const site = (kind: string) => kind + '|' + (new Error().stack ?? '').split(String.fromCharCode(10)).slice(3, 6).map((l) => l.trim().replace(/\(?https?:\/\/[^/]+/, '(').replace(/\?[^:)]*/, '')).join(' < ');
 
 /** Wraps the WebGPU prototypes once (before the device makes anything). Safe to call more than once. */
 export function trackGpuMemory(): boolean {
@@ -52,6 +64,7 @@ export function trackGpuMemory(): boolean {
   dev.createBuffer = function (d: GPUBufferDescriptor) {
     const b = createBuffer.call(this, d);
     live.set(b, { bytes: d.size, kind: 'buffer' });
+    trace?.set(b, site('buffer'));
     stats.buffers++; stats.bufferBytes += d.size; stats.created++;
     return b;
   };
@@ -59,6 +72,7 @@ export function trackGpuMemory(): boolean {
     const t = createTexture.call(this, d);
     const bytes = textureBytes(d);
     live.set(t, { bytes, kind: 'texture' });
+    trace?.set(t, site('texture'));
     stats.textures++; stats.textureBytes += bytes; stats.created++;
     return t;
   };
@@ -66,6 +80,7 @@ export function trackGpuMemory(): boolean {
     const destroy = proto.destroy;
     proto.destroy = function () {
       const e = live.get(this);
+      trace?.delete(this);
       if (e) {
         live.delete(this);
         if (e.kind === 'buffer') { stats.buffers--; stats.bufferBytes -= e.bytes; } else { stats.textures--; stats.textureBytes -= e.bytes; }
