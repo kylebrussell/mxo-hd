@@ -336,7 +336,7 @@ export class Avatars implements Drawable {
     return {
       id, kind: it.kind, name: it.name, look: it.look?.key ?? null, model: it.model?.name ?? null,
       avatar: !!c && !it.marker, failed: it.failed ?? null, state: c?.locomotionState ?? null,
-      speed: +it.meter.speed.toFixed(1), pos: it.pos, feet: c ? [...c.position] as V3 : null,
+      speed: +it.meter.speed.toFixed(1), pos: it.pos, yaw: it.yaw ?? null, feet: c ? [...c.position] as V3 : null,
       groundOffset: it.model ? +it.model.groundOffset.toFixed(2) : null,
       height: it.model ? +(it.model.max[1] - it.model.min[1]).toFixed(1) : null,
     };

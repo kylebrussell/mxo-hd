@@ -38,6 +38,7 @@ import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
+import { openerE2e } from './combat/opener-e2e';
 import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
@@ -130,6 +131,8 @@ const net = {
   serverSays: null as null | { text: string; at: number },
   sector: null as null | { text: string; at: number },
   observerView: null as number | null,
+  /** [openers] Positional own-view updates (the server setting or echoing our position), newest last. */
+  ownPositions: [] as { at: number; pos: V3; flags: number }[],
   /** Each position the observer's parsed stream carried for our view, and whether it equals one we sent. */
   relayed: { count: 0, matched: 0, unmatched: [] as V3[], last: null as V3 | null, at: 0 },
   saved: null as null | { X: number; Y: number; Z: number; at: number },
@@ -290,6 +293,8 @@ async function login() {
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
         // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs && !ev.guessed) gameHud?.state.onSelfAttrs(ev.attrs);
+        // [openers] every positional own-view update (a list can carry one, then an attribute-only one: world.own keeps the last)
+        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.state?.pos) { net.ownPositions.push({ at: performance.now(), pos: [...ev.state.pos], flags: ev.state.flags }); if (net.ownPositions.length > 200) net.ownPositions.shift(); }
         onOwnCorrection();
       }
     }
@@ -642,7 +647,7 @@ async function startCombat() {
   try {
     combat = await mountCombat({
       client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER, input,
-      selfPosition: () => net.feet, log,
+      selfPosition: () => net.feet, log, moveSelf: (p) => landSelf(p),
       decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
       onFight: (on) => {
         if (on) { thirdBeforeFight = thirdPerson; thirdPerson = true; }
@@ -650,6 +655,35 @@ async function startCombat() {
       },
     });
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
+}
+
+/**
+ * A dive / running opener left us at `to` (src/combat/opener.ts): walk there over the nav mesh from where the server
+ * has us (walls stop the dive), land on the floor, and report it as ordinary movement before the server re-sends our
+ * pose (SneakOpenerRound: 0.7 s after the move).
+ */
+function landSelf(to: V3): V3 | null {
+  if (!net.feet || !net.inWorld) return null;
+  nav.current = null; nav.vy = 0;
+  const from: V3 = [...net.feet];
+  const n = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[2] - from[2]) / 40));
+  for (let i = 1; i <= n; i++) stepFeet([from[0] + ((to[0] - from[0]) * i) / n, net.feet![1], from[2] + ((to[2] - from[2]) * i) / n], 0.02);
+  const f = net.feet!;
+  const hit = nav.locate(f[0], f[1], f[2]);
+  if (hit) { net.feet = [f[0], hit.floorY + POSITION_ABOVE_FLOOR, f[2]]; net.navHit = hit; net.grounded = true; nav.vy = 0; }
+  sendPosition(true);
+  return [...net.feet!];
+}
+
+/** ?e2e=opener (src/combat/opener-e2e.ts): at-rest sneak openers on NPCs, no fight. */
+function openers() {
+  if (!combat || !gameHud || !client) throw new Error('not in world');
+  return openerE2e({
+    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
+    face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log,
+    observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, ownPositions: () => net.ownPositions, pose: drawnPose,
+    only: params.get('openers') ?? undefined,
+  });
 }
 
 // ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
@@ -1479,6 +1513,11 @@ async function e2e() {
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
     }
+    if (params.get('e2e') === 'opener') {
+      if (!combat) throw new Error('combat did not mount');
+      out.opener = await openers();
+      out.pass = out.pass && (out.opener as any).pass;
+    }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
@@ -1627,7 +1666,7 @@ function move(dt: number) {
     return;
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
-  if (combat?.inFight) { dx = 0; dz = 0; } // interlocked: the fight places us
+  if (combat?.inFight || combat?.inOpener) { dx = 0; dz = 0; } // interlocked (or an opener's move): the round places us
   const l = Math.hypot(dx, dz);
   const f0 = net.feet;
   // Keys walk at full speed in any direction; a stick or touch stick part-way over walks slower (tilt < 1).
@@ -1712,6 +1751,19 @@ const fmt = (p: number[]) => p.map((v) => v.toFixed(1)).join(', ');
 const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const wrap = (t: string) => t.replace(/(.{1,64})(\s|$)/g, '$1\n    ').trimEnd();
 const age = (t: number) => `${((performance.now() - t) / 1000).toFixed(1)} s ago`;
+
+/** Where drawEntities puts an entity now (the interlock override, else its own pose): for checks while no frame runs. */
+function drawnPose(id: number): { pos: V3; yaw: number } | null {
+  const now = performance.now();
+  if (id === SELF_MARKER) {
+    if (!net.feet) return null;
+    return combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw }) ?? { pos: [...net.feet], yaw: cam.yaw };
+  }
+  const e = world.entities.get(id);
+  const s = e && world.sample(e, now);
+  if (!s) return null;
+  return combat?.placement(id, now, { pos: s.pos, yaw: byteToYaw(s.yaw) }) ?? { pos: s.pos, yaw: byteToYaw(s.yaw) };
+}
 
 /** Positions this frame: markers and nameplates for every entity with a position. */
 function drawEntities(now: number, dt: number) {

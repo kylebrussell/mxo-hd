@@ -66,6 +66,19 @@ export interface CombatHostOptions {
    * Withdraw, Stand Down, Select) instead of reading keys; the player's bindings decide the keys and pad buttons.
    */
   input?: InputManager;
+  /**
+   * An at-rest opener's root motion ended with the own player here (dive / running openers, src/combat/opener.ts):
+   * the host lands it on the nav mesh and reports it to the server as ordinary movement. Returns where it landed.
+   */
+  moveSelf?(pos: Vec3): Vec3 | null;
+}
+
+/** One at-rest opener as the checks see it (src/combat/opener.ts). */
+export interface OpenerRecord {
+  combatView: number; move: number; name: string; fighters: (EntityId | undefined)[]; startedAt: number; endedAt?: number;
+  reason?: string; released?: EntityId[]; clips: { entity: EntityId; clip: string }[]; travel: boolean;
+  /** Dive / running openers: where the root motion ended, and where the host landed the own player. */
+  arrived?: { at: number; pos: Vec3; landed: Vec3 | null };
 }
 
 /** The client's buff bar (BuffsHud.uia rid 0x60000029, BuffHud_List): its 800×600 design rect (tools/probe-buffshud.ts). */
@@ -158,7 +171,11 @@ export interface CombatChecks {
   damage: { server: { entity: EntityId; amount: number; src: 'round' | 'shot' }[]; shown: { entity: EntityId; amount: number }[]; match: boolean };
   rounds: { round: number; result: number; names: string[]; damageToTarget: number; damageToPlayer: number }[];
   deaths: EntityId[];
-  fights: { started: number; ended: number; reasons: string[] };
+  fights: { started: number; ended: number; reasons: string[]; views: number[] };
+  /** At-rest openers (no fight): each one's move, clips and end. */
+  openers: OpenerRecord[];
+  /** The last clips the avatars actually started (entity, clip, local ms), newest last. */
+  playedClips: { entity: EntityId; clip: string; at: number }[];
   shots: number;
   controller: CombatController['stats'];
   fx: FxRenderer['stats'] & { played: number; failures: number };
@@ -173,6 +190,8 @@ export interface CombatMount {
   fx: FxRenderer;
   placements: Placements;
   readonly inFight: boolean;
+  /** The own player is in an at-rest opener's presentation (no fight; the host holds walking meanwhile). */
+  readonly inOpener: boolean;
   /** Interlock placement override for an entity this frame (pass its own position for the blends). */
   placement(id: EntityId, now: number, own?: { pos: Vec3; yaw: number }): { pos: Vec3; yaw: number } | undefined;
   /** Each frame: FX simulation, audio listener, damage numbers. */
@@ -209,6 +228,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
 
   // ---------------------------------------------------------------- sinks
   const clipStats: CombatChecks['clips'] = { requested: 0, played: 0, missing: [], noCharacter: 0, byEntity: {} };
+  const playedClips: CombatChecks['playedClips'] = [];
   const anim: AnimationSink = {
     play(entity: EntityId, clip: string, opts: PlayOptions = {}) {
       clipStats.requested++;
@@ -217,7 +237,11 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       const onEvent = opts.onEvent;
       void c.play(clip, { fade: opts.fade, loop: opts.loop, startAt: opts.offsetMs ? opts.offsetMs / 1000 : undefined, restart: true,
         onEvent: onEvent ? (e) => onEvent(e.text) : undefined }).then((ok) => {
-        if (ok) { clipStats.played++; clipStats.byEntity[entity] = (clipStats.byEntity[entity] ?? 0) + 1; }
+        if (ok) {
+          clipStats.played++; clipStats.byEntity[entity] = (clipStats.byEntity[entity] ?? 0) + 1;
+          playedClips.push({ entity, clip, at: performance.now() });
+          if (playedClips.length > 400) playedClips.splice(0, 100);
+        }
         else if (clipStats.missing.length < 50) clipStats.missing.push({ entity, clip });
       });
     },
@@ -233,7 +257,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const truth: CombatChecks['damage']['server'] = [];
   const rounds: CombatChecks['rounds'] = [];
   const deaths: EntityId[] = [];
-  const fights = { started: 0, ended: 0, reasons: [] as string[] };
+  const fights = { started: 0, ended: 0, reasons: [] as string[], views: [] as number[] };
+  const openers: OpenerRecord[] = [];
   let inFight = false;
   let currentTactic: Tactic = Tactic.Speed;
 
@@ -256,7 +281,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
           if (e.hit && e.damage > 0) truth.push({ entity: e.attackerIsYou ? lastTarget() ?? -1 : o.selfId, amount: e.damage, src: 'shot' });
           break;
         case 'combatStart': {
-          fights.started++;
+          fights.started++; fights.views.push(e.combatView);
           const mine = e.fighters.some((f) => f.entity === o.selfId);
           if (mine && !inFight) { inFight = true; o.onFight?.(true); }
           // The combat view itself is an object with a position (the centre): no marker for it.
@@ -272,6 +297,17 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
             if (inFight) { inFight = false; o.onFight?.(false); }
           }, 2500);
           break;
+        case 'openerStart':
+          // No fight: no third person, walking only held while the move plays (CombatMount.inOpener).
+          openers.push({ combatView: e.combatView, move: e.move, name: e.name, fighters: e.fighters.map((f) => f.entity), startedAt: performance.now(),
+            clips: e.clips.map((c) => ({ entity: c.entity, clip: c.clip })), travel: e.travel });
+          avatars.setHidden(e.combatView, true);
+          break;
+        case 'openerEnd': {
+          const r = [...openers].reverse().find((x) => x.combatView === e.combatView && x.endedAt === undefined);
+          if (r) { r.endedAt = performance.now(); r.reason = e.reason; r.released = e.released; }
+          break;
+        }
         case 'death': deaths.push(e.entity); break;
         case 'nextMove': currentTactic = e.tactic as Tactic; break;
         default: break;
@@ -286,7 +322,19 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     moves, entities: resolver, fxNames: fxLib.names, selfEntity: o.selfId, surface: 'Concrete',
     currentTarget: lastTarget,
     sinks: {
-      anim, place: placements, hud: sink, audio,
+      anim, hud: sink, audio,
+      place: {
+        place: (e, p, yaw, opts) => placements.place(e, p, yaw, opts),
+        position: (e) => placements.position(e),
+        release: (e) => placements.release(e),
+        // The dive's end: the own player's new position (the release blends the body onto it); others keep theirs.
+        arrive: (e, p) => {
+          const r = [...openers].reverse().find((x) => x.fighters.includes(e) && x.endedAt === undefined);
+          const landed = e === o.selfId ? o.moveSelf?.(p) ?? null : null;
+          if (r) r.arrived = { at: performance.now(), pos: [...p], landed: landed && [...landed] };
+          if (landed) log(`combat: ${r?.name ?? 'opener'} ended at ${p.map((v) => v.toFixed(1)).join(', ')}, landed on the floor at ${landed.map((v) => v.toFixed(1)).join(', ')}`);
+        },
+      },
       fx: { play(id, at) {
         fxStats.played++;
         const anchor = at.entity !== undefined ? () => posOf(at.entity!) : undefined;
@@ -402,6 +450,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const mount: CombatMount = {
     controller, ui, audio, fx, placements, act,
     get inFight() { return inFight; },
+    get inOpener() { return openers.some((r) => r.endedAt === undefined && r.fighters.includes(o.selfId)); },
     get freeFireSlot() { return freeFireSlot; },
     placement: (id, now, own) => placements.current(id, now, own),
     frame(now, dt, eye, forward) {
@@ -417,7 +466,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       return {
         clips: { ...clipStats, missing: [...clipStats.missing] },
         damage: { server: [...truth], shown, match: a.length === b.length && a.every((x, i) => x === b[i]) },
-        rounds: [...rounds], deaths: [...deaths], fights: { ...fights, reasons: [...fights.reasons] }, shots: controller.stats.shots,
+        rounds: [...rounds], deaths: [...deaths], fights: { ...fights, reasons: [...fights.reasons], views: [...fights.views] }, shots: controller.stats.shots,
+        openers: openers.map((r) => ({ ...r, clips: [...r.clips] })), playedClips: [...playedClips],
         controller: { ...controller.stats }, fx: { ...fx.stats, ...fxStats }, audio: { ...audio.stats, state: audio.state }, clipEvents: { ...events.stats },
       };
     },

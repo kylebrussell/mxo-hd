@@ -194,6 +194,7 @@ export class CombatHud {
         if (e.hit === false && e.target !== undefined) this.floater(e.target, 'miss', 'miss');
         break;
       case 'loot': this.log('Loot available'); break;
+      case 'openerStart': this.log(`${e.fighters.map((f) => n(f.entity)).join(' → ')}: ${e.name}`, 'hit'); break;
       default: break;
     }
   }
