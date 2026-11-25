@@ -1144,6 +1144,28 @@ function standNear(o: StaticObject): V3 | null {
   return null;
 }
 
+/**
+ * ?e2e=create: margin character creation in the throwaway DB (0a reserve, 0c create with a trait), straight into the
+ * world on the same margin; then the server's view of the new character: ?sector, its RSI from the self-view creation
+ * against the rsivalues row the creation wrote (packed as the server packs it), and the avatar drawn.
+ */
+async function createE2e() {
+  const handle = 'Web' + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+  const t0 = performance.now();
+  const created = await createCharacter({ handle, first: 'Browser', last: 'Made', background: 'Created by the mxo-web e2e', trait: 304 });
+  const ms = Math.round(performance.now() - t0);
+  const text = await askSector();
+  const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1);
+  const rsi = self?.attrs.RSIDescription ?? null;
+  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: $<HTMLInputElement>('url').value, devBase: devBase(), user: net.user });
+  const packed = rows[0].rsi ? Array.from(rows[0].rsi, (b) => b.toString(16).padStart(2, '0')).join('') : null;
+  await sleep(1500);
+  const av = (await avatarCheck()) as { self?: { ok: boolean } };
+  const r = { handle, charId: created.charId, ms, spawn: net.spawn, sector: text, rsi, packedFromDb: packed, rsiMatches: !!rsi && rsi === packed, selfAvatar: av.self ?? null, pass: false };
+  r.pass = !!net.spawn && /^Sector \d+\//.test(text ?? '') && r.rsiMatches && !!av.self?.ok;
+  return r;
+}
+
 /** ?e2e=jackout: jack out (80 fc 02, 30 s), back to character select, enter again; times the server's release. */
 async function jackoutE2e(ch: { charId: number; handle: string }) {
   const before: V3 = [...net.feet!];
@@ -1194,6 +1216,11 @@ async function e2e() {
     const ch = auth.characters.find((c) => c.handle === (params.get('char') ?? 'WebRunner')) ?? auth.characters[0];
     out.characters = auth.characters.map((c) => c.handle);
     out.select = await selectCheck();
+    if (params.get('e2e') === 'create') {
+      out.create = await createE2e();
+      out.pass = (out.create as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await enterWorld(ch.charId, ch.handle);
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
@@ -1274,8 +1301,7 @@ async function e2e() {
       out.pass = out.pass && (out.relogDistance as number) < 1 && (!client!.hello!.observer || (out.observerDelete as any).gone);
     }
   } catch (e) {
-    out.error = (e as Error).message;
-    out.pass = false;
+    if (!(e as any).done) { out.error = (e as Error).message; out.pass = false; }
   }
   out.memory = state.memory;
   out.finished = new Date().toISOString();
