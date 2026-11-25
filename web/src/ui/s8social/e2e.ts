@@ -15,6 +15,7 @@ import type { ViewParse } from '../../net/views';
 import type { Hud } from '../index';
 import type { SocialMount } from './mount';
 import { handleOf } from '../../net/economy';
+import { abilityLoadRecord } from '../../net/game';
 
 type V3 = [number, number, number];
 export interface SocialE2eOptions {
@@ -179,16 +180,28 @@ export async function socialE2e(o: SocialE2eOptions) {
   // ---------------------------------------------------------------- compile
   await step('compile', async () => {
     const r: Record<string, unknown> = {};
-    // Compile Items (969) is granted by CompileAbility (277); load it if it isn't.
+    // Compile Items (969) is granted by CompileAbility (277). Load it with its prerequisite closure (hds
+    // AbilityPrerequisites over data/ability_catalog.json: 277 <- 275 <- 276 5, 297 4, 512 4 <- 18 <- 27, 36, 37 2,
+    // 1008 2 <- 2), bottom-up: the server refuses a batch whose archived parents are trained above the character's level
+    // (Awakened and Write Code are 50 in the template), so those two load alone first, as roots.
     const loaded = () => [...st.loaded.values()].some((a) => a.id === 969 || a.id === 277);
+    const isLoaded = (id: number) => [...st.loaded.values()].some((a) => a.id === id);
     if (!loaded()) {
-      const known = st.known.find((k) => k.id === 277) ?? st.known.find((k) => k.id === 969);
-      r.known277 = !!known;
-      if (known) {
-        const free = [...Array(60).keys()].find((s) => !st.loaded.has(s)) ?? 20;
-        hud.send.load(known.id, known.level, free);
-        await until(() => loaded(), 'Compile Items loaded (80 b2)', 6000).catch(() => null);
+      r.known277 = st.known.some((k) => k.id === 277);
+      const loads: Record<string, unknown>[] = [];
+      for (const batch of [[2], [37], [1008, 27, 36, 18, 276, 297, 512, 275, 277]]) {
+        const rows = batch.filter((id) => !isLoaded(id)).map((id) => st.known.filter((k) => k.id === id).sort((a, b) => b.level - a.level)[0]).filter(Boolean)
+          // An ability loads into its own archive slot (the slot margin 07 lists it under), as the server checks.
+          .map((k) => ({ slot: k.slot, id: k.id, level: k.level }));
+        if (!rows.length) continue;
+        const t = performance.now();
+        client.rpc(abilityLoadRecord(rows));
+        const ok = await until(() => rows.every((x) => isLoaded(x.id)), `abilities ${rows.map((x) => x.id)} loaded (80 b2)`, 6000).catch(() => false);
+        const refusal = [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t)?.line.text;
+        loads.push({ ids: rows.map((x) => x.id), ok: !!ok, ...(ok ? {} : { refusal }) });
+        if (!ok) break;
       }
+      r.loads = loads;
     }
     r.loaded = loaded();
     const fragments = [2435, 2438, 7458, 2472, 2454];
