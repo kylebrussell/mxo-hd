@@ -160,7 +160,9 @@ watch.on((what, e) => {
   if (what === 'update' && e.view === net.observerView && e.pos && e.pos !== net.relayed.last) {
     const p = e.pos;
     net.relayed.count++; net.relayed.last = p; net.relayed.at = performance.now();
-    if (net.sentPositions.some((s) => s[0] === p[0] && s[1] === p[1] && s[2] === p[2])) net.relayed.matched++;
+    // What we sent, or where the server itself put us (the spawn: it relays that too, e.g. after a world change).
+    const sp = net.spawn && net.spawn.map(Math.fround);
+    if (net.sentPositions.some((s) => s[0] === p[0] && s[1] === p[1] && s[2] === p[2]) || (sp && sp[0] === p[0] && sp[1] === p[1] && sp[2] === p[2])) net.relayed.matched++;
     else if (net.relayed.unmatched.length < 20) net.relayed.unmatched.push(p);
   }
   if (what === 'remove' && e.view === net.observerView) {
