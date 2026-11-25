@@ -212,7 +212,16 @@ Loading one root at a time avoids the server's batch rule against archived paren
 The template also puts Hyper Sprint (184) and Combat Insight (113) in archive slot 1, and the server never loads from
 an ambiguous slot, so the seed moves chain rows out of shared slots.
 
-**Results** (notes folder `openers-evidence/`): see `opener-e2e.txt`.
+**Result** (2026-11-25 17:12–17:14 UTC, after merging master 6fdfab4, `preset=medium`; `openers-evidence/opener-e2e.txt`):
+pass, with the base e2e (nav, avatars, indoor, DB save 0, observer relay 33/33, 0 view errors, 0 decode failures).
+- 286 on Gray Kunoichi: move 19593 Twist Throw, both clips played, released 3.6 s after the start; NPC drawn at its
+  own spot facing its `0e` yaw (130.8°), we face the observer's yaw for us (310.8°). Its retaliation opened its own
+  interlock (another combat view): withdrawn in 8 s.
+- 387 on Lupine Scrapper: move 19591 Running Bulldog; 493 units from where we stood (−70 to the interlock spot, +563
+  root motion) to 19032.8, 495, 4242.7 on the nav floor; the server's stance reset (0x28) and the observer both at that
+  spot; facings within 0°. Its return fire (3 shots) ended by running out of range.
+- Earlier runs on other targets: Twist Throw on E Pluribus Neo Crusader (return fire), Running Bulldog on Sati (the
+  opener killed it: no resync, its death pose kept — why the e2e now prefers NPCs with 900+ health).
 
 ## Our own bugs fixed
 
@@ -255,3 +264,9 @@ Not made; for mxo-hd to consider.
    on the kill. Suggest also ignoring `40` (ForcedInterlock 0) for a dead target, or for a target the player just shot.
 3. **`?weaken` doesn't push the NPC's new health** to clients (they see the old value until the fight's first update).
    Dev-only and harmless; noted because the e2e's health check is informational for that reason.
+4. **An at-rest opener on a melee NPC becomes a fight at once.** `AbilityTargets` lands the opener (presenting its
+   round), then `MobAggro.Retaliate` runs for any wounded NPC regardless of `MXO_AGGRO`: a melee NPC in reach opens close
+   combat while the opener's round is still playing (seen live: Gray Kunoichi, a second combat view with its own opening
+   round), a gun NPC starts a ranged session that refuses the next opener with 21 MustBeOutsideCombat. If "nothing
+   enters combat" is meant for the presentation, consider retaliating after it (the move's duration + 0.7 s, when the
+   pose is re-sent). The client handles either: the opener's view never becomes a fight.
