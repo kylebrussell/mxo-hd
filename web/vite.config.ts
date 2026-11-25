@@ -1,5 +1,5 @@
 import { defineConfig, loadEnv, Plugin } from 'vite';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, statSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 /**
@@ -44,9 +44,29 @@ function installRoute(dir?: string): Plugin {
   };
 }
 
+/**
+ * Dev-only evidence sink: POST /__evidence/<name>.jpg writes the body to MXO_EVIDENCE_DIR (a notes folder outside the
+ * repo: screenshots show game textures and never go in the repo). Off unless the variable is set.
+ */
+function evidenceRoute(dir?: string): Plugin {
+  return {
+    name: 'mxo-evidence-route',
+    configureServer(server) {
+      if (!dir) return;
+      server.middlewares.use('/__evidence/', (req, res) => {
+        const name = (req.url ?? '').split('?')[0].replace(/^\//, '');
+        if (req.method !== 'POST' || !/^[\w.-]+\.jpg$/.test(name)) { res.statusCode = 400; return res.end(); }
+        const parts: Buffer[] = [];
+        req.on('data', (c: Buffer) => parts.push(c));
+        req.on('end', () => { writeFileSync(resolve(dir, name), Buffer.concat(parts)); res.end('ok'); });
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   // MXO_INSTALL from the environment or a gitignored .env.local
-  plugins: [installRoute(process.env.MXO_INSTALL ?? loadEnv(mode, process.cwd(), 'MXO_').MXO_INSTALL)],
+  plugins: [installRoute(process.env.MXO_INSTALL ?? loadEnv(mode, process.cwd(), 'MXO_').MXO_INSTALL), evidenceRoute(process.env.MXO_EVIDENCE_DIR)],
   server: {
     host: '127.0.0.1', port: Number(process.env.MXO_VITE_PORT ?? 5174), strictPort: true,
     // The game proxy (proxy/, `npm run proxy`) behind the same origin: /proxy/ws and its dev-only /proxy/dev/* evidence routes.

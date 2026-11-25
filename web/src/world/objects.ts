@@ -629,6 +629,7 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     this.resetIndex();
     this.transport.clear();
     this.renderer.update(0);
+    this.renderer.pruneTextures();
   }
 }
 

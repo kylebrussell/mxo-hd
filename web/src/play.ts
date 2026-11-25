@@ -119,7 +119,7 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[] };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: {} as Record<string, (...a: any[]) => unknown>, memory: () => memNote('now'), hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: {} as Record<string, (...a: any[]) => unknown>, memory: () => memNote('now'), hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -197,7 +197,7 @@ async function login() {
   world.clear(); watch.clear();
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
-  remountHud();
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {
@@ -764,6 +764,8 @@ async function teardownWorld(why: string) {
   cooked = null;
   objects?.reset();
   world.clear(); world.own = null; ownSeen = 0;
+  const pruned = avatars?.prune();
+  if (pruned) log(`unload: ${pruned.models} cached looks and ${pruned.textures} character textures released`);
   boothAt = null; elevatorAt = null;
   net.feet = null; net.spawn = null; net.navHit = null; net.sectors = []; net.lastSent = null;
   framePlates = new Map();
@@ -783,7 +785,7 @@ async function leaveToSelect(why: string) {
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
   session.reset();
-  remountHud();
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // no HUD at character select
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
@@ -955,11 +957,13 @@ async function selectCheck() {
   if (!select || !avatars) return { pass: false, error: 'no select screen' };
   await Promise.race([avatars.settled(), new Promise((r) => setTimeout(r, 15000))]);
   const rows = select.info();
+  if (params.has('snap')) { Object.assign(cam, select.camera()); await snap('01-character-select'); }
   return { rows: rows.map((r: any) => ({ handle: r.handle, source: r.source, avatar: r.avatar, model: r.model, failed: r.failed })),
     pass: rows.length > 0 && rows.every((r: any) => r.source === 'none' || r.avatar) };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const snapped = new Set<string>();
 async function waitPhase(want: string[], ms: number) {
   const t = performance.now();
   while (!want.includes(session.phase) || (session.phase === 'world' && !net.inWorld)) {
@@ -982,7 +986,15 @@ async function hardlineTrip(to: { logical: number; hardline: number }) {
   const booth = objects?.usableNear(src.spot[0], src.spot[1] - POSITION_ABOVE_FLOOR, src.spot[2], 400, 300).find((u) => u.kind === 'booth');
   const used = booth ? await openBooth(booth.o) : null;
   // The drawn booth (rAF may be throttled in a hidden tab: update the objects layer directly while its model loads).
-  for (let i = 0; i < 15 && booth && !objects!.info(booth.o).drawn; i++) { objects!.update(0.1, net.feet); await sleep(100); }
+  const boothDrawn = () => !!booth && (objects!.byId.get(booth.o.mxoId) ?? []).some((x) => objects!.info(x).drawn);
+  for (let i = 0; i < 30 && booth && !boothDrawn(); i++) { objects!.update(0.1, net.feet); await sleep(100); }
+  const boothSeen = { drawn: boothDrawn(), view: booth ? objects!.viewOf(booth.o)?.entity.view ?? null : null, model: booth ? (objects!.byId.get(booth.o.mxoId) ?? []).map((x) => objects!.info(x).model).find(Boolean) ?? null : null };
+  if (booth && params.has('snap') && !snapped.has('booth')) {
+    snapped.add('booth');
+    const f1 = net.feet!;
+    Object.assign(cam, { pos: [f1[0] + 150, f1[1] + 60, f1[2] + 150], yaw: Math.atan2(booth.o.pos[0] - f1[0] - 150, booth.o.pos[2] - f1[2] - 150), pitch: -0.15 });
+    await snap(`02-booth-0x${booth.o.mxoId.toString(16)}-hardline-${src.id}`);
+  }
   const dest = (await hardlinesOf(to.logical)).find((h) => h.id === to.hardline)!;
   const t0 = performance.now();
   const before = memNote(`before travel to ${to.logical}/${to.hardline}`);
@@ -999,8 +1011,9 @@ async function hardlineTrip(to: { logical: number; hardline: number }) {
   const hlm = text && /Hardline (\d+)/.exec(text);
   const nc = await navCheck();
   const after = memNote(`after travel to ${to.logical}/${to.hardline}`);
+  if (params.has('snap') && !snapped.has('arrive' + to.logical)) { snapped.add('arrive' + to.logical); placeCamera(); await snap(`03-arrived-district-${to.logical}-hardline-${to.hardline}`); }
   const r = {
-    from: { logical: d.logical, hardline: src.id, booth: booth ? '0x' + booth.o.mxoId.toString(16) : null, boothDrawn: booth ? !!objects?.info(booth.o).drawn : false },
+    from: { logical: d.logical, hardline: src.id, booth: booth ? '0x' + booth.o.mxoId.toString(16) : null, seen: boothSeen },
     to, ms, metr: net.metr, spawn: net.spawn?.map((v) => +v.toFixed(1)), spotDelta: +dist(net.spawn!, dest.spot).toFixed(2),
     sector: text, serverDistrict: m ? +m[1] : null, serverHardline: hlm ? +hlm[1] : null, nav: nc.match,
     entities: world.entities.size, avatars: avatars?.stats.avatars ?? 0, memory: { before, after },
@@ -1017,9 +1030,11 @@ async function hardlineTrip(to: { logical: number; hardline: number }) {
  */
 async function travelE2e() {
   const out: Record<string, any> = {};
-  const home = SN.districtOfMetr(net.metr);
-  if (!home || home.logical !== 1) return { pass: false, error: `start in the Slums (${net.metr})` };
   const trips: any[] = [];
+  // Start in the Slums (a run cut short may have left the character in Downtown): travel home first.
+  const home = SN.districtOfMetr(net.metr);
+  if (!home) return { pass: false, error: `no hardline network in ${net.metr}` };
+  if (home.logical !== 1) out.home = await hardlineTrip({ logical: 1, hardline: 152 });
   const rounds = Number(params.get('trips') ?? 2);
   for (let i = 0; i < rounds; i++) {
     trips.push(await hardlineTrip({ logical: 2, hardline: 7 }));   // Downtown.South Vauxton (Central)
@@ -1029,10 +1044,16 @@ async function travelE2e() {
   const slums = trips.filter((t) => t.to.logical === 1).map((t) => t.memory.after);
   const dt = trips.filter((t) => t.to.logical === 2).map((t) => t.memory.after);
   out.memory = { slums, downtown: dt };
-  // Leak check: the second visit of each world holds no more GPU memory than the first (+5% for streaming order).
+  // Leak check: with the old world unloaded, what is left (post-chain targets, avatar and object model caches) must not
+  // grow from one world change to the next. In-world totals vary with how far streaming got when measured.
+  // The first change fills the model caches (the second district's NPC and object looks): compare from the second on.
+  const unloaded = state.memory.filter((m) => m.label.startsWith('after unload'));
+  const steady = unloaded.slice(1);
+  const growth = steady.length > 1 ? +(steady.at(-1)!.gpu.totalMiB - steady[0].gpu.totalMiB).toFixed(2) : 0;
   out.leak = {
     gpuSlums: slums.map((m: MemorySnapshot) => m.gpu.totalMiB), gpuDowntown: dt.map((m: MemorySnapshot) => m.gpu.totalMiB),
-    pass: slums.length < 2 || (slums[1].gpu.totalMiB <= slums[0].gpu.totalMiB * 1.05 + 2 && dt[1].gpu.totalMiB <= dt[0].gpu.totalMiB * 1.05 + 2),
+    afterUnload: unloaded.map((m) => ({ gpuMiB: m.gpu.totalMiB, buffers: m.gpu.buffers, textures: m.gpu.textures, jsMiB: m.jsHeapMiB })),
+    growthMiB: growth, pass: growth < 1 && steady.every((m) => m.gpu.textures === steady[0].gpu.textures),
   };
   if (params.get('respawn') !== '0') out.respawn = await respawnCheck();
   if (params.get('elevator') !== '0') out.elevator = await elevatorCheck();
@@ -1049,6 +1070,7 @@ async function respawnCheck() {
   await waitPhase(['loadingArea'], 30000);
   const laMs = Math.round(performance.now() - t0);
   await sleep(1500);
+  if (params.has('snap')) await snap('04-loading-area-picker');
   const la = { metr: net.metr, district: net.district, picker: panel.showing, hardlines: [...session.hardlines].map(([k, v]) => [k, v.length]), triangles: streaming?.stats().triangles ?? 0 };
   const back = { logical: 1, hardline: 48 }; // Richland.Mara (West)
   const t1 = performance.now();
@@ -1102,6 +1124,7 @@ async function elevatorCheck() {
   const rideMs = Math.round(performance.now() - t1);
   await sleep(500);
   const end = await navCheck();
+  if (params.has('snap')) { placeCamera(); await snap(`05-elevator-floor-${target.button}-of-${shaft.length}`); }
   const r = { panel: '0x' + p.mxoId.toString(16), sector: p.sector, floors: shaft.length, from: here.button, to: target.button, panelMs, rideMs,
     serverRegion: (elevatorLog.at(-2) as any)?.serverRegion ?? null, ourRegion: here.region, dy: +(net.feet![1] - before).toFixed(1),
     startCheck: start.match, endCheck: end, log: elevatorLog.slice(-2), pass: false };
@@ -1145,6 +1168,21 @@ async function jackoutE2e(ch: { charId: number; handle: string }) {
   r.memoryAfter = memNote('after re-entering');
   r.pass = r.countdownShown && r.serverFinishMs >= 29000 && r.selectShown && r.select.pass && r.reenterDistance < 1 && r.avatars.pass;
   return r;
+}
+
+/**
+ * Evidence: draws a frame and posts the canvas as a JPEG to the dev server's /__evidence/ (vite.config.ts, MXO_EVIDENCE_DIR,
+ * a notes folder outside the repo: screenshots show game textures). Without it the post fails and nothing is kept.
+ */
+async function snap(name: string): Promise<boolean | string> {
+  try {
+    await tick(12); // a few frames first: TAA history and streaming uploads settle
+    drawFrame(performance.now(), 0);
+    const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.88));
+    if (!b) return 'no blob';
+    const r = await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.jpg`, { method: 'POST', body: b });
+    return r.ok;
+  } catch (e) { return (e as Error).message; }
 }
 
 // ---------------------------------------------------------------- end-to-end check (?e2e)

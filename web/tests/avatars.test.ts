@@ -86,3 +86,4 @@ describe('avatars: speed and animation LOD', () => {
     expect(onScreen(vp, [0, 0, -100], 150)).toBe(true); // within its radius of the eye: keep
   });
 });
+

@@ -257,6 +257,17 @@ describe('animation', () => {
     expect(p.activeLayers.map((l) => l.name)).toEqual(['b']);
     expect(p.currentTime).toBeCloseTo(0.75); // b has played 0.25 + 0.5 s
   });
+  it('a zero-dt update after a cut keeps the pose finite (0 x Infinity was NaN)', () => {
+    const r = rig();
+    const mk = (name: string, rot: number[]) => bindClip(name, parseAna(C.anaFile(1000, SKEL, [{ name: 'Head', keys: [{ t: 0, rot }, { t: 1000, rot }] }])), r);
+    const p = new AnimationPlayer(r);
+    p.play(mk('a', [0, 0, 0, 1]), { fade: 0 });
+    p.update(0.1);
+    p.play(mk('b', half), { fade: 0 });
+    p.update(0); // e.g. a frame drawn for a check with dt 0
+    expect(p.activeLayers.map((l) => [l.name, l.weight])).toEqual([['b', 1]]);
+    expect([...p.localQ].every(Number.isFinite)).toBe(true);
+  });
   it('locomotion picks idle, walk and run from speed and scales the rate', () => {
     const r = rig();
     const mk = (name: string) => bindClip(name, parseAna(C.anaFile(1000, SKEL, [{ name: 'Null', keys: [{ t: 0, pos: [0, 0, 0] }, { t: 1000, pos: [0, 0, name === 'run' ? 600 : 180] }] }])), r);
