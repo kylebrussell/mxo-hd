@@ -38,6 +38,7 @@ import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
+import { openerE2e } from './combat/opener-e2e';
 import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
@@ -642,7 +643,7 @@ async function startCombat() {
   try {
     combat = await mountCombat({
       client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER, input,
-      selfPosition: () => net.feet, log,
+      selfPosition: () => net.feet, log, moveSelf: (p) => landSelf(p),
       decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
       onFight: (on) => {
         if (on) { thirdBeforeFight = thirdPerson; thirdPerson = true; }
@@ -650,6 +651,35 @@ async function startCombat() {
       },
     });
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
+}
+
+/**
+ * A dive / running opener left us at `to` (src/combat/opener.ts): walk there over the nav mesh from where the server
+ * has us (walls stop the dive), land on the floor, and report it as ordinary movement before the server re-sends our
+ * pose (SneakOpenerRound: 0.7 s after the move).
+ */
+function landSelf(to: V3): V3 | null {
+  if (!net.feet || !net.inWorld) return null;
+  nav.current = null; nav.vy = 0;
+  const from: V3 = [...net.feet];
+  const n = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[2] - from[2]) / 40));
+  for (let i = 1; i <= n; i++) stepFeet([from[0] + ((to[0] - from[0]) * i) / n, net.feet![1], from[2] + ((to[2] - from[2]) * i) / n], 0.02);
+  const f = net.feet!;
+  const hit = nav.locate(f[0], f[1], f[2]);
+  if (hit) { net.feet = [f[0], hit.floorY + POSITION_ABOVE_FLOOR, f[2]]; net.navHit = hit; net.grounded = true; nav.vy = 0; }
+  sendPosition(true);
+  return [...net.feet!];
+}
+
+/** ?e2e=opener (src/combat/opener-e2e.ts): at-rest sneak openers on NPCs, no fight. */
+function openers() {
+  if (!combat || !gameHud || !client) throw new Error('not in world');
+  return openerE2e({
+    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z),
+    face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log,
+    observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, own: () => world.own,
+    only: params.get('openers') ?? undefined,
+  });
 }
 
 // ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
@@ -1479,6 +1509,11 @@ async function e2e() {
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
     }
+    if (params.get('e2e') === 'opener') {
+      if (!combat) throw new Error('combat did not mount');
+      out.opener = await openers();
+      out.pass = out.pass && (out.opener as any).pass;
+    }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
@@ -1627,7 +1662,7 @@ function move(dt: number) {
     return;
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
-  if (combat?.inFight) { dx = 0; dz = 0; } // interlocked: the fight places us
+  if (combat?.inFight || combat?.inOpener) { dx = 0; dz = 0; } // interlocked (or an opener's move): the round places us
   const l = Math.hypot(dx, dz);
   const f0 = net.feet;
   // Keys walk at full speed in any direction; a stick or touch stick part-way over walks slower (tilt < 1).

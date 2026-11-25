@@ -32,6 +32,13 @@ export interface AnimationSink {
 export interface PlacementSink {
   place(entity: EntityId, position: Vec3, yaw: number, opts?: { overMs?: number }): void;
   position?(entity: EntityId): Vec3 | undefined;
+  /** Stop overriding the entity: it goes back to its own (server) position and heading. Openers call it at their end. */
+  release?(entity: EntityId): void;
+  /**
+   * A fighter's root motion ended here (the dive and running openers, OPENER_TRAVEL): the host takes it as the entity's
+   * own position (the own player reports it to the server as ordinary movement).
+   */
+  arrive?(entity: EntityId, position: Vec3, yaw: number): void;
 }
 
 /** Effects by fx_packed.fxb id (0x28xxxxxx etc., src/formats/fxb.ts). The FX runtime plays their Sound keys too. */
@@ -60,6 +67,13 @@ export interface CameraSink {
 export type HudEvent =
   | { type: 'combatStart'; combatView: number; fighters: { slot: number; entity?: EntityId; handle: number }[]; centre: Vec3 }
   | { type: 'combatEnd'; combatView: number; reason: 'final' | 'deleted' }
+  /**
+   * An at-rest sneak opener (mxo-hd SneakOpenerRound, PR 1194): a combat view with one round naming an ILDB "Sneak
+   * Attacks" move, no fight. `clips` are the clips its plan plays; openerEnd comes once they are done and the view is gone.
+   */
+  | { type: 'openerStart'; combatView: number; move: number; name: string; fighters: { slot: number; entity?: EntityId; handle: number }[];
+      clips: { entity: EntityId; clip: string; at: number }[]; travel: boolean }
+  | { type: 'openerEnd'; combatView: number; move: number; reason: 'final' | 'deleted'; released: EntityId[] }
   | { type: 'targetLock'; target: EntityId | undefined; locked: boolean }
   | { type: 'round'; round: number; won: boolean; result: number; resultNames: string[]; damageToPlayer: number; playerAbsorbed: number;
       damageToTarget: number; targetAbsorbed: number; playerTactic: number; opponentTactic: number; playerRoll: number; opponentRoll: number;
@@ -101,7 +115,12 @@ export interface MoveSource {
   clipEvents?(animId: number): ClipEvent[] | undefined;
   /** Load the events of these animation ids (so clipEvents answers). Optional. */
   prepare?(animIds: number[]): Promise<void>;
+  /** The root bone's displacement over an animation id's clip (model space, +Z forward) and its length, if loaded. */
+  clipRoot?(animId: number): ClipRoot | undefined;
 }
+
+/** Root motion of a clip: what the `.ana`'s root ("null") track moves by, first key to last, over `duration` seconds. */
+export interface ClipRoot { motion: Vec3; duration: number }
 
 /** One `.ana` event: time in seconds from the clip's start, and its command string. */
 export interface ClipEvent { time: number; text: string }

@@ -31,6 +31,18 @@ public sealed class DevServer : IDisposable
     // loads them like any other ability. Rows are 0x80000000 | id << 10.
     private static readonly uint[] CompileChain = { 276, 297, 512, 275, 277 }; // Decompile, Cryptography, Repair Items, Programmer, Compile
 
+    // [openers] The Spy chain the at-rest sneak openers need (play.html?e2e=opener, docs/COMBAT.md "Sneak openers"):
+    // Twist Throw (286) and Running Bulldog (387) with every prerequisite in their closures (hds data/ability_catalog.json),
+    // known and unloaded, each at least at the training level its dependants ask for (164 at 17 and 284 at 20 for 286;
+    // 120 at 17 and 175 at 19 for 387; 10 otherwise). Rows the template already has are only raised to that level. The
+    // e2e loads them one root at a time, so the batch rule on archived parents above the character's level never applies.
+    private static readonly (uint Id, int Level)[] SpyChain =
+    {
+        (2, 10), (113, 10), (130, 10), (185, 10), (143, 10), (151, 10), (1112, 10), (152, 10), (123, 10), (121, 10), (1125, 10), (155, 10),
+        (164, 17), (141, 10), (153, 10), (118, 10), (284, 20), (286, 10),
+        (120, 17), (142, 10), (292, 10), (131, 10), (175, 19), (387, 10),
+    };
+
     public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
     {
         (4101, "webrunner", "WebRunner", 17020, 495, 2693),
@@ -128,6 +140,13 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
             foreach (uint id in CompileChain)
                 sql += $"INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)\n" +
                        $"  SELECT {s.Id}, MAX(slot) + 1, {unchecked((int)(0x80000000u | (id << 10)))}, 10, 0, '' FROM char_abilities WHERE char_id = {s.Id};\n";
+            foreach (var (id, level) in SpyChain)
+            {
+                int descriptor = unchecked((int)(0x80000000u | (id << 10)));
+                sql += $"INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)\n" +
+                       $"  SELECT {s.Id}, MAX(slot) + 1, {descriptor}, {level}, 0, '' FROM char_abilities WHERE char_id = {s.Id} HAVING SUM(ability_id = {descriptor}) = 0;\n" +
+                       $"UPDATE char_abilities SET level = GREATEST(level, {level}) WHERE char_id = {s.Id} AND ability_id = {descriptor};\n";
+            }
         }
         return Database.ExecuteAsync(sql);
     }

@@ -22,7 +22,8 @@ import {
   CombatRpc, CombatViewEvent, Condition, RoundEntry, RoundRecord, RoundResult, decodeCombatRpc,
 } from '../net/combat';
 import { ChoreographyPlan, HitSource, planEntry } from './choreography';
-import type { Clock, CombatSinks, EntityId, EntityResolver, FxNames, MoveSource, Vec3 } from './types';
+import { OPENER_TRAVEL, isOpenerEntry, rootTravel } from './opener';
+import type { Clock, CombatSinks, EntityId, EntityResolver, FxNames, HudEvent, MoveSource, Vec3 } from './types';
 
 export interface ControllerOptions {
   sinks: CombatSinks;
@@ -40,6 +41,11 @@ export interface ControllerOptions {
   selfEntity?: EntityId;
   /** The player's current target (for gunfire damage when no shot named one yet). */
   currentTarget?: () => EntityId | undefined;
+  /**
+   * A combat view whose init carried no entry is a fight once this long has passed without one (its first entry
+   * decides otherwise: an at-rest opener, src/combat/opener.ts).
+   */
+  firstEntryWaitMs?: number;
 }
 
 interface Fight {
@@ -51,6 +57,11 @@ interface Fight {
   seen: Set<number>;
   timers: unknown[];
   plans: ChoreographyPlan[];
+  /** Until the first entry (or firstEntryWaitMs): a fight, or an at-rest opener's one-round presentation. */
+  kind: 'pending' | 'fight' | 'opener';
+  waitTimer?: unknown;
+  /** Openers: the move, and when the last clip ends (local ms). */
+  opener?: { move: number; name: string; end: number; fighters: EntityId[] };
 }
 
 const realClock: Clock = {
@@ -85,6 +96,8 @@ export class CombatController {
   readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0,
     /** Where each entry's damage time came from (choreography.hitTiming). */
     hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0,
+    /** At-rest openers shown (src/combat/opener.ts), and their root-motion travels (moved / clip root not loaded). */
+    openers: 0, travels: 0, travelsMissing: 0,
     /** Combat RPCs whose layout didn't decode (CombatDecodeError), with the first few reasons. */
     decodeFailures: 0, decodeErrors: [] as string[] };
   /** Who the own player last shot at (81 68 lines carry names, not handles). */
@@ -255,13 +268,27 @@ export class CombatController {
   private startFight(combatView: number, rec: RoundRecord) {
     let f = this.fights.get(combatView);
     if (!f) {
-      f = { combatView, centre: rec.centre, slots: new Map(), anchor: this.clock.now(), seen: new Set(), timers: [], plans: [] };
+      f = { combatView, centre: rec.centre, slots: new Map(), anchor: this.clock.now(), seen: new Set(), timers: [], plans: [], kind: 'pending' };
       this.fights.set(combatView, f);
     }
     for (const s of rec.fighters) f.slots.set(s.slot, s.handle);
-    this.o.sinks.hud?.emit({ type: 'combatStart', combatView, centre: f.centre,
-      fighters: [...f.slots].map(([slot, handle]) => ({ slot, handle, entity: this.o.entities.entityOfHandle(handle) })) });
+    // What the view is shows with its first entry: a fight's opening round, or an at-rest opener (no fight). An init
+    // without one waits for it, and is a fight if none comes in time.
+    if (f.kind === 'pending' && !rec.entries.length && f.waitTimer === undefined) {
+      const fight = f;
+      f.waitTimer = this.clock.setTimeout(() => { fight.waitTimer = undefined; if (fight.kind === 'pending') this.becomeFight(fight); }, this.o.firstEntryWaitMs ?? 1500);
+    }
     this.entries(f, rec.entries);
+  }
+
+  private fighterList(f: Fight) {
+    return [...f.slots].map(([slot, handle]) => ({ slot, handle, entity: this.o.entities.entityOfHandle(handle) }));
+  }
+
+  private becomeFight(f: Fight) {
+    f.kind = 'fight';
+    if (f.waitTimer !== undefined) { this.clock.clearTimeout(f.waitTimer); f.waitTimer = undefined; }
+    this.o.sinks.hud?.emit({ type: 'combatStart', combatView: f.combatView, centre: f.centre, fighters: this.fighterList(f) });
   }
 
   private roundRecord(view: number, rec: RoundRecord) {
@@ -278,18 +305,59 @@ export class CombatController {
     if (!f) return;
     // Scheduled steps keep running: the last exchange (often the finishing move) plays out after the teardown.
     this.fights.delete(view);
+    if (f.waitTimer !== undefined) { this.clock.clearTimeout(f.waitTimer); f.waitTimer = undefined; }
+    if (f.kind === 'opener') { this.endOpener(f, reason); return; }
+    if (f.kind === 'pending') return; // a view that never showed an entry: nothing started
     this.o.sinks.hud?.emit({ type: 'combatEnd', combatView: view, reason });
+  }
+
+  /**
+   * The opener's view is gone (final record or delete, after the move): once its clips are done, stop holding the
+   * interlock pose, so each fighter takes the position and heading the server re-sends (or, after a travel, the spot
+   * the host reported). A fighter the opener killed keeps its spot for the death pose.
+   */
+  private endOpener(f: Fight, reason: 'final' | 'deleted') {
+    const o = f.opener!;
+    const done = () => {
+      const released: EntityId[] = [];
+      for (const id of o.fighters) {
+        if (this.dead.get(id)) continue;
+        this.o.sinks.place?.release?.(id);
+        released.push(id);
+      }
+      this.o.sinks.hud?.emit({ type: 'openerEnd', combatView: f.combatView, move: o.move, reason, released });
+    };
+    const wait = o.end - this.clock.now();
+    if (wait > 0) this.clock.setTimeout(done, wait); else done();
   }
 
   private entries(f: Fight, entries: RoundEntry[]) {
     for (const e of [...entries].sort((a, b) => a.sequence - b.sequence)) {
       if (f.seen.has(e.sequence)) continue;
       f.seen.add(e.sequence);
+      if (f.kind === 'pending') {
+        const opener = isOpenerEntry(e, this.o.moves);
+        if (!opener) this.becomeFight(f);
+        else {
+          f.kind = 'opener';
+          if (f.waitTimer !== undefined) { this.clock.clearTimeout(f.waitTimer); f.waitTimer = undefined; }
+          const plan = this.schedule(f, e);
+          const fighters = [plan.first, plan.second].filter((x): x is EntityId => x !== undefined);
+          const start = f.anchor + e.startMs;
+          f.opener = { move: e.animation.id, name: opener.name, end: start + plan.end, fighters };
+          this.stats.openers++;
+          const clips: Extract<HudEvent, { type: 'openerStart' }>['clips'] = [];
+          for (const s of plan.steps) if (s.kind === 'clip') clips.push({ entity: s.entity, clip: s.clip, at: start + s.at });
+          this.o.sinks.hud?.emit({ type: 'openerStart', combatView: f.combatView, move: e.animation.id, name: opener.name,
+            fighters: this.fighterList(f), clips, travel: OPENER_TRAVEL.has(opener.name) });
+          continue;
+        }
+      }
       this.schedule(f, e);
     }
   }
 
-  private schedule(f: Fight, e: RoundEntry) {
+  private schedule(f: Fight, e: RoundEntry): ChoreographyPlan {
     const ent = (slot: number) => { const h = f.slots.get(slot); return h === undefined ? undefined : this.o.entities.entityOfHandle(h); };
     const fighters = { first: ent(e.firstSlot), second: ent(e.secondSlot) };
     const opts = { hitFraction: this.o.hitFraction };
@@ -314,20 +382,45 @@ export class CombatController {
       const delay = start + at - this.clock.now();
       if (delay <= 0) fn(); else f.timers.push(this.clock.setTimeout(fn, delay));
     };
+    // A dive / running opener: the caster (first slot: the server presents the opener as the caster's win) travels by
+    // its main clips' root motion. The clip plays in place (bindClip strips the travel linearly over the clip), so
+    // moving its placement linearly over the clip puts the travel back; at the clip's end the host takes the spot.
+    type ClipStep = Extract<ChoreographyPlan['steps'][number], { kind: 'clip' }>;
+    const travelSteps: ClipStep[] = f.kind === 'opener' && plan.main && OPENER_TRAVEL.has(plan.main.name) && plan.first !== undefined && place
+      ? plan.steps.filter((s): s is ClipStep => s.kind === 'clip' && s.entity === plan.first && s.phase === 'main') : [];
+    if (travelSteps.length) void this.o.moves.prepare?.(travelSteps.map((s) => s.animId));
+    let travelAt: { pos: Vec3; yaw: number } | undefined;
+    const startTravel = (s: ClipStep, offsetMs: number) => {
+      const placed = plan.steps.find((p) => p.kind === 'place' && p.entity === s.entity);
+      if (!placed || placed.kind !== 'place') return;
+      const root = this.o.moves.clipRoot?.(s.animId);
+      if (!root) { this.stats.travelsMissing++; return; }
+      const from = travelAt ?? { pos: placed.position, yaw: placed.yaw };
+      const d = rootTravel(root.motion, from.yaw);
+      const to: Vec3 = [from.pos[0] + d[0], from.pos[1], from.pos[2] + d[2]];
+      travelAt = { pos: to, yaw: from.yaw };
+      const ms = root.duration * 1000;
+      place!.place(s.entity, to, from.yaw, { overMs: Math.max(0, ms - offsetMs) });
+      this.stats.travels++;
+      run(() => place!.arrive?.(s.entity, to, from.yaw), s.at + ms);
+    };
     for (const s of plan.steps) {
       const offsetMs = Math.max(0, late - s.at);
       run(() => {
         this.stats.steps++;
         switch (s.kind) {
           case 'place': place?.place(s.entity, s.position, s.yaw, { overMs: Math.max(0, s.overMs - offsetMs) }); break;
-          case 'clip': anim.play(s.entity, s.clip, { keepRootMotion: true, fade: 0.1, offsetMs: offsetMs || undefined, onEvent: (text) => this.clipEvent(s.entity, text) }); break;
+          case 'clip':
+            anim.play(s.entity, s.clip, { keepRootMotion: true, fade: 0.1, offsetMs: offsetMs || undefined, onEvent: (text) => this.clipEvent(s.entity, text) });
+            if (travelSteps.includes(s)) startTravel(s, offsetMs);
+            break;
           case 'camera': camera?.camera(s.event, { aggressor: plan.first, defender: plan.second, centre: f.centre }); break;
           case 'dilate': camera?.dilateTime?.(s.duration, s.scale); break;
           case 'hit': break;
         }
       }, s.at);
     }
-    if (!damage.length) return;
+    if (!damage.length) return plan;
     // The exact hit time needs the clips' .ana events (MoveSource.prepare / clipEvents). They usually arrive well before
     // the exchange starts; if not, the estimate stands. Damage is emitted once.
     let done = false;
@@ -342,7 +435,7 @@ export class CombatController {
     };
     const animIds = plan.main ? [...plan.main.aggressor, ...plan.main.defender].flatMap((x) => ((x.kind === 'anim' || x.kind === 'refAnim') && x.animId ? [x.animId] : [])) : [];
     const exact = plan.hitSource === 'marker' || plan.hitSource === 'abilityInvoke';
-    if (exact || !this.o.moves.prepare || !animIds.length) { emit(plan.hitSource, plan.hitAt); return; }
+    if (exact || !this.o.moves.prepare || !animIds.length) { emit(plan.hitSource, plan.hitAt); return plan; }
     // Fall back to the estimate if the events aren't in by then.
     const fallback = this.clock.setTimeout(() => emit(plan.hitSource, plan.hitAt), Math.max(0, start + plan.hitAt - this.clock.now()));
     f.timers.push(fallback);
@@ -352,6 +445,7 @@ export class CombatController {
       this.clock.clearTimeout(fallback);
       emit(again.hitSource, again.hitAt);
     }, () => {});
+    return plan;
   }
 
   /** The fighter lies where the finishing move left it: prone face up / down (`pronestate_end_*` events), else `Dead`. */
