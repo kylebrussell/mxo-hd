@@ -51,6 +51,8 @@ export interface CombatHostOptions {
   world: EntityStore;
   hud?: Hud;
   canvas: HTMLCanvasElement;
+  /** The canvas's CSS size without a layout read (docs/PERF.md); default canvas.clientWidth / clientHeight. */
+  cssSize?: () => { w: number; h: number };
   /** Where the combat overlay (damage numbers, and panels while no HUD takes them) goes. */
   container: HTMLElement;
   /** The avatar id of the own body (view 2 on the wire). */
@@ -206,13 +208,24 @@ export interface CombatMount {
   dispose(): void;
 }
 
+/** The install's combat data (interlock master, FX library, animation table): read and parsed once per store. */
+const combatData = new WeakMap<AssetStore, Promise<[Awaited<ReturnType<typeof loadInterlock>>, FxLibrary, ReturnType<typeof parseAnimTable>]>>();
+/** docs/PERF.md: start loading the combat data early (at install time) so entering a world doesn't wait for it. */
+export function preloadCombat(store: AssetStore) {
+  let p = combatData.get(store);
+  if (!p) {
+    p = Promise.all([loadInterlock(store), FxLibrary.load(store), store.read(ANIMATIONS_TBL_RID).then(parseAnimTable)]);
+    p.catch(() => combatData.delete(store));
+    combatData.set(store, p);
+  }
+  return p;
+}
+
 export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const log = o.log ?? (() => {});
   const { client, store, renderer, avatars, world, hud } = o;
   const t0 = performance.now();
-  const [moves0, fxLib, table] = await Promise.all([
-    loadInterlock(store), FxLibrary.load(store), store.read(ANIMATIONS_TBL_RID).then(parseAnimTable),
-  ]);
+  const [moves0, fxLib, table] = await preloadCombat(store);
   const events = new ClipEventCache(store, table);
   const moves = withClipEvents(moves0, events);
   log(`combat: interlock master and fx_packed.fxb loaded in ${(performance.now() - t0).toFixed(0)} ms`);
@@ -463,7 +476,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     frame(now, dt, eye, forward) {
       fx.update(dt);
       audio.setListener(eye, forward);
-      ui.frame(renderer.lastViewProj, o.canvas.clientWidth, o.canvas.clientHeight);
+      const sz = o.cssSize?.();
+      ui.frame(renderer.lastViewProj, sz?.w ?? o.canvas.clientWidth, sz?.h ?? o.canvas.clientHeight);
     },
     checks() {
       const shown = ui.shown.damage.map((d) => ({ entity: d.entity, amount: d.amount }));

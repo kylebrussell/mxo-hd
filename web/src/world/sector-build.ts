@@ -230,6 +230,33 @@ function assemble(sector: number, layer: Layer, tier: number, groups: Groups, wa
 const corner = (s: SectorInfo): Vec3 => [s.min[0], 0, s.min[2]];
 const diag = (p: PropInstance) => Math.hypot(p.bboxMax[0] - p.bboxMin[0], p.bboxMax[1] - p.bboxMin[1], p.bboxMax[2] - p.bboxMin[2]);
 
+/**
+ * docs/PERF.md: start every read a sector's build needs at once (prefabs, props, render styles); the build then finds
+ * them cached. Awaited one by one they made a cold build latency-bound: 2.2 s for the Mara spawn sector (915).
+ */
+async function prefetchSector(ctx: BuildContext, st: { prefabs: { rid: number; tokens: string[]; props: PropInstance[] }[]; props: PropInstance[] }, minSize: number) {
+  const want: Promise<unknown>[] = [];
+  const tokens = new Set<string>();
+  const props = (list: PropInstance[]) => {
+    if (minSize === Infinity) return;
+    for (const pi of list) {
+      if (minSize > 0 && diag(pi) < minSize) continue;
+      want.push(prop(ctx, pi.rid));
+      for (const t of pi.tokens) tokens.add(t);
+    }
+  };
+  for (const pf of st.prefabs) {
+    want.push(eprf(ctx, pf.rid));
+    for (const t of pf.tokens) tokens.add(t);
+    props(pf.props);
+  }
+  props(st.props);
+  const styles = new Set<number>();
+  for (const t of tokens) { const m = t ? ctx.materials.get(t) : undefined; if (m?.renderStyle && !ctx.styles.has(m.renderStyle)) styles.add(m.renderStyle); }
+  for (const rid of styles) want.push(styleFor(ctx, rid));
+  await Promise.all(want);
+}
+
 async function addProp(ctx: BuildContext, groups: Groups, pi: PropInstance, parent: Mat34, minSize: number): Promise<number> {
   if (minSize > 0 && diag(pi) < minSize) return 0;
   const p = await prop(ctx, pi.rid);
@@ -276,6 +303,7 @@ export async function buildExterior(ctx: BuildContext, s: SectorInfo, tier: numb
     const c = corner(s);
     const sectorM = quarterTurnMatrix(0, c);
     const doProps = params.propMinSize !== Infinity;
+    await prefetchSector(ctx, st, doProps ? params.propMinSize : Infinity);
     for (const pf of st.prefabs) {
       const e = await eprf(ctx, pf.rid);
       const lod = e && pickLod(e.lods, params.lodDistance);
@@ -313,6 +341,9 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: Inte
   let interiors = 0, props = 0, missing = 0;
   if (s.sidi && ctx.store.has(s.sidi)) {
     const insts = parseInteriorInstances(await ctx.store.read(s.sidi));
+    // docs/PERF.md: the selected interiors and their props read in parallel first (then found cached below)
+    const pick = insts.filter((ii) => !opts.centre || interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity));
+    await Promise.all(pick.flatMap((ii) => [iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]));
     for (const ii of insts) {
       if (opts.centre && !interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity)) continue;
       const ip = await iprf(ctx, ii.rid);

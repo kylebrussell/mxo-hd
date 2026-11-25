@@ -231,6 +231,16 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     new BitmapText(fonts, el, { font, color: col, hAlign: 1, vAlign: 5 }, 'auto').set(text);
     return el;
   }
+  /** A text span to update in place (BitmapText.set redraws only when the text or colour changed). */
+  function stxt(col = '#fff', font = 0): { el: HTMLElement; set(text: string, col?: string): void } {
+    if (!fonts) {
+      const el = h('span', { style: { color: col } });
+      return { el, set: (t, c) => { if (el.textContent !== t) el.textContent = t; if (c && el.style.color !== c) el.style.color = c; } };
+    }
+    const el = h('span', { class: 'uia-bspan' });
+    const b = new BitmapText(fonts, el, { font, color: col, hAlign: 1, vAlign: 5 }, 'auto');
+    return { el, set: (t, c) => b.set(t, c) };
+  }
   /** A block of text that wraps to its container's width. */
   const line = (text: string, cls = '', style: Record<string, string> = {}) => {
     if (!fonts) return h('div', { class: 'uia-line ' + cls, style }, ...richText(text));
@@ -389,6 +399,11 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   const nearbyEl = h('div', { class: 'uia-nearby' });
   target.node('Target_Window')!.el.append(nearbyEl);
   let nearbyKey = '';
+  /**
+   * docs/PERF.md: the nearby rows by view, kept and updated in place. Rebuilding all 12 rows on every distance change
+   * (4 times a second while running) drew 24 new bitmap-text canvases each time, and the font module kept every one.
+   */
+  const nearbyRows = new Map<number, { row: HTMLElement; name: ReturnType<typeof stxt>; dist: ReturnType<typeof stxt> }>();
   function renderTarget() {
     const en = state.target != null ? state.entities.get(state.target) : undefined;
     const f = game.position();
@@ -405,9 +420,24 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     const key = list.map((e) => `${e.view}:${e.name}:${Number.isFinite(e.d) ? e.d.toFixed(0) : ''}`).join('|') + '#' + state.target;
     if (key === nearbyKey) return;
     nearbyKey = key;
-    nearbyEl.replaceChildren(...list.map((e) => h('div', { class: 'uia-row' + (e.view === state.target ? ' sel' : ''), onclick: () => send.target(e.view) },
-      txt(e.name, e.kind === 'npc' ? color('Text_Chat_System_Combat_Dmg_Other', '#f97') : e.kind === 'player' ? color('Text_Chat_Team', '#8cf') : color('Text_Disabled'), 1),
-      txt(Number.isFinite(e.d) ? e.d.toFixed(0) + ' m' : '', color('Text_Disabled'), 1))));
+    const keep = new Set<number>();
+    const rows = list.map((e) => {
+      keep.add(e.view);
+      let r = nearbyRows.get(e.view);
+      if (!r) {
+        const name = stxt('#fff', 1), dist = stxt(color('Text_Disabled'), 1);
+        r = { row: h('div', { class: 'uia-row', onclick: () => send.target(e.view) }, name.el, dist.el), name, dist };
+        nearbyRows.set(e.view, r);
+      }
+      const cls = 'uia-row' + (e.view === state.target ? ' sel' : '');
+      if (r.row.className !== cls) r.row.className = cls;
+      r.name.set(e.name, e.kind === 'npc' ? color('Text_Chat_System_Combat_Dmg_Other', '#f97') : e.kind === 'player' ? color('Text_Chat_Team', '#8cf') : color('Text_Disabled'));
+      r.dist.set(Number.isFinite(e.d) ? e.d.toFixed(0) + ' m' : '');
+      return r.row;
+    });
+    for (const v of [...nearbyRows.keys()]) if (!keep.has(v)) nearbyRows.delete(v);
+    const kids = nearbyEl.children;
+    if (rows.length !== kids.length || rows.some((r, i) => kids[i] !== r)) nearbyEl.replaceChildren(...rows);
   }
 
   // ================================================================ ability bar (ToolBar.uia, both rows) and cast bar (Casting.uia)

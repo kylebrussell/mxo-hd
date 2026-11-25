@@ -9,9 +9,8 @@ import { resolve, sep } from 'node:path';
  */
 function installRoute(dir?: string): Plugin {
   const root = dir ? resolve(dir) : undefined;
-  return {
-    name: 'mxo-install-route',
-    configureServer(server) {
+  // docs/PERF.md: the same route on `vite preview` (the production build the perf runs measure), also localhost only.
+  const mount = (server: { middlewares: { use: (p: string, f: (req: any, res: any) => void) => void } }) => {
       if (!root) return;
       server.middlewares.use('/install/', (req, res) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; return res.end(); }
@@ -40,8 +39,8 @@ function installRoute(dir?: string): Plugin {
           createReadStream(full).pipe(res);
         }
       });
-    },
   };
+  return { name: 'mxo-install-route', configureServer: mount, configurePreviewServer: mount };
 }
 
 /**
@@ -69,7 +68,15 @@ export default defineConfig(({ mode }) => ({
   plugins: [installRoute(process.env.MXO_INSTALL ?? loadEnv(mode, process.cwd(), 'MXO_').MXO_INSTALL), evidenceRoute(process.env.MXO_EVIDENCE_DIR)],
   server: {
     host: '127.0.0.1', port: Number(process.env.MXO_VITE_PORT ?? 5174), strictPort: true,
+    // docs/PERF.md: lets ?e2e=perf run Chrome's in-page sampling profiler (JS Self-Profiling API). Dev server only.
+    headers: { 'Document-Policy': 'js-profiling' },
     // The game proxy (proxy/, `npm run proxy`) behind the same origin: /proxy/ws and its dev-only /proxy/dev/* evidence routes.
+    proxy: { '/proxy': { target: `http://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5175}`, ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
+  },
+  // `vite preview` of the production build for docs/PERF.md runs: same proxy and profiling header as the dev server.
+  preview: {
+    host: '127.0.0.1', port: Number(process.env.MXO_VITE_PORT ?? 5174), strictPort: true,
+    headers: { 'Document-Policy': 'js-profiling' },
     proxy: { '/proxy': { target: `http://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5175}`, ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
   },
   build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html'), chars: resolve(__dirname, 'chars.html') } } },

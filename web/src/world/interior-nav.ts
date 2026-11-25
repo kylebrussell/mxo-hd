@@ -167,13 +167,14 @@ export interface LoadedSectorNav {
  * numbering of the others is kept.
  */
 export async function loadSectorNav(src: SectorNavSource, info: { nav: number; sidi: number }, outdoor: NavPolygon[][],
-  cache: Map<number, Promise<NavPolygon[] | null>>): Promise<LoadedSectorNav> {
+  cache: Map<number, Promise<NavPolygon[] | null>>, o: { serverShift?: boolean } = {}): Promise<LoadedSectorNav> {
   let placements: InteriorPlacement[] = [];
   let serverShift = 0;
   if (info.sidi && src.has(info.sidi)) {
     const sidi = await src.read(info.sidi);
     placements = parseInteriorPlacements(sidi);
-    serverShift = serverPlacementShift(sidi, (r) => src.has(r));
+    // docs/PERF.md: a byte-by-byte scan of the .sidi (~200 ms per load on the main thread); the game doesn't use it.
+    if (o.serverShift !== false) serverShift = serverPlacementShift(sidi, (r) => src.has(r));
   }
   const interiors = await Promise.all(placements.map(async (p) => {
     let c = cache.get(p.rid);

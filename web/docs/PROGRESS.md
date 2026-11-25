@@ -3,6 +3,33 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Performance, round 1 (docs/PERF.md)
+
+- **Harness:** `?e2e=perf` times login → first controllable frame by phase, then 30 s standing at Mara and a fixed
+  10-leg run, with frame CPU / GPU, hitches, long animation frames, a sampling profile and memory.
+  `tools/perf-run.mjs` runs it in headless Chrome with a throwaway profile (cold or warm) against a production build on
+  `vite preview`; `tools/perf-table.mjs` makes the tables.
+- **Results (medians, before → after):**
+  - login → controllable: cold 12.3 s → 5.2 s, warm 6.1 s → 2.1 s;
+  - select → controllable, warm: 5.5 s → 1.2 s;
+  - running: hitches over 50 ms 11.3 → 0 per minute, longest frame 92 → 18.5 ms, CPU per frame p95 13.2 → 5.6 ms.
+- **Changes:**
+  - one worker pool per install, opened at install time;
+  - the world opened during the spawn wait, and combat and nav overlapped with streaming;
+  - `ready()` blocks only on the sectors around the spawn;
+  - near textures before far silhouettes;
+  - parallel prefetch in the sector builds, and 512 KB block reads on the install route;
+  - OPFS writes after the reply;
+  - no per-frame layout reads or audio-listener writes;
+  - characters culled and not re-uploaded when unchanged;
+  - nearby HUD rows reused, where they were leaking bitmap-text canvases;
+  - doors and booths re-planned at 10 Hz.
+- **Bounds and next:** in docs/PERF.md. 10x isn't reached on load: about 1 s of the warm load is the dev harness's
+  `/dev/rsi` query, and the rest is server handshake, OPFS reads and HUD build. Frame time sits at vsync on this rig
+  both before and after.
+- **Checks:** `?e2e=base` and `?e2e=fight` pass. `?e2e=world` fails only on music, as on the baseline, because the
+  headless page has no audio gesture. tsc and the 529 unit tests are clean.
+
 ## 2026-11-25: SERVER-PROPOSALS 9 closed: the first-cast delay was the browser
 
 - **Timing evidence:** the proxy records when each cast request (`80 b9`) arrives from the browser and when it leaves

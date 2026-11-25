@@ -167,13 +167,18 @@ export interface TextStyle {
 }
 
 let scratch: HTMLCanvasElement | undefined;
-const live = new Set<BitmapText>();
+/**
+ * docs/PERF.md: weak references, so texts the page dropped (chat lines, rebuilt rows) can be collected; a strong set
+ * kept every canvas ever drawn until the next scale change.
+ */
+const live = new Set<WeakRef<BitmapText>>();
+let made = 0;
 
 /** Redraws every live bitmap text (after a HUD scale or DPR change); forgets the ones no longer in the page. */
 export function redrawAllText() {
-  for (const t of live) { if (!t.canvas.isConnected) { live.delete(t); continue; } t.refresh(); }
+  for (const r of live) { const t = r.deref(); if (!t || !t.canvas.isConnected) { live.delete(r); continue; } t.refresh(); }
 }
-export function liveTextCount() { return live.size; }
+export function liveTextCount() { let n = 0; for (const r of live) if (r.deref()) n++; return n; }
 
 /**
  * A text box drawn with a bitmap font: a canvas filling `host` (whose design size is w × h), redrawn on `set`.
@@ -186,6 +191,7 @@ export class BitmapText {
   private lines: Line[] = [];
   private runs: Run[] = [];
   drawnAt = 0;
+  private readonly ref = new WeakRef(this);
 
   constructor(private fonts: UiFonts, readonly host: HTMLElement, public style: TextStyle, private box: { w: number; h: number } | 'auto' | { wrapWidth: number }) {
     this.canvas = document.createElement('canvas');
@@ -193,7 +199,8 @@ export class BitmapText {
     this.label = document.createElement('span');
     this.label.className = 'uia-sr';
     host.append(this.canvas, this.label);
-    live.add(this);
+    live.add(this.ref);
+    if (++made % 512 === 0) for (const r of live) if (!r.deref()) live.delete(r);
   }
 
   get value() { return this.text; }
@@ -314,7 +321,7 @@ export class BitmapText {
     }
   }
 
-  destroy() { live.delete(this); this.canvas.remove(); this.label.remove(); }
+  destroy() { live.delete(this.ref); this.canvas.remove(); this.label.remove(); }
 }
 
 export const FONT_CSS = `

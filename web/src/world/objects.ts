@@ -604,8 +604,15 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   }
 
   /** Once per frame: which objects are drawn, door animations from their state, pose updates. */
+  /** docs/PERF.md: the last plan (what to draw), redone when the eye moves, the statics or views change, or every 100 ms. */
+  private plan = { at: -Infinity, eye: [Infinity, 0, 0] as number[], n: -1 };
+
   update(dt: number, eye: readonly number[]): void {
     if (!this.catalog) return;
+    const now = performance.now(), n = this.statics.length * 4096 + this.views.size;
+    const moved = Math.hypot(eye[0] - this.plan.eye[0], eye[2] - this.plan.eye[2]);
+    if (moved < 50 && n === this.plan.n && now - this.plan.at < 100) { this.renderer.update(dt); return; }
+    this.plan = { at: now, eye: [eye[0], eye[1], eye[2]], n };
     const want = new Map<string, { goid: number; pos: V3; yaw: number; state: number | null }>();
     const near = (p: V3) => Math.hypot(p[0] - eye[0], p[2] - eye[2]) < this.drawRadius;
     // Server ids with a live view: every static of that id gives way to the view (a door stored once per side).

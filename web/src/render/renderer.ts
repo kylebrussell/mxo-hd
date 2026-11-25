@@ -351,6 +351,8 @@ export class Renderer {
   /** Bytes in vertex/index buffers, maintained by whoever creates them (World does). */
   bufferBytes = 0;
   lastGpuMs: number | null = null;
+  /** CPU ms per drawable and pass in the last frame, plus the post chain and frame host (`chain`). */
+  lastParts: Record<string, number> = {};
   fovY = 1.1;
   near = 10;
   lighting: Lighting = {
@@ -692,10 +694,14 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     const L = this.lighting;
     const list = [...this.drawables].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const d = this.device;
+    // docs/PERF.md: CPU ms per drawable and pass in this frame (the perf run reports it for slow frames)
+    const parts: Record<string, number> = {};
+    const part = (x: Drawable, pass: string, t: number) => { const k = (x.constructor?.name || 'drawable') + (pass ? '.' + pass : ''); parts[k] = (parts[k] ?? 0) + performance.now() - t; };
+    const tFrame = performance.now();
     const r = host.frame(cam, {
       sunDir: L.sunDir, fogColor: L.fogColor, clearColor: L.clearColor, near: this.near,
       motion: list.filter((x) => x.drawMotion) as { drawMotion(ctx: MotionContext): void }[],
-      drawShadows: (ctx) => { for (const x of list) x.drawShadow?.(ctx); },
+      drawShadows: (ctx) => { for (const x of list) if (x.drawShadow) { const t = performance.now(); x.drawShadow(ctx); part(x, 'shadow', t); } },
       drawScene: (pass, sf) => {
         // the shadow map may have been reallocated for this frame's settings
         if (this.featuresVersion !== this.features.version) this.rebuildFrameGroup();
@@ -721,11 +727,15 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
           device: d, pass, viewProj: sf.viewProj, viewProjNoJitter: sf.viewProjStable, prevViewProj: prev, eye: sf.eye,
           planes: sf.planes, frameGroup: this.frameGroup, format: this.format, depthFormat: DEPTH_FORMAT, time, stats: sf.stats,
         };
-        for (const x of list) x.drawBackground?.(f);
-        for (const x of list) x.draw?.(f);
-        for (const x of list) x.drawTransparent?.(f);
+        for (const x of list) if (x.drawBackground) { const t = performance.now(); x.drawBackground(f); part(x, 'bg', t); }
+        for (const x of list) if (x.draw) { const t = performance.now(); x.draw(f); part(x, '', t); }
+        for (const x of list) if (x.drawTransparent) { const t = performance.now(); x.drawTransparent(f); part(x, 'blend', t); }
       },
     });
+    let inDrawables = 0;
+    for (const v of Object.values(parts)) inDrawables += v;
+    parts.chain = performance.now() - tFrame - inDrawables;
+    this.lastParts = parts;
     this.fovY = host.lastFovY;
     this.lastViewProj = host.lastViewProj;
     this.lastGpuMs = host.chain.stats.gpuMs;

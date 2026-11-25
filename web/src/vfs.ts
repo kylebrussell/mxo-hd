@@ -64,25 +64,60 @@ export class DirectoryHandleFS implements InstallFS {
 
 /** Browser: the dev server's read-only /install/ route (HTTP Range requests against the local install). */
 export class HttpRangeFS implements InstallFS {
-  constructor(readonly base = '/install/') {}
+  /**
+   * docs/PERF.md: reads smaller than a block are served from aligned `blockSize` blocks, fetched once and kept (LRU,
+   * `maxBlocks`). The browser has 6 HTTP/1.1 connections to the dev server for every worker together, so the request
+   * count, not the bytes, bounded a cold load; a sector's models fall in about a dozen 1 MB blocks of its packs.
+   */
+  private blocks = new Map<string, Promise<Uint8Array>>();
+  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64) {}
   get label(): string { return `dev server ${this.base}`; }
+
+  private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
+    const key = i + ' ' + url;
+    let p = this.blocks.get(key);
+    if (p) { this.blocks.delete(key); this.blocks.set(key, p); return p; }
+    const start = i * this.blockSize, end = Math.min(size, start + this.blockSize);
+    p = rangeRead(url, path, start, end - start);
+    p.catch(() => this.blocks.delete(key));
+    this.blocks.set(key, p);
+    while (this.blocks.size > this.maxBlocks) this.blocks.delete(this.blocks.keys().next().value!);
+    return p;
+  }
 
   async open(path: string): Promise<ByteSource> {
     const url = this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
     const head = await fetch(url, { method: 'HEAD' });
     if (!head.ok) throw new Error(`not found: ${path} (${head.status})`);
     const size = Number(head.headers.get('content-length'));
+    const fs = this, B = this.blockSize;
     return {
       size,
       async read(offset, length) {
         if (length === 0) return new Uint8Array(0);
-        const r = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
-        if (r.status !== 206 && r.status !== 200) throw new Error(`range read failed: ${path} ${r.status}`);
-        const buf = new Uint8Array(await r.arrayBuffer());
-        return r.status === 200 ? buf.subarray(offset, offset + length) : buf;
+        if (fs.maxBlocks <= 0 || length >= B || size <= B) return rangeRead(url, path, offset, length);
+        const first = Math.floor(offset / B), last = Math.floor((offset + length - 1) / B);
+        const parts = await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => fs.block(url, path, first + k, size)));
+        // A copy: callers may keep or transfer what they get, and the block stays cached.
+        if (parts.length === 1) { const o = offset - first * B; return parts[0].slice(o, o + length); }
+        const out = new Uint8Array(length);
+        let at = 0;
+        parts.forEach((b, k) => {
+          const bs = (first + k) * B;
+          const from = Math.max(offset, bs) - bs, to = Math.min(offset + length, bs + b.length) - bs;
+          out.set(b.subarray(from, to), at); at += to - from;
+        });
+        return out;
       },
     };
   }
+}
+
+async function rangeRead(url: string, path: string, offset: number, length: number): Promise<Uint8Array> {
+  const r = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
+  if (r.status !== 206 && r.status !== 200) throw new Error(`range read failed: ${path} ${r.status}`);
+  const buf = new Uint8Array(await r.arrayBuffer());
+  return r.status === 200 ? buf.subarray(offset, offset + length) : buf;
 }
 
 /** In-memory FS for tests: synthetic files only. */

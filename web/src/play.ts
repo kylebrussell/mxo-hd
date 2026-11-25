@@ -27,7 +27,8 @@ import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
 import { loadWorldIndex, nearestSectors } from './world/district';
-import { World } from './world/world';
+import { World, openExecutor, type WorldOptions } from './world/world';
+import type { Executor } from './workers/pool';
 import { SettingsPanel } from './render/settings-panel';
 import { worldQuality } from './render/settings';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
@@ -35,7 +36,7 @@ import { loadSectorNav } from './world/interior-nav';
 import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
-import { mountCombat, type CombatMount } from './combat/mount';
+import { mountCombat, preloadCombat, type CombatMount } from './combat/mount';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
 import { openerE2e } from './combat/opener-e2e';
@@ -70,6 +71,8 @@ import { ElevatorRide } from './game/elevator-ride';
 import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
+import { mark as perfMark, FrameWindow } from './perf/perf';
+import { perfE2e } from './perf/perf-e2e';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -77,6 +80,12 @@ trackGpuMemory();
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('c');
+/**
+ * docs/PERF.md: the canvas's CSS size, kept by a ResizeObserver. Reading clientWidth in a frame after the HUD changed
+ * forced a synchronous layout of the page (the missions markers, nameplates and combat UI each read it every frame).
+ */
+const cssSize = { w: canvas.clientWidth, h: canvas.clientHeight };
+new ResizeObserver((e) => { const r = e[e.length - 1].contentRect; cssSize.w = r.width; cssSize.h = r.height; }).observe(canvas);
 const hud = $('hud');
 const logEl = $('log');
 const params = new URLSearchParams(location.search);
@@ -98,6 +107,10 @@ let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
 let streaming: World | undefined;
+/** docs/PERF.md: the install's asset workers, started at install time and shared by every world (not one pool per world). */
+let pool: Promise<Executor> | undefined;
+/** World options that reuse the install's pool and AssetStore. */
+const shared = async (o: WorldOptions): Promise<WorldOptions> => ({ ...o, store, executor: await pool?.catch(() => undefined) });
 let avatars: Avatars | undefined;
 /** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
 let objects: WorldObjects | undefined;
@@ -125,6 +138,8 @@ const plates = new Nameplates($('plates'));
 
 const net = {
   user: '', handle: '', charId: 0, metr: '', env: '',
+  /** The background nav load of the rest of the ring after entering a world (docs/PERF.md). */
+  navRest: null as Promise<number> | null,
   spawn: null as V3 | null, feet: null as V3 | null,
   inWorld: false, movesSent: 0, lastSent: null as V3 | null, lastSentAt: 0, lastSentYaw: null as number | null,
   /** Every position sent, as the f32 values on the wire. */
@@ -214,6 +229,9 @@ async function useInstall(fs: InstallFS) {
     renderer.drawables.add(markers);
   }
   store = await AssetStore.open(fs);
+  // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
+  if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
+  pool = openExecutor(fs, renderer.supportsBC, params.has('workers') ? { workers: Number(params.get('workers')) } : {});
   if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
@@ -259,8 +277,10 @@ async function login() {
   session.reset();
   client?.close();
   world.clear(); watch.clear();
+  perfMark('login');
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
+  perfMark('connected');
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
   // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
   missions?.dispose();
@@ -268,7 +288,7 @@ async function login() {
     client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
     moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
     walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
-    viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: canvas.clientWidth, h: canvas.clientHeight }),
+    viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
     snap: params.has('snap') ? snap : undefined, combat: () => combat,
     frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
   });
@@ -314,6 +334,7 @@ async function login() {
   });
   net.user = $<HTMLInputElement>('user').value;
   const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
+  perfMark('auth');
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
   net.characters = [...auth.characters];
   await showSelect();
@@ -336,6 +357,9 @@ async function showSelect() {
   const box = $('chars');
   box.innerHTML = '';
   const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user });
+  // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
+  // install time it froze the login reply.
+  if (store) preloadCombat(store).catch(() => {});
   if (!net.inWorld) {
     select?.show(entries);
     log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
@@ -415,6 +439,7 @@ async function createCharacter(c: { handle: string; first: string; last: string;
 async function enterWorld(charId: number, handle: string) {
   if (!client || !store || !renderer || !wasm) throw new Error('connect and open an install first');
   net.charId = charId; net.handle = handle;
+  perfMark('select');
   log(`select ${handle}: margin load…`);
   const t0 = performance.now();
   const mark = client.rpcs.length;
@@ -431,6 +456,7 @@ async function enterWorld(charId: number, handle: string) {
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
+  perfMark('worldSession');
   net.release = { ms: Math.round(performance.now() - t0), tries };
   log(`world session up (${(performance.now() - t0).toFixed(0)} ms${tries ? `, after ${tries} retries while the server still held the character` : ''}); waiting for the server's world load (RPC 06)`);
   await enterLoaded(mark);
@@ -441,6 +467,7 @@ async function enterLoaded(mark: number) {
   const c = client!;
   const rec = await c.waitFor(() => c.rpcs.slice(mark).find((r) => r.src === 'self' && parseLoadWorld(r.bytes)), 'RPC 06 (load world)');
   const w = parseLoadWorld(rec.bytes)!;
+  perfMark('rpc06');
   const district = SN.loadWorldDistrict(rec.bytes);
   select?.hide();
   await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA });
@@ -462,12 +489,20 @@ async function loadInto(w: LoadWorld) {
   log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}, district ${w.district}`);
   if (w.loadingArea) return loadLoadingArea(w);
   net.sectors = await loadWorldIndex(store, w.metr);
+  perfMark('worldIndex');
+  // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts). docs/PERF.md: it opens
+  // (sky, silhouette index) while the server spawns us, and combat mounts alongside (its data was preloaded at install).
+  streaming?.dispose(); streaming = undefined;
+  const combatP = startCombat();
+  const worldP = World.create(renderer, store.fs, w.metr, await shared({ env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log, infos: net.sectors }));
   const cmark = c.creations.length;
   c.rpc(RPC.spawnReady);
   log('sent 05 CLIENT_SPAWN_READY; waiting for the self spawn');
-  const self = await c.waitFor(() => c.creations.slice(cmark).find((x) => x.src === 'self' && x.view === 2), 'the self-view creation', 30000);
+  const self = await c.waitFor(() => c.creations.slice(cmark).find((x) => x.src === 'self' && x.view === 2), 'the self-view creation', 30000)
+    .catch((e) => { worldP.then((x) => x.dispose(), () => {}); throw e; });
   const spawn = parsePosition(self.attrs.Position);
   if (!spawn) throw new Error('self creation has no Position');
+  perfMark('spawn');
   net.spawn = spawn; net.feet = [...spawn]; net.inWorld = false; net.lastSent = [...spawn];
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
@@ -479,15 +514,20 @@ async function loadInto(w: LoadWorld) {
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
-  // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts).
-  streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
-  await streaming.ready(spawn);
-  const g = { stats: { triangles: streaming.stats().triangles } };
-  const t2 = performance.now();
+  streaming = await worldP;
+  perfMark('worldCreated');
+  // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
+  const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'));
   // Elevators: the world's cooked_cod (TransportSpace per floor), read once per world (src/formats/codf.ts).
   cooked = await store.readPath(w.metr.replace(/\.metr$/, '.cooked_cod')).then(cookedChunks, () => null);
-  const navCount = await loadNav(pick);
+  perfMark('cooked');
+  // The nav of the 9 sectors around the spawn while the world streams; the rest of the ring follows in the background.
+  const t2 = performance.now();
+  const navCount = await loadNav(nearestSectors(net.sectors, here, 9));
+  perfMark('nav');
+  await readyP;
+  const g = { stats: { triangles: streaming.stats().triangles } };
+  net.navRest = loadNavGradually(pick);
   net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
   log(`loaded ${g.stats.triangles.toLocaleString()} tris in ${(t2 - t1).toFixed(0)} ms; nav for ${navCount} sectors in ${(performance.now() - t2).toFixed(0)} ms`);
   // Stand on the floor the server's position is above.
@@ -496,10 +536,12 @@ async function loadInto(w: LoadWorld) {
   log(hit ? `spawn on nav: sector ${hit.sector.info.index} region ${hit.region} polygon ${hit.polygon} floor ${hit.floorY.toFixed(1)} (position − 95 = ${(spawn[1] - POSITION_ABOVE_FLOOR).toFixed(1)})` : 'spawn is on no nav polygon');
 
   c.rpc(RPC.loadingComplete);
-  await startCombat();
+  await combatP;
+  perfMark('combat');
   startSocial(); // [s8social]
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
+  perfMark('inWorld');
   cam.pitch = -0.08;
   $<HTMLButtonElement>('ask').disabled = false;
   $<HTMLButtonElement>('save').disabled = false;
@@ -507,23 +549,40 @@ async function loadInto(w: LoadWorld) {
   log('in world: walk with WASD on the nav mesh; your position goes to the server at 10 Hz');
 }
 
+/**
+ * docs/PERF.md: the rest of the nav ring after entering a world, three sectors at a time with a task break between
+ * (all 40 at once parsed in one 200 ms burst just as the player got control).
+ */
+async function loadNavGradually(sectors: SectorInfo[]) {
+  let n = 0;
+  const tok = session.token();
+  for (let i = 0; i < sectors.length && !tok.stale(); i += 3) {
+    n += await loadNav(sectors.slice(i, i + 3));
+    await new Promise((r) => setTimeout(r, 16));
+  }
+  return n;
+}
+
+/** Sector indices whose nav is being read (the background ring and ensureNav can ask for the same one). */
+const navInFlight = new Set<number>();
 async function loadNav(sectors: SectorInfo[]) {
   let n = 0;
   // A load still reading when the world is left (ensureNav while walking, then a booth) must not add the old world's
   // nav, statics and elevators to the next one.
   const tok = session.token();
   await Promise.all(sectors.map(async (s) => {
-    if (nav.has(s.index) || !s.nav || !store!.has(s.nav)) return;
+    if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
+    navInFlight.add(s.index);
     try {
       // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
-      const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache);
+      const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache, { serverShift: false });
       if (tok.stale()) return;
       // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
       nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
       await objects?.addSector(s);
       if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
-    } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
+    } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s.index); }
   }));
   return n;
 }
@@ -649,7 +708,7 @@ async function startCombat() {
   const w = wasm;
   try {
     combat = await mountCombat({
-      client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER, input,
+      client, store, renderer, avatars, world, hud: gameHud, canvas, cssSize: () => cssSize, container: $('ui'), selfId: SELF_MARKER, input,
       selfPosition: () => net.feet, log, moveSelf: (p) => landSelf(p),
       decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
       onFight: (on) => {
@@ -914,7 +973,7 @@ async function walkOffline(name: string, at: number[]) {
   net.sectors = await loadWorldIndex(store, metr);
   const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
   streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? 'medium', log });
+  streaming = await World.create(renderer, store.fs, metr, await shared({ env: params.get('env') ?? '', quality: params.get('quality') ?? 'medium', log }));
   await streaming.ready(spawn);
   const here = sectorAt(spawn) ?? net.sectors[0];
   await loadNav(nearestSectors(net.sectors, here, 25));
@@ -1130,7 +1189,7 @@ async function loadLoadingArea(w: LoadWorld) {
   const hi = [0, 1, 2].map((i) => Math.max(...net.sectors.map((s) => s.max[i])));
   const centre: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
+  streaming = await World.create(renderer, store.fs, w.metr, await shared({ env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log }));
   await streaming.ready(centre);
   Object.assign(cam, { pos: [centre[0], centre[1] + 200, hi[2] + 600], yaw: Math.PI, pitch: -0.15 });
   for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);
@@ -1455,6 +1514,28 @@ async function snap(name: string): Promise<boolean | string> {
   } catch (e) { return (e as Error).message; }
 }
 
+/** ?e2e=perf (src/perf/perf-e2e.ts): load, standing and the fixed run, measured. */
+function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e2e').PerfHost {
+  return {
+    params, log, runSpeed: RUN,
+    enter: () => enterWorld(ch.charId, ch.handle),
+    setWindow: (w) => { perfWindow = w; },
+    worldStats: () => (streaming ? ({ ...streaming.stats(), readyTrace: streaming.readyTrace } as unknown as Record<string, any>) : null),
+    memory: (label) => memNote(label),
+    feet: () => net.feet,
+    walkTo: (x, z, speed, maxMs) => walkTo(x, z, speed, maxMs),
+    probe: (dx, dz, reach) => moves.probe(dx, dz, reach),
+    chat: (t) => client!.chat(t),
+    save: () => saveAndCheck(),
+    scene: () => {
+      const ents = [...world.entities.values()];
+      const s = streaming?.stats();
+      return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
+        avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null };
+    },
+  };
+}
+
 // ---------------------------------------------------------------- end-to-end check (?e2e)
 async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
@@ -1476,6 +1557,11 @@ async function e2e() {
       if (client!.hello!.observer) await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
       out.items = await items.e2e({ short: params.get('short') === '1' });
       out.pass = (out.items as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
+    if (params.get('e2e') === 'perf') {
+      out.perf = await perfE2e(perfHost(ch));
+      out.pass = (out.perf as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
     if (params.get('e2e') === 'world') {
@@ -1817,7 +1903,7 @@ function drawEntities(now: number, dt: number) {
   }
   avatars.setHidden(SELF_MARKER, !thirdPerson || !net.feet);
   avatars.update(dt, cam.pos, renderer?.lastViewProj);
-  if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
+  if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, cssSize.w, cssSize.h);
   framePlates = pl;
 }
 /** Gap between the top of the head and the bottom of the nameplate. */
@@ -1839,19 +1925,28 @@ const label = (e: Entity) => (e.name ?? `${e.kind} ${e.goid}`) + (e.dead ? ' (de
 let last = performance.now();
 let lastRenderCpuMs = 0;
 /** Entities, avatars and the world for one frame. */
+/** docs/PERF.md: how long each part of the last drawFrame took (ms), for the perf run's slow-frame breakdown. */
+const frameParts = { entities: 0, objects: 0, streaming: 0, combat: 0, render: 0, occlusion: 0 };
 function drawFrame(now: number, dt: number) {
+  let t = performance.now(), u: number;
   drawEntities(now, dt);
+  u = performance.now(); frameParts.entities = u - t; t = u;
   objects?.update(dt, cam.pos);
+  u = performance.now(); frameParts.objects = u - t; t = u;
   if (renderer) {
     // [render] canvas sizing (device pixels), render scale and the post chain happen in renderer.render
     streaming?.update(cam.pos);
+    u = performance.now(); frameParts.streaming = u - t; t = u;
     combat?.frame(now, dt, cam.pos, cameraBasis(cam).f);
+    u = performance.now(); frameParts.combat = u - t; t = u;
     lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
+    u = performance.now(); frameParts.render = u - t; t = u;
     // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
     if (occludePlates && occlusion) {
       occlusion.test(renderer.depthTexture, renderer.lastViewProj,
         [...framePlates].map(([id, p]) => ({ id, pos: [p.pos[0], p.pos[1] + plates.lift, p.pos[2]] as V3 })));
     }
+    frameParts.occlusion = performance.now() - t;
   }
 }
 
@@ -1873,18 +1968,29 @@ async function tick(n = 1, dt = 1 / 60) {
   const p95 = (a: number[]) => +[...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(0.95 * a.length))].toFixed(3);
   return { frames: n, cpuFrameMs: { mean: mean(total), p95: p95(total) }, avatarUpdateMs: { mean: mean(upd), p95: p95(upd) }, renderCpuMs: { mean: mean(cpu), p95: p95(cpu) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
 }
+/** ?e2e=perf: the frames being recorded (src/perf/perf.ts). */
+let perfWindow: FrameWindow | null = null;
 function frame(now: number) {
+  const fStart = performance.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   // Character select: the camera looks at the row of characters (no world is loaded).
   if (select?.shown && !net.inWorld && !streaming) Object.assign(cam, select.camera());
   inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
   drawFrame(now, dt);
+  // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
+  if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
+  if (net.inWorld) perfMark('firstFrame');
+  perfWindow?.frame(now, performance.now() - fStart, renderer?.lastGpuMs ?? null, frameParts, renderer?.lastParts);
+  requestAnimationFrame(frame);
+}
+let hudAt = -Infinity;
+function hudText() {
   const f = net.feet, h = net.navHit, rel = net.relayed;
   const ents = [...world.entities.values()];
   const count = (k: string) => ents.filter((e) => e.kind === k).length;
   const near = f ? ents.filter((e) => e.pos && e.kind !== 'object').sort((a, b) => dist(a.pos!, f) - dist(b.pos!, f)).slice(0, 5) : [];
-  hud.textContent = [
+  return [
     client ? `proxy ${client.open ? 'open' : 'closed'}  session ${client.hello?.session ?? '?'}  rpcs in ${client.rpcs.length}  views in ${client.views.length}` : 'not connected',
     net.handle ? `character ${net.handle} (${net.charId})` : '',
     `session        ${session.phase}${session.jackoutLeft() != null ? ` (jack-out in ${session.jackoutLeft()!.toFixed(0)} s)` : ''}${net.release?.tries ? `; last select waited ${(net.release.ms / 1000).toFixed(1)} s for the release` : ''}`,
@@ -1903,7 +2009,6 @@ function frame(now: number) {
     ...near.map((x) => `nearby ${x.kind === 'npc' ? 'NPC ' : ''}${x.name} at ${fmt(x.pos!)}  ${dist(x.pos!, f!).toFixed(0)} away${x.updates ? '  (moved ' + age(x.updated) + ')' : ''}`),
     client?.problems.length ? `problems: ${client.problems.length}` : '',
   ].filter(Boolean).join('\n');
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 

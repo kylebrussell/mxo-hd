@@ -38,13 +38,21 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
 
   const bundle = async (key: string, build: () => Promise<SectorBundle>) => {
     if (cache) {
+      const t0 = performance.now();
       const hit = await cache.get(key);
       if (hit) {
-        try { const b = decodeBundle(hit); b.stats = { ...b.stats, cached: true }; return b; } catch { /* rebuild */ }
+        const t1 = performance.now();
+        try {
+          const b = decodeBundle(hit);
+          // docs/PERF.md: where a cached bundle's time goes (OPFS read, decode), and how big it was
+          b.stats = { ...b.stats, cached: true, readMs: +(t1 - t0).toFixed(1), decodeMs: +(performance.now() - t1).toFixed(1), bytes: hit.length } as typeof b.stats;
+          return b;
+        } catch { /* rebuild */ }
       }
     }
     const b = await build();
-    if (cache) await cache.put(key, encodeBundle(b));
+    // docs/PERF.md: encoded now (a copy, before the reply transfers the buffers), written after the reply
+    if (cache) void cache.put(key, encodeBundle(b));
     return b;
   };
   const reply = (b: SectorBundle) => ({ result: { type: 'bundle', bundle: b } as JobResult, transfer: bundleTransfer(b) });
@@ -71,7 +79,7 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
               const hit = cache ? await cache.get(key) : null;
               if (hit) { out.push(decodeTextureBlob(hit)); return; }
               const t = decodeTexture(rid, await store.read(rid), o.supportsBC, ctx.wasm);
-              if (t) { out.push(t); if (cache) await cache.put(key, encodeTexture(t)); }
+              if (t) { out.push(t); if (cache) void cache.put(key, encodeTexture(t)); } // written after the reply (docs/PERF.md)
             } catch { /* unreadable texture: the renderer keeps its fallback */ }
           }));
           const transfer = [...new Set(out.flatMap(textureTransfer))];

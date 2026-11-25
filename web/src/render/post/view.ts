@@ -74,8 +74,11 @@ export class CanvasSizer {
     if (over > 1) { w = Math.floor(w / over); h = Math.floor(h / over); }
     return [w, h];
   }
+  private applied = 0;
   apply(): boolean {
-    if (this.canvas.clientWidth !== this.css[0] || this.canvas.clientHeight !== this.css[1]) this.measureFallback();
+    // docs/PERF.md: with the observer running, the clientWidth check (a forced layout when the page changed) runs every
+    // 30th frame only; it is the fallback for pages the observer skipped (hidden, throttled).
+    if ((!this.ro || ++this.applied % 30 === 0) && (this.canvas.clientWidth !== this.css[0] || this.canvas.clientHeight !== this.css[1])) this.measureFallback();
     const [w, h] = this.size;
     if (this.canvas.width === w && this.canvas.height === h) return false;
     this.canvas.width = w; this.canvas.height = h;

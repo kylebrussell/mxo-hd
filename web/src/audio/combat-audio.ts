@@ -57,6 +57,8 @@ export class CombatAudio implements AudioSink {
   readonly ctx: AudioContext | null;
   private master: GainNode | null;
   private buffers = new Map<number, Promise<AudioBuffer | null>>();
+  /** The listener pose last written (position, forward). */
+  private listenerAt: number[] | null = null;
   readonly stats = { requested: 0, scheduled: 0, started: 0, decoded: 0, failed: 0, noSound: 0 };
   /** Recent plays (effect name, wav rid, when) for checks. */
   readonly recent: { fx: number; wav: number; at: number; entity?: EntityId }[] = [];
@@ -76,6 +78,13 @@ export class CombatAudio implements AudioSink {
   setListener(pos: Vec3, forward: Vec3, up: Vec3 = [0, 1, 0]) {
     const l = this.ctx?.listener as any;
     if (!l) return;
+    // docs/PERF.md: each AudioParam write crosses to the audio thread (Chrome: ~0.1 ms apiece, 9 a frame was the top
+    // self time of a run). Write only when the camera moved or turned enough to hear, and not while suspended.
+    if (this.ctx!.state !== 'running') { this.listenerAt = null; return; }
+    const k = this.listenerAt;
+    if (k && Math.abs(k[0] - pos[0]) + Math.abs(k[1] - pos[1]) + Math.abs(k[2] - pos[2]) < 2 &&
+        Math.abs(k[3] - forward[0]) + Math.abs(k[4] - forward[1]) + Math.abs(k[5] - forward[2]) < 0.01) return;
+    this.listenerAt = [pos[0], pos[1], pos[2], forward[0], forward[1], forward[2]];
     if (l.positionX) {
       l.positionX.value = pos[0]; l.positionY.value = pos[1]; l.positionZ.value = pos[2];
       l.forwardX.value = forward[0]; l.forwardY.value = forward[1]; l.forwardZ.value = forward[2];

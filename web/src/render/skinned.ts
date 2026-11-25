@@ -1,5 +1,6 @@
 import { Character, CharacterTransform } from '../character/character';
 import type { CharacterModel, CharacterPiece } from '../character/library';
+import { aabbVisible, frustumPlanes } from './math';
 import { parseTxa } from '../formats/txa';
 // [render] HDR scene targets, features (shadows, colour space), motion vectors, shadow casting
 import { MOTION_DEPTH_STATE, MOTION_FORMAT, MOTION_WGSL, scene, sampleCountFor, type MotionContext } from './post/contract';
@@ -149,6 +150,10 @@ interface GpuInstance {
   /** previous frame's model matrix and palette (motion vectors) */
   prevUniform: GPUBuffer; prevBones: GPUBuffer; prevMatrix: Float32Array; prevPalette: Float32Array;
   lastPalette: Float32Array | null; uploaded: boolean;
+  /** Outside the view in this frame's draw() (docs/PERF.md); the motion pass skips it too. */
+  culled?: boolean;
+  /** The previous-pose buffers equal the current ones (no motion) since the last upload. */
+  prevSynced?: boolean;
 }
 
 export interface CharacterRendererOptions {
@@ -314,6 +319,8 @@ export class CharacterRenderer {
     return n;
   }
 
+  private scratch = new Float32Array(16);
+
   /** Advance every character's animation by dt seconds and upload palettes. */
   update(dt: number): void {
     for (const inst of this.instances.values()) { inst.character.update(dt); this.upload(inst); }
@@ -322,6 +329,13 @@ export class CharacterRenderer {
   private upload(inst: GpuInstance): void {
     const q = this.device.queue;
     const pal = inst.character.player.palette;
+    // docs/PERF.md: a character whose pose and placement didn't change this frame (animation LOD, standing NPCs) keeps
+    // its buffers: no writes. drawMotion then syncs the previous pose once (prevSynced) so it shows no motion.
+    if (inst.lastPalette && inst.lastPalette.length === pal.length) {
+      const m = inst.character.matrix(this.scratch);
+      if (same(m, inst.matrix) && same(pal, inst.lastPalette)) return;
+    }
+    inst.prevSynced = false;
     // What was current becomes previous (motion vectors); the very first upload has no motion.
     if (!inst.lastPalette || inst.lastPalette.length !== pal.length) {
       inst.lastPalette = new Float32Array(pal);
@@ -349,13 +363,14 @@ export class CharacterRenderer {
     pass.setPipeline(this.motionPipe);
     pass.setBindGroup(0, ctx.group);
     for (const inst of this.instances.values()) {
-      if (!inst.uploaded && inst.lastPalette) {
-        // not animated since the last frame: no motion
+      if (!inst.uploaded && inst.lastPalette && !inst.prevSynced) {
+        // not animated since the last frame: no motion (written once, until the next upload)
         inst.prevMatrix.set(inst.matrix); inst.prevPalette.set(inst.lastPalette);
         q.writeBuffer(inst.prevUniform, 0, inst.prevMatrix); q.writeBuffer(inst.prevBones, 0, inst.prevPalette);
+        inst.prevSynced = true;
       }
       inst.uploaded = false;
-      if (!inst.character.visible) continue;
+      if (!inst.character.visible || inst.culled) continue;
       pass.setBindGroup(1, inst.group);
       for (const p of inst.gpu.pieces) {
         if (p.blend) continue;
@@ -402,10 +417,16 @@ export class CharacterRenderer {
     let draws = 0, tris = 0;
     pass.setBindGroup(0, this.frameGroup);
     pass.setBindGroup(3, this.features.group);
+    // docs/PERF.md: characters outside the view are not drawn (nor in the motion pass that follows); shadows cull per cascade.
+    const planes = frustumPlanes(viewProj);
+    for (const inst of this.instances.values()) {
+      const p0 = inst.character.position;
+      inst.culled = !aabbVisible(planes, [p0[0] - 150, p0[1] - 50, p0[2] - 150], [p0[0] + 150, p0[1] + 250, p0[2] + 150]);
+    }
     for (const phase of ['opaque', 'blend'] as const) {
       let bound: GPURenderPipeline | undefined;
       for (const inst of this.instances.values()) {
-        if (!inst.character.visible) continue;
+        if (!inst.character.visible || inst.culled) continue;
         pass.setBindGroup(1, inst.group);
         for (const p of inst.gpu.pieces) {
           if ((phase === 'blend') !== p.blend) continue;
@@ -507,4 +528,10 @@ let sharedMotionLayout: { d: GPUDevice; l: GPUBindGroupLayout } | undefined;
 function motionLayout(d: GPUDevice): GPUBindGroupLayout {
   if (sharedMotionLayout?.d !== d) sharedMotionLayout = { d, l: d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] }) };
   return sharedMotionLayout.l;
+}
+
+/** Element-wise equality of two float arrays of the same length. */
+function same(a: Float32Array, b: Float32Array): boolean {
+  for (let i = a.length - 1; i >= 0; i--) if (a[i] !== b[i]) return false;
+  return true;
 }

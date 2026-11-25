@@ -16,6 +16,8 @@ export interface Executor {
   readonly queued: number;
   readonly running: number;
   readonly size: number;
+  /** Reject every queued job (running ones finish): a world leaving a shared pool. */
+  cancelQueued(): void;
   dispose(): void;
 }
 
@@ -61,10 +63,12 @@ abstract class QueueExecutor implements Executor {
     }
   }
 
-  dispose(): void {
+  cancelQueued(): void {
     for (const p of this.queue.values()) p.reject(new CancelledError());
     this.queue.clear();
   }
+
+  dispose(): void { this.cancelQueued(); }
 }
 
 /** Runs jobs in module workers (src/workers/asset-worker.ts), `perWorker` jobs at a time on each. */

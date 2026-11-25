@@ -39,6 +39,15 @@ export interface WorldOptions {
   workers?: number;
   /** Disable workers (runs jobs on the main thread). */
   inThread?: boolean;
+  /**
+   * docs/PERF.md: a pool made once for the install (openExecutor) instead of one per world. Its workers have already read
+   * the rezmap and the material libraries, and their prefab caches carry over. The world doesn't dispose it.
+   */
+  executor?: Executor;
+  /** The page's AssetStore over the same install (saves reading and parsing rezmap.ltb again). */
+  store?: AssetStore;
+  /** The world's sectors when the caller has parsed the .metr already. */
+  infos?: SectorInfo[];
   log?: (s: string) => void;
 }
 
@@ -49,6 +58,8 @@ interface GpuBatch extends BundleBatch {
   centre: [number, number, number];
   /** [render] the batch's render style (shadow casters need alpha test) */
   desc: StyleDesc;
+  /** Its shadow-caster pipeline (fixed by layout and style). */
+  caster?: GPURenderPipeline;
   mg?: GPUBindGroup; mgOk?: boolean; mgEpoch?: number; mgVer?: number;
   lg?: GPUBindGroup; lgOk?: boolean; lgEpoch?: number; lgVer?: number;
 }
@@ -136,10 +147,12 @@ export class World implements Drawable {
   static async create(r: Renderer, fs: InstallFS, metrPath: string, opts: WorldOptions = {}): Promise<World> {
     const w = new World(r, metrPath, opts);
     const t0 = performance.now();
-    const store = await AssetStore.open(fs);
-    const infos = parseMetr(await store.readPath(metrPath));
+    const [infos, exec] = await Promise.all([
+      opts.infos ?? (opts.store ? Promise.resolve(opts.store) : AssetStore.open(fs)).then(async (store) => parseMetr(await store.readPath(metrPath))),
+      opts.executor ?? createExecutor(fs, r.supportsBC, opts),
+    ]);
     w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false }));
-    w.exec = await createExecutor(fs, r.supportsBC, opts);
+    w.exec = exec;
     const [sky, slod] = await Promise.all([
       Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
       w.exec.submit('slodIndex', { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, -1),
@@ -163,17 +176,29 @@ export class World implements Drawable {
     this.lastPlan = [Infinity, 0, 0];
   }
 
-  /** Resolves when every sector within the near radius of `pos` shows tier 0 (or after timeoutMs). */
-  async ready(pos: ArrayLike<number>, timeoutMs = 20000): Promise<boolean> {
+  /**
+   * Resolves when every sector within the near radius of `pos` shows tier 0 (or after timeoutMs). With `radius`, only
+   * the near sectors within that distance of `pos` must show (docs/PERF.md: the player can move once the ground around
+   * them is drawn; the rest of the near ring streams in after).
+   */
+  async ready(pos: ArrayLike<number>, timeoutMs = 20000, radius = Infinity): Promise<boolean> {
     const t0 = performance.now();
     this.update(pos);
-    this.readyTrace = { built: -1, staged: -1, shown: -1 };
+    this.readyTrace = { built: -1, staged: -1, shown: -1, samples: [], near: [] };
     while (performance.now() - t0 < timeoutMs) {
-      const near = this.sectors.filter((s) => s.extWant === 0);
+      const near = this.sectors.filter((s) => s.extWant === 0 && s.d <= radius);
       const t = Math.round(performance.now() - t0);
       if (this.readyTrace.built < 0 && near.every((s) => !s.ext.pending)) this.readyTrace.built = t;
       if (this.readyTrace.staged < 0 && near.every((s) => !s.ext.pending && (s.ext.staged || s.ext.shown?.tier === 0))) this.readyTrace.staged = t;
-      if (this.nearMissing() === 0) { this.readyTrace.shown = t; return true; }
+      if (this.readyTrace.staged >= 0 && this.readyTrace.samples.length < 40 && t - (this.readyTrace.samples.at(-1)?.t ?? -1e9) >= 100) {
+        // docs/PERF.md: what the near sectors wait for between staged and shown (their textures)
+        const keys = new Set<number | string>();
+        for (const s of near) for (const k of s.ext.staged?.keys ?? []) if (!this.r.textures.has(k) && !this.missingTextures.has(k)) keys.add(k);
+        let requested = 0, arrived = 0;
+        for (const k of keys) { if (this.texRequested.has(k)) requested++; if (this.readyTextures.some((x) => x.key === k)) arrived++; }
+        this.readyTrace.samples.push({ t, waiting: keys.size, requested, arrived, queued: this.exec.queued, running: this.exec.running, lightmaps: [...keys].filter((k) => typeof k === 'string').length, keys: keys.size <= 6 ? [...keys].map(String) : undefined } as any);
+      }
+      if (this.nearMissing(radius) === 0) { this.readyTrace.shown = t; return true; }
       await new Promise((r) => setTimeout(r, 30));
       this.update(pos);
     }
@@ -181,12 +206,13 @@ export class World implements Drawable {
   }
 
   /** When ready() saw the near sectors built, uploaded (staged) and shown (ms after the call). */
-  readyTrace = { built: -1, staged: -1, shown: -1 };
+  readyTrace = { built: -1, staged: -1, shown: -1, samples: [] as { t: number; waiting: number; requested: number; arrived: number; queued: number; running: number }[],
+    near: [] as Record<string, number | undefined>[] };
 
   /** Sectors within the near radius not yet showing tier 0 (interiors not counted). */
-  nearMissing(): number {
+  nearMissing(radius = Infinity): number {
     let n = 0;
-    for (const s of this.sectors) if (s.extWant === 0 && s.ext.shown?.tier !== 0) n++;
+    for (const s of this.sectors) if (s.extWant === 0 && s.d <= radius && s.ext.shown?.tier !== 0) n++;
     return n;
   }
 
@@ -250,7 +276,13 @@ export class World implements Drawable {
     this.exec.submit(key, job, priority).then((res) => {
       if (L.pending !== pend || this.disposed) return;
       L.pending = undefined;
-      if (res.type === 'bundle') this.readyBundles.push({ s, b: res.bundle, at: pend.at, variant: want });
+      if (res.type === 'bundle') {
+        this.readyBundles.push({ s, b: res.bundle, at: pend.at, variant: want });
+        if (layer === 'ext' && want === '0' && this.readyTrace.near.length < 30) {
+          const st = res.bundle.stats as unknown as Record<string, number>;
+          this.readyTrace.near.push({ sector: s.info.index, ms: Math.round(performance.now() - pend.at), readMs: st.readMs, decodeMs: st.decodeMs, buildMs: Math.round(st.buildMs), bytes: st.bytes });
+        }
+      }
     }, (e) => {
       if (L.pending === pend) L.pending = undefined;
       if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} ${layer}: ${(e as Error).message}`);
@@ -367,7 +399,10 @@ export class World implements Drawable {
         const keys = chunk.map(([k]) => k);
         for (const k of keys) this.texRequested.add(k);
         const job: Job = type === 'textures' ? { type, rids: keys as number[] } : { type, keys: keys as string[] };
-        this.exec.submit(`${type}:${keys[0]}:${keys.length}:${i}`, job, chunk[0][1] + 500).then((res) => {
+        // docs/PERF.md: a quarter of the distance, so the textures of the near tier (which gate ready() and the bundles'
+        // promotion) come before the far silhouettes (6000 + 0.3 d) and the mid tiers; d + 500 left the last of them
+        // waiting ~1.5 s behind ~400 slod jobs on a warm load.
+        this.exec.submit(`${type}:${keys[0]}:${keys.length}:${i}`, job, chunk[0][1] * 0.25 + 100).then((res) => {
           if (res.type !== 'textures' || this.disposed) return;
           const got = new Set(res.textures.map((t) => t.key));
           this.readyTextures.push(...res.textures);
@@ -449,7 +484,7 @@ export class World implements Drawable {
       for (const b of g.batches) {
         if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
         if (many && !ctx.visible(b.min, b.max)) continue;
-        const p = this.r.casterPipeline(b.layout, b.desc);
+        const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc); // docs/PERF.md: one lookup per batch, not per draw
         if (p !== cur) { pass.setPipeline(p); cur = p; }
         if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
         const t = this.r.textures;
@@ -540,7 +575,7 @@ export class World implements Drawable {
       if (L.shown) this.destroy(L.shown);
       if (L.staged) this.destroy(L.staged);
     }
-    this.exec.dispose();
+    if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
   }
 }
 
@@ -556,6 +591,9 @@ export function installSource(fs: InstallFS): InstallSource | null {
   if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };
   return null;
 }
+
+/** The asset workers for an install (or the in-thread fallback): share one across worlds with WorldOptions.executor. */
+export function openExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOptions = {}): Promise<Executor> { return createExecutor(fs, supportsBC, o); }
 
 async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOptions): Promise<Executor> {
   const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
