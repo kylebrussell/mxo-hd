@@ -261,7 +261,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     if (w.el.style.display === 'none') return;
     w.body.innerHTML = '';
     const loadedById = new Map([...state.loaded.entries()].map(([slot, a]) => [a.id, slot]));
-    const free = () => { for (let s = 0; s < 512; s++) if (!state.loaded.has(s)) return s; return 0; };
+    // An ability loads into its own archive slot (the slot margin 07 lists it under), as the server's loadout checks.
     w.body.append(h('div', { class: 'muted' }, `${state.known.length} known (margin 07), ${state.loaded.size} loaded (margin 06 + 80 b2/b3). Click an icon to use it.`));
     const t = h('table', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Ability'), h('th', {}, 'Lv'), h('th', {}, '')));
     const seen = new Set<number>();
@@ -274,7 +274,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
         h('td', {}, n.icon ? h('img', { class: 'icon', src: n.icon, onclick: () => send.cast(a.id) }) : ''),
         h('td', { title: (n.internal ?? '') + (n.description ? '\n' + n.description : '') }, n.name),
         h('td', {}, String(a.level)),
-        h('td', {}, slot != null ? h('button', { onclick: () => send.unload(a.id, slot) }, 'Unload') : h('button', { onclick: () => send.load(a.id, a.level, free()) }, 'Load'))));
+        h('td', {}, slot != null ? h('button', { onclick: () => send.unload(a.id, slot) }, 'Unload') : h('button', { onclick: () => send.load(a.id, a.level, a.slot) }, 'Load'))));
     }
     w.body.append(t);
   }

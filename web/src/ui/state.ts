@@ -132,6 +132,7 @@ export class HudState {
       s.factionId = attrUint(v.get('FactionID')) ?? s.factionId;
       const dead = attrUint(v.get('IsDead'));
       if (dead !== undefined) s.isDead = dead === 1;
+      else if (v.has('Health') && s.health > 0) s.isDead = false; // the respawn heal sets Health without IsDead
     }
     for (const [view, en] of this.entities) {
       const ups = en.kind === 'npc' ? findAttributeUpdates(section, view, 0x04, NPC_VIEW_ATTRS, okVitals)
