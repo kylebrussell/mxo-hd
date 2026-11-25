@@ -3,6 +3,17 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Ranged contest for Hindering Shot and Deadly Shot (hds `f25fb69f9`, PR 1205)
+
+- **Server build:** re-vendored to mxo-hd origin/master `f25fb69f9`, archived without patches (it includes PRs 1201–1205).
+- **Client:** `src/net/ability-message.ts` reads the caster's contest notice (`rangedContestNotice`) and a player
+  target's 81 67 hit / deflect lines (0x7a0002d6 / 0x7a000218, `rangedOutcome`); unit tests cover both.
+- **`?e2e=throws`:** reads each 130 / 454 cast's outcome. On a deflect it casts again at the same target when the
+  cooldown ends, as the items e2e does for Logic Barrage, and checks that the deflected cast still sent its motion
+  record. All three runs pass. In one, Deadly Shot was deflected (57 vs 64) with its record still sent, and the recast
+  hit and killed the target.
+- **Open:** the deflect can't be forced outside the QA fixture, so the e2e relies on the roll (about 1 in 4).
+
 ## 2026-11-25: Opener retaliation hold, Suplex, PlayThrow special motions (`e14de84`, hds `2dbcea49b` + PR 1203)
 
 - **Opener e2e on PR 1203:** the opener round now plays in full before NPCs fight back, and a recast during the round

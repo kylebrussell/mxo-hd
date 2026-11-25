@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ABILITY_LINE, parseAbilityMessage, viralOutcome } from '../src/net/ability-message';
+import { ABILITY_LINE, RANGED_LINE, parseAbilityMessage, rangedContestNotice, rangedOutcome, viralOutcome } from '../src/net/ability-message';
 import { pickRangedTarget, retreatPoint } from '../src/ui/items/ranged';
 
 /** mxo-hd AbilityMessages.Build, byte for byte. */
@@ -31,6 +31,27 @@ describe('81 67 ability lines', () => {
     expect(parseAbilityMessage(new Uint8Array([0x81, 0x68, 0, 0]))).toBeNull();
     const b = build(ABILITY_LINE.viralHit, true, 57, 0, 1, 'A', 'B', [1, 2]);
     expect(parseAbilityMessage(b.subarray(0, b.length - 3))).toBeNull(); // truncated values
+  });
+});
+
+describe('at-rest ranged contest (mxo-hd PR 1205)', () => {
+  it("reads the caster's deflect and hit notices", () => {
+    expect(rangedContestNotice('Sati deflected Hindering Shot. (11183 vs 27566)')).toEqual({ outcome: 'deflect', ability: 130, name: 'Hindering Shot', target: 'Sati', attack: 11183, defense: 27566 });
+    expect(rangedContestNotice('Deadly Shot hit E Pluribus Neo Crusader. (27566 vs 11183)')).toEqual({ outcome: 'hit', ability: 454, name: 'Deadly Shot', target: 'E Pluribus Neo Crusader', attack: 27566, defense: 11183 });
+    expect(rangedContestNotice('Poison Knife hit A. (5 vs 3)')?.ability).toBe(146);
+  });
+
+  it('ignores other lines', () => {
+    expect(rangedContestNotice('Sati deflected Logic Barrage. (1 vs 2)')).toBeNull();
+    expect(rangedContestNotice('Hindering Shot hit Sati.')).toBeNull();
+    expect(rangedContestNotice('Ranged contest deflect.')).toBeNull();
+  });
+
+  it("reads a player target's 81 67 lines", () => {
+    expect(rangedOutcome(build(RANGED_LINE.deflect, false, 130, 0, 1, 'Caster', 'Target', [1, 0, 2, 0]), 130)).toBe('deflect');
+    expect(rangedOutcome(build(RANGED_LINE.hit, false, 454, 0, 1, 'Caster', 'Target', [2, 0, 1, 0]), 454)).toBe('hit');
+    expect(rangedOutcome(build(RANGED_LINE.hit, false, 454, 0, 1, 'C', 'T', []), 130)).toBeNull();
+    expect(rangedOutcome(build(ABILITY_LINE.viralHit, false, 130, 0, 1, 'C', 'T', []))).toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 # Combat in the browser client (play.html)
 
 **Status (2026-11-25):** playable end to end against the disposable server; at-rest sneak openers (`?e2e=opener`) and
-at-rest special motions (knife throws, Hindering Shot, Deadly Shot: `?e2e=throws`) on mxo-hd 2dbcea49b + PR 1203. Close combat with animated interlock,
+at-rest special motions (knife throws, Hindering Shot, Deadly Shot: `?e2e=throws`) on mxo-hd 2dbcea49b + PR 1203; the 130 / 454 ranged contest (PR 1205) on `f25fb69f9`. Close combat with animated interlock,
 FX, sound, damage numbers, combat log, buff bar, round and tactic display; a gunfight with a gun from `?additem`;
 NPC and own death poses. `play.html?e2e=fight` passes (below); `?e2e=relog` still passes.
 
@@ -318,7 +318,13 @@ Runs the normal `?e2e` first, then `throwsE2e` (`src/combat/throws-e2e.ts`; `&th
 4. checks: our view's record has the expected action, the ability and the target's handle; the action's Aggro clip
    started on our avatar; the observer's lists carry the same record for our player view (its own decode: the action
    and so the clip are the same; the observer runs no avatars, so "played on the observer's view" is the record that
-   would play it); no decode failure, no view error.
+   would play it); no decode failure, no view error;
+5. 130 and 454 (mxo-hd PR 1205): the ranged contest's outcome, from the caster's chat notice ("Hindering Shot hit X.
+   (a vs b)" / "X deflected Hindering Shot. (a vs b)", `rangedContestNotice` in `src/net/ability-message.ts`; a player
+   target gets an 81 67 line instead, 0x7a0002d6 / 0x7a000218, `rangedOutcome`). A deflected shot still sends its
+   record and spends the inner strength but does nothing, so the 1-health target lives: like the items e2e's Logic
+   Barrage, the e2e casts again at it once the cooldown ends (at most 3 casts) and checks that each deflected cast still
+   sent its record and named its outcome. A recast that the server refuses ends the run without failing it.
 
 **Prerequisites** (hds data/ability_catalog.json closures, seeded in `SpyChain`): 279 / 280 through Wicked Aim 278
 (20 / 25 / 27 for 279 / 280 / 287) on the Spy core; 130 through Combat Insight 113, with Handguns 129 (Firearms Expert
@@ -342,6 +348,19 @@ counted, 4 special motions, 7 effects played (0 failures). Deadly Shot's record 
 earlier run and 6.9 s in this one (not understood; the e2e waits 10 s and also takes a late record). Earlier runs on
 this build: without `?weaken` the first throw's gunman kept a ranged session going and the next cast was refused 21
 three times; the cast-time animation's `00 00` gave 4, then 2 view errors (fixed above).
+
+**Result on PR 1205** (2026-11-25 19:26–19:33 UTC, mxo-hd `f25fb69f9`, three runs on one server): all pass. Contest
+outcomes, from `[RANGED CONTEST]` in the server's debug log (NPC defence input 0; attack input 13 for 130, 25 for 454):
+
+| Run | 130 Hindering Shot | 454 Deadly Shot |
+|---|---|---|
+| 1 (all four abilities) | hit 56 vs 35 | hit 112 vs 65 |
+| 2 | hit 12 vs 7 | hit 48 vs 29 |
+| 3 | hit 60 vs 37 | **deflect 57 vs 64**, record still sent; recast after the cooldown: hit 43 vs 33 (record 2.14 s after it), target killed, no retaliation |
+
+From `FreeCastViralRoll.Roll` (attack about N(56, 28) on 1–113 for 130 and N(62, 31) on 1–125 for 454; defence about
+N(34, 17) on 1–69), an NPC deflects about a quarter of the time. The outcome can't be forced here: `?rangedcontest`
+works only on the QA fixture.
 
 ## Our own bugs fixed
 

@@ -15,7 +15,11 @@
  * 3. check: our view got the record with the expected action and ability, aimed at the target; the action's Aggro clip
  *    started on our avatar; the observer got the same record for our player view (the clip it names is the same);
  *    no gunshot was counted for it;
- * 4. a target that survived answers the hostile ability (MobAggro.Retaliate): withdraw / run out of range, back home.
+ * 4. 130 and 454 roll a ranged hit / deflect contest first (mxo-hd PR 1205, PoisonKnifeContest; the caster's chat notice,
+ *    src/net/ability-message.ts rangedContestNotice). A deflected shot still sends the record (and spends the inner
+ *    strength) but does nothing, so the 1-health target lives: like the items e2e's Logic Barrage (castUntilHit), cast
+ *    again at it when the cooldown ends, at most 3 casts, and check that each deflected cast still sent its record;
+ * 5. a target that survived answers the hostile ability (MobAggro.Retaliate): withdraw / run out of range, back home.
  */
 import type { EntityStore } from '../game/entities';
 import type { Hud } from '../ui';
@@ -28,6 +32,7 @@ import type { CombatMount } from './mount';
 import { disengage } from './opener-e2e';
 import type { Vec3 } from './types';
 import { abilities, raiseLevel, sleep, until } from './e2e-abilities';
+import { RANGED_CONTEST_ABILITIES, rangedContestNotice, type RangedContestNotice } from '../net/ability-message';
 
 export interface ThrowsHost {
   combat: CombatMount;
@@ -66,6 +71,8 @@ const HEALTH = 30000;
 const TOO_STRONG = /^Agent /;
 const flat = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const r1 = (v: number) => Math.round(v * 10) / 10;
+const CONTESTED = new Set(Object.values(RANGED_CONTEST_ABILITIES));
+const CASTS = 3;
 
 export async function throwsE2e(h: ThrowsHost) {
   const out: Record<string, unknown> = {};
@@ -112,7 +119,7 @@ export async function throwsE2e(h: ThrowsHost) {
       await sleep(1200);
 
       await goHome(h, home);
-      let motion: ReturnType<CombatMount['checks']>['motions'][number] | undefined, target = -1, castAt = 0, shotsAtCast = 0;
+      let motion: ReturnType<CombatMount['checks']>['motions'][number] | undefined, target = -1, castAt = 0, shotsAtCast = 0, chatAt = 0;
       const tries: { view: number; name?: string | null; distance: number; motion: boolean; refused: number[] }[] = [];
       const motionsAtStart = c.checks().motions.length;
       // Ours, for this ability, since its first cast: a late record (a throttled background page) still counts.
@@ -133,6 +140,7 @@ export async function throwsE2e(h: ThrowsHost) {
         await sleep(400);
         shotsAtCast = c.controller.stats.shots;
         const refusals0 = st.refusals.length;
+        chatAt = st.chat.length;
         castAt = performance.now();
         h.hud.send.cast(t.ability);
         // Casting time 2 s, then the landing's record.
@@ -157,8 +165,35 @@ export async function throwsE2e(h: ThrowsHost) {
       run.clip = { played: clipPlayed };
       run.observer = { view: ov, records: theirs.length, action: theirs[0]?.action ?? null, clip: theirs[0] ? specialMotionClip(theirs[0].action) ?? null : null,
         ok: theirs.length > 0 && theirs.every((s) => s.action === t.action) };
+      // The ranged contest (130 / 454): on a deflect, cast again at the same target until it hits.
+      let contestOk = true;
+      if (CONTESTED.has(t.ability)) {
+        const dead = () => !!h.world.entities.get(target)?.dead || c.checks().deaths.includes(target);
+        const casts: Record<string, unknown>[] = [];
+        let n: RangedContestNotice | undefined = await notice(h, t.ability, chatAt);
+        casts.push({ n: 1, outcome: n?.outcome ?? null, rolls: n ? [n.attack, n.defense] : null, motion: true });
+        for (let i = 2; n?.outcome === 'deflect' && i <= CASTS && !dead(); i++) {
+          const cd = await until(() => st.cooldowns.get(t.ability), 2000, 50);
+          if (cd) await until(() => performance.now() >= cd.until + 150, 15000, 50);
+          h.hud.send.target(target);
+          await sleep(300);
+          const m0 = c.checks().motions.length, ch0 = st.chat.length, r0 = st.refusals.length, t0 = performance.now();
+          h.hud.send.cast(t.ability);
+          const m = await until(() => c.checks().motions.slice(m0).find((x) => x.caster === h.selfId && x.ability === t.ability), 10000, 50);
+          const refused = st.refusals.slice(r0).map((r) => r.error);
+          n = m ? await notice(h, t.ability, ch0) : undefined;
+          casts.push({ n: i, outcome: n?.outcome ?? null, rolls: n ? [n.attack, n.defense] : null, motion: !!m, afterCastMs: m ? Math.round(m.at - t0) : null, refused });
+          if (!m) break;
+        }
+        if (n?.outcome === 'hit') await until(dead, 3000, 50);
+        // Every cast the server answered sent its record, deflected or not, and each named its outcome. A recast it
+        // refused (the deflected NPC's retaliation holding us in combat) ends the run without failing it.
+        contestOk = casts.every((x) => x.motion === true || (x.refused as number[] | undefined)?.length) && casts.every((x) => !x.motion || x.outcome !== null);
+        run.contest = { casts, deflects: casts.filter((x) => x.outcome === 'deflect').length, hit: n?.outcome === 'hit', ok: contestOk };
+        h.log(`throws ${t.ability}: contest ${casts.map((x) => x.outcome ?? (x.motion ? '?' : 'no record')).join(', ')}`);
+      }
       run.target = { view: target, name: h.world.entities.get(target)?.name ?? null, dead: h.world.entities.get(target)?.dead ?? null };
-      run.pass = !!(run.motion as any).match && clipPlayed && !!(run.observer as any).ok;
+      run.pass = !!(run.motion as any).match && clipPlayed && !!(run.observer as any).ok && contestOk;
       h.log(`throws ${t.ability} (${t.name}) on ${h.world.entities.get(target)?.name}: ${run.pass ? 'pass' : 'FAIL'}`);
       run.retaliation = await disengage(h, target, shotsAtCast);
     }
@@ -172,6 +207,17 @@ export async function throwsE2e(h: ThrowsHost) {
     h.watch.parsed.delete(onWatch);
     offClient();
   }
+}
+
+/** The caster's contest notice for `ability` in the chat since `from` (it comes with the landing, by the record). */
+async function notice(h: ThrowsHost, ability: number, from: number): Promise<RangedContestNotice | undefined> {
+  return until(() => {
+    for (const e of h.hud.state.chat.slice(from)) {
+      const n = e.line.kind === 'system' ? rangedContestNotice(e.line.text) : null;
+      if (n && n.ability === ability) return n;
+    }
+    return undefined;
+  }, 3000, 50);
 }
 
 /**

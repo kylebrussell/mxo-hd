@@ -50,3 +50,33 @@ export function viralOutcome(b: Uint8Array, ability?: number): 'hit' | 'deflect'
   if (!m || (ability !== undefined && m.ability !== ability)) return null;
   return m.stringId === ABILITY_LINE.viralHit ? 'hit' : m.stringId === ABILITY_LINE.viralDeflect ? 'deflect' : null;
 }
+
+/**
+ * The at-rest ranged specials' contest (mxo-hd PR 1205, PoisonKnifeContest: Poison Knife 146, Hindering Shot 130, Deadly
+ * Shot 454): the same attack-against-defence roll. A player target gets an 81 67 line, 0x7a0002d6 on a hit and 0x7a000218
+ * on a deflect. The caster only gets a system chat notice (the source string ids aren't identified yet):
+ * "<ability> hit <target>. (a vs b)" or "<target> deflected <ability>. (a vs b)". A deflected shot is still fired: the
+ * PlayThrow record comes, but there's no damage, state or modifiers, and the inner strength is still spent.
+ */
+export const RANGED_LINE = { hit: 0x7a0002d6, deflect: 0x7a000218 } as const;
+export const RANGED_CONTEST_ABILITIES: Record<string, number> = { 'Poison Knife': 146, 'Hindering Shot': 130, 'Deadly Shot': 454 };
+
+export interface RangedContestNotice { outcome: 'hit' | 'deflect'; ability: number; name: string; target: string; attack: number; defense: number }
+
+const NAMES = Object.keys(RANGED_CONTEST_ABILITIES).join('|');
+const NOTICE = new RegExp(String.raw`^(?:(?<dtarget>.+) deflected (?<dname>${NAMES})|(?<hname>${NAMES}) hit (?<htarget>.+))\. \((?<a>-?\d+) vs (?<d>-?\d+)\)$`);
+
+/** The caster's contest notice, or null for any other line. */
+export function rangedContestNotice(text: string): RangedContestNotice | null {
+  const m = NOTICE.exec(text.trim());
+  if (!m?.groups) return null;
+  const g = m.groups, deflect = g.dname !== undefined, name = deflect ? g.dname : g.hname;
+  return { outcome: deflect ? 'deflect' : 'hit', ability: RANGED_CONTEST_ABILITIES[name], name, target: deflect ? g.dtarget : g.htarget, attack: Number(g.a), defense: Number(g.d) };
+}
+
+/** A ranged contest's outcome for `ability` from the recipient's 81 67 line: 'hit', 'deflect', or null (another line). */
+export function rangedOutcome(b: Uint8Array, ability?: number): 'hit' | 'deflect' | null {
+  const m = parseAbilityMessage(b);
+  if (!m || (ability !== undefined && m.ability !== ability)) return null;
+  return m.stringId === RANGED_LINE.hit ? 'hit' : m.stringId === RANGED_LINE.deflect ? 'deflect' : null;
+}
