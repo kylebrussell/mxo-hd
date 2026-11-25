@@ -204,6 +204,17 @@ async function useInstall(fs: InstallFS) {
   objects.log = log;
   renderer.drawables.add(objects);
   nav.gate = objects.gate;
+  // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
+  // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
+  {
+    const mp = (window as any).mxoPlay;
+    if (mp.props) { renderer.drawables.delete(mp.props); mp.props.dispose(); }
+    const { WorldProps } = await import('./world/props');
+    mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    mp.props.log = log;
+    renderer.drawables.add(mp.props);
+  }
+  // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   select = new SelectScreen(avatars);
@@ -295,35 +306,64 @@ async function showSelect() {
   box.append(c);
 }
 
-/** Personality traits as the creation screen orders them (CHARACTER-CREATION-PERSONALITY.md: UI index -> TraitID). */
-const TRAITS = [308, 304, 303, 306, 305, 302, 307, 299, 301, 300];
-function createForm(box: HTMLElement) {
-  if (box.querySelector('.create')) return;
-  const f = document.createElement('div');
-  f.className = 'create';
-  f.innerHTML = `<label>Handle <input name="handle" size="12" /></label><label>First <input name="first" size="8" value="Web" /></label>` +
-    `<label>Last <input name="last" size="8" value="Client" /></label><label>Trait <select name="trait">${TRAITS.map((t, i) => `<option value="${t}">${i + 1} (${t})</option>`).join('')}</select></label>` +
-    `<button name="go">Create and enter</button>`;
-  const get = (n: string) => (f.querySelector(`[name=${n}]`) as HTMLInputElement).value;
-  (f.querySelector('[name=go]') as HTMLButtonElement).onclick = () =>
-    createCharacter({ handle: get('handle'), first: get('first'), last: get('last'), background: 'Made in the browser client', trait: Number(get('trait')) })
-      .catch((e) => log('create: ' + (e as Error).message));
-  box.append(f);
+// [world8 create] The creation screen (src/game/create-panel.ts): name, trait, sex, body and every appearance choice of
+// the install's StartingCharacterData.xml, previewed as the select screen's only avatar; margin 0c gets the 16 fields.
+// mxoPlay.createCharacter({ handle, sex: 'female', body: 'slender', head, hair, clothes: { shirt: 842 }, ... }) creates
+// and enters the world, and returns what it sent plus the server's row and self-view RSI (compareCreated).
+let creationData: { store: AssetStore; data: Promise<import('./game/creation-data').CreationData> } | undefined;
+async function loadCreation() {
+  if (!store || !avatars) throw new Error('open an install first');
+  if (creationData?.store !== store) {
+    const lib = avatars.lib.rsiLibrary();
+    creationData = { store, data: import('./game/creation-data').then((m) => m.loadCreationData(store!, lib)) };
+  }
+  const data = await creationData.data;
+  return { data, panel: await import('./game/create-panel'), appearance: await import('./game/appearance') };
 }
+let createPanel: import('./game/create-panel').CreatePanel | undefined;
+function createForm(_box: HTMLElement) {
+  if (createPanel?.el.isConnected) return;
+  log('creation: reading the install…');
+  loadCreation().then(({ data, panel }) => {
+    log(`creation: ready in ${data.ms} ms (${data.catalog.male.unresolved.length + data.catalog.female.unresolved.length} unresolved choices)`);
+    createPanel = new panel.CreatePanel({
+      data,
+      preview: (rsi) => { if (!net.inWorld) select?.show([{ charId: -1, handle: '', rsi, source: 'none' }]); },
+      onCreate: async (r) => { await createCharacter(r); createPanel?.close(); },
+      onCancel: () => { void showSelect(); },
+    });
+    document.body.append(createPanel.el);
+  }).catch((e) => log('creation: ' + (e as Error).message));
+}
+async function scriptedCreate(o: import('./game/create-panel').CreateOptions) {
+  const { data, panel } = await loadCreation();
+  const req = panel.createRequest(data, o);
+  const sent = panel.describeRequest(data, req);
+  const created = await createCharacter(req);
+  const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1)?.attrs.RSIDescription ?? null;
+  let row: number[] | null = null;
+  if (client!.hello?.dev) {
+    try { row = ((await (await fetch(`${devBase()}/dev/rsi?user=${encodeURIComponent(net.user)}`)).json()) as { charId: number; values: number[] }[]).find((x) => x.charId === created.charId)?.values ?? null; } catch { /* not a dev server */ }
+  }
+  return { ...created, ...sent, server: panel.compareCreated(sent.row, row, self) };
+}
+Object.assign((window as any).mxoPlay, { createCharacter: scriptedCreate, creation: () => loadCreation().then((x) => x.data), get createPanel() { return createPanel; } });
 
 /** Margin character creation, then into the world on the same margin (proxy create). Throwaway DB only. */
-async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number }) {
+async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number; appearance?: import('./game/appearance').Appearance }) {
   if (!client) throw new Error('log in first');
-  log(`creating ${c.handle} (trait ${c.trait})…`);
+  log(`creating ${c.handle} (trait ${c.trait}${c.appearance ? ', ' + c.appearance.sex : ''})…`);
   const mark = client.rpcs.length;
   remountHud();
-  const created = await client.create(c);
+  const { appearance, ...rest } = c;
+  const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance) : undefined });
   log(`created ${created.handle} (${created.charId})`);
   net.characters.push({ handle: created.handle, charId: created.charId });
   net.charId = created.charId; net.handle = created.handle;
   await enterLoaded(mark);
   return created;
 }
+// [/world8 create]
 
 async function enterWorld(charId: number, handle: string) {
   if (!client || !store || !renderer || !wasm) throw new Error('connect and open an install first');
