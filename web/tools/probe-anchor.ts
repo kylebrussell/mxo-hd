@@ -72,3 +72,23 @@ if (cmd === 'pair') {
   }
   for (const [k, v] of [...m].sort()) { console.log(k, v.length); for (const s of v.slice(0, Number(process.argv[3] ?? 10))) console.log('   ', s); }
 }
+if (cmd === 'tree') {
+  for (const x of all) if (x.file.toLowerCase() === process.argv[3].toLowerCase()) {
+    const w = x.w;
+    console.log('  '.repeat(x.depth) + `${w.name} [${w.className}${w.action !== 'NoOp' ? ' ' + w.action : ''}] ${w.x},${w.y} ${w.w}x${w.h} snap ${w.snapTL}/${w.snapBR} text ${w.textId.toString(16)} imgs ${w.images.map((i) => `${i.state}:${i.rid.toString(16)}${i.keys.length ? '×' + i.keys.length : ''}`).join(',')}${w.fxRid ? ' fx ' + w.fxRid.toString(16) : ''}`);
+  }
+}
+if (cmd === 'fx') {
+  const m = new Map<string, number>();
+  for (const x of all) if (x.w.classId === 18) {
+    const k = `${x.w.images.length} imgs, keys ${x.w.images.map((i) => i.keys.length).join('/')}, rid ${x.w.images.map((i) => i.rid.toString(16)).join('/')}`;
+    m.set(k, (m.get(k) ?? 0) + 1);
+    if (/^(Player|Target|ToolBar|Compass|Chat_Text|Chat_Toolbar|Tabs|LagMeter|MiniGroup|Inventory|Map|Casting|BuffsHud)$/.test(x.file)) console.log(x.file, x.w.name, `${x.w.x},${x.w.y} ${x.w.w}x${x.w.h}`, 'fx', x.w.fxRid.toString(16), x.w.fxScale, k, 'parent', x.w.parent?.name);
+  }
+  console.log([...m].sort((a, b) => b[1] - a[1]).slice(0, 15));
+  const names = new Map<string, number>(); for (const x of all) if (x.w.classId === 18) { const n = x.w.name.replace(/\d+/g, '#'); names.set(n, (names.get(n) ?? 0) + 1); }
+  console.log([...names].sort((a, b) => b[1] - a[1]).slice(0, 30));
+}
+if (cmd === 'fxkeys') {
+  for (const x of all) if (x.w.classId === 18 && (x.w.images.some((i) => i.rid) || /Chat/.test(x.w.name))) console.log(x.file, x.w.name, `${x.w.x},${x.w.y} ${x.w.w}x${x.w.h}`, 'fx', x.w.fxRid.toString(16), x.w.fxScale, x.w.images.map((i) => `${i.state}:${i.rid.toString(16)} src ${i.src.x},${i.src.y},${i.src.w}x${i.src.h} frame ${i.frame.w}x${i.frame.h} keys ${i.keys.map((k) => k.sx + ',' + k.sy + '/' + k.ms).join(' ')}`).join(' | '), 'parent', x.w.parent?.name);
+}

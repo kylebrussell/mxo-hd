@@ -1,11 +1,30 @@
 /**
  * The client's UI art, decoded from the user's install at runtime: a .uia image block names a texture rid
  * (resource/interface/GUI/textures/*.txa, A8R8G8B8 or BC1/2/3) and a source rect in it. Each texture is decoded once
- * on the CPU into a canvas and handed to the DOM as a blob: URL (memory only; never written anywhere).
+ * on the CPU into a canvas and handed to the DOM as a blob: URL.
+ *
+ * Decoding the HUD's textures takes ~1.75 s, so the decoded result is kept in this browser's local derived-data cache
+ * (src/cache/opfs.ts: the Origin Private File System, keyed by a fingerprint of the install's rezmap.ltb, never
+ * uploaded) as a PNG per texture. A later load reads the PNG and lets the browser decode it natively.
  */
 import type { AssetStore } from '../../assets';
 import { parseTxa } from '../../formats/txa';
 import { txaToRgba } from '../install/pixels';
+import { DerivedCache, fingerprint } from '../../cache/opfs';
+
+/** Bump when the decoded output changes (part of every cache key). */
+export const UI_ART_CACHE_VERSION = 1;
+const cacheKey = (rid: number) => `uiart${UI_ART_CACHE_VERSION}-${(rid >>> 0).toString(16).padStart(8, '0')}`;
+
+/** The derived-data cache for this install (null where OPFS is unavailable, or with ?nocache). */
+export async function openUiArtCache(store: AssetStore): Promise<DerivedCache | null> {
+  try {
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('nocache')) return null;
+    const src = await store.fs.open('rezmap.ltb');
+    const head = await src.read(0, Math.min(src.size, 1 << 16));
+    return await DerivedCache.open(fingerprint(head) + '-' + src.size.toString(16));
+  } catch { return null; }
+}
 
 export interface UiTexture { rid: number; url: string; width: number; height: number; canvas: HTMLCanvasElement }
 
@@ -15,8 +34,11 @@ export class UiArt {
   private urls: string[] = [];
   readonly failed = new Set<number>();
   decodeMs = 0;
+  /** Textures read from the local cache / decoded from the install (and written to the cache). */
+  cacheHits = 0;
+  cacheMisses = 0;
 
-  constructor(private store: AssetStore | undefined) {}
+  constructor(private store: AssetStore | undefined, private disk: DerivedCache | null = null) {}
 
   /** The texture if it is already decoded (sync), else undefined. */
   get(rid: number): UiTexture | undefined { return this.done.get(rid >>> 0); }
@@ -59,20 +81,42 @@ export class UiArt {
   private async decode(rid: number): Promise<UiTexture | undefined> {
     const store = this.store;
     if (!store?.has(rid) || typeof document === 'undefined') return undefined;
+    const t0 = performance.now();
+    const cached = await this.fromCache(rid);
+    if (cached) { this.cacheHits++; this.decodeMs += performance.now() - t0; return cached; }
     try {
-      const t0 = performance.now();
       const px = txaToRgba(parseTxa(await store.read(rid)));
       const c = document.createElement('canvas');
       c.width = px.width; c.height = px.height;
       c.getContext('2d')!.putImageData(new ImageData(px.rgba, px.width, px.height), 0, 0);
       const blob = await new Promise<Blob | null>((res) => c.toBlob(res));
       const url = blob ? URL.createObjectURL(blob) : c.toDataURL();
-      if (blob) this.urls.push(url);
+      if (blob) {
+        this.urls.push(url);
+        if (this.disk) { this.cacheMisses++; blob.arrayBuffer().then((b) => this.disk!.put(cacheKey(rid), new Uint8Array(b))); }
+      }
       this.decodeMs += performance.now() - t0;
       return { rid, url, width: px.width, height: px.height, canvas: c };
     } catch {
       return undefined;
     }
+  }
+
+  private async fromCache(rid: number): Promise<UiTexture | undefined> {
+    if (!this.disk || typeof createImageBitmap !== 'function') return undefined;
+    const bytes = await this.disk.get(cacheKey(rid));
+    if (!bytes) return undefined;
+    try {
+      const blob = new Blob([bytes as BlobPart], { type: 'image/png' });
+      const bmp = await createImageBitmap(blob);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      c.getContext('2d')!.drawImage(bmp, 0, 0);
+      bmp.close();
+      const url = URL.createObjectURL(blob);
+      this.urls.push(url);
+      return { rid, url, width: c.width, height: c.height, canvas: c };
+    } catch { return undefined; }
   }
 
   destroy() { for (const u of this.urls) URL.revokeObjectURL(u); this.urls = []; }
