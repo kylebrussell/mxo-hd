@@ -10,7 +10,7 @@ Evidence (screenshots, the e2e result) is in the notes folder `s8world-evidence/
 | Jump, Hyper Jump | `src/input/movement.ts`, `src/input/world-moves.ts` | `?e2e=world`: both accepted (80 c3 echo in 10-19 ms), landed on nav, saved position = landing |
 | Run Lock, Hyper Speed | same | run lock 455 → 1627 units/s; Hyper Speed MovementScale 0.45 from the server (run 1600 → 2320) |
 | Extra hot bars | `src/input/actions.ts`, `src/input/hud-actions.ts`, `UiaHotbar` in `src/ui/uia/hud.ts` | unit tests; Bar 1-10, next / previous, row-2 slots |
-| Ambient music | `src/audio/*`, `src/formats/music-mfb.ts`, `dmsegment.ts`, `metr-props.ts` | RichlandAM in Mara (DRic), DowntownAM after the hardline trip (DDtn); night → RichlandPM |
+| Ambient music | `src/audio/*`, `src/formats/music-mfb.ts`, `dmsegment.ts`, `metr-props.ts` | RichlandAM in Mara (DRic), DowntownAM after the hardline trip (DDtn); night → RichlandPM; in `?e2e=fight` Combat, then back through the score's exit segment (`Combat -> RichlandAM (transition ShriekExit2.sgt)`) |
 | Sky: sun, moon, stars | `src/world/sky.ts`, `sky-bodies.ts`, `game-clock.ts` | `world-03-sky-sun-08h.jpg`, `-12h`, `world-03-sky-moon-00h.jpg` |
 | Ground detail | `src/render/material.ts`, `src/world/sector-build.ts` (commit c6b75e6) | `surface-decal-bench-*-on/off.jpg`, `surface-bumpenv-floor-classic-on/off.jpg` |
 | Props | `src/world/props.ts` | 53 props drawn within 4000 of the Mara spawn (filing cabinets, dressers, computers, desks) |
