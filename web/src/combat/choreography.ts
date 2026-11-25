@@ -58,7 +58,8 @@ export type HitSource = 'abilityInvoke' | 'marker' | 'reaction' | 'fraction' | '
  * track), from the clips' `.ana` events when `events` knows them:
  *  1. the first `ability_invoke` key on the aggressor's clips (what the client uses, 62659db0);
  *  2. the first hit/block/shot marker (`mc hit_mf`, `wc shot_hf`, ...) on the track of the fighter who is hit:
- *     the defender for AHITS_*, the aggressor for AMISSES_DHITS, either for AHITS_DHITS. The install measures it:
+ *     the defender for AHITS_*, the aggressor for AMISSES_DHITS, either for AHITS_DHITS and for moves with no outcome
+ *     bit (opportunity attacks, specials). The install measures it:
  *     10,719 of 11,265 hit exchanges carry one; median 10 ms after the reaction clip starts (tools/probe-combat-events.ts);
  *  3. without events: the defender track's second clip (its reaction), else `fraction` of the exchange.
  */
@@ -83,9 +84,11 @@ export function hitTiming(main: IlMove | undefined, fraction = 0.5, events?: (an
   if (events) {
     const inv = first(main.aggressor, ABILITY_INVOKE);
     if (inv !== undefined) return { ms: Math.round(inv), source: 'abilityInvoke', track: 'aggressor' };
+    // Moves without an outcome bit (opportunity attacks, specials such as ability moves) say nothing about who is
+    // hit: the first marker on either track, the defender's first.
     const o = main.flagInfo.outcome;
-    const d = o === 'AHITS_DMISSES' || o === 'AHITS_DHITS' ? first(main.defender, HIT_MARKER) : undefined;
-    const a = o === 'AMISSES_DHITS' || o === 'AHITS_DHITS' ? first(main.aggressor, HIT_MARKER) : undefined;
+    const d = o === undefined || o === 'AHITS_DMISSES' || o === 'AHITS_DHITS' ? first(main.defender, HIT_MARKER) : undefined;
+    const a = o === undefined || o === 'AMISSES_DHITS' || o === 'AHITS_DHITS' ? first(main.aggressor, HIT_MARKER) : undefined;
     if (d !== undefined && (a === undefined || d <= a)) return { ms: Math.round(d), source: 'marker', track: 'defender' };
     if (a !== undefined) return { ms: Math.round(a), source: 'marker', track: 'aggressor' };
   }

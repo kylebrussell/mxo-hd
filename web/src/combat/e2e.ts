@@ -24,6 +24,8 @@ export interface FightHost {
   /** Ability to load and use in the fight (Stage 6's Cheap Shot), with the slot to load it into. */
   ability?: { id: number; slot: number };
   gunGoid?: number;
+  /** NPC health for ?weaken. */
+  weaken?: number;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -32,10 +34,14 @@ async function until<T>(f: () => T | undefined | null | false, ms: number, step 
   for (;;) { const v = f(); if (v) return v; if (performance.now() > end) return undefined; await sleep(step); }
 }
 
+/** Agents out-fight a level-10 test character in two rounds (they hit for ~300): the fight picks anything else first. */
+const TOO_STRONG = /^Agent /;
+
 function nearestNpc(h: FightHost, exclude: Set<number>) {
   const f = h.feet();
   return [...h.world.entities.values()]
-    .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !exclude.has(e.view) && (h.hud.state.entities.get(e.view)?.health ?? 1) > 0)
+    .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !exclude.has(e.view) && !TOO_STRONG.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200
+      && (h.hud.state.entities.get(e.view)?.health ?? 1) > 0)
     .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
     .sort((a, b) => a.d - b.d)[0];
 }
@@ -53,7 +59,7 @@ export async function fightE2e(h: FightHost) {
   const out: Record<string, unknown> = {};
   const c = h.combat;
   const used = new Set<number>();
-  h.chat('?weaken 150'); // dev: nearby NPCs to 150 health, so the fight ends in a few rounds
+  h.chat(`?weaken ${h.weaken ?? 60}`); // dev: nearby NPCs to this health, so the fight ends in a few rounds
   await sleep(800);
 
   // ---- abilities: test characters start with everything unloaded; load the one the fight uses
@@ -63,20 +69,25 @@ export async function fightE2e(h: FightHost) {
     out.abilityLoaded = !!loaded;
   }
 
-  // ---- close combat
-  const n = nearestNpc(h, used);
-  if (!n) { out.error = 'no hostile NPC in view'; out.pass = false; return out; }
-  used.add(n.e.view);
-  const npc = n.e.view;
-  out.melee = { npc, name: n.e.name, distance: Math.round(n.d) };
-  const healthBefore = h.hud.state.entities.get(npc)?.health;
-  const standAt = await approach(h, npc, 220);
-  h.combat.act.target(npc);
-  await sleep(400);
-  const before = c.checks();
-  c.act.engage();
-  const started = await until(() => c.checks().fights.started > before.fights.started, 10000);
-  if (!started) { Object.assign(out.melee as object, { standAt, error: 'no combat init after 40' }); out.pass = false; return out; }
+  // ---- close combat (an NPC that won't fight, e.g. a friendly one, is skipped: up to three tries)
+  const tried: unknown[] = [];
+  let npc = -1, standAt = 0, healthBefore: number | undefined, before = c.checks();
+  for (let i = 0; i < 3 && npc < 0; i++) {
+    const n = nearestNpc(h, used);
+    if (!n) break;
+    used.add(n.e.view);
+    healthBefore = h.hud.state.entities.get(n.e.view)?.health;
+    standAt = await approach(h, n.e.view, 220);
+    h.combat.act.target(n.e.view);
+    await sleep(400);
+    before = c.checks();
+    c.act.engage();
+    const started = await until(() => c.checks().fights.started > before.fights.started, 8000);
+    tried.push({ view: n.e.view, name: n.e.name, distance: Math.round(n.d), standAt: Math.round(standAt), started: !!started });
+    if (started) npc = n.e.view;
+  }
+  out.melee = { npc, name: h.world.entities.get(npc)?.name, tried };
+  if (npc < 0) { Object.assign(out.melee as object, { error: 'no NPC accepted close combat' }); out.pass = false; return out; }
   // two rounds at Speed, then Power and the ability
   await until(() => c.checks().rounds.length >= before.rounds.length + 2, 15000);
   c.act.tactic(Tactic.Power);

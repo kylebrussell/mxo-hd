@@ -94,7 +94,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, get combat() { return combat; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -373,6 +373,17 @@ async function startCombat() {
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
 }
 
+/** The scripted fight (src/combat/e2e.ts); ?ability=&slot=&gun=&weaken= override the defaults. */
+function fight() {
+  if (!combat || !gameHud || !client) throw new Error('not in world');
+  return fightE2e({
+    combat, world, hud: gameHud, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z, RUN), chat: (t) => client!.chat(t), log,
+    ability: { id: Number(params.get('ability') ?? 198), slot: Number(params.get('slot') ?? 5) },
+    gunGoid: params.get('gun') === '0' ? undefined : Number(params.get('gun') ?? 2565),
+    weaken: Number(params.get('weaken') ?? 60),
+  });
+}
+
 // ---------------------------------------------------------------- checks used by the e2e run
 /** Our nav answer at the current position against the server's ?sector "Nav: … region R polygon P floor F". */
 async function navCheck() {
@@ -551,11 +562,7 @@ async function e2e() {
     out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass);
     if (params.get('e2e') === 'fight') {
       if (!combat) throw new Error('combat did not mount');
-      out.fight = await fightE2e({
-        combat, world, hud: gameHud!, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z, RUN), chat: (t) => client!.chat(t), log,
-        ability: { id: Number(params.get('ability') ?? 198), slot: Number(params.get('slot') ?? 5) },
-        gunGoid: params.get('gun') === '0' ? undefined : Number(params.get('gun') ?? 2565),
-      });
+      out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
     }
     if (params.get('e2e') === 'relog') {
