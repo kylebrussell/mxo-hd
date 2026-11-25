@@ -3,6 +3,27 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Opener retaliation hold, Suplex, PlayThrow special motions (`e14de84`, hds `2dbcea49b` + PR 1203)
+
+- **Opener e2e on PR 1203:** the opener round now plays in full before NPCs fight back, and a recast during the round
+  is refused with 23, never 21. The server holds retaliation for move length + about 0.7 s: 3.6 s for 286 Twist Throw,
+  5.6 s for 387 Running Bulldog and 4.9 s for 287 Suplex (19597). Suplex was added to `?e2e=opener`; the e2e raises
+  the character to level 15 with `?addexp` for its memory. The fixed wait and the per-opener `?health` are gone.
+  Disengaging between openers stays, since the retaliation still comes after the round.
+- **PlayThrow special motions (PR 1200):** the record (a targeted animation block in Aggro stance with its action byte)
+  is decoded as its own event instead of a gunshot (`src/net/combat.ts`, all 20 built-in actions named). It plays
+  `Aggro_<action>` on the caster, with the `fx knife_throw` effect or a muzzle flash at each `Weapon_Fire` key.
+  `tools/probe-throws.ts` finds 19 of the 20 clips in the install; 0x5b Suppression Fire has none. New `?e2e=throws`
+  passes for 279, 280, 130 and 454. The observer gets the matching record, but has no avatars to play it on.
+- **Fixes:** the view parser reads past the closing `00 00` that the server's cast-time animation leaves in a list
+  (4 view errors before). e2e runs stop after 20 s, and the disengage tries sideways. The proxy has a new
+  `/dev/debuglog` route for the server's `DebugLog.txt`.
+- **Evidence:** `docs/COMBAT.md`; `throws-evidence/` (JSON and text). Opener, throws, fight, relog and items pass.
+  526 tests pass, and tsc, build and proxy build are clean.
+- **Open:** with the browser pane hidden, throttled timers once made 387's travel check fail; it passed on the rerun.
+  Deadly Shot's record sometimes comes late (2.9–6.9 s). New proposals are in `docs/COMBAT.md`: drop the trailing
+  `00 00` in `sendPlayerAnimation`, and look at the Deadly Shot delay.
+
 ## 2026-11-25: Follow-ups on newer mxo-hd builds (`d4454de`, hds `36db113aa`)
 
 - **Fixes:**
