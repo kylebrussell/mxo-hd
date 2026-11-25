@@ -93,6 +93,8 @@ export function parsePosition(attrHex: string | undefined): [number, number, num
 export interface StateUpdate { view: number; offset: number; flags: number; action?: number; yaw?: number; pos?: [number, number, number] }
 
 /**
+ * @deprecated Stage 2's byte search, kept for its tests: play.ts now parses whole lists with src/net/views.ts.
+ *
  * Another player's movement as the server relays it to this client (WorldServer.SendViewPacketToAllPlayers +
  * SelfViewUpdate.ToForwardedUpdate): `<view u16 LE> 01 <flags> [action] [yaw] [x y z]`. View updates carry no lengths,
  * so this searches the raw 03 list for the view id followed by a state part whose flags hold a position.

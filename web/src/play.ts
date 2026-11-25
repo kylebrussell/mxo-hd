@@ -1,18 +1,28 @@
 /**
- * Stage 2: the browser client in the world. Log in through the proxy, pick a character, load the .metr the server
- * names (RPC 06), say the map is loaded (RPC 05), spawn where the server's self-view creation puts us, walk and send
- * our position (03 self-view updates), and show the server's side of it: its ?sector answer, what it relays to the
- * dev observer character, and (dev only) the position it saved in the disposable database.
+ * The browser client in the world (Stages 2 and 4). Log in through the proxy, pick a character, load the .metr the
+ * server names (RPC 06), say the map is loaded (RPC 05), spawn where the server's self-view creation puts us, walk on
+ * the district's nav mesh (ground, walls, falls) and send our position (03 self-view updates).
+ *
+ * Stage 4: every 03 list is parsed entry by entry (src/net/views.ts) into an entity store (src/game/entities.ts):
+ * other players, NPCs and objects appear as placeholder markers (src/render/markers.ts) with nameplates, move with
+ * interpolation and disappear on view delete. The dev observer's stream goes through a second store, which is how the
+ * e2e run checks what the server relays about us.
  */
 import { AssetStore } from './assets';
 import type { SectorInfo } from './formats/metr';
 import { ProxyClient } from './net/client';
-import { RPC, findStateUpdates, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte } from './net/protocol';
+import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw } from './net/protocol';
+import { hintFrom } from './net/views';
+import { Entity, EntityStore } from './game/entities';
+import { Nameplates, Plate } from './game/nameplates';
+import { MarkerRenderer } from './render/markers';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
-import { loadDistrict, loadWorldIndex, nearestSectors } from './world/district';
+import { loadWorldIndex, nearestSectors } from './world/district';
+import { World } from './world/world';
+import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -28,41 +38,88 @@ const log = (s: string) => {
   console.log('[play]', s);
 };
 
-const EYE = 165;          // eye height above the feet, world units (~cm)
+/** Eye height above the server position (which is 95 above the floor): eyes about 165 above the floor. */
+const EYE = 70;
 const WALK = 450, RUN = 1600;
 const SEND_MS = 100;      // position updates at 10 Hz while moving
+const SELF_MARKER = -2;   // marker id of our own body (third person)
 
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
+let markers: MarkerRenderer | undefined;
+let streaming: World | undefined;
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
+let thirdPerson = params.has('third');
+
+/** What this client sees (src self) and what the dev observer sees (src observer). */
+const world = new EntityStore();
+const watch = new EntityStore();
+const nav = new NavWorld();
+const plates = new Nameplates($('plates'));
 
 const net = {
   user: '', handle: '', charId: 0, metr: '', env: '',
   spawn: null as V3 | null, feet: null as V3 | null,
   inWorld: false, movesSent: 0, lastSent: null as V3 | null, lastSentAt: 0,
+  /** Every position sent, as the f32 values on the wire. */
+  sentPositions: [] as V3[],
   serverSays: null as null | { text: string; at: number },
   sector: null as null | { text: string; at: number },
-  observed: null as null | { pos: V3; yaw?: number; at: number; count: number },
   observerView: null as number | null,
+  /** Each position the observer's parsed stream carried for our view, and whether it equals one we sent. */
+  relayed: { count: 0, matched: 0, unmatched: [] as V3[], last: null as V3 | null, at: 0 },
   saved: null as null | { X: number; Y: number; Z: number; at: number },
-  others: new Map<number, { name: string; pos: V3 | null; seen: number; moved?: number }>(),
   sectors: [] as SectorInfo[],
   loaded: null as unknown,
+  navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
-const state = { net, lines, e2e: null as unknown };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, walkTo, askServer, saveAndCheck, e2e };
+const state = { net, lines, e2e: null as unknown, world, watch, nav };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
 const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').replace(/\/ws$/, '');
 
+// ---------------------------------------------------------------- entities → markers
+world.on((what, e) => {
+  if (!markers) return;
+  if (what === 'add') {
+    markers.add(e.view, { kind: e.kind });
+    if (e.name) log(`sees ${e.kind} ${e.name} (view ${e.view}, goid ${e.goid}) at ${e.pos ? fmt(e.pos) : '?'}`);
+  } else if (what === 'remove') {
+    markers.remove(e.view);
+    if (e.name) log(`view ${e.view} (${e.name}) deleted`);
+  }
+});
+watch.on((what, e) => {
+  if (what === 'add' && e.name === net.handle && net.handle) {
+    net.observerView = e.view;
+    log(`observer sees ${e.name} as its view ${e.view}, created at ${e.pos ? fmt(e.pos) : '?'}`);
+  }
+  if (what === 'update' && e.view === net.observerView && e.pos && e.pos !== net.relayed.last) {
+    const p = e.pos;
+    net.relayed.count++; net.relayed.last = p; net.relayed.at = performance.now();
+    if (net.sentPositions.some((s) => s[0] === p[0] && s[1] === p[1] && s[2] === p[2])) net.relayed.matched++;
+    else if (net.relayed.unmatched.length < 20) net.relayed.unmatched.push(p);
+  }
+  if (what === 'remove' && e.view === net.observerView) {
+    log(`observer: our view ${e.view} deleted`);
+    net.observerView = null;
+  }
+});
+
 // ---------------------------------------------------------------- install
 async function useInstall(fs: InstallFS) {
   wasm ??= await MxoWasm.load();
   renderer ??= await Renderer.create(canvas);
+  if (!markers) {
+    markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
+    renderer.drawables.add(markers);
+    markers.add(SELF_MARKER, { kind: 'self' });
+  }
   store = await AssetStore.open(fs);
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
@@ -71,17 +128,22 @@ async function useInstall(fs: InstallFS) {
 // ---------------------------------------------------------------- login → character select → world
 async function login() {
   client?.close();
+  world.clear(); watch.clear();
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
-  client.on((e) => {
+  const c = client;
+  c.on((e) => {
     if (e.t === 'problem') log(`problem (${e.src}): ${e.text}`);
     if (e.t === 'error') log(`proxy error: ${e.text}`);
-    if (e.t === 'creation') onCreation(e);
-    if (e.t === 'view' && e.src === 'observer' && net.observerView != null) onObserverView(client!.views[client!.views.length - 1].bytes);
-    if (e.t === 'view' && e.src === 'self') onOwnView(client!.views[client!.views.length - 1].bytes);
+    if (e.t === 'creation') (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
+    if (e.t === 'view') {
+      const v = c.views[c.views.length - 1];
+      (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
+      if (e.src === 'self') onOwnCorrection();
+    }
     if (e.t === 'rpc' && e.src === 'self') {
-      const r = client!.rpcs[client!.rpcs.length - 1];
+      const r = c.rpcs[c.rpcs.length - 1];
       const chat = r && parseChat(r.bytes);
       if (chat) {
         net.serverSays = { text: chat.text, at: performance.now() };
@@ -95,10 +157,10 @@ async function login() {
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
   const box = $('chars');
   box.innerHTML = '';
-  for (const c of auth.characters) {
+  for (const ch of auth.characters) {
     const b = document.createElement('button');
-    b.textContent = `${c.handle} (${c.charId})`;
-    b.onclick = () => enterWorld(c.charId, c.handle).catch((e) => log('error: ' + (e as Error).message));
+    b.textContent = `${ch.handle} (${ch.charId})`;
+    b.onclick = () => enterWorld(ch.charId, ch.handle).catch((e) => log('error: ' + (e as Error).message));
     box.append(b);
   }
   return auth;
@@ -118,13 +180,13 @@ async function enterWorld(charId: number, handle: string) {
     }
   }
   log(`world session up (${(performance.now() - t0).toFixed(0)} ms); waiting for the server's world load (RPC 06)`);
-  const world = await client.waitFor(() => {
-    for (const r of client!.rpcs) if (r.src === 'self') { const w = parseLoadWorld(r.bytes); if (w) return w; }
+  const w = await client.waitFor(() => {
+    for (const r of client!.rpcs) if (r.src === 'self') { const x = parseLoadWorld(r.bytes); if (x) return x; }
     return null;
   }, 'RPC 06 (load world)');
-  net.metr = world.metr; net.env = world.env;
-  log(`server says load ${world.metr}${world.env ? ' (' + world.env + ')' : ''}`);
-  net.sectors = await loadWorldIndex(store, world.metr);
+  net.metr = w.metr; net.env = w.env;
+  log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}`);
+  net.sectors = await loadWorldIndex(store, w.metr);
 
   client.rpc(RPC.spawnReady);
   log('sent 05 CLIENT_SPAWN_READY; waiting for the self spawn');
@@ -139,18 +201,19 @@ async function enterWorld(charId: number, handle: string) {
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
-  const g = await loadDistrict(store, wasm, net.sectors, { sectors: pick.map((s) => s.index), includeProps: true });
-  renderer.setGeometry(g);
-  const queue = [...g.textures];
-  const worker = async () => {
-    for (let rid; (rid = queue.pop()) !== undefined;) {
-      if (!store!.has(rid) || renderer!.hasTexture(rid)) continue;
-      renderer!.addTexture(rid, await store!.read(rid), wasm!);
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(performance.now() - t1) };
-  log(`loaded ${g.stats.triangles.toLocaleString()} tris in ${(performance.now() - t1).toFixed(0)} ms`);
+  // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts).
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? 'medium', log });
+  await streaming.ready(spawn);
+  const g = { stats: { triangles: streaming.stats().triangles } };
+  const t2 = performance.now();
+  const navCount = await loadNav(pick);
+  net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
+  log(`loaded ${g.stats.triangles.toLocaleString()} tris in ${(t2 - t1).toFixed(0)} ms; nav for ${navCount} sectors in ${(performance.now() - t2).toFixed(0)} ms`);
+  // Stand on the floor the server's position is above.
+  const hit = nav.locate(spawn[0], spawn[1], spawn[2]);
+  net.navHit = hit;
+  log(hit ? `spawn on nav: sector ${hit.sector.info.index} region ${hit.region} polygon ${hit.polygon} floor ${hit.floorY.toFixed(1)} (position − 95 = ${(spawn[1] - POSITION_ABOVE_FLOOR).toFixed(1)})` : 'spawn is on no nav polygon');
 
   client.rpc(RPC.loadingComplete);
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
@@ -158,38 +221,42 @@ async function enterWorld(charId: number, handle: string) {
   cam.pitch = -0.08;
   $<HTMLButtonElement>('ask').disabled = false;
   $<HTMLButtonElement>('save').disabled = false;
-  log('in world: walk with WASD; your position goes to the server at 10 Hz');
+  log('in world: walk with WASD on the nav mesh; your position goes to the server at 10 Hz');
 }
 
-function sectorAt(p: V3) {
+async function loadNav(sectors: SectorInfo[]) {
+  let n = 0;
+  await Promise.all(sectors.map(async (s) => {
+    if (nav.has(s.index) || !s.nav || !store!.has(s.nav)) return;
+    try { nav.add(s, parseNav(await store!.read(s.nav))); n++; } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
+  }));
+  return n;
+}
+
+let navLoading = false;
+/** Walking off the loaded area: load the nav of the sectors around the new one. */
+function ensureNav(p: V3) {
+  if (navLoading || !store) return;
+  const s = sectorAt(p);
+  if (!s || nav.has(s.index)) return;
+  navLoading = true;
+  loadNav(nearestSectors(net.sectors, s, 9)).finally(() => { navLoading = false; });
+}
+
+function sectorAt(p: V3 | number[]) {
   return net.sectors.find((s) => p[0] >= s.min[0] && p[0] <= s.max[0] && p[2] >= s.min[2] && p[2] <= s.max[2]);
 }
 
-function onCreation(e: Extract<import('./net/client').ProxyEvent, { t: 'creation' }>) {
-  const pos = parsePosition(e.attrs.Position);
-  if (e.src === 'self' && e.view !== 2) {
-    net.others.set(e.view, { name: e.name ?? `goid ${e.goid}`, pos, seen: performance.now() });
-    if (e.name) log(`sees ${e.name} (view ${e.view}) at ${pos ? fmt(pos) : '?'}`);
-  }
-  if (e.src === 'observer' && e.name && e.name === net.handle) {
-    net.observerView = e.view;
-    log(`observer sees ${e.name} as its view ${e.view}, created at ${pos ? fmt(pos) : '?'}`);
-    if (pos) net.observed = { pos, at: performance.now(), count: 0 };
-  }
-}
-
-function onObserverView(section: Uint8Array) {
-  const ups = findStateUpdates(section, net.observerView!);
-  const last = ups[ups.length - 1];
-  if (last?.pos) net.observed = { pos: last.pos, yaw: last.yaw, at: performance.now(), count: (net.observed?.count ?? 0) + ups.length };
-}
-
-/** Other players' (and NPCs') movement the server relays to us, for views we know the creation of. */
-function onOwnView(section: Uint8Array) {
-  for (const [view, o] of net.others) {
-    const ups = findStateUpdates(section, view);
-    const last = ups[ups.length - 1];
-    if (last?.pos) { o.pos = last.pos; o.moved = performance.now(); }
+/** The server moving us (an own-view update with a position, e.g. a correction). */
+let ownSeen = 0;
+function onOwnCorrection() {
+  const o = world.own;
+  if (!o || o.at === ownSeen) return;
+  ownSeen = o.at;
+  const p = o.ev.state?.pos;
+  if (p && net.inWorld) {
+    log(`server set our position to ${fmt(p)} (own view, flags ${o.ev.state!.flags.toString(16)})`);
+    net.feet = [...p]; net.lastSent = [...p];
   }
 }
 
@@ -200,10 +267,19 @@ function sendPosition(force = false) {
   const moved = !net.lastSent || Math.hypot(net.feet[0] - net.lastSent[0], net.feet[1] - net.lastSent[1], net.feet[2] - net.lastSent[2]) > 1;
   if (!force && (!moved || now - net.lastSentAt < SEND_MS)) return;
   client.view(selfMoveViewList(net.feet[0], net.feet[1], net.feet[2], yawToByte(cam.yaw)));
+  net.sentPositions.push([Math.fround(net.feet[0]), Math.fround(net.feet[1]), Math.fround(net.feet[2])]);
+  if (net.sentPositions.length > 5000) net.sentPositions.splice(0, 1000);
   net.lastSent = [...net.feet]; net.lastSentAt = now; net.movesSent++;
 }
 
 function askServer() { client?.chat('?sector'); }
+
+async function askSector(): Promise<string | null> {
+  const t = performance.now();
+  askServer();
+  const reply = await client!.waitFor(() => (net.sector && net.sector.at >= t ? net.sector : null), 'the ?sector reply', 8000).catch(() => null);
+  return reply?.text ?? null;
+}
 
 async function saveAndCheck() {
   if (!client) return null;
@@ -217,23 +293,108 @@ async function saveAndCheck() {
   return net.saved;
 }
 
-/** Scripted walk: straight line to (x, z) at walking speed, sending updates as the keyboard path does. */
+/** One walking step over the nav mesh (or free in fly mode / off the mesh). */
+function stepFeet(to: V3, dt: number) {
+  const r = nav.move(net.feet!, to, dt);
+  net.feet = r.pos; net.navHit = r.hit; net.grounded = r.grounded;
+  if (r.blocked) net.blockedMoves++;
+  ensureNav(r.pos);
+  return r;
+}
+
+/** Scripted walk: straight towards (x, z) at walking speed over the nav mesh, sending updates as the keyboard does. */
 async function walkTo(x: number, z: number, speed = WALK) {
   if (!net.feet || !net.inWorld) throw new Error('not in world');
-  const from: V3 = [...net.feet];
-  const d = Math.hypot(x - from[0], z - from[2]);
-  cam.yaw = Math.atan2(x - from[0], z - from[2]);
-  const ms = (d / speed) * 1000;
-  const t0 = performance.now();
-  while (true) {
-    const t = Math.min(1, (performance.now() - t0) / ms);
-    net.feet = [from[0] + (x - from[0]) * t, from[1], from[2] + (z - from[2]) * t];
-    cam.pos = [net.feet[0], net.feet[1] + EYE, net.feet[2]];
-    sendPosition(t === 1);
-    if (t === 1) break;
+  cam.yaw = Math.atan2(x - net.feet[0], z - net.feet[2]);
+  let last = performance.now(), stuck = 0;
+  for (;;) {
     await new Promise((r) => setTimeout(r, 25));
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    const f = net.feet!, d = Math.hypot(x - f[0], z - f[2]);
+    if (d < 0.5) break;
+    const v = Math.min(d, speed * dt);
+    const before = [...f];
+    stepFeet([f[0] + ((x - f[0]) / d) * v, f[1], f[2] + ((z - f[2]) / d) * v], dt);
+    if (Math.hypot(net.feet![0] - before[0], net.feet![2] - before[2]) < 0.05 && ++stuck > 8) { log(`walk blocked at ${fmt(net.feet!)}`); break; }
+    sendPosition();
   }
+  sendPosition(true);
   return net.feet;
+}
+
+// ---------------------------------------------------------------- checks used by the e2e run
+/** Our nav answer at the current position against the server's ?sector "Nav: … region R polygon P floor F". */
+async function navCheck() {
+  const f = net.feet!;
+  const text = await askSector();
+  const m = text && /Nav: (outdoor|indoor) region (\d+) polygon (\d+) floor (-?\d+)/.exec(text);
+  const ours = nav.locate(f[0], f[1], f[2]);
+  const r = {
+    at: f.map((v) => +v.toFixed(2)),
+    server: m ? { region: +m[2], polygon: +m[3], floor: +m[4] } : null,
+    client: ours ? { sector: ours.sector.info.index, region: ours.region, polygon: ours.polygon, floor: +ours.floorY.toFixed(2) } : null,
+    feetAboveFloor: ours ? +(f[1] - ours.floorY).toFixed(2) : null,
+    match: false,
+  };
+  r.match = !!(r.server && r.client && r.server.region === r.client.region && r.server.polygon === r.client.polygon &&
+    r.server.floor === Math.trunc(ours!.floorY) && Math.abs(r.feetAboveFloor! - POSITION_ABOVE_FLOOR) < 0.5);
+  return r;
+}
+
+/**
+ * Our floor against the server's at polygons around us, beyond where the scripted walk goes: up to `n` polygon
+ * centres within `radius`, spread over the floor heights found (slopes included). For each we put ourselves there
+ * (the server takes any position: STAGE2.md) at our floor + 95 and ask ?sector; the server locates that position on
+ * its own nav data. Afterwards we go back where we were.
+ */
+async function navSamples(n = 8, radius = 2500) {
+  const f0: V3 = [...net.feet!];
+  const cands: { p: V3; floor: number; sloped: boolean }[] = [];
+  for (const s of nav.sectors) {
+    for (const polys of s.nav.regions) for (const poly of polys) {
+      const cx = poly.edges.reduce((a, e) => a + e.x, 0) / poly.edges.length + s.originX;
+      const cz = poly.edges.reduce((a, e) => a + e.z, 0) / poly.edges.length + s.originZ;
+      if (Math.hypot(cx - f0[0], cz - f0[2]) > radius || Math.min(poly.maxX - poly.minX, poly.maxZ - poly.minZ) < 60) continue;
+      const floor = -(poly.a * (cx - s.originX) + poly.c * (cz - s.originZ) + poly.d) / poly.b;
+      // only points where this polygon is the one the server would pick at floor + 95
+      const at = nav.locate(cx, floor + POSITION_ABOVE_FLOOR, cz);
+      if (!at || at.poly !== poly) continue;
+      cands.push({ p: [cx, floor + POSITION_ABOVE_FLOOR, cz], floor, sloped: poly.a !== 0 || poly.c !== 0 });
+    }
+  }
+  cands.sort((a, b) => a.floor - b.floor);
+  const pick: typeof cands = [];
+  const sloped = cands.filter((c) => c.sloped);
+  for (let i = 0; i < Math.min(2, sloped.length); i++) pick.push(sloped[Math.floor((i + 0.5) * sloped.length / 2)]);
+  for (let i = 0; pick.length < n && i < n; i++) {
+    const c = cands[Math.floor((i + 0.5) * cands.length / n)];
+    if (c && !pick.includes(c)) pick.push(c);
+  }
+  const out: unknown[] = [];
+  for (const c of pick) {
+    net.feet = [...c.p];
+    sendPosition(true);
+    await new Promise((r) => setTimeout(r, 250));
+    out.push({ ...(await navCheck()), sloped: c.sloped });
+  }
+  net.feet = f0;
+  sendPosition(true);
+  await new Promise((r) => setTimeout(r, 250));
+  return { candidates: cands.length, checks: out, pass: out.length > 0 && out.every((c: any) => c.match) };
+}
+
+/** NPCs we see: count, and whether their server positions stand on our nav floor (the server puts NPCs at floor + 95). */
+function npcCheck() {
+  const npcs = [...world.entities.values()].filter((e) => e.kind === 'npc' && e.pos);
+  let onMesh = 0, onFloor = 0;
+  const sample: unknown[] = [];
+  for (const e of npcs) {
+    const h = nav.locate(e.pos![0], e.pos![1], e.pos![2]);
+    if (h) { onMesh++; if (Math.abs(e.pos![1] - POSITION_ABOVE_FLOOR - h.floorY) < 2) onFloor++; }
+    if (sample.length < 6) sample.push({ view: e.view, name: e.name, pos: e.pos!.map((v) => +v.toFixed(1)), floor: h ? +h.floorY.toFixed(1) : null, updates: e.updates });
+  }
+  return { npcs: npcs.length, onMesh, onFloor, moving: npcs.filter((e) => e.updates > 0).length, sample };
 }
 
 // ---------------------------------------------------------------- end-to-end check (?e2e)
@@ -250,36 +411,59 @@ async function e2e() {
       await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
       out.observerView = net.observerView;
     }
+    const navChecks: unknown[] = [];
+    navChecks.push(await navCheck());
     const [sx, , sz] = net.spawn!;
     await walkTo(sx + 600, sz);
+    await new Promise((r) => setTimeout(r, 400));
+    navChecks.push(await navCheck());
     await walkTo(sx + 600, sz + 400);
     await new Promise((r) => setTimeout(r, 600));
+    navChecks.push(await navCheck());
+    const samples = await navSamples();
+    out.nav = { checks: navChecks, samples, pass: navChecks.every((c: any) => c.match) && samples.pass, blockedMoves: net.blockedMoves };
     out.final = net.feet; out.movesSent = net.movesSent;
-    if (net.observed) {
-      const dd = Math.hypot(net.observed.pos[0] - net.feet![0], net.observed.pos[2] - net.feet![2]);
-      out.observerRelayed = { pos: net.observed.pos, updates: net.observed.count, distanceFromClient: +dd.toFixed(3) };
-    }
-    const t = performance.now();
-    askServer();
-    const reply = await client!.waitFor(() => (net.serverSays && net.serverSays.at >= t ? net.serverSays : null), 'the ?sector reply', 8000).catch(() => null);
-    out.sector = reply?.text ?? null;
+    out.observerRelayed = {
+      updates: net.relayed.count, matchedSent: net.relayed.matched, unmatched: net.relayed.unmatched,
+      last: net.relayed.last, distanceFromClient: net.relayed.last ? +dist(net.relayed.last, net.feet!).toFixed(3) : null,
+    };
+    out.views = { self: { ...world.stats }, observer: { ...watch.stats }, entities: world.entities.size, errors: world.lastErrors.slice(-5) };
+    out.npcs = npcCheck();
     const saved = await saveAndCheck();
     if (saved) out.saved = { pos: [saved.X, saved.Y, saved.Z], distanceFromClient: +Math.hypot(saved.X - net.feet![0], saved.Z - net.feet![2]).toFixed(3) };
     out.problems = [...client!.problems];
-    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && (!client!.hello!.observer || (out.observerRelayed && (out.observerRelayed as any).distanceFromClient < 1)));
+    const rel = out.observerRelayed as any;
+    const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
+    const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
+    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass);
     if (params.get('e2e') === 'relog') {
       // Log out and back in: the server should spawn us where we walked to. It releases a character only after
-      // 30 s without UDP (there's no instant logout without the 30 s jack-out), so wait that out first.
+      // 30 s without UDP (there's no instant logout without the 30 s jack-out), so wait that out first. Meanwhile
+      // the observer's stream (still open in this tab) must delete its view of us.
       const final = net.feet!;
+      const ourView = net.observerView;
+      const closedAt = performance.now();
+      let deletedAfter: number | null = null;
+      const off = watch.on((w, e) => { if (w === 'remove' && e.view === ourView) deletedAfter = Math.round(performance.now() - closedAt); });
+      // Keep the observer stream: close only our own sessions, the socket stays for the observer's records.
       client!.close();
+      // A fresh socket carries the observer's stream again (the old one is closed): reconnect at once, select later.
+      const watcher = await ProxyClient.connect($<HTMLInputElement>('url').value);
+      watcher.on((e) => {
+        if (e.t === 'view' && e.src === 'observer') { const v = watcher.views[watcher.views.length - 1]; watch.ingest(v.bytes, v.at); }
+        if (e.t === 'creation' && e.src === 'observer') watch.hints.push(hintFrom(e));
+      });
       log('relog: waiting 35 s for the server to release the character…');
       await new Promise((r) => setTimeout(r, 35000));
-      net.observerView = null; net.observed = null; net.others.clear();
+      off();
+      out.observerDelete = { view: ourView, deletedAfterMs: deletedAfter, gone: ourView != null && !watch.entities.has(ourView) };
+      watcher.close();
+      net.observerView = null; net.relayed = { count: 0, matched: 0, unmatched: [], last: null, at: 0 };
       await login();
       await enterWorld(ch.charId, ch.handle);
       out.relogSpawn = net.spawn;
       out.relogDistance = +dist(net.spawn!, final).toFixed(3);
-      out.pass = out.pass && (out.relogDistance as number) < 1;
+      out.pass = out.pass && (out.relogDistance as number) < 1 && (!client!.hello!.observer || (out.observerDelete as any).gone);
     }
   } catch (e) {
     out.error = (e as Error).message;
@@ -292,7 +476,11 @@ async function e2e() {
 
 // ---------------------------------------------------------------- input and frame loop
 const keys = new Set<string>();
-addEventListener('keydown', (e) => { keys.add(e.code); if (e.code === 'KeyF') { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); } });
+addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (e.code === 'KeyF') { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); }
+  if (e.code === 'KeyV') { thirdPerson = !thirdPerson; }
+});
 addEventListener('keyup', (e) => keys.delete(e.code));
 canvas.addEventListener('click', () => canvas.requestPointerLock());
 addEventListener('mousemove', (e) => {
@@ -313,55 +501,81 @@ function move(dt: number) {
   if (keys.has('KeyA')) { dx -= r[0]; dz -= r[2]; }
   if (fly && keys.has('Space')) dy += 1;
   if (fly && keys.has('KeyC')) dy -= 1;
-  cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
-  if (!fly && net.feet && net.inWorld) {
-    net.feet = [cam.pos[0], net.feet[1], cam.pos[2]]; // no ground collision yet: walk at the spawn height
-    cam.pos[1] = net.feet[1] + EYE;
-    sendPosition();
+  if (fly || !net.feet || !net.inWorld) {
+    cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
+    return;
   }
+  // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
+  const l = Math.hypot(dx, dz);
+  const f0 = net.feet;
+  const to: V3 = l > 0 ? [f0[0] + (dx / l) * v, f0[1], f0[2] + (dz / l) * v] : [...f0];
+  stepFeet(to, dt);
+  placeCamera();
+  sendPosition();
 }
+
+function placeCamera() {
+  const p = net.feet!;
+  if (!thirdPerson) { cam.pos = [p[0], p[1] + EYE, p[2]]; return; }
+  const { f } = cameraBasis(cam);
+  const back = 420;
+  cam.pos = [p[0] - f[0] * back, p[1] + EYE + 60 - f[1] * back, p[2] - f[2] * back];
+}
+
 const norm = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 const fmt = (p: number[]) => p.map((v) => v.toFixed(1)).join(', ');
-/** Named views by distance, one per name (views come and go with range; deletes aren't tracked yet, so keep the latest). */
-function nearby(f: V3 | null) {
-  if (!f) return [];
-  const byName = new Map<string, { name: string; pos: V3 | null; seen: number; moved?: number }>();
-  for (const o of net.others.values()) {
-    const prev = byName.get(o.name);
-    if (o.pos && (!prev || Math.max(o.seen, o.moved ?? 0) > Math.max(prev.seen, prev.moved ?? 0))) byName.set(o.name, o);
-  }
-  return [...byName.values()].sort((a, b) => dist(a.pos!, f) - dist(b.pos!, f));
-}
 const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const wrap = (t: string) => t.replace(/(.{1,64})(\s|$)/g, '$1\n    ').trimEnd();
 const age = (t: number) => `${((performance.now() - t) / 1000).toFixed(1)} s ago`;
+
+/** Positions this frame: markers and nameplates for every entity with a position. */
+function drawEntities(now: number) {
+  if (!markers) return;
+  const pl = new Map<number, Plate>();
+  for (const e of world.entities.values()) {
+    const s = world.sample(e, now);
+    if (!s) continue;
+    markers.update(e.view, { pos: s.pos, yaw: byteToYaw(s.yaw) });
+    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: s.pos });
+  }
+  if (net.feet) markers.update(SELF_MARKER, { pos: net.feet, yaw: cam.yaw });
+  if (thirdPerson) markers.hidden.delete(SELF_MARKER); else markers.hidden.add(SELF_MARKER);
+  if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
+}
+const label = (e: Entity) => (e.name ?? `${e.kind} ${e.goid}`) + (e.dead ? ' (dead)' : '');
 
 let last = performance.now();
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   move(dt);
+  drawEntities(now);
   if (renderer) {
     if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
       canvas.width = canvas.clientWidth * devicePixelRatio;
       canvas.height = canvas.clientHeight * devicePixelRatio;
     }
+    streaming?.update(cam.pos);
     renderer.render(cam, canvas);
   }
-  const o = net.observed, f = net.feet;
+  const f = net.feet, h = net.navHit, rel = net.relayed;
+  const ents = [...world.entities.values()];
+  const count = (k: string) => ents.filter((e) => e.kind === k).length;
+  const near = f ? ents.filter((e) => e.pos && e.kind !== 'object').sort((a, b) => dist(a.pos!, f) - dist(b.pos!, f)).slice(0, 5) : [];
   hud.textContent = [
     client ? `proxy ${client.open ? 'open' : 'closed'}  session ${client.hello?.session ?? '?'}  rpcs in ${client.rpcs.length}  views in ${client.views.length}` : 'not connected',
     net.handle ? `character ${net.handle} (${net.charId})` : '',
     net.metr ? `world (RPC 06) ${net.metr.split('/').pop()}` : '',
     net.spawn ? `spawn (server) ${fmt(net.spawn)}` : '',
-    f ? `you            ${fmt(f)}  yaw ${yawToByte(cam.yaw)}${fly ? '  [fly: not sent]' : ''}` : '',
+    f ? `you            ${fmt(f)}  yaw ${yawToByte(cam.yaw)}${fly ? '  [fly: not sent]' : ''}${thirdPerson ? '  [3rd person]' : ''}` : '',
+    f ? (h ? `nav            sector ${h.sector.info.index} region ${h.region} polygon ${h.polygon} floor ${h.floorY.toFixed(1)}${net.grounded ? '' : '  [falling]'}` : 'nav            no polygon (free move)') : '',
     f ? `sent ${net.movesSent} position updates${net.lastSent ? '; last ' + fmt(net.lastSent) : ''}` : '',
-    o ? `observer sees  ${fmt(o.pos)}  Δ ${f ? Math.hypot(o.pos[0] - f[0], o.pos[2] - f[2]).toFixed(1) : '?'}  (${o.count} relayed, ${age(o.at)})` : '',
+    rel.last ? `observer sees  ${fmt(rel.last)}  Δ ${f ? dist(rel.last, f).toFixed(1) : '?'}  (${rel.matched}/${rel.count} = sent, ${age(rel.at)})` : '',
+    `entities       ${count('player')} players, ${count('npc')} NPCs, ${count('object')} objects  (views parsed ${world.stats.sections}, errors ${world.stats.errors}, deletes ${world.stats.deletes})`,
     net.saved ? `DB saved       ${fmt([net.saved.X, net.saved.Y, net.saved.Z])}  (${age(net.saved.at)})` : '',
     net.sector ? `server ?sector: ${wrap(net.sector.text)}  (${age(net.sector.at)})` : '',
     net.serverSays && net.serverSays !== net.sector ? `server: ${net.serverSays.text.slice(0, 90)}` : '',
-    ...nearby(f).slice(0, 4)
-      .map((x) => `nearby ${x.name} at ${fmt(x.pos!)}${x.moved ? '  (moved ' + age(x.moved) + ')' : ''}`),
+    ...near.map((x) => `nearby ${x.kind === 'npc' ? 'NPC ' : ''}${x.name} at ${fmt(x.pos!)}  ${dist(x.pos!, f!).toFixed(0)} away${x.updates ? '  (moved ' + age(x.updated) + ')' : ''}`),
     client?.problems.length ? `problems: ${client.problems.length}` : '',
   ].filter(Boolean).join('\n');
   requestAnimationFrame(frame);
@@ -382,4 +596,10 @@ fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
   await useInstall(new HttpRangeFS());
   if (params.has('e2e')) await e2e();
+  else if (params.has('auto')) {
+    // ?auto&user=…&char=…: log in and enter the world (for two-tab runs).
+    const auth = await login();
+    const ch = auth.characters.find((c) => c.handle === params.get('char')) ?? auth.characters[0];
+    await enterWorld(ch.charId, ch.handle);
+  }
 }).catch((e) => log('error: ' + (e as Error).message));

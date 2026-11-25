@@ -204,7 +204,14 @@ export class Renderer {
   private frameGroup!: GPUBindGroup;
   private depth?: GPUTexture;
   private bc = false;
-  private drawables: Drawable[] = [];
+  /**
+   * THE drawable hook: everything drawn in the frame's pass (world, sky, Stage 4 markers, avatars...).
+   * `renderer.drawables.add(d)` or `addDrawable(d)`; called in `order` (lower first) each frame.
+   */
+  readonly drawables = new Set<Drawable>();
+  /** The last frame's view-projection, for projecting world points to the screen (nameplates). */
+  lastViewProj: Float32Array | null = null;
+  get colorFormat(): GPUTextureFormat { return this.format; }
   private pipelines = new Map<string, GPURenderPipeline>();
   private modules = new Map<string, GPUShaderModule>();
   private groups = new Map<string, { g: GPUBindGroup; ver: number; complete: boolean; epoch: number }>();
@@ -247,11 +254,10 @@ export class Renderer {
   get textureCount(): number { return this.textures.count; }
 
   addDrawable(d: Drawable): () => void {
-    this.drawables.push(d);
-    this.drawables.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    this.drawables.add(d);
     return () => this.removeDrawable(d);
   }
-  removeDrawable(d: Drawable): void { this.drawables = this.drawables.filter((x) => x !== d); }
+  removeDrawable(d: Drawable): void { this.drawables.delete(d); }
 
   private init(timestamps: boolean) {
     const d = this.device;
@@ -373,6 +379,7 @@ export class Renderer {
       this.depth = d.createTexture({ size: [w, h], format: DEPTH_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     }
     const vp = this.viewProjection(cam, w / h);
+    this.lastViewProj = vp;
     const L = this.lighting;
     const time = (performance.now() - this.t0) / 1000;
     const u = new Float32Array(FRAME_BYTES / 4);
@@ -397,9 +404,10 @@ export class Renderer {
       device: d, pass, viewProj: vp, eye: [...cam.pos], planes: frustumPlanes(vp), frameGroup: this.frameGroup,
       format: this.format, depthFormat: DEPTH_FORMAT, time, stats: { drawCalls: 0, triangles: 0 },
     };
-    for (const x of this.drawables) x.drawBackground?.(f);
-    for (const x of this.drawables) x.draw?.(f);
-    for (const x of this.drawables) x.drawTransparent?.(f);
+    const list = [...this.drawables].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    for (const x of list) x.drawBackground?.(f);
+    for (const x of list) x.draw?.(f);
+    for (const x of list) x.drawTransparent?.(f);
     pass.end();
     if (q) {
       enc.resolveQuerySet(q.set, 0, 2, q.resolve, 0);
