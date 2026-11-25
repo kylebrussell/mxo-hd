@@ -1,12 +1,18 @@
 /**
  * Character material tokens (resource/characters/shared/main_character_library.mla and the RSI library's own
- * library) name D3D9 render styles (.rsa, not decoded yet). The behaviour below is read off the render-style file
- * names those tokens point at (rs_alphablend, rs_color_mod_shiny_ps_twosided, rs_decal_tfactor1_uv12 ...), which
- * is enough to draw them plausibly:
+ * library) name D3D9 render styles (.rsa). `CharacterMaterials.traits` decodes them (the shared MaterialDesc in
+ * src/render/material.ts, the same one the world renderer uses) and derives the traits below from the style's
+ * passes and stages. `materialTraits(token)` is the old name-based table, kept only as a fallback when a library
+ * or style can't be read:
  *   colorMod   base colour is tinted by CMC1 where the CMAP mask is set (shirt/coat/pants/hair colours)
  *   decal      a DECL texture is blended over the base by its alpha (logos, tattoos, make-up); decalUV2 uses uv set 2
  *   alphaBlend sorted, no depth write (hair cards, lashes); alphaTest cut-out; twoSided no culling; fullbright unlit
  */
+import type { AssetStore } from '../assets';
+import { parseMaterialLibrary } from '../formats/mla';
+import { parseRsa } from '../formats/rsa';
+import { MaterialDesc, materialFromRenderStyle } from '../render/material';
+
 export interface MaterialTraits {
   colorMod: boolean;
   decal: boolean;
@@ -16,6 +22,53 @@ export interface MaterialTraits {
   twoSided: boolean;
   fullbright: boolean;
   hidden: boolean;
+  /** The decoded render style, when the token resolved (else the traits are name-based). */
+  desc?: MaterialDesc;
+}
+
+/** Traits from a decoded material description. */
+export function traitsFromMaterial(token: string, m: MaterialDesc): MaterialTraits {
+  return {
+    colorMod: !!m.colorMask,
+    decal: !!m.decal,
+    decalUV2: !!m.decal && m.decalUv === 1,
+    alphaBlend: m.blend === 'alphaBlend' || m.blend === 'additive',
+    alphaTest: m.alphaTest,
+    twoSided: m.cull === 'none',
+    fullbright: m.fullbright,
+    hidden: token === 'wire' || token === '\0\0\0\0',
+    desc: m,
+  };
+}
+
+/** Resolves character material tokens through their library's render styles (cached per library and style). */
+export class CharacterMaterials {
+  private libs = new Map<number, Promise<Map<string, number> | null>>();
+  private styles = new Map<number, Promise<MaterialDesc | null>>();
+  constructor(private store: AssetStore) {}
+
+  async traits(libraryRid: number, token: string): Promise<MaterialTraits> {
+    const fallback = materialTraits(token);
+    if (fallback.hidden || !libraryRid) return fallback;
+    let lib = this.libs.get(libraryRid);
+    if (!lib) {
+      lib = (async () => {
+        if (!this.store.has(libraryRid)) return null;
+        const m = parseMaterialLibrary(await this.store.read(libraryRid));
+        return new Map([...m].map(([k, v]) => [k, v.renderStyle] as [string, number]));
+      })().catch(() => null);
+      this.libs.set(libraryRid, lib);
+    }
+    const rs = (await lib)?.get(token);
+    if (!rs) return fallback;
+    let st = this.styles.get(rs);
+    if (!st) {
+      st = (async () => (this.store.has(rs) ? materialFromRenderStyle(parseRsa(await this.store.read(rs))) : null))().catch(() => null);
+      this.styles.set(rs, st);
+    }
+    const desc = await st;
+    return desc ? traitsFromMaterial(token, desc) : fallback;
+  }
 }
 
 const set = (s: string) => new Set(s.split(/\s+/).filter(Boolean));

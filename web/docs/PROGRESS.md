@@ -3,6 +3,83 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Stage 1, world completeness (`fe3cf6a`), and the seed fix (`580e28d`)
+
+- **Works:**
+  - **Streaming:** sectors stream from worker threads around the camera, with three exterior detail tiers, interiors
+    near the camera and `.slod` far silhouettes. New content stays hidden until it's ready, and CPU copies are
+    dropped after upload (JS heap 13–50 MiB).
+  - **Render styles:** all 155 `.rsa` styles decode into one material description for the world and characters
+    (`src/render/material.ts`): blend modes, culling, env maps, lightmaps.
+  - **Interiors:** `.iprf` and `.sidi` read byte for byte; rooms are placed with lightmaps.
+  - **Sky:** driven by the env name from RPC `06`.
+  - **OPFS cache:** local only, keyed to the install.
+  - **Presets:** low, medium, high and ultra.
+- **Hitches, flying at 3× run speed with a cold cache:**
+
+  | Run | Distance | Main-thread p99 / max | Frames over 33 ms |
+  |---|---|---|---|
+  | Slums | 269,000 units | 5.9 / 18 ms | 32 of 7,692 |
+  | Downtown | 290,000 units | 3.8 / 8.7 ms | 0 |
+
+  Full detail at the Slums spawn takes 2.2 s cold and 0.9 s warm. GPU time is about 0.5–2 ms per frame at the median
+  across the presets.
+- **Seed fix:**
+  - The level-50 seed left the character unable to move from the spawn: the server rejected every move and the HUD
+    showed DEAD.
+  - The seed is now level 10 with exactly the level-10 experience (memory cap 40), with the template abilities copied
+    unloaded so loads fit.
+  - With that seed, `?e2e=relog` passes on master: Stage 1 streaming plus avatars, 33 of 33 relayed moves matched,
+    30 of 30 avatars placed, 29 NPCs on the nav floor, relog distance 0.
+- **Evidence:** `docs/STAGE1.md`; 200 tests pass; screenshots are in `stage1-evidence/`.
+- **Open:**
+  - Ground shadow decals, sun, moon and stars, bump and detail maps.
+  - How the interior lightmap layers combine is a hypothesis.
+  - Ultra's per-draw CPU cost (render bundles would help).
+  - Why level 50 can't move was not traced in hds; we worked around it.
+
+## 2026-11-24: Stage 6 groundwork, combat data and protocol (`e4f6ed3`)
+
+- **Works:**
+  - **Interlock databases** (`src/formats/ilb.ts`): all 1,524 `.ilb` files parse, 52,133 moves in total. Move ids
+    match all 7,435 rows of mxo-hd's combat animations.
+  - **Animations:** all 2,516 animations the combat moves reference resolve and bind on the player body and on five
+    NPC models.
+  - **Combat protocol** (`src/net/combat.ts`): encoders and decoders, validated on two live fights on the disposable
+    server (one to the kill, one withdrawal) with 0 decode failures and 0 unparsed view bytes.
+  - **FX and sound** (`fxb.ts`, `sound.ts`): all 3,585 FX entries parse, every server effect id resolves, and every
+    sound plays in WebAudio.
+  - **Combat controller** (`src/combat/*`): positions the fighters and plays each round's clips. Replaying the
+    captured fights gave 15 rounds with 0 missing moves.
+  - **Ability loads** now succeed with the level-50 seed.
+- **Evidence:** `docs/STAGE6.md`; 146 tests pass; capture logs are in `stage6-evidence/`.
+- **Open:**
+  - Wiring combat into `play.html`: avatars, HUD, FX drawing.
+  - Exact hit times from the `.ana` events.
+  - Some result fields are still unknown.
+  - No death clip yet.
+  - No gunfight captured.
+  - The proxy sends an occasional `null` WebSocket frame.
+  - Server proposal 3: withdraw moves.
+
+## 2026-11-24: Avatars in the world, nameplate occlusion (`774bcd4`)
+
+- **Works:**
+  - Stage 3 characters replace Stage 4's markers for yourself (third person), remote players and NPCs, using the
+    `RSIDescription` attribute. Players carry RSI bits; NPCs carry a 4-byte `.moa` rid.
+  - Feet stand on server y − 95, the nav floor. The server position is at hip height: 94.85–94.94 measured on adult
+    humanoids.
+  - Idle, walk and run follow the interpolated speed; heading follows the server yaw.
+  - Nameplates hide behind walls through a compute pass that reads the world depth.
+  - Cost: 1.7 ms CPU per frame with 28 avatars; with 200 extra, animating less often by distance cuts animation cost
+    by about 65%.
+- **Evidence:** `docs/AVATARS.md`. The extended `?e2e=relog` run passes, and 31 of 31 entities with an RSI got an
+  avatar. 100 tests pass. Screenshots are in `avatars-evidence/`.
+- **Open:**
+  - Combat and emote clips: Stage 6 drives them through `avatars.character(id).play(name)`.
+  - Pose sampling runs on the CPU, so large crowds would need a worker.
+  - Occlusion tests a single point per nameplate.
+
 ## 2026-11-24: Stage 5, UI/HUD (`19dcd87`)
 
 - **Works:**
