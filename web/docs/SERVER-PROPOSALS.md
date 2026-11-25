@@ -28,6 +28,12 @@ like the retail client.
 
 ## 2. Release a character promptly when its client disconnects (quality of life)
 
+**Status:** fixed for jack-out in mxo-hd PR 1166 (`6ea9f0b0`). On `80 fe 00` the server now releases the character at once:
+a headless relog was accepted 627 ms after close. A plain socket close or a dropped connection still waits for the 30 s
+timeout. Release on margin close was left out on purpose, because world re-entry uses the margin entry. The browser
+client keeps its select retry, which still covers reloads and crashes. Re-check our `?e2e=jackout` release time once a
+server build with the fix is vendored into `.local/`.
+
 **What:** when the margin TCP connection of a session closes, or a client sends a logout, release the character at once
 instead of waiting for 30 s of UDP silence.
 
