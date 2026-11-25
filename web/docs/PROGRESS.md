@@ -3,6 +3,30 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Stage 6 groundwork, combat data and protocol (`e4f6ed3`)
+
+- **Works:**
+  - **Interlock databases** (`src/formats/ilb.ts`): all 1,524 `.ilb` files parse, 52,133 moves in total. Move ids
+    match all 7,435 rows of mxo-hd's combat animations.
+  - **Animations:** all 2,516 animations the combat moves reference resolve and bind on the player body and on five
+    NPC models.
+  - **Combat protocol** (`src/net/combat.ts`): encoders and decoders, validated on two live fights on the disposable
+    server (one to the kill, one withdrawal) with 0 decode failures and 0 unparsed view bytes.
+  - **FX and sound** (`fxb.ts`, `sound.ts`): all 3,585 FX entries parse, every server effect id resolves, and every
+    sound plays in WebAudio.
+  - **Combat controller** (`src/combat/*`): positions the fighters and plays each round's clips. Replaying the
+    captured fights gave 15 rounds with 0 missing moves.
+  - **Ability loads** now succeed with the level-50 seed.
+- **Evidence:** `docs/STAGE6.md`; 146 tests pass; capture logs are in `stage6-evidence/`.
+- **Open:**
+  - Wiring combat into `play.html`: avatars, HUD, FX drawing.
+  - Exact hit times from the `.ana` events.
+  - Some result fields are still unknown.
+  - No death clip yet.
+  - No gunfight captured.
+  - The proxy sends an occasional `null` WebSocket frame.
+  - Server proposal 3: withdraw moves.
+
 ## 2026-11-24: Avatars in the world, nameplate occlusion (`774bcd4`)
 
 - **Works:**

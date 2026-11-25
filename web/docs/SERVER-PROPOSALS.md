@@ -38,3 +38,15 @@ around it by retrying character select every 5 s (`src/play.ts`). The retail cli
 before.
 
 **Scope:** server session lifecycle. Low risk if the release goes through the same path as the UDP reap.
+
+## 3. Play a withdraw move when a withdraw round succeeds (combat presentation)
+
+**What:** when a Withdraw round succeeds, pick its exchange from the interlock database's `Withdraw` group (48 moves,
+e.g. `Withdraw Sideroll SS/SP/SD`) instead of an ordinary "dodged" exchange.
+
+**Why:** the client plays whatever move the server names, so the withdraw looks like a normal dodge today.
+
+**Evidence:** `docs/STAGE6.md` (live fight 2, a withdrawal, decoded byte for byte; move ids checked against
+`combat_animations.json`).
+
+**Scope:** server move selection only; no protocol change.
