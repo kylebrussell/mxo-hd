@@ -3,6 +3,40 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Stage 5, UI/HUD (`19dcd87`)
+
+- **Works:**
+  - The proxy forwards the margin character data blocks to the browser; `src/net/margin.ts` decodes them.
+  - The HUD (`src/ui/*`) runs on live server traffic:
+    - chat (area, tell, team, `?commands`, client string ids resolved from the install);
+    - vitals, death and respawn;
+    - target window with live NPC health;
+    - ability bar and list, with names and icons from the install, casting and cooldowns;
+    - inventory (`?additem`, slot moves kept over a relog);
+    - missions from Zion (list, briefing, accept, objective);
+    - team invite and accept, district map position, character panel.
+- **Evidence:** `docs/STAGE5.md`; 91 tests pass across master; the `?e2e` run passes; screenshots are in `stage5-evidence/`.
+- **Open:**
+  - `.uia` layouts aren't decoded, so the HUD uses its own CSS.
+  - The Python modules hold game rules, not UI.
+  - Buff bar and combat log (`80 bc` records); item use through the cast path; crew invites.
+  - Following the respawn hand-off to the Loading Area; caching the game-object database tables.
+
+## 2026-11-24: Stage 3, characters (`07452e5`)
+
+- **Works:**
+  - Parsers cover the whole install byte for byte: `.ska` 318, `.mga` 2,989, `.moa` 4,281, `.ana` 8,400, `.tbl` 22,
+    and 1,314 `library.rsia` records.
+  - The RSI bit layout from `library.rsia` matches hds's packing.
+  - GPU skinning, retargeting to the shared skeleton, cross-fades, idle/walk/run chosen from speed, one-shot clips.
+  - All 3,447 NPC models and all 1,317 player looks tested assemble; 103 characters draw in 3.6 ms per frame.
+    The `chars.html` viewer shows them.
+- **Evidence:** `docs/STAGE3.md` (formats, coverage, API); screenshots are in `stage3-evidence/`.
+- **Open:**
+  - `.rsa` materials are approximated; skin tone and tattoo aren't applied; faces and fingers don't animate.
+  - Some outfit gaps; LOD 0 only.
+  - Wiring into the world is in progress on the `avatars` branch.
+
 ## 2026-11-24: Stage 4, other entities (`2eddbef`)
 
 - **Works:** `03` view lists parsed per schema (`src/net/views.ts`, layouts generated from mxo-hd's object
