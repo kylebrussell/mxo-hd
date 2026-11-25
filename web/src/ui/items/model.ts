@@ -14,12 +14,14 @@ import {
 } from '../../net/items';
 import type { HudState } from '../state';
 
-export interface LootWindow { titleId: number; info: number; items: LootItem[]; at: number; open: boolean; taken: number[]; infoTaken: number }
+export interface LootWindow { titleId: number; info: number; items: LootItem[]; at: number; open: boolean; taken: number[]; infoTaken: number; listId?: number }
 export interface StorageEntry { slot: number; goid: number; count: number }
 export interface ModalLine { at: number; text: string }
 
 export class ItemsModel {
   loot: LootWindow | null = null;
+  /** What the next 81 20 answers: Take All (the corpse's Information comes with it) or a single row (81 1b). */
+  lootPending: 'all' | 'one' | null = null;
   storage = new Map<number, StorageEntry>();
   upgrades: { at: number; ability: number; level: number; ok: boolean }[] = [];
   attributeReplies: { at: number; ok: boolean; raised: { attribute: number; level: number }[] }[] = [];
@@ -125,8 +127,16 @@ export class ItemsModel {
         const a = parseLootAccepted(b);
         if (!a || !this.loot) return !!a;
         this.loot.taken.push(...a.claimed);
-        for (const g of a.claimed) { const i = this.loot.items.findIndex((x) => x.goid === g); if (i >= 0) this.loot.items.splice(i, 1); }
-        this.loot.infoTaken += this.loot.info; this.loot.info = 0;
+        // Each claimed row leaves the list: the mission item by its 0x08 flag, an item by GOID (one copy per row).
+        for (const r of a.rows) {
+          const mission = (r.instance >>> 24) === 0x08;
+          let i = this.loot.items.findIndex((x) => x.goid === r.goid && x.mission === mission);
+          if (i < 0) i = this.loot.items.findIndex((x) => x.goid === r.goid);
+          if (i >= 0) this.loot.items.splice(i, 1);
+        }
+        // The 81 20 InfoAmount is always 0 (LootPackets): the Information is credited (80 e4) only by Take All.
+        if (this.lootPending !== 'one') { this.loot.infoTaken += this.loot.info; this.loot.info = 0; }
+        this.lootPending = null;
         return true;
       }
       case 0x811a: if (isLootClosed(b) && this.loot) { this.loot.open = false; return true; } return false;

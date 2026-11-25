@@ -13,9 +13,9 @@
 import type { ProxyClient } from '../../net/client';
 import type { ViewParse } from '../../net/views';
 import type { Hud } from '../index';
-import type { SocialMount } from './mount';
+import { useVendorRecord, type SocialMount } from './mount';
 import { handleOf } from '../../net/economy';
-import { abilityLoadRecord } from '../../net/game';
+import { abilityLoadRecord, parseChatLine } from '../../net/game';
 
 type V3 = [number, number, number];
 export interface SocialE2eOptions {
@@ -30,7 +30,11 @@ export interface SocialE2eOptions {
   log(s: string): void;
   /** The play.html URL for the second client. */
   peerUrl: string;
+  /** The world props layer (vendor NPCs are drawn there) and a page snapshot for evidence (?snap). */
+  props?(): { drawnNear(pos: readonly number[], radius?: number): any[] } | undefined;
+  snap?(name: string): Promise<unknown>;
 }
+const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<T>(f: () => T | null | undefined | false, what: string, ms = 15000, every = 100): Promise<T> {
@@ -68,12 +72,36 @@ export async function socialE2e(o: SocialE2eOptions) {
   await step('vendor', async () => {
     const glasses = await grant(44010); // EFGlasses_A1_C5_8: VendorPrice 760,500
     const vw = social.vendor;
-    // The gun vendor in the spawn's sector, through the static NPC interaction the client sends (80 c8 <id> 02 00).
-    social.talkToVendor(0x393001e8);
-    const v = await until(() => m.vendor, 'the vendor window (81 0d)');
+    // A vendor NPC drawn in the world (a .sidgo designer static, mxo-hd PR 1184): the nearest to the spawn. Walk up to
+    // it, click it (target), press E: the client sends 80 c8 <its static id> 02 00 and the server opens its stock.
+    const npc = await until(() => { const f = o.feet(); return f && social.vendors.near(f, 6000, 3000)[0]; }, 'a vendor NPC near the spawn', 20000);
+    const drawn = await until(() => o.props?.()?.drawnNear(npc.pos, 50).find((p: any) => p.mxoId === npc.mxoId), 'the vendor NPC drawn (props)', 20000).catch(() => null);
+    const front: [number, number] = [npc.pos[0] + Math.sin(npc.yaw) * 160, npc.pos[2] + Math.cos(npc.yaw) * 160];
+    await o.walkTo(front[0], front[1]).catch(() => null);
+    const fAt = o.feet();
+    social.targetVendor(npc);
+    const targeted = hud.state.staticTarget?.mxoId === npc.mxoId;
+    if (params.has('snap')) await o.snap?.('vendor-npc');
+    const opensAt = performance.now();
+    // Watch what E sends (the client's rpc), then press it.
+    const sentUse: string[] = [];
+    const rpc0 = client.rpc.bind(client);
+    (client as any).rpc = (b: Uint8Array) => { if (b[0] === 0x80 && b[1] === 0xc8) sentUse.push(Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')); return rpc0(b); };
+    const key = (type: string) => window.dispatchEvent(new KeyboardEvent(type, { code: 'KeyE', key: 'e', bubbles: true }));
+    try {
+      key('keydown'); await sleep(80); key('keyup');
+      await until(() => m.vendor && m.vendor.openedAt >= opensAt, 'the vendor window (81 0d) after E', 10000);
+    } finally { (client as any).rpc = rpc0; }
+    const v = m.vendor!;
+    const want = Array.from(useVendorRecord(npc.mxoId), (x) => x.toString(16).padStart(2, '0')).join('');
+    const usedRecord = sentUse.includes(want);
     await until(() => vw.isOpen, 'Vendor.uia');
     const w = vw.win!.view;
-    const r: Record<string, unknown> = { stock: v.items, info0: st.info };
+    const r: Record<string, unknown> = {
+      npc: { mxoId: '0x' + npc.mxoId.toString(16), goid: npc.goid, label: npc.label, pos: npc.pos.map((x) => Math.round(x)), drawn: drawn ? { model: drawn.model } : null,
+        walkedTo: fAt ? Math.round(Math.hypot(fAt[0] - npc.pos[0], fAt[2] - npc.pos[2])) : null, targeted, sent: sentUse, usedRecord },
+      stock: v.items, info0: st.info,
+    };
     // Appraise, then sell the granted glasses.
     vw.sel = { kind: 'bag', id: glasses.slot }; vw.render();
     let t = performance.now();
@@ -126,7 +154,7 @@ export async function socialE2e(o: SocialE2eOptions) {
     const pass = (r.sell as any).delta === sold.price && sold.price > 0 && (r.appraise as any).infoUnchanged && (r.appraise as any).price === sold.price
       && (r.buy as any).delta === -bought.price && (r.buy as any).infoDelta === -bought.price && bought.price === (r.buy as any).gobPrice
       && back.kind === 'buyback' && (r.buyback as any).infoDelta === -back.price && back.price === sold2.price && (r.buyback as any).rowCleared
-      && (r.tool as any).infoDelta === -tool.price && (r.closed as boolean);
+      && (r.tool as any).infoDelta === -tool.price && (r.closed as boolean) && !!drawn && targeted && usedRecord;
     return { pass, ...r };
   });
 
@@ -272,8 +300,35 @@ export async function socialE2e(o: SocialE2eOptions) {
     chat(`ignored ${tag}`);
     await sleep(1500);
     chatResults.ignore = !pst.chat.slice(before).some((e) => e.line.text === `ignored ${tag}`);
-    P.hud.core.submitChat('/ignorex WebRunner', 'area');
+    // A tell to someone you ignore is blocked by your own client, with the stock line (no 29 is sent).
+    const sent29 = P.hud.core.client.sent.rpcs;
+    const blockAt = pst.chat.length;
+    P.hud.core.submitChat('/tell WebRunner blocked', 'area');
+    await sleep(200);
+    const block = pst.chat.slice(blockAt).find((e) => e.line.kind === 'system' && /blocking communication/.test(e.line.text));
+    chatResults.ignoreBlocksTell = !!block && P.hud.core.client.sent.rpcs === sent29;
+    // While ignored, a tell from WebRunner: mxo-hd PR 1193 refuses it (2c … 54 00 00 0e); older builds deliver it.
+    const tellAt = performance.now();
+    chat(`/tell WebScout ignored tell ${tag}`);
+    await sleep(1200);
+    const refusal = st.chat.find((e) => e.at > tellAt && e.line.kind === 'system' && e.line.text === 'Your message could not be delivered.');
+    out.ignoredTell = refusal ? 'refused (2c 0e000054)' : pst.chat.some((e) => e.line.text === `ignored tell ${tag}`) ? 'delivered and shown (ignore filter failed)'
+      : 'not refused (a server before PR 1193); delivered and dropped by the ignore filter';
+    // Un-ignore the stock way: Buddy List > Ignore > Un-Ignore (80 e2); the client has no /ignorex.
+    const pdoc: Document = P.win.document;
+    if (!P.win.document.querySelector('[data-ignored]')) click(pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]') ?? undefined, 'the chat window Community button');
+    const un = await until(() => pdoc.querySelector<HTMLElement>('[data-ignored="WebRunner"] .uia-unignore'), 'Buddy List > Ignore > WebRunner', 6000);
+    click(un, 'Un-Ignore');
     await until(() => !pm.ignored.has('webrunner'), 'the unignore (80 e3)', 6000);
+    chatResults.unignoreFromBuddyList = true;
+    // A free-text emote: 28 type 0x20, relayed to the others like area chat; the observer and the peer see it.
+    const emAt = performance.now();
+    const rpcsAt = client.rpcs.length;
+    chat('/em waves happily');
+    const isEmote = (l: any) => l && l.channel === 'emote' && l.from === 'WebRunner' && l.text === 'waves happily';
+    chatResults.emoteText = !!(await until(() => client.rpcs.slice(rpcsAt).some((r) => r.src === 'observer' && isEmote(parseChatLine(r.bytes))), 'the observer 2e 20 emote line', 8000).catch(() => null))
+      && !!(await peerLine(isEmote, "WebScout's emote line").catch(() => null))
+      && st.chat.some((e) => e.at >= emAt && e.mine && e.line.channel === 'emote');
     chat('/who');
     chatResults.who = !!(await until(() => m.who.some((p) => p.handle === 'WebScout'), '/who (81 53)', 6000).catch(() => null));
     return { pass: Object.values(chatResults).every(Boolean), ...chatResults };

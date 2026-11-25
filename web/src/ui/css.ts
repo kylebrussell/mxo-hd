@@ -127,7 +127,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
         if (!match(line.channel)) continue;
         const time = new Date(Date.now() - (performance.now() - at)).toTimeString().slice(0, 5);
         const text = line.stringId ? clientString(line.stringId, line.text) : line.text;
-        const who = line.kind === 'player' ? `[${line.channel}] ${line.from}: ` : '';
+        const who = G.chatPrefix(line); // [s8social] emotes: "Name text"
         lines.append(h('div', { class: `ch-${mine && line.kind === 'player' ? line.channel : line.channel}` }, h('span', { class: 'muted' }, time + ' '), who + text));
       }
       lines.scrollTop = lines.scrollHeight;
@@ -160,7 +160,8 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
         en.maxHealth ? bar('hp', en.health ?? 0, en.maxHealth, `Health ${en.health} / ${en.maxHealth}${en.isDead ? ' (dead)' : ''}`) : h('div', { class: 'muted' }, 'no health'),
         h('div', { class: 'muted' }, `${en.kind} · view ${en.view} · goid ${en.goid}${d != null ? ` · ${d.toFixed(1)} m` : ''}`),
       );
-    } else b.append(h('div', { class: 'muted' }, 'No target. Click a name below, or Tab.'));
+    } else if (state.staticTarget) b.append(h('div', { class: 'name' }, h('span', { class: 'kind-npc' }, state.staticTarget.name), h('span', { class: 'muted' }, 'vendor · E to use'))); // [s8social]
+    else b.append(h('div', { class: 'muted' }, 'No target. Click a name below, or Tab.'));
     const list = h('div', { class: 'nearby' });
     for (const e of nearby().slice(0, 30)) {
       list.append(h('div', { class: e.view === state.target ? 'sel' : '', onclick: () => send.target(e.view) },

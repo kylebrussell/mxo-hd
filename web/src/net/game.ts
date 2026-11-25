@@ -37,7 +37,8 @@ export function opcodeOf(rec: Uint8Array): number {
 // ---------------------------------------------------------------- chat
 
 /** Chat channels: the first byte of client 28 / server 2e (SocialPackets.ChatArea..; ChatPackets scope ids). */
-export const CHANNEL = { area: 0x10, tell: 0x11, crew: 0x12, faction: 0x13, team: 0x15 } as const;
+/** emote 0x20: client.dll's /e, /em, /emote free text (mxo-hd PR 1188 SocialPackets.ChatEmote), relayed like area chat. */
+export const CHANNEL = { area: 0x10, tell: 0x11, crew: 0x12, faction: 0x13, team: 0x15, emote: 0x20 } as const;
 /** System message types of 2e (ChatPackets.BuildSystemChatMessage). */
 export const SYSTEM_TYPE = { system: 0x07, modal: 0x17, frameModal: 0xd7, broadcast: 0xc7 } as const;
 
@@ -57,7 +58,18 @@ export interface ChatLine {
   room?: string;
 }
 
-const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'room' };
+const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'room', 0x20: 'emote' };
+
+/**
+ * What a chat view writes before a line's text: "[area] Name: " for player lines, nothing for system lines, and for a
+ * free-text emote the sender's name and a space ("Neo waves happily"). The client's colormap.xml has no emote colour,
+ * so views draw emotes in the area colour (Text_Chat_Area) on the area stream, as the server relays them.
+ */
+export function chatPrefix(l: Pick<ChatLine, 'kind' | 'channel' | 'from'>): string {
+  if (l.kind !== 'player') return '';
+  if (l.channel === 'emote') return `${l.from ?? ''} `;
+  return `[${l.channel}] ${l.from}: `;
+}
 const SYSTEM_CHANNELS: Record<number, string> = { 0x07: 'system', 0x17: 'modal', 0xd7: 'modal', 0xc7: 'broadcast' };
 
 /**
@@ -108,10 +120,21 @@ export function tellTo(handle: string, text: string, counter: number, world = 'R
   return cat([0x29], u16(7), u16(7 + h.length), [0x00, counter & 0xff], h, sized(text));
 }
 
-/** Server 2c (SocialPackets.TellResult): `2c <counter> <84 delivered|41 no such handle> 00 00 <8e|0e>`. */
-export function parseTellResult(rec: Uint8Array): { counter: number; delivered: boolean } | null {
+/**
+ * Server 2c (SocialPackets.TellResult): `2c <counter> <status u32>`: 0x8e000084 delivered, 0x0e000041 no such handle
+ * (or offline), 0x0e000054 refused because the recipient ignores you (LTOBJSRV_SOECHAT_IGNORING, mxo-hd PR 1193).
+ */
+export const TELL_STATUS = { delivered: 0x8e000084, noSuchHandle: 0x0e000041, ignoring: 0x0e000054 } as const;
+export function parseTellResult(rec: Uint8Array): { counter: number; delivered: boolean; status: number } | null {
   if (rec[0] !== 0x2c || rec.length < 6) return null;
-  return { counter: rec[1], delivered: rec[2] === 0x84 };
+  return { counter: rec[1], delivered: rec[2] === 0x84, status: dv(rec).getUint32(2, true) };
+}
+/**
+ * The chat line for an undelivered tell. The stock text for the ignoring refusal isn't recorded (no retail capture),
+ * so that line is our wording; the offline / unknown line is Stage 5's.
+ */
+export function tellFailureText(status: number): string {
+  return status === TELL_STATUS.ignoring ? 'Your message could not be delivered.' : 'That player is not online (tell not delivered).';
 }
 
 // ---------------------------------------------------------------- targeting, position

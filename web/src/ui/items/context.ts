@@ -19,6 +19,8 @@ export interface ItemsSend {
   /** Uses an item: a known pill through the cast path (80 b9 with the item slot), anything else through 80 c6. */
   use(slot: number): void;
   lootAll(): void;
+  /** One row of the loot window (81 1b, mxo-hd PR 1189; not a stock-client record). */
+  lootOne(item: { goid: number; instance: number }): void;
   lootClose(): void;
   openCorpse(view: number, spawn: number): void;
   storage(from: number, to: number, deposit: boolean): void;
@@ -81,7 +83,8 @@ export function createItemsContext(core: HudCore, rerender: () => void): ItemsCo
       if (pill) rpc(I.itemCastRecord(pill.ability, slot), `use ${it!.goid} (cast ${pill.ability} from slot ${slot})`);
       else rpc(I.pillRecord(slot), `use slot ${slot}`);
     },
-    lootAll: () => rpc(I.lootTakeAllRecord(), 'loot: take all'),
+    lootAll: () => { model.lootPending = 'all'; rpc(I.lootTakeAllRecord(), 'loot: take all'); },
+    lootOne: (it) => { model.lootPending = 'one'; rpc(I.lootTakeOneRecord(model.loot?.listId ?? 0, it.goid, it.instance), `loot: take ${it.goid}${it.instance ? ` (instance 0x${it.instance.toString(16)})` : ''}`); },
     lootClose: () => { rpc(I.lootCloseRecord(), 'loot: close'); if (model.loot) model.loot.open = false; rerender(); },
     openCorpse: (v, sp) => rpc(I.corpseOpenRecord(v, sp), `loot corpse ${v}`),
     storage: (a, b, dep) => rpc(I.storageMoveRecord(a, b, dep), `${dep ? 'deposit' : 'withdraw'} ${a} → ${b}`),

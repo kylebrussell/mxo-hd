@@ -53,7 +53,7 @@ export const COMMANDS: Command[] = [
   { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (need(a, h, '/tc <text>')) h.chat(a.trim(), G.CHANNEL.team); } },
   { ids: [0x600000c8, 0x0200012a, 0x2e000011], words: ['cc', 'crew', 'ccr'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
   { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (need(a, h, '/fc <text>')) h.chat(a.trim(), G.CHANNEL.faction); } },
-  { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (sent as an area line: the server has no emote-text record)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(`*${h.selfName()} ${a.trim()}*`, G.CHANNEL.area); } },
+  { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (28 type 0x20, relayed to the others like area chat)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(a.trim(), G.CHANNEL.emote); } },
   // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
   { ids: [0x0200016d], words: ['room'], help: '/room <room> <text>', run: (a, h) => { const [room, text] = first(a); if (!room || !text) { h.sys('Usage: /room <room> <text>'); return; } h.rpc(S.roomChatRecord(room, text)); } },
   { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomcreate <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.create, p[0], '', p[1] ?? '')); h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } }, // creating doesn't enter (ChatRoomHandler)
@@ -78,8 +78,13 @@ export const COMMANDS: Command[] = [
   { ids: [0x8000000a], words: ['lootrandom'], help: 'team loot: random', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.random)) },
   { ids: [0x8000000b], words: ['lootfreeforall'], help: 'team loot: free for all', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.free)) },
   { ids: [0x02000073], words: ['friend'], help: '/friend <handle>: add to your buddy list', run: (a, h) => { const [who] = first(a); if (!who) { h.sys('Usage: /friend <handle>'); return; } h.rpc(buddyAddRecord(who)); } },
-  { ids: [0x0200013b], words: ['ignore'], help: '/ignore <handle>', run: (a, h) => { const [who] = first(a); if (!who) { h.sys('Usage: /ignore <handle>'); return; } h.rpc(S.ignoreRecord(who, true)); } },
-  { ids: [0x0200013c], words: ['ignorex', 'unignore'], help: '/ignorex <handle>: stop ignoring', run: (a, h) => { const [who] = first(a); if (!who) { h.sys('Usage: /ignorex <handle>'); return; } h.rpc(S.ignoreRecord(who, false)); } },
+  // Ignore (80 e0): a name or the targeted player. The stock client has no un-ignore command: Buddy List > Ignore >
+  // Un-Ignore sends 80 e2 (src/ui/uia/hud.ts renderBuddy, HudSend.unignore). Its "/ignorex" string is never registered.
+  { ids: [0x0200013b], words: ['ignore'], help: '/ignore <handle> (or your target); un-ignore from the Buddy List', run: (a, h) => {
+    const [who] = first(a); const t = h.target(); const name = who || (t?.kind === 'player' ? t.name : '');
+    if (!name) { h.sys(h.str(0x0200014a) ?? 'To ignore or un-ignore someone, you must specify a name or have a player targeted.'); return; }
+    h.rpc(S.ignoreRecord(name, true));
+  } },
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (_a, h) => h.rpc(S.whoRecord()) },
   { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
   { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {

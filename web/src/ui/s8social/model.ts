@@ -42,7 +42,8 @@ export class SocialModel {
   /** The team leader (75 03 moves it; the Stage 5 state keeps the members). */
   teamLeader: number | null = null;
   lootMode: number | null = null;
-  ignored = new Set<string>();
+  /** Your ignore list: lower-case handle → handle (80 e1 / 80 e3 and the stored list at login). */
+  ignored = new Map<string, string>();
   rooms = new Map<string, { joined: boolean; topic?: string; occupants?: number }>();
   roomFinds: { name: string; topic: string; occupants: number }[] = [];
   who: { handle: string; level: number }[] = [];
@@ -221,7 +222,7 @@ export class SocialModel {
       // ---- ignore list, /who, rooms
       case 0x80e1: case 0x80e3: {
         const i = S.parseIgnore(b); if (!i) return false;
-        if (i.add && (i.status === S.IGNORE_STATUS.ok || i.status === S.IGNORE_STATUS.stored)) this.ignored.add(i.handle.toLowerCase());
+        if (i.add && (i.status === S.IGNORE_STATUS.ok || i.status === S.IGNORE_STATUS.stored)) this.ignored.set(i.handle.toLowerCase(), i.handle);
         else if (!i.add && i.status === S.IGNORE_STATUS.ok) this.ignored.delete(i.handle.toLowerCase());
         if (i.status === S.IGNORE_STATUS.noSuchHandle) this.note(`${i.handle}: no such player.`, at);
         else if (i.status !== S.IGNORE_STATUS.stored) this.note(i.add ? `You are now ignoring ${i.handle}.` : i.status === S.IGNORE_STATUS.ok ? `You are no longer ignoring ${i.handle}.` : `${i.handle} is not on your ignore list.`, at);
