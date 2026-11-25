@@ -13,7 +13,7 @@
  */
 import { AssetStore } from './assets';
 import { WORLDS, type SectorInfo } from './formats/metr';
-import { ProxyClient } from './net/client';
+import { ProxyClient, selectRetryable } from './net/client';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
 import { Entity, EntityStore } from './game/entities';
@@ -131,7 +131,7 @@ const net = {
   /** How long the last select waited for the server to release the character (ms), and how many tries. */
   release: null as null | { ms: number; tries: number },
 };
-const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown };
+const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[] };
 (window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
@@ -213,6 +213,8 @@ async function useInstall(fs: InstallFS) {
 }
 
 // ---------------------------------------------------------------- login → character select → world
+/** The world generation the last dropped-views log line was for (one line per world change). */
+let dropLogGen = -1;
 async function login() {
   combat?.dispose(); combat = undefined;
   if (net.inWorld || streaming) await teardownWorld('login');
@@ -227,8 +229,15 @@ async function login() {
   c.on((e) => {
     if (e.t === 'problem') log(`problem (${e.src}): ${e.text}`);
     if (e.t === 'error') log(`proxy error: ${e.text}`);
-    if (e.t === 'creation') (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
-    if (e.t === 'view') {
+    // Between an 81 07 and its 06 (and after 80 fe 00) the server's self views belong to no world we keep: dropped,
+    // else they stay as ghost entities with avatars until the next unload (src/game/session.ts acceptsViews).
+    const stale = (e.t === 'creation' || e.t === 'view') && e.src === 'self' && !session.acceptsViews();
+    if (stale && e.t === 'view') {
+      session.droppedViews++;
+      if (dropLogGen !== session.generation) { dropLogGen = session.generation; log(`dropped a self view list that came during the world change (phase ${session.phase}): the old transport's`); }
+    }
+    if (e.t === 'creation' && !stale) (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
+    if (e.t === 'view' && !stale) {
       const v = c.views[c.views.length - 1];
       const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
       if (e.src === 'self') { objects?.noteCreations(r.events); onOwnCorrection(); }
@@ -323,12 +332,15 @@ async function enterWorld(charId: number, handle: string) {
   const t0 = performance.now();
   const mark = client.rpcs.length;
   remountHud();
-  let tries = 0;
+  let tries = 0, sawInUse = false;
   for (; ; tries++) {
     try { await client.select(charId); break; } catch (e) {
       // The server releases a character 30 s after its last UDP packet, after a jack-out too (docs/SESSION.md).
-      if (!/already in use/i.test((e as Error).message) || tries >= 40) throw e;
-      if (tries === 0) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
+      // "no world session" in that window answers a stray rpc/view, not the select (src/net/client.ts).
+      const msg = (e as Error).message;
+      if (!selectRetryable(msg, sawInUse) || tries >= 40) throw e;
+      if (!sawInUse) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
+      sawInUse ||= /already in use/i.test(msg);
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
@@ -409,14 +421,19 @@ async function loadInto(w: LoadWorld) {
 
 async function loadNav(sectors: SectorInfo[]) {
   let n = 0;
+  // A load still reading when the world is left (ensureNav while walking, then a booth) must not add the old world's
+  // nav, statics and elevators to the next one.
+  const tok = session.token();
   await Promise.all(sectors.map(async (s) => {
     if (nav.has(s.index) || !s.nav || !store!.has(s.nav)) return;
     try {
       // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
       const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache);
+      if (tok.stale()) return;
       // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
       nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
       await objects?.addSector(s);
+      if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
   }));
@@ -782,6 +799,7 @@ function memNote(label: string) {
  */
 async function teardownWorld(why: string) {
   memNote(`before unload (${why})`);
+  session.bumpGeneration(); // loads still running for this world drop their results
   net.inWorld = false;
   combat?.dispose(); combat = undefined;
   if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
@@ -805,7 +823,7 @@ async function teardownWorld(why: string) {
     await renderer.device.queue.onSubmittedWorkDone();
   }
   memNote(`after unload (${why})`);
-  if (params.has('trace')) state.trace = leakTrace().slice(0, 12); // what the last unload left alive
+  if (params.has('trace')) { state.trace = leakTrace().slice(0, 12); state.traces.push({ why, phase: session.phase, sites: state.trace }); } // what the last unload left alive
 }
 
 /** The jack-out is over (80 fd, 80 fe 00): close the character's sessions and go back to character select. */
@@ -1095,7 +1113,9 @@ async function travelE2e() {
   out.leak = {
     gpuSlums: slums.map((m: MemorySnapshot) => m.gpu.totalMiB), gpuDowntown: dt.map((m: MemorySnapshot) => m.gpu.totalMiB),
     afterUnload: unloaded.map((m) => ({ gpuMiB: m.gpu.totalMiB, buffers: m.gpu.buffers, textures: m.gpu.textures, jsMiB: m.jsHeapMiB })),
-    growthMiB: growth, pass: growth < 1 && steady.every((m) => m.gpu.textures === steady[0].gpu.textures),
+    growthMiB: growth, pass: growth < 1 && steady.every((m) => m.gpu.textures === steady[0].gpu.textures && m.gpu.buffers === steady[0].gpu.buffers),
+    // Self view lists the server sent between an 81 07 and its 06, dropped (src/game/session.ts acceptsViews).
+    droppedViews: session.droppedViews,
   };
   if (params.get('respawn') !== '0') out.respawn = await respawnCheck();
   if (params.get('elevator') !== '0') out.elevator = await elevatorCheck();

@@ -131,4 +131,47 @@ describe('session lifecycle', () => {
     expect(steps).toEqual([]);
     expect(s.phase).toBe('world');
   });
+
+  it('drops the self views the server sends between an 81 07 and its 06, and after 80 fe 00', async () => {
+    const { s } = harness();
+    s.entered();
+    expect(s.acceptsViews()).toBe(true);
+    s.travel({ logical: 2, hardline: 7 }, { logical: 1, hardline: 152 });
+    s.onRpc(unhex('8107'));
+    // Seen live: the observer's and an NPC's creation 71 ms after the 81 07, under the old transport's view ids.
+    expect(s.acceptsViews()).toBe(false);
+    s.onRpc(load(1, 'resource/worlds/final_world/slums_barrens_full.metr'));
+    expect(s.phase).toBe('loading');
+    expect(s.acceptsViews()).toBe(true); // the new world's creations come after our 05
+    await s.settled();
+    s.onRpc(unhex('80fd000000000000')); // a jack-out's finish
+    expect(s.phase).toBe('leaving');
+    expect(s.acceptsViews()).toBe(false);
+  });
+
+  it('a load that finishes after the unload is discarded, never adopted by the next world', async () => {
+    const { s } = harness();
+    s.entered();
+    const adopted: string[] = [], destroyed: string[] = [];
+    /** What play.ts does with a token: a GPU result of a stale world is destroyed. */
+    const finish = (tok: ReturnType<GameSession['token']>, what: string) => { if (tok.stale()) destroyed.push(what); else adopted.push(what); };
+    let release!: () => void;
+    const slow = new Promise<void>((r) => { release = r; });
+    const t1 = s.token();
+    const pending = slow.then(() => finish(t1, 'slums sector 915 statics'));
+    finish(s.token(), 'slums sector 914 statics'); // finished in its own world
+    s.travel({ logical: 1, hardline: 152 }, { logical: 2, hardline: 7 });
+    s.onRpc(unhex('8107'));
+    s.onRpc(load(2, 'resource/worlds/final_world/downtown/dt_world.metr'));
+    await s.settled();
+    release(); await pending;
+    finish(s.token(), 'downtown sector 38 statics');
+    expect(adopted).toEqual(['slums sector 914 statics', 'downtown sector 38 statics']);
+    expect(destroyed).toEqual(['slums sector 915 statics']);
+    // Every unload of the host bumps it too (character select, logout), and a token never comes back to life.
+    const t2 = s.token();
+    s.bumpGeneration();
+    expect(t2.stale()).toBe(true);
+    expect(t1.stale()).toBe(true);
+  });
 });

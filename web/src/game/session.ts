@@ -73,6 +73,29 @@ export class GameSession {
   jackout: { startedAt: number; finishedAt: number | null } | null = null;
   /** The last jack-out, kept after reset() (for checks). */
   lastJackout: { startedAt: number; finishedAt: number | null } | null = null;
+  /**
+   * The world generation: bumped when a world is left (81 07, or the jack-out's 80 fe 00). Async work started for one
+   * world (sector nav and statics, model and texture loads) takes a token() and drops its result once it is stale, so
+   * nothing of the old world is adopted by the next one (docs/SESSION.md, leak check).
+   */
+  generation = 0;
+  /** A world is gone (the host's unload: any world change, character select, logout): later results are stale. */
+  bumpGeneration(): number { return ++this.generation; }
+  /** A token for work started now: stale() turns true once the world it was started for is left. */
+  token(): { gen: number; stale: () => boolean } {
+    const gen = this.generation;
+    return { gen, stale: () => gen !== this.generation };
+  }
+  /** Self-view lists dropped by acceptsViews() (for checks). */
+  droppedViews = 0;
+  /**
+   * Whether a self-view list from the server belongs to a world we keep. Between the 81 07 and its 06 the server still
+   * sends creations under the old transport's view numbers (seen live: the observer and an NPC 71 ms after the 81 07,
+   * created again under new view ids after our 05). Kept, they became ghost entities with avatars that the next
+   * unload freed: the leak check's 80 buffers / 25 textures. After 80 fe 00 nothing more belongs to a world either.
+   */
+  acceptsViews(): boolean { return this.phase !== 'changing' && this.phase !== 'leaving'; }
+
   /** Why the last world change started: 'travel', 'respawn', 'loadingArea', 'server'. */
   private reason = 'server';
   private chain: Promise<void> = Promise.resolve();
@@ -122,6 +145,7 @@ export class GameSession {
       if (this.phase === 'idle') return;
       this.note(`<- 81 07 world reset (${this.reason})`);
       this.send(S.readyWorldChangeRecord(), '81 08 ready for the world change');
+      this.generation++;
       this.set('changing');
       this.prompt = null; this.panel = null;
       const why = this.reason;
@@ -151,6 +175,7 @@ export class GameSession {
         if (this.phase === 'leaving') return; // the second 80 fd, after our 80 fe 00
         if (this.jackout) { this.jackout.finishedAt = this.now(); this.lastJackout = { ...this.jackout }; }
         this.send(S.gameFinishRecord(0), '80 fe 00 quit');
+        this.generation++;
         this.set('leaving');
         void this.queue(() => this.host.leaveWorld('jack-out'));
       } else {
