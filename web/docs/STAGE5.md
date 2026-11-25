@@ -51,6 +51,9 @@ Tests and checks:
 - The Stage 2 `?e2e` run after the HUD went in: **pass**.
   - Observer relayed position Δ 0 and saved position Δ 0; 23 moves; 49 sectors in 2974 ms.
   - `?sector` gave "Mara"; no problems reported.
+- After merging master (Stage 4: entities, nav, interpolation) into `stage5`: `npm test` 71 tests pass, tsc and build are clean, and the Stage 4 `?e2e` run **passes** with the HUD mounted.
+  - 49/49 relayed updates matched; saved position Δ 0.002.
+  - The HUD alongside: 30 entities, 49 loaded and 133 known abilities, 4 inventory items from margin 05; `?sector` answered in chat.
 
 **Evidence** (screenshots in the notes folder `stage5-evidence/`, not the repo):
 
@@ -64,6 +67,7 @@ Tests and checks:
 | `05-target-npc-cast-bar.jpg` | Target window and cast bar |
 | `06-npc-hit-4039-4028-death-respawn-button.jpg` | NPC health dropping, death, Respawn button |
 | `07-e2e-pass-map-after-walk-whereami.jpg` | Map after the e2e walk, with the `81 54` answer |
+| `08-merged-stage4-e2e-pass-with-hud.jpg` | Merged build: Stage 4 nameplates and the HUD together |
 
 ## Architecture
 
