@@ -20,7 +20,7 @@ import { opcodeOf } from '../../net/game';
 import { experienceForLevel, levelForExperience, rsiDiff, isAbilityDescriptor, EQUIP, PILLS, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import { decodeRsi } from '../../formats/rsil';
 import { currentItems, type ItemsWindows } from '.';
-import { rangedPhase } from './ranged';
+import { rangedPhase, castUntilHit } from './ranged';
 
 type V3 = [number, number, number];
 export interface ItemsHostOptions {
@@ -374,30 +374,28 @@ async function takeOneRow(w: ItemsWindows, rpcMark: () => number, opsSince: (m: 
  * loaded ranged ability until a corpse has one, then take that row alone (takeOneRow), then the rest with Take All.
  */
 async function singleLootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[], id: number) {
-  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
-  const tried: number[] = [];
+  const { cx } = w, m = cx.model;
+  const tried: number[] = [], casts: string[][] = [];
   for (let k = 0; k < 6; k++) {
     const f = o.selfPosition()!;
     const npc = [...o.world.entities.values()]
       .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !tried.includes(e.view) && !/^Agent /.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200)
       .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
       .sort((a, b) => a.d - b.d)[0];
-    if (!npc || npc.d > 1500) return { pass: false, error: 'no more NPCs in range', kills: tried.length };
+    if (!npc || npc.d > 1500) return { pass: false, error: 'no more NPCs in range', kills: tried.length, casts };
     tried.push(npc.e.view);
-    hud.send.target(npc.e.view);
-    await until(() => ((st.cooldowns.get(id)?.until ?? 0) <= performance.now() ? true : undefined), 8000);
-    await sleep(400);
     const loot0 = m.loot?.at ?? 0;
-    hud.send.cast(id);
-    const l = await until(() => (m.loot && m.loot.at !== loot0 && m.loot.open ? m.loot : undefined), 10000);
+    // [followup] recast after a deflect (the viral contest, src/ui/items/ranged.ts): the deflected NPC fights back
+    casts.push(await castUntilHit(o, w, id, npc.e.view));
+    const l = await until(() => (m.loot && m.loot.at !== loot0 && m.loot.open ? m.loot : undefined), 6000);
     if (!l) continue;
     await sleep(500);
     if (!l.items.length) { cx.send.lootAll(); await sleep(600); if (l.open) cx.send.lootClose(); await sleep(300); continue; }
     const r = await takeOneRow(w, rpcMark, opsSince);
     cx.send.lootAll(); await sleep(800); if (l.open) cx.send.lootClose();
-    return { ...r, kills: tried.length, npc: npc.e.name };
+    return { ...r, kills: tried.length, npc: npc.e.name, casts };
   }
-  return { pass: false, error: 'no corpse with an item', kills: tried.length };
+  return { pass: false, error: 'no corpse with an item', kills: tried.length, casts };
 }
 const bagOfCount = (w: ItemsWindows, goid: number) => bagOf(w).filter((i) => i.goid === goid).reduce((n, i) => n + i.count, 0);
 

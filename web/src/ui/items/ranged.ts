@@ -60,6 +60,36 @@ export function retreatPoint(f: V3, target: V3, dist: number, turn: number): [nu
   return [target[0] + (dx * c - dz * s) * dist, target[2] + (dx * s + dz * c) * dist];
 }
 
+/**
+ * Casts `id` at an NPC until the viral contest hits (81 67 0x240000f1) or the NPC dies: on a deflect, again as soon as
+ * the cooldown (80 bd) ends, at most `casts` times. Returns each cast's outcome ('hit', 'dead', 'deflect', 'refused',
+ * or 'nothing' when the cast fizzled).
+ */
+export async function castUntilHit(o: ItemsHostOptions, w: ItemsWindows, id: number, view: number, casts = 3): Promise<string[]> {
+  const client = o.client(), hud = o.hud();
+  if (!client || !hud) return ['refused'];
+  const st = w.cx.core.state;
+  const dead = () => !!o.world.entities.get(view)?.dead || !!o.combat()?.checks().deaths.includes(view);
+  const outcomes: string[] = [];
+  for (let n = 0; n < casts; n++) {
+    await until(() => ((st.cooldowns.get(id)?.until ?? 0) <= performance.now() ? true : undefined), 8000, 50);
+    hud.send.target(view);
+    await sleep(300);
+    const mark = client.rpcs.length;
+    hud.send.cast(id);
+    const outcome = await until(() => {
+      const recs = client.rpcs.slice(mark).filter((r) => r.src === 'self').map((r) => r.bytes);
+      if (recs.some((b) => b[0] === 0x80 && b[1] === 0xba)) return 'refused';
+      for (const b of recs) { const v = viralOutcome(b, id); if (v) return v; }
+      return dead() ? 'dead' : null;
+    }, 10000, 50) ?? 'nothing';
+    outcomes.push(outcome);
+    if (outcome !== 'deflect' || dead()) break;
+    await until(() => st.cooldowns.get(id), 2000, 50);
+  }
+  return outcomes;
+}
+
 export async function rangedPhase(o: ItemsHostOptions, w: ItemsWindows, chat: (t: string) => void, rpcMark: () => number, rpcsSince: (m: number) => Uint8Array[], id: number) {
   const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
   const log = o.log ?? (() => {});
