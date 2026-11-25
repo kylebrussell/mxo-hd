@@ -227,5 +227,5 @@ assembly) are in [STAGE3.md](STAGE3.md#formats). Every file of each type in the 
 | Format | What it is | Notes |
 |---|---|---|
 | `.ilb` (ILDB chunk file) | Interlock combat choreography | 1,524 files. `GRP`/`NAME`/`DATA` chunks name sequences such as "DP vs KP:Finishing Moves". |
-| `.uia` | UI layouts | 228 files. Read together with the Python 2.3 UI scripts in `resource/Python/*.ltp`. |
+| `.uia` | UI layouts | 228 files, all decoded: depth-first widget records with rects, string ids, styles and texture rects (`src/formats/uia.ts`, docs/UIA.md). |
 | `.ssr`, `.cod` | Space grid, CODF classes | Partly decoded in mxo-hd/mxo-research. (`.nav` is read by Stage 4, `.slod` by Stage 1.) |
