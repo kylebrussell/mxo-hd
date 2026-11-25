@@ -3,6 +3,18 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: mxo-hd PR 1207 (hds `b96af1017`): proposals 8 and 9
+
+- **Server build:** re-vendored to `b96af1017`, PR 1207's head on `f25fb69f9`, archived without patches. The local
+  origin/master has PR 1206 but not 1207's merge yet. PR 1206 changes no server code, so this build is
+  server-equivalent to the merge.
+- **#8 confirmed fixed:** `?e2e=throws` read 0 closing view ids, with 0 view errors on both sides. The tolerant read
+  stays for older servers, and the count is now in `EntityStore.stats.closings`, reported by the e2e.
+- **#9 partly fixed:** a second Deadly Shot cast lands and sends its record at 2.1 s. The first cast of an e2e run still
+  came at 7.98 s, because the server started that cast late: its cast start (`80 ac`) came only 22 ms before the
+  landing. Details are in SERVER-PROPOSALS 9.
+- **Checks:** `?e2e=throws` passes for all four abilities; tsc, unit tests and the build are clean.
+
 ## 2026-11-25: Ranged contest for Hindering Shot and Deadly Shot (hds `f25fb69f9`, PR 1205)
 
 - **Server build:** re-vendored to mxo-hd origin/master `f25fb69f9`, archived without patches (it includes PRs 1201–1205).

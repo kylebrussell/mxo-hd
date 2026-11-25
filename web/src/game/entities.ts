@@ -54,7 +54,7 @@ export class EntityStore {
   baseDelayMs = 100;
   maxDelayMs = 1000;
   maxExtrapolateMs = 150;
-  readonly stats = { sections: 0, events: 0, errors: 0, skipped: 0, creates: 0, deletes: 0, updates: 0, guessed: 0, ownUpdates: 0 };
+  readonly stats = { sections: 0, events: 0, errors: 0, skipped: 0, closings: 0, creates: 0, deletes: 0, updates: 0, guessed: 0, ownUpdates: 0 };
   readonly lastErrors: string[] = [];
   /** The server's last word on our own view (2), e.g. a position correction. */
   own: { at: number; ev: Extract<ViewEvent, { type: 'update' }> } | null = null;
@@ -73,6 +73,8 @@ export class EntityStore {
     this.stats.sections++;
     this.stats.errors += r.errors.length;
     this.stats.skipped += r.skipped;
+    // Closing view ids read past (mxo-hd before PR 1207 ended sendPlayerAnimation with one; 0 on newer builds).
+    this.stats.closings += r.closings ?? 0;
     for (const er of r.errors) {
       this.lastErrors.push(`${er.reason} @${er.offset}`);
       if (this.lastErrors.length > 20) this.lastErrors.shift();

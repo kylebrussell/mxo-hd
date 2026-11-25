@@ -162,6 +162,10 @@ health unchanged.
 
 ## 8. Drop the trailing `00 00` from `sendPlayerAnimation` (protocol, small)
 
+**Status:** fixed in mxo-hd PR 1207 (`b96af1017`): the cast animation now ends at its sim-time field, as retail's do.
+Confirmed in `?e2e=throws` on that build: 0 closing view ids read past and 0 view errors. The browser client keeps
+the tolerant read for older servers and counts the closings (`EntityStore.stats.closings`).
+
 **What:** `PlayerPackets.sendPlayerAnimation` (the cast-time animation sent before every ability with a casting time)
 ends its own-view record with `AddUint16(0)`, a closing view id. The same flush can batch other updates after it into
 one `03`, so a reader that stops at view id 0 loses those updates. Drop the trailing zero (the queue closes the list
@@ -176,6 +180,15 @@ batched after the animation would be lost on the retail client too.
 **Scope:** one line in the packet writer.
 
 ## 9. Look at Deadly Shot's late at-rest record (combat, investigate)
+
+**Status:** partly fixed in mxo-hd PR 1207 (`b96af1017`). The caster's own motion record is now flushed at landing. A
+second Deadly Shot cast on that build was normal: `80 ac` (cast start) 15 ms after the request, landing (`80 bd`) at
+2.10 s, record at 2.17 s. **Still open:** the first Deadly Shot of an `?e2e=throws` run came 7.98 s after the request,
+and here `80 ac` itself came only 22 ms before the landing. So the server started that cast about 6 s late; nothing
+came from the server for 454 in between. The other three abilities get `80 ac` about 2.07 s before their landing in the
+same run. Before Deadly Shot, the e2e loads its closure (through Rifle Mastery 441), equips AutomaticRifle1 (692),
+switches to Rifles (`80 b9 147`), walks up to the target, `?weaken 1` and targets it. The cause wasn't investigated
+further. In the PR 1205 runs, a recast after a deflect was also normal (2.14 s).
 
 **What:** the PlayThrow record for Deadly Shot (454, action 0x60) came 6.9 s after the cast in one run and 2.9 s in
 another. The throws (279, 280) and Hindering Shot (130) land about 2.1 s after theirs, against a CastingTime of 2.0.

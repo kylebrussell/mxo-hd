@@ -281,9 +281,9 @@ export function parseViewList(section: Uint8Array, ctx: ViewContext): ViewParse 
   const memo = new Map<number, boolean>();
   while (c.o < section.length) {
     const at = c.o;
-    // A closing view id the proxy left in: a message that brought its own list end (mxo-hd PlayerPackets.sendPlayerAnimation
-    // ends with `00 00`: the cast-time animation of every ability with a casting time), at the section's end or batched
-    // with the same flush's other updates into one 03. The entries after it read as usual.
+    // A closing view id the proxy left in: a message that brought its own list end (mxo-hd's PlayerPackets.sendPlayerAnimation
+    // ended with `00 00` before PR 1207; retail's cast animations end at the sim-time field), at the section's end or
+    // batched with the same flush's other updates into one 03. Kept for older servers; the entries after it read as usual.
     if (section[at] === 0 && section[at + 1] === 0 && at + 2 <= section.length) { c.o = at + 2; out.closings = (out.closings ?? 0) + 1; continue; }
     try {
       let ev: ViewEvent;

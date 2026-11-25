@@ -362,6 +362,12 @@ From `FreeCastViralRoll.Roll` (attack about N(56, 28) on 1–113 for 130 and N(6
 N(34, 17) on 1–69), an NPC deflects about a quarter of the time. The outcome can't be forced here: `?rangedcontest`
 works only on the QA fixture.
 
+**Result on PR 1207** (2026-11-25 20:03–20:06 UTC, mxo-hd `b96af1017`, all four abilities): pass. View errors were 0
+on our side and the observer's, with 0 closing view ids and 0 decode failures. Records came after 279 2.12 s,
+280 2.13 s, 130 2.08 s (hit 50 vs 41) and 454 7.98 s (hit 54 vs 43). For that first 454 cast, the cast start (`80 ac`)
+came only 22 ms before the landing. A manual second 454 cast on the same page: `80 ac` at 15 ms, landing at 2.10 s,
+record at 2.17 s, target killed.
+
 ## Our own bugs fixed
 
 - **A closing view id inside a section** (the cast-time animation's `00 00`, see "At-rest special motions") read as a
@@ -415,10 +421,10 @@ Not made; for mxo-hd to consider.
 4. ~~**An at-rest opener on a melee NPC becomes a fight at once.**~~ Done in mxo-hd PR 1203: the retaliation is held for
    the move's duration + 0.7 s (measured: 3.6 / 5.6 / 4.9 s for Twist Throw / Running Bulldog / Suplex, no shot or
    interlock before the round's end).
-5. **`PlayerPackets.sendPlayerAnimation` ends its own-view record with `00 00`** (a closing view id), and the same
+5. **Done in mxo-hd PR 1207** (0 closings on `b96af1017`). **`PlayerPackets.sendPlayerAnimation` ended its own-view record with `00 00`** (a closing view id), and the same
    flush can batch other updates after it into one 03. Read strictly, everything after it is outside the list (the
    cast-time animation precedes every ability with a casting time). mxo-web reads past it now (`parseViewList`
    `closings`); if retail's reader stops at a 0 view id, the updates batched after it would be lost there. Suggest
    dropping the trailing `AddUint16(0)` (the queue closes the list itself), after checking what the stock client does.
-6. **Deadly Shot's at-rest record came 6.9 s after the cast in one run** (2.9 s in another; the throws land about 2.1 s
+6. **Partly done in mxo-hd PR 1207:** the record is flushed at landing, and a second cast lands at 2.1 s. The first cast of a run still starts late (SERVER-PROPOSALS 9). **Deadly Shot's at-rest record came 6.9 s after the cast in one run** (2.9 s in another; the throws land about 2.1 s
    after theirs, CastingTime 2.0). Not investigated server-side; noted in case the rifle path holds the landing.

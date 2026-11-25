@@ -200,6 +200,7 @@ export async function throwsE2e(h: ThrowsHost) {
     const k = c.checks();
     out.decodeFailures = k.controller.decodeFailures;
     out.viewErrors = h.world.stats.errors;
+    out.viewClosings = h.world.stats.closings;
     out.observerViewErrors = h.watch.stats.errors;
     out.pass = runs.length > 0 && runs.every((r) => r.pass) && k.controller.decodeFailures === 0 && h.world.stats.errors === 0;
     return out;
