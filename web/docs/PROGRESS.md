@@ -3,6 +3,33 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Follow-ups on newer mxo-hd builds (`d4454de`, hds `36db113aa`)
+
+- **Fixes:**
+  - **Elevator floor-step race:** arrival is now handled the same whichever message comes first. `?e2e=travel`
+    passed 4×.
+  - **Items ranged flake:** a deflected cast now casts again; the 126-unit distance was a red herring. Passed 4×.
+  - **Teleport facing:** we now take the server's yaw.
+  - **Compass:** the in-game compass already rotated; the screenshot compositor now draws rotated elements rotated.
+  - **Mission e2e:** it now rides generated elevator sites, leaves an area by the server's rule and waits on server
+    events. Courier passed 4× on fresh servers.
+- **New client side for server PRs:**
+  - **1184, vendors:** vendor NPCs are read from the `.sidgo` files (116 found, all 15 merchants), drawn, targetable,
+    and E opens them.
+  - **1188:** `/e`, `/em` and `/emote` are sent as type 0x20 lines.
+  - **1189, per-row corpse loot:** a non-stock route; Take All stays the default.
+  - **1193, ignore refusal:** shows our own wording, and un-ignore goes through the Buddy List.
+  - **1194, sneak openers:** plays the named move, releases both fighters to the server's re-sent pose, and lands the
+    caster's root-motion travel on nav. New `?e2e=opener`: 286 Twist Throw and 387 Running Bulldog pass.
+- **New 3D character preview** in the Status and Inventory windows.
+- **Verified on these builds:**
+  - On `a70a7ff96`: `world`, `relog`, `fight`, `social`, `travel` and `items` pass, and the live ignore check passes.
+  - On `36db113aa`: `mission`, `opener`, `fight`, `relog` and `items` pass.
+  - 519 tests pass.
+- **Open:**
+  - The NPC still fights back during an opener (COMBAT.md server proposal 4).
+  - 385 Diving Frankensteiner needs a level-46 prerequisite, so it wasn't cast live.
+
 ## 2026-11-25: Stage 8, gameplay systems (`a07d31a`), and the final integrated sweep
 
 - **Lanes:** each lane's details are in its stage doc.
