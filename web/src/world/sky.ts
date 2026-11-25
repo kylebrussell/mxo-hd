@@ -80,7 +80,7 @@ export class Sky implements Drawable {
       fragment: { module, entryPoint: 'fs', targets: [{ format: this.r.format, blend: {
         color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-      } }] },
+      } }, ...(this.r.motionFormat ? [{ format: this.r.motionFormat, writeMask: 0 }] : [])] }, // no motion output: the sky is at infinity
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
     });

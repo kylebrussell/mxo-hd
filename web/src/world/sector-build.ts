@@ -14,6 +14,7 @@ import { parseInteriorInstances, interiorMatrix, interiorToken } from '../format
 import { Iprf, parseIprf } from '../formats/iprf';
 import { parseSlod } from '../formats/slod';
 import { DEFAULT_RENDER_STYLE, RenderStyle, parseRsa } from '../formats/rsa';
+import { materialFromRenderStyle, styleFromMaterial } from '../render/material';
 import type { MxoWasm } from '../wasm';
 import { BundleBatch, LAYOUT_PNT, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc } from './bundle';
 import { Mat34, mul34, prefabMatrix, quarterTurnMatrix, quatMatrix } from './district';
@@ -66,15 +67,9 @@ export function createBuildContext(store: AssetStore, materials: Map<string, Mat
 
 // ---------------------------------------------------------------- render styles
 
+/** A .rsa render style -> the world bundle's StyleDesc, through the shared material description. */
 export function styleFromRenderStyle(rs: RenderStyle): StyleDesc {
-  const op0 = rs.stages[0]?.colorOp;
-  return {
-    blend: rs.blend === 'other' ? 'alphaBlend' : rs.blend,
-    src: rs.srcFactor, dst: rs.dstFactor, cull: rs.cull,
-    depthWrite: rs.depthWrite, depthTest: rs.depthTest,
-    alphaTest: rs.alphaTest, alphaRef: rs.alphaTest ? rs.alphaRef : 0,
-    env: rs.envMap, fullbright: !rs.dynamicLight || op0 === 1 || op0 === 2,
-  };
+  return styleFromMaterial(materialFromRenderStyle(rs));
 }
 
 export const DEFAULT_STYLE: StyleDesc = styleFromRenderStyle(DEFAULT_RENDER_STYLE);

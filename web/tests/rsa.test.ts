@@ -164,3 +164,48 @@ describe('rsa render styles', () => {
     expect(renderStyleKey(DEFAULT_RENDER_STYLE) & 7).toBe(1);
   });
 });
+
+// ---------------------------------------------------------------- shared material description (src/render/material.ts)
+import { materialFromRenderStyle, styleFromMaterial } from '../src/render/material';
+import { traitsFromMaterial } from '../src/character/material';
+
+describe('material description from render styles', () => {
+  it('colour-mask + spec (character PCMS-like): roles, env combine, lit', () => {
+    const m = materialFromRenderStyle(parseRsa(rsaFile({
+      inputs: [['BASE', 7, 0, 0], ['CMAP', 7, 1, 0], ['SPEC', 7, 2, 0]],
+      passes: [
+        { stages: [{ tex: 1, op: 3 }, { tex: 2, op: 3 }] },
+        { stages: [{ tex: 1, op: 3 }, { tex: 3, op: 9, uv: 4 }] },
+      ],
+    })));
+    expect([m.base, m.colorMask, m.env, m.envTexGen, m.envCombine]).toEqual(['BASE', 'CMAP', 'SPEC', 'cameraNormal', 'add']);
+    expect([m.lit, m.fullbright, m.passes, m.cull]).toEqual([true, false, 2, 'back']);
+    const t = traitsFromMaterial('PCMS', m);
+    expect([t.colorMod, t.decal, t.twoSided, t.alphaBlend]).toEqual([true, false, false, false]);
+  });
+  it('decal on uv set 2 in a second pass, glow stage = fullbright', () => {
+    const m = materialFromRenderStyle(parseRsa(rsaFile({
+      inputs: [['BASE', 7, 0, 0], ['DECL', 7, 1, 0]],
+      passes: [{ stages: [{ tex: 1, op: 3 }] }, { blend: 3, stages: [{ tex: 2, op: 3, uv: 1 }, { tex: 0, op: 7, uv: 1 }] }],
+    })));
+    expect([m.decal, m.decalUv, m.glow, m.fullbright]).toEqual(['DECL', 1, true, true]);
+    expect(traitsFromMaterial('DCFB', m).decalUV2).toBe(true);
+  });
+  it('alpha-blended two-sided hair, world env map (rs_envmap-like) and unlit styles map to the world StyleDesc', () => {
+    const hair = materialFromRenderStyle(parseRsa(rsaFile({ passes: [{ blend: 3, cull: 0, atest: 4, aref: 32 }] })));
+    expect([hair.blend, hair.cull, hair.alphaTest, +hair.alphaRef.toFixed(3)]).toEqual(['alphaBlend', 'none', true, 0.125]);
+    expect(traitsFromMaterial('ALPH', hair)).toMatchObject({ alphaBlend: true, alphaTest: true, twoSided: true });
+    const env = materialFromRenderStyle(parseRsa(rsaFile({
+      inputs: [['BASE', 7, 0, 0], ['SPEC', 7, 1, 0]],
+      passes: [{ stages: [{ tex: 1, op: 3 }, { tex: 2, op: 7, uv: 6 }] }],
+    })));
+    expect([env.env, env.envTexGen, env.envCombine, env.glow]).toEqual(['SPEC', 'cameraReflect', 'blendByBaseAlpha', false]);
+    expect(styleFromMaterial(env)).toMatchObject({ env: true, fullbright: false, blend: 'opaque' });
+    const unlit = materialFromRenderStyle(parseRsa(rsaFile({ passes: [{ lit: false, stages: [{ tex: 1, op: 1 }] }] })));
+    expect(styleFromMaterial(unlit).fullbright).toBe(true);
+  });
+  it('lightmap inputs are listed', () => {
+    const m = materialFromRenderStyle(parseRsa(rsaFile({ inputs: [['BASE', 7, 0, 0], ['LMP1', 7, 1, 0], ['LMP2', 7, 2, 0]], passes: [{}] })));
+    expect(m.lightmaps).toEqual(['LMP1', 'LMP2']);
+  });
+});

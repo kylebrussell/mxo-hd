@@ -161,6 +161,7 @@ function memory() {
 }
 
 (window as any).mxo = {
+  classes: { Renderer, World, HttpRangeFS },
   cam, get world() { return world; }, get renderer() { return renderer; }, perf,
   stats: () => world?.stats(),
   goto(x: number, y: number, z: number, yaw = cam.yaw, pitch = cam.pitch) { cam.pos = [x, y, z]; cam.yaw = yaw; cam.pitch = pitch; },

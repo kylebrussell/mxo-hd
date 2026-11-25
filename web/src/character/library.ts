@@ -7,7 +7,7 @@ import { CATEGORY_COLOR, RSI_FIELDS, RSI_LIBRARY_RID, RsiComponent, RsiLibrary, 
 import { Skeleton, parseSkeleton } from '../formats/ska';
 import { ridHex } from '../formats/rezmap';
 import { Clip, bindClip } from './animation';
-import { MaterialTraits, materialTraits } from './material';
+import { CharacterMaterials, MaterialTraits } from './material';
 import { Rig } from './rig';
 
 /** The default animation table every player and most NPC models name. */
@@ -79,8 +79,10 @@ export class CharacterLibrary {
   private clipCache = new Map<string, Promise<Clip | undefined>>();
   private tables = new Map<number, Promise<AnimTable>>();
   private rsiLib?: Promise<RsiLibrary>;
+  /** Material tokens -> decoded render styles (shared MaterialDesc, src/render/material.ts). */
+  private materials: CharacterMaterials;
 
-  constructor(readonly store: AssetStore) {}
+  constructor(readonly store: AssetStore) { this.materials = new CharacterMaterials(store); }
 
   read(rid: number): Promise<Uint8Array> {
     let p = this.bytes.get(rid);
@@ -205,7 +207,7 @@ export class CharacterLibrary {
   private async piece(p: MoaPart, rig: Rig, base: number, notes: string[], lod?: MgaLod, rigidBone?: number): Promise<CharacterPiece | undefined> {
     lod ??= await this.mesh(p.mesh);
     if (!lod) { notes.push(`mesh ${ridHex(p.mesh)} missing`); return undefined; }
-    const traits = materialTraits(p.material);
+    const traits = await this.materials.traits(p.library, p.material);
     if (traits.hidden) return undefined;
     const joints = new Uint16Array(lod.joints.length);
     const max = rig.bones.length - 1;
