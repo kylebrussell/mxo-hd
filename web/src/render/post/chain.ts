@@ -132,6 +132,9 @@ export class PostChain {
   private motionGroup: GPUBindGroup;
   settings!: RenderSettings;
   stats: ChainStats = { renderWidth: 0, renderHeight: 0, outputWidth: 0, outputHeight: 0, scale: 1, gpuMs: null, passes: null, aa: 'off', sampleCount: 1 };
+  /** Debug views (console: renderer.host.chain.debug = 'ao'): AO only, motion vectors, scene depth. */
+  debug: 'off' | 'ao' | 'motion' | 'depth' = 'off';
+  static readonly DEBUG: Record<string, number> = { off: 0, ao: 1, motion: 2, depth: 3 };
   /** Drop the TAA history next frame (camera cut, teleport). */
   resetHistory(): void { this.historyValid = false; }
 
@@ -243,6 +246,9 @@ export class PostChain {
     return t;
   }
 
+  /** Single-sample scene depth of the last frame (reversed Z, render resolution), bindable as a texture. */
+  get depthTexture(): GPUTexture | undefined { return this.t?.depth; }
+
   /** GPU bytes held by the chain's targets. */
   get gpuBytes(): number {
     if (!this.t) return 0;
@@ -328,8 +334,8 @@ export class PostChain {
     P.set([v.proj[0], v.proj[5], v.near, this.frameIndex], 44);
     const linear = v.linear;
     const nb = t.bloom.length || 1;
-    P.set([linear ? Math.pow(2, s.exposure) : 1, linear ? TONEMAPS[s.tonemap] : 0, s.bloom ? (s.bloomIntensity * 0.35) / nb : 0, s.ssao ? 1 : 0], 48);
-    P.set([0.1, this.historyValid ? 1 : 0, t.ow / t.rw, 0], 52);
+    P.set([linear ? Math.pow(2, s.exposure) : 1, linear ? TONEMAPS[s.tonemap] : 4, s.bloom ? (s.bloomIntensity * 0.35) / nb : 0, s.ssao ? 0.75 : 0], 48);
+    P.set([0.1, this.historyValid ? 1 : 0, t.ow / t.rw, PostChain.DEBUG[this.debug] ?? 0], 52);
     const fc = linear ? v.fogColor.map((c) => Math.pow(c, 2.2)) : [...v.fogColor];
     P.set([fc[0], fc[1], fc[2], s.atmosphere ? 1 : 0], 56);
     P.set([v.eye[1], 1 / 60000, 1 / 2500, 60000 * s.drawDistance], 60);
@@ -408,6 +414,7 @@ export class PostChain {
       { binding: 3, resource: (t.ao ?? this.white).createView() },
       { binding: 4, resource: depthView },
       { binding: 5, resource: this.linear },
+      { binding: 6, resource: (t.motion ?? this.black).createView() },
     ]);
     let ldr = t.ldr;
     if (t.ldr2 && s.aa === 'fxaa') {

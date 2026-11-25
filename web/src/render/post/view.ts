@@ -39,13 +39,16 @@ export function scaledSize(width: number, height: number, scale: number, maxDim 
 export class CanvasSizer {
   private want: [number, number] = [0, 0];
   private ro?: ResizeObserver;
+  /** CSS size the last measurement was for: ResizeObserver only reports during rendering steps, which hidden or
+   * throttled pages skip, so apply() re-measures when this changes. */
+  private css: [number, number] = [0, 0];
   constructor(readonly canvas: HTMLCanvasElement, private maxDim = 8192) {
     this.measureFallback();
     if (typeof ResizeObserver !== 'undefined') {
       this.ro = new ResizeObserver((entries) => {
         const e = entries[entries.length - 1];
         const dp = (e as ResizeObserverEntry & { devicePixelContentBoxSize?: ReadonlyArray<ResizeObserverSize> }).devicePixelContentBoxSize;
-        if (dp && dp[0]) this.want = [dp[0].inlineSize, dp[0].blockSize];
+        if (dp && dp[0]) { this.want = [dp[0].inlineSize, dp[0].blockSize]; this.css = [canvas.clientWidth, canvas.clientHeight]; }
         else this.measureFallback();
       });
       try { this.ro.observe(canvas, { box: 'device-pixel-content-box' as ResizeObserverBoxOptions }); }
@@ -61,6 +64,7 @@ export class CanvasSizer {
   private measureFallback(): void {
     const r = this.canvas.getBoundingClientRect();
     this.want = [Math.round(r.width * devicePixelRatio), Math.round(r.height * devicePixelRatio)];
+    this.css = [this.canvas.clientWidth, this.canvas.clientHeight];
   }
   /** Output size in device pixels. */
   get size(): [number, number] {
@@ -71,6 +75,7 @@ export class CanvasSizer {
     return [w, h];
   }
   apply(): boolean {
+    if (this.canvas.clientWidth !== this.css[0] || this.canvas.clientHeight !== this.css[1]) this.measureFallback();
     const [w, h] = this.size;
     if (this.canvas.width === w && this.canvas.height === h) return false;
     this.canvas.width = w; this.canvas.height = h;

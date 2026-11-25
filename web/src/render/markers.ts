@@ -6,9 +6,9 @@
  *   add(id, style)            an entity appears (style: player / npc / object / self, optional colour)
  *   update(id, transform)     where it stands: server position (95 above the floor) and yaw in radians
  *   remove(id)                it's gone (view delete)
- * plus Drawable.draw(pass, viewProj, eye), called by the Renderer inside its pass.
+ * plus Drawable.draw(frame), called by the Renderer inside its pass (renderer.drawables / addDrawable).
  */
-import type { Drawable } from './renderer';
+import type { Drawable, FrameContext } from './renderer';
 import { DEPTH_FORMAT, sampleCountFor, scene } from './post/contract';
 
 export type V3 = [number, number, number];
@@ -142,7 +142,11 @@ export class MarkerRenderer implements Drawable {
   clear() { this.items.clear(); this.dirty = true; }
   get size() { return this.items.size; }
 
-  draw(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: readonly number[]) {
+  /** After the static world (order 0). */
+  readonly order = 10;
+
+  draw(f: FrameContext) {
+    const { pass, viewProj, eye } = f;
     if (this.dirty) this.upload();
     if (!this.count) return;
     const u = new Float32Array(20);
@@ -154,6 +158,7 @@ export class MarkerRenderer implements Drawable {
     pass.setVertexBuffer(0, this.mesh);
     pass.setVertexBuffer(1, this.instances);
     pass.draw(this.vertexCount, this.count);
+    f.stats.drawCalls++;
   }
 
   private upload() {

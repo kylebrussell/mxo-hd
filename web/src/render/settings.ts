@@ -56,7 +56,7 @@ export interface SavedSettings { preset: PresetName | 'custom'; settings: Render
 
 const BASE: RenderSettings = {
   renderScale: 1, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
-  aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'aces', exposure: 0, bloom: false, bloomIntensity: 0.5,
+  aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
   fovDeg: 63, uiScale: 0, showStats: false,
 };
@@ -72,18 +72,18 @@ const pick = (s: RenderSettings): PresetValues => Object.fromEntries(PRESET_FIEL
 
 export const PRESETS: Record<PresetName, PresetValues> = {
   classic: pick({ ...BASE }),
-  low: pick({ ...BASE, renderScale: 0.75, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'fxaa', anisotropy: 4 }),
+  low: pick({ ...BASE, renderScale: 0.75, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'fxaa', anisotropy: 4, drawDistance: 0.75 }),
   medium: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'taa', anisotropy: 8,
-    hdr: true, bloom: true, bloomIntensity: 0.4, shadows: 'low', drawDistance: 1.25,
+    hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.4, shadows: 'low', drawDistance: 1.25,
   }),
   high: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.6, sharpness: 0.35, aa: 'taa', anisotropy: 16,
-    hdr: true, bloom: true, ssao: true, shadows: 'medium', drawDistance: 1.5, atmosphere: true, enhancedCharacters: true,
+    hdr: true, tonemap: 'neutral', bloom: true, ssao: true, shadows: 'medium', drawDistance: 1.5, atmosphere: true, enhancedCharacters: true,
   }),
   remastered: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.67, sharpness: 0.3, aa: 'taa', anisotropy: 16,
-    hdr: true, bloom: true, bloomIntensity: 0.55, ssao: true, ssaoFull: true, shadows: 'high', drawDistance: 2,
+    hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.55, ssao: true, ssaoFull: true, shadows: 'high', drawDistance: 2,
     atmosphere: true, enhancedCharacters: true,
   }),
 };
@@ -187,4 +187,24 @@ export class SettingsStore {
   usePreset(p: PresetName): void { this.set(PRESETS[p]); }
   save(): void { try { this.store?.setItem(STORAGE_KEY, serialize(this.settings)); } catch { /* private mode / quota */ } }
   subscribe(f: (s: RenderSettings) => void): () => void { this.listeners.add(f); return () => this.listeners.delete(f); }
+}
+
+// ---------------------------------------------------------------- streaming quality (Stage 1's world/quality.ts)
+import { QUALITY, type Quality } from '../world/quality';
+
+/**
+ * The world streaming parameters for these settings: one system, not two. Distances (detail tiers, far-LOD
+ * silhouettes, interiors) are Stage 1's medium tier scaled by drawDistance (1 = the original's reach); memory and
+ * upload budgets follow the preset's class (low / medium / high / ultra).
+ */
+export function worldQuality(s: RenderSettings): Quality {
+  const preset = matchPreset(s);
+  const tier = preset === 'low' ? 'low' : preset === 'high' ? 'high' : preset === 'remastered' ? 'ultra'
+    : preset === 'custom' ? (s.drawDistance > 1.5 ? 'ultra' : s.drawDistance > 1 ? 'high' : 'medium') : 'medium';
+  const b = QUALITY[tier], m = QUALITY.medium, dd = s.drawDistance;
+  return {
+    ...b, name: preset,
+    near: Math.round(m.near * dd), mid: Math.round(m.mid * dd), far: Math.round(m.far * dd), slod: Math.round(m.slod * dd),
+    interior: Math.round(m.interior * Math.min(dd, 3)), lightmaps: tier !== 'low',
+  };
 }

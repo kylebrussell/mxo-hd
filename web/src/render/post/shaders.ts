@@ -12,7 +12,7 @@ struct Post {
   outputSize: vec4f,    // w, h, 1/w, 1/h of the output (canvas)
   jitter: vec4f,        // jitter in render px (x, y down), then in NDC (x, y up)
   proj: vec4f,          // P00, P11, near, frame index
-  tone: vec4f,          // exposure (linear), tonemap (0 none, 1 ACES, 2 AgX, 3 neutral), bloom intensity, AO strength
+  tone: vec4f,          // exposure (linear), tonemap (0 clamp, 1 ACES, 2 AgX, 3 neutral, 4 gamma-space passthrough), bloom, AO strength
   taa: vec4f,           // blend alpha, history valid, upscale ratio, -
   fogColor: vec4f,      // rgb, atmosphere amount (0 = off)
   fog: vec4f,           // eye y, density, height falloff, max distance
@@ -32,6 +32,8 @@ struct FsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
   return o;
 }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+/** Every pass binds P at 0 ('auto' layouts drop unused bindings): passes that need nothing from it call this. */
+fn usesP() -> f32 { return P.proj.w * 0.0; }
 fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
 `;
 export const POST_BYTES = 64 * 2 + 16 * 12;
@@ -43,7 +45,7 @@ export const DEPTH_RESOLVE_WGSL = POST_WGSL + /* wgsl */ `
   let ip = vec2i(p.xy);
   var d = 0.0;
   for (var s = 0; s < i32(textureNumSamples(msDepth)); s++) { d = max(d, textureLoad(msDepth, ip, s)); }
-  return d;
+  return d + usesP();
 }`;
 
 /** Camera motion for every pixel from depth: uv(current) - uv(previous). Objects that move draw over it. */
@@ -245,7 +247,7 @@ fn thresh(c: vec3f) -> vec3f {
   var r = s(uv) * 4.0;
   r += (s(uv + vec2f(-t.x, 0.0)) + s(uv + vec2f(t.x, 0.0)) + s(uv + vec2f(0.0, -t.y)) + s(uv + vec2f(0.0, t.y))) * 2.0;
   r += s(uv + vec2f(-t.x, -t.y)) + s(uv + vec2f(t.x, -t.y)) + s(uv + vec2f(-t.x, t.y)) + s(uv + vec2f(t.x, t.y));
-  return vec4f(r / 16.0, 1.0);
+  return vec4f(r / 16.0, 1.0 + usesP());
 }`;
 
 /** HDR -> display: AO, atmosphere, bloom, exposure, tonemap, sRGB encode. Output is sRGB-encoded rgba8unorm. */
@@ -255,6 +257,7 @@ export const TONEMAP_WGSL = POST_WGSL + /* wgsl */ `
 @group(0) @binding(3) var aoTex: texture_2d<f32>;
 @group(0) @binding(4) var depthTex: texture_depth_2d;
 @group(0) @binding(5) var linSamp: sampler;
+@group(0) @binding(6) var motionTex: texture_2d<f32>;
 fn srgb(c: vec3f) -> vec3f {
   let lo = c * 12.92; let hi = 1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055;
   return select(hi, lo, c <= vec3f(0.0031308));
@@ -282,11 +285,9 @@ fn agx(c: vec3f) -> vec3f {
   return clamp(pow(max(mi * x, vec3f(0.0)), vec3f(2.2)), vec3f(0.0), vec3f(1.0));
 }
 fn neutral(c0: vec3f) -> vec3f {
-  // Khronos PBR Neutral: keeps base colours, only rolls off highlights.
+  // Khronos PBR Neutral's highlight roll-off, without its toe offset: identity below 0.76, so the original's
+  // colours and darks stay exactly as authored and only HDR highlights (sun, lamps, bloom) are compressed.
   var c = c0;
-  let x = min(c.r, min(c.g, c.b));
-  let off = select(0.04, x - 6.25 * x * x, x < 0.08);
-  c -= off;
   let peak = max(c.r, max(c.g, c.b));
   if (peak < 0.76) { return c; }
   let np = 1.0 - 0.0576 / (peak + 0.24 - 0.76);
@@ -321,7 +322,16 @@ fn neutral(c0: vec3f) -> vec3f {
   }
   c += textureSampleLevel(bloomTex, linSamp, uv, 0.0).rgb * P.tone.z;
   c *= P.tone.x;
+  let dbg = u32(P.taa.w + 0.5);
+  if (dbg == 1u) { return vec4f(vec3f(textureSampleLevel(aoTex, linSamp, uv, 0.0).r), 1.0); }
+  if (dbg == 2u) {
+    let m = textureLoad(motionTex, min(vec2i(uv * P.renderSize.xy), vec2i(P.renderSize.xy) - 1), 0).xy * P.renderSize.xy;
+    return vec4f(clamp(vec3f(0.5 + m.x * 0.05, 0.5 + m.y * 0.05, 0.5), vec3f(0.0), vec3f(1.0)), 1.0);
+  }
+  if (dbg == 3u) { return vec4f(vec3f(pow(d, 0.25)), 1.0); }
   let mode = u32(P.tone.y + 0.5);
+  // mode 4: the scene is already in the original's gamma space (Classic): no curve, no encode
+  if (mode == 4u) { return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0); }
   if (mode == 1u) { c = aces(c); } else if (mode == 2u) { c = agx(c); } else if (mode == 3u) { c = neutral(c); }
   return vec4f(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), 1.0);
 }`;
@@ -341,7 +351,7 @@ var<private> Q: array<f32, 12> = array<f32, 12>(1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.
   let e = L(uv + vec2f(inv.x, 0.0)); let w = L(uv + vec2f(-inv.x, 0.0));
   let mx = max(m, max(max(n, s), max(e, w))); let mn = min(m, min(min(n, s), min(e, w)));
   let range = mx - mn;
-  if (range < max(0.0312, mx * 0.125)) { return center; }
+  if (range < max(0.0312, mx * 0.125)) { return center + usesP(); }
   let nw = L(uv + vec2f(-inv.x, -inv.y)); let ne = L(uv + vec2f(inv.x, -inv.y));
   let sw = L(uv + vec2f(-inv.x, inv.y)); let se = L(uv + vec2f(inv.x, inv.y));
   let edgeH = abs(-2.0 * w + nw + sw) + 2.0 * abs(-2.0 * m + n + s) + abs(-2.0 * e + ne + se);

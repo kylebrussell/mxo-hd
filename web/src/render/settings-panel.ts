@@ -77,7 +77,7 @@ const SECTIONS: [string, Field[]][] = [
   ]],
   ['Lighting', [
     { k: 'hdr', label: 'HDR lighting', type: 'check' },
-    { k: 'tonemap', label: 'Tonemapper', type: 'select', options: [['aces', 'ACES (filmic)'], ['agx', 'AgX'], ['neutral', 'Neutral']] },
+    { k: 'tonemap', label: 'Tonemapper', type: 'select', options: [['neutral', 'Neutral (as authored)'], ['aces', 'ACES (filmic)'], ['agx', 'AgX (filmic)']] },
     { k: 'exposure', label: 'Exposure (EV)', type: 'range', min: -3, max: 3, step: 0.1, fmt: (v) => (v > 0 ? '+' : '') + v.toFixed(1) },
     { k: 'shadows', label: 'Sun shadows', type: 'select', options: [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']] },
     { k: 'ssao', label: 'Ambient occlusion', type: 'check' },

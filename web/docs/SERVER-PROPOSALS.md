@@ -38,3 +38,64 @@ around it by retrying character select every 5 s (`src/play.ts`). The retail cli
 before.
 
 **Scope:** server session lifecycle. Low risk if the release goes through the same path as the UDP reap.
+
+## 3. Play a withdraw move when a withdraw round succeeds (combat presentation)
+
+**What:** when a Withdraw round succeeds, pick its exchange from the interlock database's `Withdraw` group (48 moves,
+e.g. `Withdraw Sideroll SS/SP/SD`) instead of an ordinary "dodged" exchange.
+
+**Why:** the client plays whatever move the server names, so the withdraw looks like a normal dodge today.
+
+**Evidence:** `docs/STAGE6.md` (live fight 2, a withdrawal, decoded byte for byte; move ids checked against
+`combat_animations.json`).
+
+**Scope:** server move selection only; no protocol change.
+
+## 4. Investigate: a level-50 character can't move from spawn (possible bug, or incomplete seed data)
+
+**What happened:** with the test characters seeded at level 50, the server rejected every self-view move from the spawn
+and the HUD showed the character dead. Seeding the same rows at level 10 works. The browser client uses the level-10
+seed as a workaround (`proxy/DevServer.cs`, commit `580e28d`).
+
+**Seed rows that failed:** these rows were inserted into a throwaway `mxotest_web*_` database only; commit `933a8ce`
+has the code.
+- `characters`: `level 50`, `exp 296082500`, which is exactly `PlayerProgression.ExperienceForLevel(50)`; `healthC 500`,
+  `healthM 500`, `innerStrC 200`, `innerStrM 200`; `profession 2`, `alignment 0`, `pvpflag 0`, `cash 1000`,
+  `district 'slums'`, `districtId 1`; `is_online 0`, `is_deleted 0`; position 17020, 495, 2693.
+- `users`: copied from template user 28.
+- `rsivalues`: copied from template character 2.
+- `char_abilities`: copied from template character 2, *with* `is_loaded` (54 loaded abilities).
+
+The working level-10 seed differs only in `level 10`, `exp 1282500` and all abilities unloaded. An earlier seed with
+`level 10`, `exp 0` and the loaded template abilities also moved fine, so the loaded set alone doesn't cause it.
+
+**What the server did:**
+- Every client position update hit the `!ControlActions.CanMove(client)` branch in `PlayerCharacter.parseAutoView`
+  (`hds/resources/gameobjects/humanDefinitions/PlayerCharacter.cs`, about line 60). `CorrectPosition` then answered
+  with a self-position handoff to the spawn. The client logged about 8 per second, "server set our position to 17020.0,
+  495.0, 2693.0 (own view, flags c)", for as long as it kept walking.
+- `CanMove` is false when `playerData.isDead`, `duelDeath`, or a stun, mez or root timed effect holds.
+- In the Stage 1 agent's run the HUD showed "Health 0/500, DEAD" within seconds of spawning. That run had test mobs
+  (`MXO_MOBS=world`) and the agent blamed Agents near the spawn, but the same rejection happened in my run *without*
+  `MXO_MOBS`. My HUD showed "Health 0 / 0" with both seeds, so that reading isn't reliable.
+- The server's console output, captured with the dev log route, had no `[COMBAT] Processing player death`, no
+  death, stun or root lines and no `?sector`-style errors. The harness runs with `MXO_SERVER_LOG=0`, so debug-level
+  lines may simply not be printed.
+
+**Hypotheses for Codex to check:**
+1. **Seeded maxima don't match level 50.** `PlayerProgression.MaxHealthAtLevel(50)` is 2,600 and
+   `MaxInnerStrengthAtLevel(50)` is 247, but the seed has `healthM 500` and `innerStrM 200`. If login derives anything
+   from the level, such as health scaled against a level-derived maximum or a level-up pass that does
+   `MaxHealthAtLevel(new) - MaxHealthAtLevel(old)` arithmetic on `UInt16` from an unexpected starting level, health
+   could wrap or end up 0 and the character be marked dead.
+2. **Level-gated timed effects at login.** Something in the copied loadout may apply a root or stun-type passive only
+   at high level, through `AbilityLoadQualification` or the passive consumers.
+3. **Incomplete seed data.** A level-50 character may need more rows, such as attribute points or progression tables
+   that a real level-50 character would have, and the server treats their absence badly.
+
+**Repro:** in a throwaway database, create a character with the rows above. Log in, send any self-view position
+update, and watch for repeated self-position handoffs. Checking `playerData.isDead`, `Health` and
+`TimedEffects.ForPlayer(client)` right after spawn should tell the hypotheses apart.
+
+**Scope:** investigation. If (1) is the cause it's a real bug: characters migrated or edited to a high level would
+spawn unable to move.

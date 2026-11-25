@@ -94,8 +94,7 @@ triangle-list indices. Coordinates are LithTech's: left-handed, Y up, 1 unit ≈
   - Validated on 7,176 meshes from 600 random prefabs.
   - `EPPL` starts with `u16` material slot count.
   - An eprf names **no textures**. Each mesh's `slot` indexes the placement's material tokens (next section).
-- **`.iprf`** (interior prefab: floors, rooms) is a different container: an offset table of embedded chunk files with
-  `IRBH` and `LITE` chunks. It is not decoded yet; interiors are the next step.
+- **`.iprf`** (interior prefab: floors, rooms): decoded in Stage 1, see [Interiors](#interiors-iprf-and-sidi-stage-1).
 
 ## Materials: `.mla` (MLIB)
 
@@ -155,6 +154,68 @@ Placement works the same way the client does it (client.dll 0x6246b0c0/0x6211167
   prefab transform for props nested in an EPI.
 - **Prop textures:** taken from the prop's `TEXT` list. The record tokens name materials whose BASE is the same texture.
 
+## Interiors: `.iprf` and `.sidi` (Stage 1)
+
+Parsers: `src/formats/iprf.ts`, `src/formats/sidi.ts` (full layouts and confidence in their doc comments). Every one of
+the 1,242 `.iprf` files and every `.sidi` of Tutorial, Slums, Downtown, International, DataMine and Sati (2,802
+files) parses byte-exactly (`tools/probe-iprf.ts`).
+
+- **`.iprf` container:** a 0x800-byte table of `(u32 offset, u32 size)` pairs (entry 0 is `(0,0)`, the table ends at
+  the next `(0,0)`; entries are contiguous from 0x800 to EOF). Entry 1 is an `IPRF` chunk file (`IRBH` room boxes in
+  hundreds of units, `IPPT` portals, `INAV` nav mesh, `LITE` = u8 flags + RGB ambient, `RBKT`/`IPRP`/`NPLS`/`IPPL`
+  not decoded). Entries 2+ are one chunk file per room: `BASE` (room index), `BLKS{IBLK{BASE, RMSH{MESH},
+  LMAP{LMAP}, GSRF{MESH}}}`, `PLTS{PLIT}` point lights (36 bytes), `SLTS{SLIT}` spot lights (60 bytes), `BSPT`.
+- **Meshes** use the `.eprf` MESH header; RMSH meshes are vertex format **0x33** (40 bytes: pos, normal, uv,
+  lightmap uv), GSRF meshes 0x13. Positions are prefab-local; placement is the exterior prefab transform
+  (quarter turn + pivot + sector corner).
+- **Lightmaps (`LMAP`):** 8-bit intensity layers per room (128-1024 px), all layers of a room share one atlas; the layer
+  whose group is the room itself dominates, others look like light leaking through portals. Combined (hypothesis,
+  not checked against client.dll) as ambient + sum(layer x mean colour of that group's lights): `bakeRoomLightmap`.
+- **Textures:** an iprf names none; mesh `slot` indexes the 16 material tokens of **its room** in the placement
+  (`.sidi` room k), resolved through the material libraries like exterior prefabs (100% of used slots resolve).
+- **`.sidi` buffer 0** (buffers 1-9 always empty): `u32 count`, then per placement `u32 iprf rid, i16 pivot[3],
+  boxMin[3], boxMax[3] (tens), u16 rotation, u16 0, u32 .imap rid, u16 flags`, game objects (74 bytes), 26-byte
+  entries, props (the `.sid` prop record), 8-byte entries, u16 list, **one room record per iprf room** (16 tokens,
+  u8 kind, u16 0, u16 instance id, u16 0xffff, ISHD block), `i16` room boxes (hundreds, SoA), trailing ISHD blocks.
+
+## Render styles: `.rsa` (Stage 1)
+
+Parser: `src/formats/rsa.ts` (layout, D3D enum mappings and confidence per field in its doc comment); all 155 render
+styles in the install parse to the last byte (`tools/probe-rsa.ts`). Not a chunk file: a serialized LithTech
+`CD3DRenderStyle` with an MxO header (`u16 5, u16 3, u32 sub-version`, sizes) and an inputs table
+(`char[4] key, u32 mapTo, u32 index, u32 extra`; mapTo 7 = the material's RSDB texture for stage slot `index`), then
+a lighting material and 1-4 passes. Each pass: 4 texture stages of 116 bytes (texture slot, colour/alpha op + args,
+uv source incl. camera-space normal/reflection texgen, address, filter, uv matrix) and the pass state (blend mode,
+z mode, cull, texture factor, alpha ref, dynamic light, alpha test, fill, bump env), optionally followed by vs/ps
+shader blobs. World use (Slums + Downtown, 983k material uses): 92.2% opaque (`rs_default`), 7.8% alpha-tested,
+~0.003% alpha-blended; env maps (`rs_envmap`, SPEC through a camera-reflection stage) on 2.3%. The renderers consume
+it through one description, `src/render/material.ts` (`MaterialDesc`), used by the world and the characters.
+
+## Far LOD: `.slod` (Stage 1)
+
+Chunk file `SLOD{HEDR, RMSH}`; RMSH: `u32 size-4, u32 size-8, u32 nv, u32 nt, u32 1`, then `nv` x f32 position[3] and
+`nt` x u16[3]: an untextured silhouette of the sector in sector-local space (world = local + (min.x, 0, min.z)),
+~28% of the sector's LOD0 prefab triangles. No slod rid in the `.metr`; it is found by path (`SectorInfo.path +
+'.slod'` in `rezmap.lta`), which resolves for every sector of Slums, Downtown, International and Tutorial.
+`src/formats/slod.ts`, `tools/probe-slod.ts`.
+
+## Sky: `rez_events.ltb`, `.tsec`, sky meshes (Stage 1)
+
+`src/formats/sky.ts`. `rez_events.ltb` (install root) lists named resource swaps; sky events swap `default.tsec`
+(0x380005bd) for another `.tsec` (`bluesky2` -> 0x08000328 `annivbluesky02.tsec`). A `.tsec` (chunk `TSEC{DATA}`) is a
+time-of-day table: 64 slots per day x 1-28 days, 59 typed properties (colours as bytes R,G,B,0, alphas, angles, enums,
+texture rids): clear/fog colours and distances (fractions of the far clip), ambient and sun light, the sky picture
+(`SKYBOX_7DAY_TEX`), two scrolling cloud layers, the horizon fog rim, sun/moon/stars, shadow colour, weather. The
+loose `resource/environment/skybox/*.txb` files are the sky **meshes** (version 7 raw mesh, vertex format 0x13):
+camera-centred caps whose lowest ring sits ~2,450 units above their origin (that ring is the horizon).
+
+## Baked shadows (Stage 1, decoded, not drawn yet)
+
+The `n x 72-byte` triangles after `.sid` prop records are pre-projected **ground shadow decals** (only on record kinds
+1-3; offsets from the prop, rgba always white, uv 0..1; texture by kind: pole / box / circle shadow). `.eprf`
+`SHDM`/`SHDV` chunks are empty in every prefab sampled; separate `.shdw` prefab shadow meshes exist (269 files).
+`src/formats/lighting.ts`, `tools/probe-light.ts`.
+
 ## Characters: `.ska`, `.mga`, `.moa`, `.ana`, `.tbl`, `library.rsia` (Stage 3)
 
 Decoded in Stage 3; the byte layouts, coverage numbers and how they fit together (skinning, retargeting, RSI
@@ -165,8 +226,6 @@ assembly) are in [STAGE3.md](STAGE3.md#formats). Every file of each type in the 
 
 | Format | What it is | Notes |
 |---|---|---|
-| `.rsa` | Render styles (D3D9 fixed-function state) | Version 5. Lists BASE/… stages with blend factors. It is needed for correct culling, transparency and env maps. |
 | `.ilb` (ILDB chunk file) | Interlock combat choreography | 1,524 files. `GRP`/`NAME`/`DATA` chunks name sequences such as "DP vs KP:Finishing Moves". |
 | `.uia` | UI layouts | 228 files. Read together with the Python 2.3 UI scripts in `resource/Python/*.ltp`. |
-| `.iprf` | Interior prefabs | Container of chunk files, see above. |
-| `.nav`, `.ssr`, `.slod`, `.cod` | Nav mesh, space grid, sector LOD mesh, CODF classes | Partly decoded in mxo-hd/mxo-research. `.slod` holds one RMSH per sector and would make a good far-LOD. |
+| `.ssr`, `.cod` | Space grid, CODF classes | Partly decoded in mxo-hd/mxo-research. (`.nav` is read by Stage 4, `.slod` by Stage 1.) |

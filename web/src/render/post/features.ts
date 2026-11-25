@@ -21,7 +21,8 @@ import { ShadowMaps } from './shadows';
 
 export const FEATURES_BYTES = 64 * 4 + 16 * 8;
 
-export function featuresWgsl(group: number): string {
+/** Declarations at `group`, bindings base..base+2 (the world's frame group uses group 0, base 3). */
+export function featuresWgsl(group: number, base = 0): string {
   return /* wgsl */ `
 struct Features {
   shadowMat: array<mat4x4f, 4>,
@@ -34,9 +35,9 @@ struct Features {
   sun: vec4f,       // direction towards the sun (world); w = specular strength
   misc: vec4f,      // frame index, time (s), shadow fade fraction, -
 };
-@group(${group}) @binding(0) var<uniform> feat: Features;
-@group(${group}) @binding(1) var shadowMap: texture_depth_2d_array;
-@group(${group}) @binding(2) var shadowSamp: sampler_comparison;
+@group(${group}) @binding(${base}) var<uniform> feat: Features;
+@group(${group}) @binding(${base + 1}) var shadowMap: texture_depth_2d_array;
+@group(${group}) @binding(${base + 2}) var shadowSamp: sampler_comparison;
 
 fn isLinear() -> bool { return feat.eye.w > 0.5; }
 fn mipBias() -> f32 { return feat.camFwd.w; }
@@ -46,6 +47,12 @@ fn lightTerm(ambient: vec3f, sun: vec3f, shadow: f32) -> vec3f {
   return pow(max(ambient * feat.light.y + sun * (feat.light.x * shadow), vec3f(0.0)), vec3f(2.2));
 }
 fn fogMix(c: vec3f, fogColour: vec3f, t: f32) -> vec3f { return mix(c, toScene(fogColour), t); }
+/** HDR only: lift the brightest parts of unlit / additive surfaces (lamps, neon, windows) above 1 for bloom. */
+fn emissive(c: vec3f) -> vec3f {
+  if (!isLinear()) { return c; }
+  let l = max(c.r, max(c.g, c.b));
+  return c * (1.0 + (feat.light.z - 1.0) * smoothstep(0.35, 0.9, l));
+}
 fn shadowFactor(wp: vec3f, n: vec3f) -> f32 {
   let count = u32(feat.shadow.x);
   if (count == 0u) { return 1.0; }
@@ -109,24 +116,35 @@ export class FrameFeatures {
   };
 
   constructor(private device: GPUDevice) {
-    this.layout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
-    ] });
+    this.layout = device.createBindGroupLayout({ entries: FrameFeatures.layoutEntries(0) });
     this.uniform = device.createBuffer({ size: FEATURES_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.cmpSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     this.shadows = new ShadowMaps(device);
     this.write(this.values);
   }
 
+  /** Layout entries for embedding the features in another bind group layout at bindings base..base+2. */
+  static layoutEntries(base: number): GPUBindGroupLayoutEntry[] {
+    return [
+      { binding: base, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: base + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+      { binding: base + 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+    ];
+  }
+  /** Matching bind group entries (rebuild your group when `version` changes). */
+  groupEntries(base: number): GPUBindGroupEntry[] {
+    return [
+      { binding: base, resource: { buffer: this.uniform } },
+      { binding: base + 1, resource: this.shadows.arrayView },
+      { binding: base + 2, resource: this.cmpSampler },
+    ];
+  }
+  /** Changes when the shadow map is reallocated. */
+  get version(): number { return this.shadows.version; }
+
   get group(): GPUBindGroup {
     if (!this._group || this.groupVersion !== this.shadows.version) {
-      this._group = this.device.createBindGroup({ layout: this.layout, entries: [
-        { binding: 0, resource: { buffer: this.uniform } },
-        { binding: 1, resource: this.shadows.arrayView },
-        { binding: 2, resource: this.cmpSampler },
-      ] });
+      this._group = this.device.createBindGroup({ layout: this.layout, entries: this.groupEntries(0) });
       this.groupVersion = this.shadows.version;
     }
     return this._group;

@@ -67,7 +67,7 @@ export class FrameHost {
   private frameNo = 0;
   private t0 = performance.now();
   /** Extra caller tweakables. */
-  hdr = { sunScale: 1.3, ambientScale: 0.9, emissiveBoost: 2.0, shadowStrength: 0.7, specular: 0.3 };
+  hdr = { sunScale: 1.15, ambientScale: 1.0, emissiveBoost: 1.5, shadowStrength: 0.6, specular: 0.3 };
 
   constructor(readonly device: GPUDevice, readonly canvas: HTMLCanvasElement, readonly settings: SettingsStore) {
     this.ctx = canvas.getContext('webgpu')!;

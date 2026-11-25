@@ -18,10 +18,11 @@ public sealed class DevServer : IDisposable
     private const int TemplateUser = 28;
     private const int TemplateCharacter = 2;
 
-    // Memory capacity follows experience (hds AbilityMemory.ForExperience: 16 at level 1, 100 at level 50). The template
-    // loadout copied below is far over the level-1 cap, so every load was refused. Seed level 50 with exactly the
-    // level-50 experience (hds PlayerProgression.ExperienceForLevel(50)), so loads fit after unloading what's in the way.
-    private const long Level50Experience = 296_082_500;
+    // Memory capacity follows experience (hds AbilityMemory.ForExperience: 16 at level 1, 40 at level 10). Seed level 10
+    // with exactly its experience (hds PlayerProgression.ExperienceForLevel(10)) and copy the template's abilities
+    // unloaded, so loads fit the cap. Level 50 was tried first: the server then rejected every move from the spawn
+    // (ControlActions.CanMove false, the character shown dead), so the e2e walk never finished.
+    private const long Level10Experience = 1_282_500;
 
     public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
     {
@@ -109,13 +110,13 @@ INSERT INTO characters (charId, userId, worldId, status, handle, firstName, last
     healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash,
     district, districtId, factionId, crewId, is_deleted, is_online, created)
   VALUES ({s.Id}, {userId}, 1, 0, '{s.Handle}', 'Web', 'Client', '', {s.X}, {s.Y}, {s.Z}, 0,
-    500, 500, 200, 200, 50, 2, 0, 0, 0, {Level50Experience}, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
+    500, 500, 200, 200, 10, 2, 0, 0, 0, {Level10Experience}, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
 CREATE TEMPORARY TABLE rsi_copy AS SELECT * FROM rsivalues WHERE charid = {TemplateCharacter};
 UPDATE rsi_copy SET charid = {s.Id};
 INSERT INTO rsivalues SELECT * FROM rsi_copy;
 DROP TEMPORARY TABLE rsi_copy;
 INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)
-  SELECT {s.Id}, slot, ability_id, level, is_loaded, ability_name FROM char_abilities WHERE char_id = {TemplateCharacter};
+  SELECT {s.Id}, slot, ability_id, level, 0, ability_name FROM char_abilities WHERE char_id = {TemplateCharacter};
 ");
         }
         return Database.ExecuteAsync(sql);

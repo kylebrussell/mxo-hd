@@ -55,7 +55,9 @@ export type ViewEvent =
   | { type: 'delete'; offset: number; length: number; views: number[] }
   | { type: 'update'; offset: number; length: number; view: number; goid: number; mask: number; state?: MoveState; attrs?: Record<string, Uint8Array>; npcByte?: number;
       /** The view's creation wasn't seen: the entry was read as this class because what follows it reads too. */
-      guessed?: boolean }
+      guessed?: boolean;
+      /** What a ViewContext.parts reader returned for a class views.ts has no schema for (e.g. the combat view). */
+      parts?: unknown }
   | { type: 'sized'; offset: number; length: number };
 
 /** A creation as the proxy decoded it (BrowserSession `creation` event): attribute values as hex, in definition order. */
@@ -66,7 +68,15 @@ export interface ViewContext {
   goidOf(view: number): number | undefined;
   /** Creations the proxy reported that haven't been matched to bytes yet, oldest first. Matched ones are removed. */
   hints?: CreationHint[];
+  /**
+   * Readers for the parts of classes without a built-in schema, by goid (Stage 6: ILCombatHandler, goid 55, in
+   * src/net/combat.ts). Called with the list, the offset just past the part mask, and the mask; returns the offset
+   * after the entry and the decoded value, or throws.
+   */
+  parts?: Record<number, PartsReader>;
 }
+
+export type PartsReader = (list: Uint8Array, at: number, mask: number) => { end: number; value: unknown };
 
 export interface ViewParse { events: ViewEvent[]; errors: { offset: number; reason: string }[]; skipped: number }
 
@@ -229,6 +239,12 @@ function readEntry(c: Cursor, ctx: ViewContext, guessGoid?: number): ViewEvent {
     if (mask & 0x01) ev.npcByte = c.u8('NPC part 01');
     if (mask & 0x02) ev.state = readState(c, false);
     if (mask & 0x04) ev.attrs = readGroups(c, NPC.update, 'NPC attributes');
+  } else if (ctx.parts?.[goid]) {
+    let r: { end: number; value: unknown };
+    try { r = ctx.parts[goid](c.b, c.o, mask); } catch (e) { throw e instanceof ViewError ? e : new ViewError(`goid ${goid}: ${(e as Error).message}`); }
+    if (r.end <= c.o || r.end > c.b.length) throw new ViewError(`goid ${goid}: reader ended outside the list`);
+    c.o = r.end;
+    ev.parts = r.value;
   } else {
     throw new ViewError(`update of goid ${goid}: no schema for its class`);
   }
@@ -240,7 +256,7 @@ function readEntry(c: Cursor, ctx: ViewContext, guessGoid?: number): ViewEvent {
 export function parseViewList(section: Uint8Array, ctx: ViewContext): ViewParse {
   const out: ViewParse = { events: [], errors: [], skipped: 0 };
   const born = new Map<number, number>();
-  const local: ViewContext = { hints: ctx.hints, goidOf: (v) => born.get(v) ?? ctx.goidOf(v) };
+  const local: ViewContext = { hints: ctx.hints, parts: ctx.parts, goidOf: (v) => born.get(v) ?? ctx.goidOf(v) };
   const c = new Cursor(section, 0);
   const memo = new Map<number, boolean>();
   while (c.o < section.length) {
@@ -280,7 +296,7 @@ function guess(b: Uint8Array, at: number, ctx: ViewContext, depth: number, memo:
   for (const g of GUESSES) {
     const c = new Cursor(b, at);
     let ev: ViewEvent;
-    try { ev = readEntry(c, { goidOf: ctx.goidOf, hints: [] }, g); } catch (e) { if (e instanceof ViewError) continue; throw e; }
+    try { ev = readEntry(c, { goidOf: ctx.goidOf, hints: [], parts: ctx.parts }, g); } catch (e) { if (e instanceof ViewError) continue; throw e; }
     if (ev.type === 'update' && nextReads(b, c.o, ctx, depth, memo)) return { ...ev, guessed: true };
   }
   return null;
@@ -297,7 +313,7 @@ function nextReads(b: Uint8Array, at: number, ctx: ViewContext, depth: number, m
 
 function nextReadsUncached(b: Uint8Array, at: number, ctx: ViewContext, depth: number, memo: Map<number, boolean>): boolean {
   const c = new Cursor(b, at);
-  try { readEntry(c, { goidOf: ctx.goidOf, hints: ctx.hints ? [...ctx.hints] : undefined }); return true; } catch (e) {
+  try { readEntry(c, { goidOf: ctx.goidOf, hints: ctx.hints ? [...ctx.hints] : undefined, parts: ctx.parts }); return true; } catch (e) {
     if (!(e instanceof ViewError)) throw e;
     return e instanceof UnknownView && depth > 0 && guess(b, at, ctx, depth - 1, memo) !== null;
   }
@@ -311,7 +327,7 @@ function resync(b: Uint8Array, from: number, ctx: ViewContext): number {
     if (op !== 0x01 && op !== 0x0c && op !== 0x08) continue;
     const c = new Cursor(b, i);
     // Don't let a trial consume hints: try on a copy.
-    const trial: ViewContext = { goidOf: ctx.goidOf, hints: ctx.hints ? [...ctx.hints] : undefined };
+    const trial: ViewContext = { goidOf: ctx.goidOf, hints: ctx.hints ? [...ctx.hints] : undefined, parts: ctx.parts };
     try {
       const ev = readEntry(c, trial);
       if (ev.type === 'delete' && !ev.views.every((v) => ctx.goidOf(v) !== undefined)) continue;
