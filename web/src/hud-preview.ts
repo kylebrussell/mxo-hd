@@ -52,4 +52,12 @@ sys('Crow Bars Braggart successfully hit Preview with a Speed Twin WestTek 49SAs
 say('WebRunner', 'anyone up for the Courier mission in Richland?'); say('Preview', '?tactic power'); say('Ghost', 'meet at Mara hardline', 'team');
 say('Morpheus', 'The Matrix has you.', 'tell');
 s.changed();
-(window as any).mxoPreview = { hud, settings, state: s };
+/** Feeds a synthetic server record (hex) through the stand-in client, e.g. the Stage 8 mission records. */
+const server = (h: string) => {
+  const bytes = Uint8Array.from(h.replace(/\s+/g, '').match(/../g)!.map((x) => parseInt(x, 16)));
+  (client.rpcs as unknown as { src: string; n: number; bytes: Uint8Array; at: number }[]).push({ src: 'self', n: 0, bytes, at: performance.now() });
+  for (const l of listeners) l({ t: 'rpc', src: 'self', n: 0, hex: h });
+};
+/** Stage 8: the mission windows over synthetic records (src/game/mission-demo.ts), stage by stage. */
+const missionDemo = async (stage: string) => { const { missionDemo: demo } = await import('./game/mission-demo'); for (const r of demo(0x200)[stage] ?? []) server(r); };
+(window as any).mxoPreview = { hud, settings, state: s, server, missionDemo };

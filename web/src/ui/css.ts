@@ -2,6 +2,7 @@
  * The CSS HUD (Stage 5's own layout): the fallback when the install's .uia layouts or art can't be read, and the view
  * behind ?hud=css. Same panels and data as the .uia view (src/ui/uia/hud.ts); both read only the shared HudCore.
  */
+import type { UiaCtx } from './uia/render';
 import * as G from '../net/game';
 import { ATTRIBUTE_NAMES } from '../net/margin';
 import type { Named } from './data';
@@ -18,6 +19,11 @@ export interface PanelOptions {
   title?: string;
   /** Draw the client's window frame behind the panel (uia view) / the pane style (css view). Default: true when titled. */
   frame?: boolean;
+  /**
+   * [s8social] A selector for the panel's own drag handles (e.g. '.uia-move', the Move bars of a .uia layout the
+   * panel renders): the uia view drags and saves the panel by them, as it does its own windows.
+   */
+  grip?: string;
 }
 
 /**
@@ -39,6 +45,8 @@ export interface HudSkin {
    * Inline markup {c:RRGGBB}…{/c} and {b}…{/b} is honoured.
    */
   text?(el: HTMLElement, text: string, o?: { color?: string; size?: 'tiny' | 'small' | 'medium' | 'large'; wrap?: boolean; shadow?: boolean }): void;
+  /** [s8social] The view's .uia context (art, fonts, strings, colours), for panels that render other .uia layouts. */
+  ctx?: UiaCtx;
 }
 
 export interface HudView {

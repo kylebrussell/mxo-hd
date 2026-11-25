@@ -17,6 +17,8 @@ import type { ProxyClient } from '../net/client';
 import { createCore, type HudCore, type HudGame, type HudSend, type WindowName } from './core';
 import { mountCssHud, type HudView, type HudSkin, type PanelOptions } from './css';
 import { mountUiaHud, loadHudLayouts } from './uia/hud';
+// [modules] feature modules of the .uia view register themselves (./uia/modules.ts): Stage 8 missions.
+import './uia/missions';
 import type { HudState } from './state';
 import type { GameData } from './data';
 
