@@ -3,6 +3,25 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Indoor nav and doors (`233c597`)
+
+- **Works:**
+  - **Interior nav:** `.sidi` placements and `.iprf` INAV are placed in the sector frame, so walking and collision
+    work indoors and across the boundary between exterior and interior.
+  - **The e2e route** goes from the spawn into Slums sector 915's building, through two doors, then up the stairs to
+    the ninth storey (floor 400 → 3200).
+  - **Doors:** creations and state are parsed per class schema. A closed door blocks walking until the server opens
+    it. **E** sends the use RPC (`80 c8 <mxoId> 03 00`), and the server answers in 106–114 ms. The door plays its
+    opening clip and goes open → closing → closed. Doors draw with motion vectors and shadows.
+  - **Offline walk mode:** `play.html?walk=slums&at=x,y,z`.
+- **Evidence:** `docs/WORLDOBJ.md`. Indoor `?sector` checks matched region, polygon and floor at 10 of 10 points,
+  and the e2e nav samples at 8 of 8. Interior walls stop you within 134–159 units. `?e2e=relog` passes, including
+  under Remastered. 249 tests pass. Screenshots are in `worldobj-evidence/`.
+- **Open:**
+  - Elevators, hardline booths and other objects are parsed but not drawn or used.
+  - The door gate radius is a heuristic.
+  - Nav with interiors loads in 2.1–3.8 s for 49 sectors.
+
 ## 2026-11-24: Rendering quality, Classic and Remastered (`a64ebb5`)
 
 - **Works:**
