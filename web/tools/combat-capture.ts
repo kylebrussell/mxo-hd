@@ -5,7 +5,7 @@
  * JSON line, with the time since the start, to the output file (keep it outside the repo: it is server traffic).
  *
  *   MXO_PROXY_SERVER_ENV="MXO_MOBS=test;MXO_MOB_WANDER=0;MXO_AGGRO=0;MXO_DEV_COMMANDS=1" (proxy side, see proxy/DevServer.cs)
- *   NODE_OPTIONS=--experimental-websocket npx vite-node tools/combat-capture.ts <out.jsonl> [ws url] [npc name]
+ *   NODE_OPTIONS=--experimental-websocket npx vite-node tools/combat-capture.ts <out.jsonl> [ws url] [npc name] [kill|withdraw]
  *
  * Decode the result with tools/decode-combat.ts.
  */
@@ -18,6 +18,8 @@ const out = process.argv[2];
 if (!out) throw new Error('usage: combat-capture.ts <out.jsonl> [ws url] [npc name]');
 const url = process.argv[3] ?? `ws://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5196}/ws`;
 const npcName = process.argv[4] ?? 'Blackwoods';
+/** 'kill' (default): fight to the death; 'withdraw': withdraw (44 01) after the ability instead. */
+const mode = process.argv[5] ?? 'kill';
 const t0 = performance.now();
 writeFileSync(out, '');
 const log = (o: object) => appendFileSync(out, JSON.stringify({ t: Math.round(performance.now() - t0), ...o }) + '\n');
@@ -77,7 +79,7 @@ const handle = C.handleOf(npc.view, npc.spawn);
 note(`${npcName}: view ${npc.view} spawn ${npc.spawn} handle 0x${handle.toString(16)} attrs ${Object.keys(npc.attrs).join(',')}`);
 
 // Lower nearby NPCs' health so the fight ends in a few rounds (dev command).
-c.chat('?weaken 150');
+if (mode === 'kill') c.chat('?weaken 150');
 await sleep(800);
 sendRpc(C.encodeTarget(npc.view, npc.spawn), 'target');
 await sleep(300);
@@ -89,6 +91,7 @@ note('tactic -> Power');
 await sleep(3000);
 sendRpc(C.encodeAbilityUse({ ability: 198, target: handle }), 'Cheap Shot');
 note('Cheap Shot used');
+if (mode === 'withdraw') { await sleep(5000); sendRpc(C.encodeLeaveCombat(true), 'withdraw'); note('withdraw requested (44 01)'); }
 
 // Wait for the NPC's death (its view gets IsDead / the server ends the fight), or give up after 90 s.
 const deadline = performance.now() + 90000;
