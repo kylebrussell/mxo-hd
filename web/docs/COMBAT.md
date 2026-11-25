@@ -33,7 +33,7 @@ placement override in `drawEntities`, `combat.frame` in `drawFrame`, and no walk
 `window.mxoPlay.combat` and `window.mxoPlay.fight()` are there for checks.
 
 **Controls:** click a character to target it (the screen centre while the pointer is locked); Tab cycles targets (HUD);
-**E** engage (`40`), **T** next tactic (`42`), **Q** withdraw (`44 01`), **R** fire (`3d 01`, `41`, `40 … 00 <slot>`),
+**G** engage (`40`; E is "use object"), **T** next tactic (`42`), **Q** withdraw (`44 01`), **R** fire (`3d 01`, `41`, `40 … 00 <slot>`),
 **X** stand down (`3d 00`); **1–0** use the ability bar (HUD, `80 b9`). The same actions are buttons on the combat bar.
 
 ## How the pieces connect

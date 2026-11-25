@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { NPC, PLAYER, AttrList } from '../src/net/schemas';
-import { CreationHint, GOID_NPC, GOID_PLAYER, attrPosition, attrString, parseViewList } from '../src/net/views';
+import { NPC, OBJECT_CLASSES, PLAYER, AttrList } from '../src/net/schemas';
+import { CreationHint, GOID_NPC, GOID_PLAYER, attrPosition, attrString, objectClass, parseViewList } from '../src/net/views';
 import { EntityStore, lerpYaw } from '../src/game/entities';
 import { hex } from '../src/net/protocol';
 
@@ -119,16 +119,16 @@ describe('views: 03 list parsing by schema', () => {
   });
 
   it('creates schema-less objects from the proxy’s decode (sizes from its values)', () => {
-    // a door-like object bound to a static id (08 creation): Position (24), CurrentState (4), one more byte
+    // an object of a class with no generated schema, bound to a static id (08 creation): Position (24), CurrentState (4), one more byte
     const values = [...pos64(100, 200, 300), ...u32(0x960), 1];
-    const bytes = [...u16(1), 0x08, ...u16(592), ...u32(0x12345678), 29, 0xcd, 0xab, 3, 0x80 | 0x03, ...values.slice(0, 28), 0x10, values[28], ...u16(31), 0x00];
+    const bytes = [...u16(1), 0x08, ...u16(9999), ...u32(0x12345678), 29, 0xcd, 0xab, 3, 0x80 | 0x03, ...values.slice(0, 28), 0x10, values[28], ...u16(31), 0x00];
     const hints: CreationHint[] = [
-      { view: 99, goid: 592, spawn: 1, attrs: { Position: '00' } }, // unrelated
-      { view: 31, goid: 592, spawn: 29, attrs: { Position: hex(new Uint8Array(values.slice(0, 24))), CurrentState: '60090000', UseCount: '01' } },
+      { view: 99, goid: 9999, spawn: 1, attrs: { Position: '00' } }, // unrelated
+      { view: 31, goid: 9999, spawn: 29, attrs: { Position: hex(new Uint8Array(values.slice(0, 24))), CurrentState: '60090000', UseCount: '01' } },
     ];
     const r = parseViewList(new Uint8Array([...bytes, ...del(31)]), { goidOf: noGoid, hints });
     expect(r.errors).toEqual([]);
-    expect(r.events[0]).toMatchObject({ type: 'create', view: 31, goid: 592, staticId: 0x12345678, source: 'hint' });
+    expect(r.events[0]).toMatchObject({ type: 'create', view: 31, goid: 9999, staticId: 0x12345678, source: 'hint' });
     expect(attrPosition((r.events[0] as any).attrs.Position)).toEqual([100, 200, 300]);
     expect(hints.map((h) => h.view)).toEqual([99]); // the matched hint is used up
     expect(r.events[1]).toMatchObject({ type: 'delete', views: [31] });
@@ -226,5 +226,32 @@ describe('entities: store and interpolation', () => {
   it('interpolates yaw the short way round', () => {
     expect(lerpYaw(250, 10, 0.5)).toBeCloseTo(2, 5);
     expect(lerpYaw(10, 250, 0.25)).toBeCloseTo(6, 5);
+  });
+  it('reads door creations and state updates by the generated world-object schema', () => {
+    // goid 645 is an AttributeClass364 door in mxo-hd's definitions; PrepareDoor enables Orientation, Position, CurrentState.
+    const cls = objectClass(645)!;
+    expect(cls.id).toBe(364);
+    expect(OBJECT_CLASSES[364].update[8][0]).toBe('CurrentState'); // DoorLifecycle: "update index 8 = CurrentState"
+    const created = creation(645, 7, 40, cls.creation, {
+      Orientation: [...f32(0), ...f32(0), ...f32(0), ...f32(1)], Position: pos64(19700, 400, 3700), CurrentState: u32(0x834),
+    });
+    // DoorLifecycle.BuildStateUpdate(closing): <view> 01 80 02 <u32>; then BuildResetUpdate: 01 ff <13 zero bytes> 03 <u32 0> <u32 closed>
+    const closing = [...u16(40), 0x01, 0x80, 0x02, ...u32(0x838)];
+    const reset = [...u16(40), 0x01, 0xff, ...new Array(13).fill(0), 0x03, ...u32(0), ...u32(0x835)];
+    const r = parseViewList(new Uint8Array([...created, ...closing, ...reset, ...del(40)]), { goidOf: noGoid });
+    expect(r.errors).toEqual([]);
+    expect(r.events[0]).toMatchObject({ type: 'create', view: 40, goid: 645, source: 'schema' });
+    expect(attrPosition((r.events[0] as any).attrs.Position)).toEqual([19700, 400, 3700]);
+    expect(hex((r.events[0] as any).attrs.CurrentState)).toBe('34080000');
+    expect(r.events[1]).toMatchObject({ type: 'update', view: 40, goid: 645, mask: 1 });
+    expect(hex((r.events[1] as any).attrs.CurrentState)).toBe('38080000');
+    expect(hex((r.events[2] as any).attrs.CurrentState)).toBe('35080000');
+    expect(Object.keys((r.events[2] as any).attrs).length).toBe(9);
+    expect(r.events[3]).toMatchObject({ type: 'delete', views: [40] });
+    // An entity store keeps the latest state.
+    const st = new EntityStore();
+    st.ingest(new Uint8Array([...created, ...closing]), 0);
+    expect(hex(st.entities.get(40)!.attrs.CurrentState)).toBe('38080000');
+    expect(st.entities.get(40)!.kind).toBe('object');
   });
 });

@@ -87,15 +87,15 @@ export class CombatHud {
     this.buffsEl = h('div', { class: 'mxo-cp buffs' });
     const a = o.actions ?? {};
     const bar = this.barEl = h('div', { class: 'mxo-cp cbar' },
-      h('button', { title: 'Close combat with the target (40)', onclick: () => a.engage?.() }, 'Engage'),
+      h('button', { title: 'Close combat with the target (G, 40)', onclick: () => a.engage?.() }, 'Engage'),
       ...([Tactic.Speed, Tactic.Power, Tactic.Grab, Tactic.Block] as Tactic[]).map((t) => {
-        const b = h('button', { title: `${TACTIC_NAMES[t]} tactic (42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
+        const b = h('button', { title: `${TACTIC_NAMES[t]} tactic (T cycles, 42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
         this.tacticButtons.set(t, b);
         return b;
       }),
-      h('button', { title: 'Withdraw (44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
-      h('button', { title: 'Free fire at the target (3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
-      h('button', { title: 'Stand down (3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
+      h('button', { title: 'Withdraw (Q, 44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
+      h('button', { title: 'Free fire at the target (R, 3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
+      h('button', { title: 'Stand down (X, 3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
     this.root.append(this.logEl, this.roundEl, this.buffsEl, bar);
   }
 

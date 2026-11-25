@@ -14,7 +14,7 @@
  *  - any other view: `<part mask u8>` then one part per set bit, lowest first. The parts depend on the class:
  *      PlayerCharacter (goid 12):  01 state, 02 attributes (another player: the update list; view 2: the own list)
  *      NPC_BASE (goid 599):        01 one byte (always 01 in retail), 02 state, 04 attributes (update list)
- *      other objects:              01 attributes (their class's update list; not known here, see below)
+ *      world objects (doors, booths, computers..., schemas.ts OBJECT_GOIDS): 01 attributes by their class update list
  *  - attributes: groups of seven, a mask byte each (bit i = attribute 7g + i, 0x80 = another group follows), then
  *    the group's values. Creations put a count byte in front.
  *  - state (movement): `<flags>` then, in this order, 0x20 animation block, 0x01 stance u16, 0x10 a 7-byte block
@@ -28,7 +28,7 @@
  * An entry nothing can read stops the walk; the parser then resynchronises on the next creation or delete it can
  * prove (schema-valid and closed by `<view> 00`, or a delete of a known view), and reports the bytes it skipped.
  */
-import { AttrList, NPC, PLAYER } from './schemas';
+import { AttrList, NPC, OBJECT_CLASSES, OBJECT_GOIDS, PLAYER } from './schemas';
 
 export const GOID_PLAYER = 12;
 export const GOID_NPC = 599;
@@ -85,6 +85,16 @@ export class ViewError extends Error {}
 class UnknownView extends ViewError {}
 
 const CREATION_LISTS: Record<number, AttrList> = { [GOID_PLAYER]: PLAYER.creation, [GOID_NPC]: NPC.creation };
+
+/** The world-object class of a goid (doors, booths, computers…; generated from mxo-hd's definitions), if known. */
+export function objectClass(goid: number): { id: number; name: string; creation: AttrList; update: AttrList } | null {
+  const g = OBJECT_GOIDS[goid];
+  if (!g || goid === GOID_PLAYER || goid === GOID_NPC) return null;
+  const c = OBJECT_CLASSES[g[0]];
+  return c ? { id: g[0], name: g[1], ...c } : null;
+}
+
+const creationList = (goid: number): AttrList | undefined => CREATION_LISTS[goid] ?? objectClass(goid)?.creation;
 
 class Cursor {
   readonly dv: DataView;
@@ -189,7 +199,7 @@ function readEntry(c: Cursor, ctx: ViewContext, guessGoid?: number): ViewEvent {
       const spawn = c.u8('spawn id');
       if (c.u8() !== 0xcd || c.u8() !== 0xab) throw new ViewError('creation without cd ab');
       const at = c.o;
-      const list = CREATION_LISTS[goid];
+      const list = creationList(goid);
       let attrs: Record<string, Uint8Array> | undefined, source: 'schema' | 'hint' = 'schema';
       let newView = -1;
       if (list) {
@@ -246,7 +256,11 @@ function readEntry(c: Cursor, ctx: ViewContext, guessGoid?: number): ViewEvent {
     c.o = r.end;
     ev.parts = r.value;
   } else {
-    throw new ViewError(`update of goid ${goid}: no schema for its class`);
+    const cls = objectClass(goid);
+    if (!cls) throw new ViewError(`update of goid ${goid}: no schema for its class`);
+    // World objects: part 01 only, the class's update list (a door's state: 01 80 02 <u32>).
+    if (mask !== 0x01) throw new ViewError(`object part mask ${mask.toString(16)}`);
+    ev.attrs = readGroups(c, cls.update, `goid ${goid} attributes`);
   }
   ev.length = c.o - offset;
   return ev;

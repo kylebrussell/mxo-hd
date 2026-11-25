@@ -16,7 +16,7 @@
  *  - sound: WebAudio (CombatAudio), listener on the camera;
  *  - HUD: CombatHud panels through `hud.addPanel` (combat log, round/tactic display, buff bar at the client's own
  *    BuffsHud.uia rect, actions) and damage numbers over the fighters;
- *  - input: click a character to target it (Tab cycles, from the HUD), E engage, T next tactic, Q withdraw, R fire,
+ *  - input: click a character to target it (Tab cycles, from the HUD), G engage, T next tactic, Q withdraw, R fire,
  *    X stand down; abilities from the HUD's ability bar (1–0, `80 b9`).
  */
 import type { AssetStore } from '../assets';
@@ -365,7 +365,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const keydown = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement)?.matches?.('input, select, textarea')) return;
     if (e.repeat) return;
-    if (e.code === 'KeyE') act.engage();
+    if (e.code === 'KeyG') act.engage(); // E is "use object" (world objects)
     else if (e.code === 'KeyT') act.nextTactic();
     else if (e.code === 'KeyQ') act.withdraw();
     else if (e.code === 'KeyR') act.fire();
