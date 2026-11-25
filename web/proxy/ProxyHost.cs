@@ -80,6 +80,8 @@ public static class ProxyHost
                     string[] lines = q == null ? dev.Server.OutputTail(n ?? 100).Split('\n') : dev.Server.OutputLines(q).TakeLast(n ?? 100).ToArray();
                     return Results.Text(string.Join('\n', lines.Select(l => l.TrimEnd('\r'))));
                 });
+                // [throws] The server's debug log (DebugLog.txt in its working folder), filtered: e2e evidence of server-side timings.
+                app.MapGet("/dev/debuglog", (string q, int? n) => Results.Text(string.Join('\n', dev.DebugLogLines(q, n ?? 100))));
                 app.MapGet("/dev/observer", () => observer == null ? Results.NotFound() : Results.Json(observer.Summary()));
                 // Graceful stop (kills the disposable server, drops its database). A hard kill leaves both behind.
                 app.MapPost("/dev/shutdown", (IHostApplicationLifetime life) => { life.StopApplication(); return Results.Ok(); });

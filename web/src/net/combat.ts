@@ -470,6 +470,88 @@ export function decodeCombatInit(body: Uint8Array): CombatInit | null {
 /** The sized message's body from a views.ts `sized` event (skip view 1, op 02, length). */
 export const sizedBody = (list: Uint8Array, ev: { offset: number; length: number }) => list.subarray(ev.offset + 5, ev.offset + ev.length);
 
+// ------------------------------------------------------------------------------------------------ special motions
+
+/**
+ * At-rest special motions (mxo-hd PR 1200, StealthShieldAbilities.BuildThrow / PlayThrow, AtRestSpecialMotion): a
+ * targeted animation block naming one of the client's built-in actions in the Aggro stance, with the ability that
+ * caused it:
+ *
+ *   own view:  `02 00 01 20 <counter> 01 0c <action> <ability u16> <target handle u32>`
+ *   observers: `<caster view u16> 01 20 <counter> 01 0c <action> <ability u16> <target handle u32>` (BuildViewUpdate)
+ *
+ * i.e. state part (mask 01), flags 0x20 (animation block only), kind 01 (targeted: the handle is the receiver's own
+ * view + spawn of the target), stance 0x0c Aggro. It is the same shape as a gunshot (`… 01 0c <class 37–3b> 81 00 |
+ * 00 10 <target>`), told apart by the action byte: gunshots name the FreeAttack<weapon> actions 0x37–0x3b and carry
+ * a hit/miss marker in the ability field, special motions name a FreeAttackWeaponSM* action and the ability id.
+ * The action is the ability's `Ability/CastingScript` (279/280 Deadly / Crippling Throw 64 = 0x40, 130 Hindering Shot
+ * 93 = 0x5d, 454 Deadly Shot 96 = 0x60; `CastingScriptIsAggroStance` 1 gives the stance).
+ *
+ * Names: the client's built-in action list (hds ClientDB.AnimationList, from the mxoemu action.txt dump of the
+ * client's table), entries 0x40 and 0x54–0x60 and 0x79–0x7e, the FreeAttackWeaponSM* (special move) ones. The clip
+ * is the stance's prefix and the action's name (`Aggro_FreeAttackWeaponSMKnifeThrow`); `tools/probe-throws.ts` checks
+ * each one against animations.tbl.
+ */
+export const SPECIAL_MOTIONS: Readonly<Record<number, string>> = {
+  0x40: 'FreeAttackWeaponSMKnifeThrow',
+  0x54: 'FreeAttackWeaponSMPistolEvasion',
+  0x55: 'FreeAttackWeaponSMPistolBarrage',
+  0x56: 'FreeAttackWeaponSMPistolDisarmingShot',
+  0x57: 'FreeAttackWeaponSMRifleBodyShot',
+  0x58: 'FreeAttackWeaponSMRifleImmobilizingShot',
+  // action.txt cuts this one's name at 39 characters ("…RifleRifleThreeRoundB"); animations.tbl has it in full.
+  0x59: 'FreeAttackWeaponSMRifleRifleThreeRoundBurst',
+  0x5a: 'FreeAttackWeaponSMSubMBulletSpray',
+  0x5b: 'FreeAttackWeaponSMSubMSuppressionFire',
+  0x5c: 'FreeAttackWeaponSMSubMControlledBurst',
+  0x5d: 'FreeAttackWeaponSMPistolHinderingShot',
+  0x5e: 'FreeAttackWeaponSMRifleSteadyAim',
+  0x5f: 'FreeAttackWeaponSMRifleCripplingShot',
+  0x60: 'FreeAttackWeaponSMRifleDeadlyShot',
+  0x79: 'FreeAttackWeaponSMDualSubMDirectFire',
+  0x7a: 'FreeAttackWeaponSMDualSubMFullAuto',
+  0x7b: 'FreeAttackWeaponSMDualSubMFullAutoRedux',
+  0x7c: 'FreeAttackWeaponSMDualSubMPinningFire',
+  0x7d: 'FreeAttackWeaponSMMiniFlashBomb',
+  0x7e: 'FreeAttackWeaponSMSubMCoveringFire',
+};
+
+/** The action bytes mxo-hd sends today (AtRestSpecialMotion.Actions and PlayThrow's default). */
+export const SpecialMotionAction = { KnifeThrow: 0x40, PistolHinderingShot: 0x5d, RifleDeadlyShot: 0x60 } as const;
+
+/** The animation block's stance byte for Aggro (StealthShieldAbilities.Aggro, CastingScriptIsAggroStance). */
+export const AGGRO_STANCE = 0x0c;
+
+export interface SpecialMotion { counter: number; action: number; name: string; ability: number; target: number }
+
+/** The special motion an animation block names, or undefined (gunshots, emotes and everything else). */
+export function specialMotionOf(b: { counter: number; kind: number; stance: number; action: number; ability: number; target?: number } | undefined): SpecialMotion | undefined {
+  if (!b || b.kind !== 0x01 || b.stance !== AGGRO_STANCE || b.target === undefined) return undefined;
+  const name = SPECIAL_MOTIONS[b.action];
+  return name ? { counter: b.counter, action: b.action, name, ability: b.ability, target: b.target } : undefined;
+}
+
+/** The clip a special motion plays on the caster (Aggro stance prefix + the built-in action's name). */
+export const specialMotionClip = (action: number) => (SPECIAL_MOTIONS[action] ? `Aggro_${SPECIAL_MOTIONS[action]}` : undefined);
+
+/** The weapon a special motion's action belongs to (for the generic muzzle flash): by the action's name. */
+export function specialMotionWeapon(action: number): 'thrown' | 'pistol' | 'rifle' | 'smg' | 'dualSmg' | undefined {
+  const n = SPECIAL_MOTIONS[action];
+  if (!n) return undefined;
+  if (/KnifeThrow|FlashBomb/.test(n)) return 'thrown';
+  if (/DualSubM/.test(n)) return 'dualSmg';
+  if (/SubM/.test(n)) return 'smg';
+  if (/Rifle/.test(n)) return 'rifle';
+  return 'pistol';
+}
+
+/** Server writer for tests: StealthShieldAbilities.BuildThrow (own = with the `02 00` own-view prefix). */
+export function encodeSpecialMotion(own: boolean, counter: number, ability: number, target: number, action: number = SpecialMotionAction.KnifeThrow): Uint8Array {
+  const w = new W();
+  if (own) w.u8(2).u8(0);
+  return w.u8(1).u8(0x20).u8(counter).u8(1).u8(AGGRO_STANCE).u8(action).u16(ability).u32(target).done();
+}
+
 // ------------------------------------------------------------------------------------------------ view -> combat events
 
 /** Semantic combat events from view lists (health, death, effects, stance, conditions, shots, combat views). */
@@ -486,6 +568,8 @@ export type CombatViewEvent =
   | { type: 'combatStyle'; view: number; ability: number }
   /** An animation block with a target: a ranged shot (`<counter> 01 0c <class> 81 00|00 10 <target>`) or a paired emote. */
   | { type: 'action'; view: number; counter: number; kind: number; stance: number; action: number; hit?: boolean; target?: number; pos?: [number, number, number]; time?: number }
+  /** An at-rest special motion (knife throw, Hindering Shot, Deadly Shot …: PlayThrow, see SPECIAL_MOTIONS). */
+  | ({ type: 'specialMotion'; view: number } & SpecialMotion)
   /** An NPC death pose (state flags 0x10 with stance 0x0d / 0x05). */
   | { type: 'deathPose'; view: number; stance: number; block: Uint8Array; pos?: [number, number, number]; yaw?: number }
   | { type: 'position'; view: number; pos: [number, number, number]; yaw?: number; time?: number }
@@ -517,7 +601,9 @@ export function combatEventsFromView(ev: ViewEvent, list: Uint8Array): CombatVie
   }
   const s = ev.state;
   if (s) {
-    if (s.block && s.block.target !== undefined) {
+    const motion = specialMotionOf(s.block);
+    if (motion) out.push({ type: 'specialMotion', view, ...motion });
+    else if (s.block && s.block.target !== undefined) {
       // Shots: ability context 0x0081 = hit, 0x1000 = miss (CombatPackets.BuildRangedShot: bytes 81 00 / 00 10).
       const hit = s.block.ability === 0x0081 ? true : s.block.ability === 0x1000 ? false : undefined;
       out.push({ type: 'action', view, counter: s.block.counter, kind: s.block.kind, stance: s.block.stance, action: s.block.action, hit, target: s.block.target, pos: s.pos, time: s.time });

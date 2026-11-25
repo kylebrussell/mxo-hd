@@ -13,13 +13,15 @@
  *    with it (or after `damageFallbackMs`).
  *  - RPC 47 / 46 / 80 ac / 80 ba / 80 bc / 80 bd / 81 68 / 81 19 -> HUD events.
  *  - own/NPC/player view attributes -> HUD health, IS, death, conditions, combatant mode; EffectID with a new counter ->
- *    FX + audio on that entity; animation blocks with a target (gunshots) -> HUD shot.
+ *    FX + audio on that entity; animation blocks with a target (gunshots) -> HUD shot; at-rest special motions
+ *    (PlayThrow: knife throw, Hindering Shot, Deadly Shot …) -> the action's Aggro clip on the caster, its `.ana` FX,
+ *    the weapon's muzzle flash at each `wc Weapon_Fire` key, HUD specialMotion.
  *  - `clipEvent(entity, command)` -> the host calls it for `.ana` event strings as Stage 3 plays clips
  *    (`mc hit_mf`, `wc Shot_MF`, `sound left_footstep`, `fx name`) -> FX + audio by name.
  */
 import { animCommandCandidates, parseAnimFxCommands } from '../formats/fxb';
 import {
-  CombatRpc, CombatViewEvent, Condition, RoundEntry, RoundRecord, RoundResult, decodeCombatRpc,
+  CombatRpc, CombatViewEvent, Condition, RoundEntry, RoundRecord, RoundResult, decodeCombatRpc, specialMotionClip, specialMotionWeapon,
 } from '../net/combat';
 import { ChoreographyPlan, HitSource, planEntry } from './choreography';
 import { OPENER_TRAVEL, isOpenerEntry, rootTravel } from './opener';
@@ -95,7 +97,7 @@ export class CombatController {
   /** Diagnostics: entries planned, steps run, moves / animation ids the data couldn't resolve. */
   readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0,
     /** Where each entry's damage time came from (choreography.hitTiming). */
-    hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0,
+    hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0, specialMotions: 0,
     /** At-rest openers shown (src/combat/opener.ts), and their root-motion travels (moved / clip root not loaded). */
     openers: 0, travels: 0, travelsMissing: 0,
     /** Combat RPCs whose layout didn't decode (CombatDecodeError), with the first few reasons. */
@@ -223,6 +225,16 @@ export class CombatController {
           hud?.emit({ type: 'shot', shooter: id, target, hit: e.hit });
           this.shot(id, target, e.action, e.hit);
         }
+        break;
+      }
+      case 'specialMotion': {
+        const id = ent(e.view);
+        if (id === undefined) break;
+        const target = this.o.entities.entityOfHandle(e.target);
+        const clip = specialMotionClip(e.action)!;
+        this.stats.specialMotions++;
+        hud?.emit({ type: 'specialMotion', caster: id, target, action: e.action, name: e.name, ability: e.ability, clip });
+        this.specialMotion(id, clip, e.action);
         break;
       }
       default: break;
@@ -480,6 +492,26 @@ export class CombatController {
       const impact = names?.find('fx_weapon_bullet_impacts_shot_mf')[0];
       if (impact !== undefined) { this.o.sinks.fx?.play(impact, { entity: target }); this.o.sinks.audio?.playFx(impact, { entity: target }); }
     }
+  }
+
+  /**
+   * An at-rest special motion (src/net/combat.ts SPECIAL_MOTIONS): the caster plays the action's Aggro clip. Its `.ana`
+   * events name what goes with it: `fx knife_throw` (fx_weapon_knife_throw) on the knife throw, footsteps and swooshes,
+   * and `WC Weapon_Fire 1 RGun|LGun NoHitFX` on the gun moves, where the weapon class's generic muzzle flash plays (the
+   * client picks the flash per weapon item; NoHitFX: no impact).
+   */
+  private specialMotion(caster: EntityId, clip: string, action: number) {
+    const weapon = specialMotionWeapon(action);
+    const muzzle = weapon === 'rifle' ? SHOT_CLASSES[0x37].muzzle : weapon === 'smg' || weapon === 'dualSmg' ? SHOT_CLASSES[0x39].muzzle
+      : weapon === 'pistol' ? SHOT_CLASSES[0x38].muzzle : undefined;
+    this.o.sinks.anim.play(caster, clip, { fade: 0.15, onEvent: (text) => {
+      this.clipEvent(caster, text);
+      if (!muzzle || !/\bweapon_fire\b/i.test(text)) return;
+      const id = this.o.fxNames?.find(muzzle)[0];
+      if (id === undefined) return;
+      // One flash per gun the key fires (`…RGun…; …LGun…` on the dual moves).
+      for (let i = 0, n = (text.match(/weapon_fire/gi) ?? []).length; i < n; i++) { this.o.sinks.fx?.play(id, { entity: caster }); this.o.sinks.audio?.playFx(id, { entity: caster }); }
+    } });
   }
 
   private flushDamage() {

@@ -41,6 +41,14 @@ public sealed class DevServer : IDisposable
         (2, 10), (113, 10), (130, 10), (185, 10), (143, 10), (151, 10), (1112, 10), (152, 10), (123, 10), (121, 10), (1125, 10), (155, 10),
         (164, 17), (141, 10), (153, 10), (118, 10), (284, 20), (286, 10),
         (120, 17), (142, 10), (292, 10), (131, 10), (175, 19), (387, 10),
+        // [throws] Suplex (287, opener round 19597) and the at-rest special motions (mxo-hd PR 1200, ?e2e=throws): Deadly
+        // Throw 279 and Crippling Throw 280 (Spy, through Wicked Aim 278: at 20 / 25 / 27 for 279 / 280 / 287), Hindering
+        // Shot 130 with its style Handguns 129 (through Firearms Expert 125 at 10), Deadly Shot 454 with Rifles 147 (125 at
+        // 15, 147 at 17, Advanced Riflery 252 at 30, Rifle Mastery 441 at 46). Their memory and 441's character level 33
+        // need more than level 10: the e2e raises the level with ?addexp first.
+        (278, 27), (279, 10), (280, 10), (287, 10),
+        (116, 10), (124, 10), (105, 10), (135, 10), (145, 10), (154, 10), (125, 15), (129, 10),
+        (147, 17), (176, 10), (126, 10), (128, 10), (252, 30), (253, 10), (254, 10), (251, 10), (441, 46), (450, 10), (454, 10),
     };
 
     public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
@@ -154,6 +162,20 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
             }
         }
         return Database.ExecuteAsync(sql);
+    }
+
+    /// <summary>[throws] Lines of the server's DebugLog.txt (Output.WriteDebugLog: [SNEAK-OPENER-ROUND], [AT-REST-MOTION] …, which
+    /// stdout doesn't carry) that contain <paramref name="query"/>, the last <paramref name="count"/>.</summary>
+    public string[] DebugLogLines(string query, int count)
+    {
+        string path = Path.Combine(Server.WorkingDirectory, "DebugLog.txt");
+        if (!File.Exists(path)) return Array.Empty<string>();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        var lines = new List<string>();
+        for (string? line; (line = reader.ReadLine()) != null;)
+            if (line.Contains(query, StringComparison.Ordinal)) lines.Add(line.TrimEnd('\r'));
+        return lines.TakeLast(Math.Clamp(count, 1, 1000)).ToArray();
     }
 
     /// <summary>The position the server last saved for a character (it saves every ~20 s and on ?save).</summary>
