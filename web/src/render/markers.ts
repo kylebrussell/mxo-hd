@@ -9,7 +9,8 @@
  * plus Drawable.draw(frame), called by the Renderer inside its pass (renderer.drawables / addDrawable).
  */
 import type { Drawable, FrameContext } from './renderer';
-import { DEPTH_FORMAT, sampleCountFor, scene } from './post/contract';
+import { DEPTH_FORMAT, MOTION_DEPTH_STATE, MOTION_FORMAT, MOTION_WGSL, sampleCountFor, scene, type MotionContext } from './post/contract';
+import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
 
 export type V3 = [number, number, number];
 export type MarkerKind = 'player' | 'npc' | 'object' | 'self';
@@ -27,7 +28,38 @@ export const MARKER_COLORS: Record<MarkerKind, [number, number, number]> = {
 };
 const SIZE: Record<MarkerKind, [number, number]> = { player: [32, 180], npc: [32, 180], object: [25, 60], self: [32, 180] };
 
-const SHADER = /* wgsl */ `
+/** World position of a column vertex for an instance (feet xyz, yaw) and size (radius, height). */
+const PLACE = /* wgsl */ `
+fn place(p: vec3f, at: vec4f, size: vec2f) -> vec3f {
+  let s = sin(at.w); let c = cos(at.w);
+  // local +z is forward: yaw 0 faces +Z, increasing towards +X (the camera's convention)
+  let lp = vec3f(p.x * size.x, p.y * size.y, p.z * size.x);
+  return vec3f(lp.x * c + lp.z * s, lp.y, lp.z * c - lp.x * s) + at.xyz;
+}`;
+
+/** [render] Motion vectors (TAA): this frame's and last frame's placement through the unjittered matrices. */
+const MOTION_SHADER = MOTION_WGSL(0) + PLACE + /* wgsl */ `
+struct MOut { @builtin(position) pos: vec4f, @location(0) cur: vec4f, @location(1) prev: vec4f };
+@vertex fn vs(@location(0) p: vec3f, @location(2) at: vec4f, @location(3) size: vec2f, @location(5) prevAt: vec4f) -> MOut {
+  let w = vec4f(place(p, at, size), 1.0);
+  var o: MOut;
+  o.pos = motionClip(mf.viewProj * w);
+  o.cur = mf.curViewProj * w;
+  o.prev = mf.prevViewProj * vec4f(place(p, prevAt, size), 1.0);
+  return o;
+}
+@fragment fn fs(i: MOut) -> @location(0) vec4f { return motionVector(i.cur, i.prev); }`;
+
+/** [render] Sun shadow casting (depth only). */
+const CASTER_SHADER = /* wgsl */ `
+struct C { lightViewProj: mat4x4f };
+@group(0) @binding(0) var<uniform> c: C;
+` + PLACE + /* wgsl */ `
+@vertex fn vs(@location(0) p: vec3f, @location(2) at: vec4f, @location(3) size: vec2f) -> @builtin(position) vec4f {
+  return c.lightViewProj * vec4f(place(p, at, size), 1.0);
+}`;
+
+const SHADER = PLACE + /* wgsl */ `
 struct U { viewProj: mat4x4f, eye: vec4f };
 @group(0) @binding(0) var<uniform> u: U;
 struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c: vec3f };
@@ -36,9 +68,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1)
               @location(3) size: vec2f,    // radius, height
               @location(4) color: vec3f) -> VOut {
   let s = sin(at.w); let c = cos(at.w);
-  // local +z is forward: yaw 0 faces +Z, increasing towards +X (the camera's convention)
-  let lp = vec3f(p.x * size.x, p.y * size.y, p.z * size.x);
-  let wp = vec3f(lp.x * c + lp.z * s, lp.y, lp.z * c - lp.x * s) + at.xyz;
+  let wp = place(p, at, size);
   var o: VOut;
   o.pos = u.viewProj * vec4f(wp, 1.0);
   o.n = vec3f(n.x * c + n.z * s, n.y, n.z * c - n.x * s);
@@ -79,7 +109,7 @@ function columnMesh(): Float32Array {
   return new Float32Array(v);
 }
 
-const INSTANCE_FLOATS = 12; // at(4) size(2) pad(2) color(3) pad(1)
+const INSTANCE_FLOATS = 16; // at(4) size(2) pad(2) color(3) pad(1) prevAt(4)
 
 export class MarkerRenderer implements Drawable {
   private pipeline: GPURenderPipeline;
@@ -89,27 +119,34 @@ export class MarkerRenderer implements Drawable {
   private vertexCount: number;
   private instances: GPUBuffer;
   private capacity = 0;
-  private items = new Map<number, { style: MarkerStyle; t: EntityTransform | null }>();
+  private items = new Map<number, { style: MarkerStyle; t: EntityTransform | null; drawn?: [number, number, number, number] }>();
   private dirty = true;
+  /** Something moved in the last upload: upload once more so prevAt catches up (no motion when standing still). */
+  private moving = false;
   private count = 0;
+  private frame = 0;
+  private syncedFrame = -1;
+  private vertexBuffers!: GPUVertexBufferLayout[];
+  private motionPipe?: GPURenderPipeline;
+  private casterPipe?: GPURenderPipeline;
   /** Hidden ids (e.g. the own body in first person). */
   readonly hidden = new Set<number>();
 
   constructor(private device: GPUDevice, format: GPUTextureFormat) {
     const module = device.createShaderModule({ code: SHADER });
     const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
+    this.vertexBuffers = [
+      { arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] },
+      { arrayStride: INSTANCE_FLOATS * 4, stepMode: 'instance', attributes: [
+        { shaderLocation: 2, offset: 0, format: 'float32x4' },
+        { shaderLocation: 3, offset: 16, format: 'float32x2' },
+        { shaderLocation: 4, offset: 32, format: 'float32x3' },
+        { shaderLocation: 5, offset: 48, format: 'float32x4' },
+      ] },
+    ];
     this.pipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-      vertex: {
-        module, entryPoint: 'vs', buffers: [
-          { arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] },
-          { arrayStride: INSTANCE_FLOATS * 4, stepMode: 'instance', attributes: [
-            { shaderLocation: 2, offset: 0, format: 'float32x4' },
-            { shaderLocation: 3, offset: 16, format: 'float32x2' },
-            { shaderLocation: 4, offset: 32, format: 'float32x3' },
-          ] },
-        ],
-      },
+      vertex: { module, entryPoint: 'vs', buffers: this.vertexBuffers },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
@@ -145,9 +182,17 @@ export class MarkerRenderer implements Drawable {
   /** After the static world (order 0). */
   readonly order = 10;
 
+  /** Upload at most once per frame, from whichever phase comes first (shadows are encoded before the scene). */
+  private sync(): void {
+    if (this.syncedFrame === this.frame) return;
+    this.syncedFrame = this.frame;
+    if (this.dirty || this.moving) this.upload();
+  }
+
   draw(f: FrameContext) {
     const { pass, viewProj, eye } = f;
-    if (this.dirty) this.upload();
+    this.sync();
+    this.frame++;
     if (!this.count) return;
     const u = new Float32Array(20);
     u.set(viewProj, 0);
@@ -161,15 +206,61 @@ export class MarkerRenderer implements Drawable {
     f.stats.drawCalls++;
   }
 
+  /** [render] Motion vectors for TAA (Drawable.drawMotion; post/contract.ts). Runs after draw() in the frame. */
+  drawMotion(ctx: MotionContext): void {
+    if (!this.count) return;
+    if (!this.motionPipe) {
+      const module = this.device.createShaderModule({ code: MOTION_SHADER });
+      this.motionPipe = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [ctx.layout] }),
+        vertex: { module, entryPoint: 'vs', buffers: this.vertexBuffers },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: MOTION_FORMAT }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: MOTION_DEPTH_STATE,
+      });
+    }
+    const { pass } = ctx;
+    pass.setPipeline(this.motionPipe);
+    pass.setBindGroup(0, ctx.group);
+    pass.setVertexBuffer(0, this.mesh);
+    pass.setVertexBuffer(1, this.instances);
+    pass.draw(this.vertexCount, this.count);
+  }
+
+  /** [render] Sun shadow casting (Drawable.drawShadow; post/shadows.ts). */
+  drawShadow(ctx: ShadowContext): void {
+    this.sync();
+    if (!this.count) return;
+    if (!this.casterPipe) {
+      const module = this.device.createShaderModule({ code: CASTER_SHADER });
+      this.casterPipe = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [ctx.casterLayout] }),
+        vertex: { module, entryPoint: 'vs', buffers: this.vertexBuffers },
+        primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: SHADOW_DEPTH_STATE,
+      });
+    }
+    const { pass } = ctx;
+    pass.setPipeline(this.casterPipe);
+    pass.setBindGroup(0, ctx.group);
+    pass.setVertexBuffer(0, this.mesh);
+    pass.setVertexBuffer(1, this.instances);
+    pass.draw(this.vertexCount, this.count);
+    ctx.stats.drawCalls++;
+  }
+
   private upload() {
     this.dirty = false;
+    this.moving = false;
     const list = [...this.items].filter(([id, it]) => it.t && !this.hidden.has(id));
     if (list.length > this.capacity) this.grow(Math.max(list.length, this.capacity * 2));
     const data = new Float32Array(Math.max(1, list.length) * INSTANCE_FLOATS);
     list.forEach(([, it], i) => {
       const t = it.t!, o = i * INSTANCE_FLOATS;
       const [r, h] = SIZE[it.style.kind];
-      data.set([t.pos[0], t.pos[1] - ABOVE_FLOOR, t.pos[2], t.yaw, r, h, 0, 0, ...(it.style.color ?? MARKER_COLORS[it.style.kind]), 0], o);
+      const at: [number, number, number, number] = [t.pos[0], t.pos[1] - ABOVE_FLOOR, t.pos[2], t.yaw];
+      const prev = it.drawn ?? at;
+      if (prev.some((v, k) => v !== at[k])) this.moving = true;
+      it.drawn = at;
+      data.set([...at, r, h, 0, 0, ...(it.style.color ?? MARKER_COLORS[it.style.kind]), 0, ...prev], o);
     });
     this.count = list.length;
     if (list.length) this.device.queue.writeBuffer(this.instances, 0, data);
