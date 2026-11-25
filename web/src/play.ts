@@ -36,6 +36,7 @@ import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
 import { fightE2e } from './combat/e2e';
+import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
 import { InputManager } from './input/manager';
@@ -99,6 +100,8 @@ let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
 /** Stage 6 combat (src/combat/mount.ts), mounted once in the world. */
 let combat: CombatMount | undefined;
+/** [missions] Stage 8 lane B (src/game/mission-mount.ts), mounted per proxy connection. */
+let missions: MissionMount | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
 let thirdPerson = params.has('third');
@@ -224,6 +227,15 @@ async function login() {
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
+  // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
+  missions?.dispose();
+  missions = mountMissions({
+    client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
+    moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
+    walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
+    viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: canvas.clientWidth, h: canvas.clientHeight }),
+    snap: params.has('snap') ? snap : undefined,
+  });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {
@@ -1323,6 +1335,11 @@ async function e2e() {
       // [input] a session on the (shim) gamepad: walk, target, fight, use a door (src/input/e2e.ts)
       out.pad = await runPadE2e();
       out.pass = out.pass && (out.pad as any).pass;
+    }
+    if (params.get('e2e') === 'mission') {
+      // [missions] a real server mission to its reward (src/game/mission-e2e.ts)
+      out.mission = await missions!.e2e({ mission: params.get('mission') ?? undefined });
+      out.pass = out.pass && (out.mission as any).pass;
     }
     if (params.get('e2e') === 'fight') {
       if (!combat) throw new Error('combat did not mount');

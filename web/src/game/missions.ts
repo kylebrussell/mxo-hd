@@ -43,6 +43,7 @@ export interface ActiveMission {
 }
 export interface MissionResult extends M.MissionEnd { title: string; at: number; expGain?: number; expTotal?: number; infoTotal?: number; levels: number[] }
 export interface Step { at: number; op: string; detail: string }
+export interface MissionWorldHooks { viewProj(): Float32Array | undefined; size(): { w: number; h: number } }
 
 export type MissionEvent =
   | { t: 'offers'; list: OfferList } | { t: 'info'; info: M.MissionInfo }
@@ -78,6 +79,10 @@ export class MissionState {
   levels: (M.LevelUp & { at: number })[] = [];
   exp: number | null = null;
   info$: number | null = null;
+  /** Hooks from the page (src/game/mission-mount.ts): the camera, for the world markers. */
+  world: MissionWorldHooks | null = null;
+  /** The mission window's controls while the .uia HUD shows it (src/ui/uia/missions.ts), for the e2e. */
+  ui: any = null;
   private pendingInfo: { txn: number; index: number; title?: string } | null = null;
   private listeners = new Set<(e: MissionEvent) => void>();
   private off: () => void;

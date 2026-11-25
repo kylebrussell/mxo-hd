@@ -26,8 +26,9 @@ import { hudPrefs, uiScale, onUiScaleChange, CHAT_STREAMS, type WindowPos } from
 import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
-import { UIA_CSS, renderUia, layoutTextures, richText, UiaView, type UiaCtx } from './render';
+import { UIA_CSS, renderUia, layoutTextures, richText, fillParams, UiaView, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
+import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow } from './modules';
 
 /** The layouts the HUD uses: rezmap rids (resource/interface/GUI/layouts/800x600/<name>.uia) and the root each must have. */
 export const HUD_LAYOUTS = {
@@ -57,6 +58,8 @@ export type HudLayoutKey = keyof typeof HUD_LAYOUTS;
 
 export interface HudLayouts {
   layouts: Partial<Record<HudLayoutKey, UiaLayout>>;
+  /** Layouts of the registered feature modules (./modules.ts), by their key. */
+  extra: Record<string, UiaLayout>;
   errors: string[];
   art: UiArt;
   fonts?: UiFonts;
@@ -83,6 +86,16 @@ export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
       errors.push(msg);
     }
   }));
+  // [modules] the feature modules' layouts (./modules.ts), checked the same way, never required.
+  const extra: Record<string, UiaLayout> = {};
+  await Promise.all(moduleLayouts().map(async (d) => {
+    try {
+      if (!store.has(d.rid)) throw new Error('not in rezmap');
+      const l = parseUia(await store.read(d.rid));
+      if (!l.roots.some((r) => r.name === d.root)) throw new Error(`root ${d.root} missing`);
+      extra[d.key] = l;
+    } catch (e) { errors.push(`${d.file}.uia: ${(e as Error).message}`); }
+  }));
   const tLayouts = performance.now() - t0;
   let colors = new Map<string, ColorEntry>();
   const [colorBytes, staBytes, cache] = await Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), store.read(STA.client), openUiArtCache(store)]);
@@ -91,13 +104,13 @@ export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const strings = parseSta(staBytes);
   const t1 = performance.now();
   const art = new UiArt(store, cache);
-  await art.preload(Object.values(layouts).flatMap((l) => layoutTextures(l!)));
+  await art.preload([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTextures(l!)));
   if (art.failed.size) errors.push(`${art.failed.size} UI textures unavailable: ${[...art.failed].map((r) => r.toString(16)).join(', ')}`);
   const tArt = performance.now() - t1;
   const fonts = await UiFonts.load(store, art);
   if (!fonts) errors.push('bitmap fonts unavailable (system font used)');
   return {
-    layouts, errors, art, fonts, colors, strings,
+    layouts, extra, errors, art, fonts, colors, strings,
     timings: { layouts: Math.round(tLayouts), art: Math.round(tArt), fonts: Math.round(performance.now() - t1 - tArt), total: Math.round(performance.now() - t0), cacheHits: art.cacheHits, cacheMisses: art.cacheMisses },
   };
 }
@@ -249,12 +262,18 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   function mount(key: HudLayoutKey, roots: string[] | undefined, visible = true, id: string = key, movable = true): UiaView | undefined {
     const l = L.layouts[key];
     if (!l) return undefined;
-    const view = renderUia(l, ctx, id, roots);
+    return mountLayout(l, roots, visible, id, movable);
+  }
+  /** Mounts roots of any layout (names, or widgets such as a sub-window used on its own: modules.ts). */
+  function mountLayout(l: UiaLayout, roots: (string | UiaWidget)[] | undefined, visible: boolean, id: string, movable: boolean, follow?: Placed['follow']): UiaView {
+    const widgets = roots?.map((r) => (typeof r === 'string' ? l.roots.find((x) => x.name.toLowerCase() === r.toLowerCase()) : r)).filter((r): r is UiaWidget => !!r);
+    const view = widgets ? new UiaView(l, ctx, widgets.length ? widgets : l.roots, id) : renderUia(l, ctx, id);
     screen.append(view.el);
-    const first = roots ? l.roots.find((r) => r.name.toLowerCase() === roots[0].toLowerCase()) : l.roots[0];
-    const home = { snap: first?.snapTL ?? 0, x: view.box.x, y: view.box.y, w: view.box.w, h: view.box.h };
+    const first = widgets?.[0] ?? l.roots[0];
+    // A sub-window keeps its own SnapTo only when it is a root.
+    const home = { snap: first && l.roots.includes(first) ? first.snapTL ?? 0 : snapForPoint(view.box.x + view.box.w / 2, view.box.y + view.box.h / 2, 800, 600), x: view.box.x, y: view.box.y, w: view.box.w, h: view.box.h };
     const saved = prefs.prefs.windows[id];
-    const p: Placed = { key: id, view, visible, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: home.x, y: home.y }, home, at: { x: 0, y: 0 }, saveId: movable ? id : undefined };
+    const p: Placed = { key: id, view, visible, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: home.x, y: home.y }, home, at: { x: 0, y: 0 }, saveId: movable ? id : undefined, follow };
     placed.set(id, p);
     view.el.classList.toggle('uia-hidden', !visible);
     if (movable) dragBy(p, (t) => !!t.closest('.uia-move') && !t.closest('input, .uia-st'));
@@ -646,7 +665,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   send.ping();
 
   // ================================================================ windows
-  const windows: Record<WindowName, { ids: string[]; render: () => void }> = {} as any;
+  const windows: Record<WindowName, ModuleWindow> = {} as any;
   const closeOn = (view: UiaView | undefined, names: string[], win: WindowName) => { if (view) for (const n of names) view.onClick(n, () => toggle(win, false)); };
 
   // ---------------------------------------------------------------- inventory (Inventory.uia)
@@ -691,58 +710,8 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   }
   windows.inventory = { ids: ['inventory'], render: renderInventory };
 
-  // ---------------------------------------------------------------- missions (MissionSelection.uia / MissionStatus.uia)
-  const msel = mount('missionSelect', ['Msn_Base'], false, 'missionSelect');
-  const mstat = mount('missionStatus', ['Msn_Base'], false, 'missionStatus');
-  let org = 1;
-  for (const v of [msel, mstat]) closeOn(v, ['Msn_Button_Close', 'CUICheck-3'], 'missions');
-  if (msel) {
-    msel.onClick('Msn_Button_ChangeContact', () => { org = (org % 3) + 1; send.missions(org); });
-    msel.onClick('Msn_Button_Download', () => send.acceptMission());
-    for (const n of ['Msn_Button_Difficulty_Up', 'Msn_Button_Difficulty_Down', 'Msn_Button_Size_Up', 'Msn_Button_Size_Down']) msel.disabled(n, true);
-  }
-  let mTab: 'status' | 'objectives' | 'log' = 'objectives';
-  if (mstat) {
-    mstat.onClick('MissionInfo_Option_Status', () => { mTab = 'status'; renderMissions(); });
-    mstat.onClick('MissionInfo_Option_Objectives', () => { mTab = 'objectives'; renderMissions(); });
-    mstat.onClick('MissionInfo_Option_Log', () => { mTab = 'log'; renderMissions(); });
-    mstat.disabled('MissionInfo_Button_Abort', true);
-    mstat.show('MissionInfo_Check_ObjMini', false);
-    for (const n of ['MissionInfo_List_Status', 'MissionInfo_List_Log', 'MissionInfo_List_Objectives']) mstat.show(n, false);
-  }
-  let missionsOpen = false;
-  function renderMissions() {
-    const active = state.mission;
-    if (msel) setVisible('missionSelect', missionsOpen && !active);
-    if (mstat) setVisible('missionStatus', missionsOpen && !!active);
-    if (!missionsOpen) return;
-    if (!active && msel) {
-      const o = [...state.offers.values()].reverse()[0];
-      msel.text('Msn_Label_ContactName', o ? (data.str(o.nameId) ?? 'Contact ' + o.contact) : `${G.MISSION_ORGS[org]}: ask for missions →`);
-      msel.text('Msn_Label_ContactText', o ? `${o.list.length} missions offered${o.done ? '' : '…'}` : 'Use the arrow to ask a contact of the next organisation (Zion, Machines, Merovingian).');
-      const tree = msel.content('Msn_Tree_Missions', 'uia-list')!;
-      if (!tree.classList.contains('uia-noscrollbar')) msel.bindScroll('Msn_Slider_Missions', tree);
-      tree.innerHTML = '';
-      if (o) for (const m of o.list) tree.append(h('div', { class: 'uia-row' + (state.missionInfo?.index === m.index ? ' sel' : ''), onclick: () => send.missionInfo(o.txn, m.index, m.org) }, txt(m.title), txt('#' + m.index, color('Text_Disabled'))));
-      else tree.append(h('div', { class: 'uia-row', onclick: () => send.missions(org) }, txt(`Ask ${G.MISSION_ORGS[org]} for missions`)));
-      const mi = state.missionInfo;
-      const title = mi && o ? o.list.find((m) => m.index === mi.index)?.title : undefined;
-      msel.textParams('Msn_Label_SelectedMission', title ?? '—');
-      msel.text('Msn_Label_Details', mi ? mi.description || '(no description)' : '');
-      msel.disabled('Msn_Button_Download', !mi);
-    }
-    if (active && mstat) {
-      mstat.textParams('Msn_Label_SelectedMission', active.title);
-      mstat.text('Msn_Label_ContactText', active.description ?? '');
-      for (const [n, t] of [['MissionInfo_Option_Status', 'status'], ['MissionInfo_Option_Objectives', 'objectives'], ['MissionInfo_Option_Log', 'log']] as const) mstat.checked(n, mTab === t);
-      const list = mstat.content('Msn_Frame_Tabs', 'uia-list uia-tabpage')!;
-      list.innerHTML = '';
-      if (mTab === 'objectives') for (const [id, ob] of active.objectives) list.append(line(`${ob.state ? '[ ]' : '·'} ${ob.text}`, '', { color: color(ob.state ? 'Text_Normal' : 'Text_Disabled') }), line(`objective #${id}, state ${ob.state}`, '', { color: color('Text_Disabled') }));
-      if (mTab === 'status') for (const [i, p] of active.locations) list.append(line(`Location ${i}: ${p.map((v) => v.toFixed(0)).join(', ')}`));
-      if (mTab === 'log') list.append(line(active.accepted ? 'Mission accepted.' : 'Mission offered.'));
-    }
-  }
-  windows.missions = { ids: ['missionSelect', 'missionStatus'], render: renderMissions };
+  // ---------------------------------------------------------------- missions: the Stage 8 module (./missions.ts, via ./modules.ts)
+  // MissionContact, MissionSelection, MissionMoreInfo, MissionStatus, MiniObjectives, the dialogue popup and the rest.
 
   // ---------------------------------------------------------------- team and crew (MiniGroup.uia, Crew.uia)
   const team = mount('team', ['MiniObj_Frame'], false);
@@ -928,16 +897,29 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   }
   windows.abilities = { ids: ['abilities'], render: renderAbilities };
 
+  // ================================================================ feature modules (./modules.ts: Stage 8 missions …)
+  const host: UiaModuleHost = {
+    core, ctx, art: L.art, fonts, strings: L.strings,
+    layout: (key) => L.extra[key] ?? L.layouts[key as HudLayoutKey],
+    mount: (l, roots, o) => mountLayout(l, roots, o.visible ?? false, o.id, o.movable ?? true, o.follow),
+    view: (id) => placed.get(id)?.view,
+    setVisible, isVisible,
+    place: (id) => { const p = placed.get(id); if (p) placeOne(p); },
+    front: (id) => { const p = placed.get(id); if (p && p.view.el.nextSibling) screen.append(p.view.el); },
+    txt, line, button: artButton, color, toggle: (n, o) => toggle(n, o),
+    str: (id, ...args) => { const t = L.strings.get(id >>> 0); return t === undefined ? undefined : args.length ? fillParams(t, ...args) : t; },
+  };
+  const mods: UiaModuleInstance[] = [];
+  for (const m of uiaModules()) {
+    try { const inst = m.build(host); mods.push(inst); Object.assign(windows, inst.windows ?? {}); }
+    catch (e) { console.warn(`[hud] module ${m.id}:`, e); }
+  }
+
   // ================================================================ toggling, render loop
   function toggle(name: WindowName, open?: boolean) {
     const w = windows[name];
-    if (name === 'missions') {
-      missionsOpen = open ?? !missionsOpen;
-      renderMissions();
-      if (missionsOpen && !state.offers.size && !state.mission) send.missions(org);
-      return;
-    }
-    const ids = w.ids.filter((id) => placed.has(id));
+    if (w?.toggle) { w.toggle(open); return; }
+    const ids = w ? w.ids.filter((id) => placed.has(id)) : [];
     if (!ids.length) { state.sys(`The ${name} layout is not available in this install (use ?hud=css).`); state.changed(); return; }
     const show = open ?? !ids.some(isVisible);
     for (const id of ids) setVisible(id, show);
@@ -948,9 +930,10 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     data.ensure();
     renderVitals(); renderTarget(); renderBar(); renderChat(); renderCompass(); renderBuddy(); renderLag();
     for (const w of Object.values(windows)) w.render();
+    for (const m of mods) m.render?.();
   }
   const off = core.onChange(renderAll);
-  const timer = setInterval(() => { renderTarget(); renderBar(); renderCompass(); renderMap(); renderPopup(); }, 250);
+  const timer = setInterval(() => { renderTarget(); renderBar(); renderCompass(); renderMap(); renderPopup(); for (const m of mods) m.tick?.(); }, 250);
   const keyO = (e: KeyboardEvent) => { if (e.code === 'KeyO' && !(e.target as HTMLElement).matches?.('input, select, textarea')) toggleOptions(); };
   addEventListener('keydown', keyO);
 
@@ -1078,7 +1061,6 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     restoreWindows(ids) {
       for (const id of ids) {
         if (id === 'panel-hud-options') { toggleOptions(true); continue; }
-        if (id === 'missionSelect' || id === 'missionStatus') { if (!missionsOpen) toggle('missions', true); continue; }
         const win = (Object.entries(windows) as [WindowName, { ids: string[] }][]).find(([, w]) => w.ids.includes(id));
         if (win) toggle(win[0], true); else setVisible(id, true);
       }
@@ -1086,6 +1068,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     close(keepArt) {
       off(); clearInterval(timer); clearInterval(pingTimer); removeEventListener('keydown', keyO);
       for (const f of cleanups) f();
+      for (const m of mods) try { m.close?.(); } catch { /* a module that failed to close must not keep the HUD up */ }
       gfx?.dispose();
       for (const p of placed.values()) p.view.destroy();
       if (!keepArt) L.art.destroy();
