@@ -384,7 +384,7 @@ async function walkTo(x: number, z: number, speed = WALK) {
 let thirdBeforeFight: boolean | null = null;
 async function startCombat() {
   combat?.dispose(); combat = undefined;
-  if (!client || !store || !renderer || !avatars) return;
+  if (!client || !store || !renderer || !avatars || params.get('combat') === '0') return; // ?combat=0: without combat
   const w = wasm;
   try {
     combat = await mountCombat({
