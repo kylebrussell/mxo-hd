@@ -261,8 +261,17 @@ The test was then reset to the defaults.
 | `05-touch-controls-mobile-walk.jpg` | The 375×812 mobile viewport, `?walk=slums`: touch stick zones, the action buttons, the compact debug panel |
 | `06-mobile-in-world-hud-scale-0.5-touch.jpg` | Phone in the world: first-run Classic preset, `.uia` HUD at scale 0.5, touch buttons above the toolbar |
 | `07-bc0-wasm-decode-world.jpg` | `?bc=0`: "BC textures decoded in WASM", the world drawn from decoded textures |
+| `08-e2e-pad-pass-bc0.jpg` | The end of the clean `?e2e=pad&bc=0` run (pass): the HUD after the pad session |
 
 Live runs were on a disposable server (label `web3`, `MXO_MOBS=world MXO_AGGRO=0`), in the browser pane's hidden tab.
+
+**Clean run, `?e2e=pad&gamepad=shim&char=WebScout&indoor=0&bc=0` on a fresh database: `pass: true`.**
+- **Base checks:** nav pass, 27/27 avatars with characters (all textures decoded in WASM), relay 33/33, saved Δ 0.
+- **Walk and target:** the sticks walked 432 units to E Pluribus Neo Crusader; RB took 4 presses.
+- **Fight:** X engaged; RT+B cast Cheap Shot (198); the NPC died in 2 rounds; the damage matched the server's.
+- **Menu:** the ring cast from `Button_Item1` and sent `?sector` from chat.
+- **Door:** walked the nav route into sector 915 region 28 (58 waypoints); A opened door `0x39300003` in 69 ms.
+- 10 pad presses, 0 keyboard and 0 mouse inputs.
 
 **`?e2e=pad&gamepad=shim&char=WebScout&indoor=0`: every pad step passed.**
 
@@ -289,7 +298,7 @@ The first runs turned up four things the e2e script had to handle:
 
 **The base checks in the pad run:** the first run's base checks passed: nav, avatars, relay 32/32 and the save. In the
 later runs the test character had wandered (its saved position, over 3,000 units from the spawn) out of the observer's
-view, so the base relay check saw 0 updates. That is test hygiene, not input. A fresh-DB rerun is pending (below).
+view, so the base relay check saw 0 updates. That is test hygiene, not input. The fresh-DB rerun above passes.
 
 **`?e2e=relog`:**
 - Nav 3/3 plus 8/8 samples, avatars pass, relay 33/33, saved position Δ 0.
@@ -331,8 +340,6 @@ view, so the base relay check saw 0 updates. That is test hygiene, not input. A 
 
 ## Gaps
 
-- **A clean full-pass `?e2e=pad`** on a fresh database is still to run. Every pad step has already passed; the clean
-  run would also pass the base relay check with the character at its spawn.
 - **The indoor leg 20 units short** in `?e2e` and `?e2e=relog` is pre-existing (above). It belongs to the
   world-objects/nav owners.
 - **The stray tab:** a tab on another agent's port (5181) connected to this agent's proxy (5193) and tried to select
