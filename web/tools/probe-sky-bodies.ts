@@ -93,6 +93,25 @@ for (const n of ['sun_texture', 'sun_corona_texture', 'moon_texture', 'stars_tex
   }
 }
 
+// The horizon fog rim textures: alpha and brightness by row (v = 0 at the top of the image), to place the rim.
+for (const n of ['fog_texture', 'fog_texture_night']) {
+  const rid = [...names].find(([, p]) => p.endsWith(`skybox/${n}.txa`))?.[0];
+  if (!rid) continue;
+  const t = parseTxa(await store.read(rid));
+  const m = t.mips[0];
+  const rows = (lum: boolean) => {
+    const a = alphaOf(t.data.subarray(m.offset, m.offset + m.size), t.format, m.width, m.height, lum);
+    const out: string[] = [];
+    for (let b = 0; b < 8; b++) {
+      let s = 0, c = 0;
+      for (let y = Math.floor((b * m.height) / 8); y < Math.floor(((b + 1) * m.height) / 8); y++) for (let x = 0; x < m.width; x++) { s += a[y * m.width + x]; c++; }
+      out.push((s / Math.max(1, c)).toFixed(2));
+    }
+    return out.join(' ');
+  };
+  console.log(`${n} ${m.width}x${m.height} ${t.format}: alpha by row band (top->bottom) ${rows(false)} | max(rgb) ${rows(true)}`);
+}
+
 // ---------------------------------------------------------------- tsec census
 const tsecRids = [...names].filter(([, p]) => p.toLowerCase().endsWith('.tsec')).map(([r]) => r).filter((r) => store.has(r));
 const range = () => ({ lo: Infinity, hi: -Infinity });

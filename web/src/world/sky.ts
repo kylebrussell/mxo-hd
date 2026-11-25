@@ -28,14 +28,15 @@ import { SkyBodies } from './sky-bodies';
 import { GameClock, defaultGameClock, isNight } from './game-clock';
 
 const SHADER = FRAME_WGSL + /* wgsl */ `
-struct Layer { tint: vec4f, uv: vec4f }; // tint rgb * alpha in a; uv.xy scroll offset
+struct Layer { tint: vec4f, uv: vec4f }; // tint rgb * alpha in a; uv.xy scroll offset, uv.z eye height
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> layer: Layer;
 struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VOut {
   var o: VOut;
   // The meshes' lowest rings sit ~2450 units above their origin (v = 0 of the sky picture): put that at eye level.
-  let w = f.viewProj * vec4f(p + f.eye.xyz - vec3f(0.0, 2450.0, 0.0), 1.0);
+  // layer.uv.z is the layer's own eye height in mesh units (SKY_EYE / FOG_RIM_EYE).
+  let w = f.viewProj * vec4f(p + f.eye.xyz - vec3f(0.0, layer.uv.z, 0.0), 1.0);
   o.pos = vec4f(w.xy, 0.0, w.w); // on the far plane (reversed Z: depth 0)
   o.uv = uv + layer.uv.xy;
   return o;
@@ -44,6 +45,16 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
   let c = textureSample(tex, samp, i.uv);
   return vec4f(c.rgb * toScene(layer.tint.rgb), c.a * layer.tint.a);
 }`;
+
+/** Eye height in the dome meshes: their lowest rings (v = 0 of the sky picture) sit ~2450 above the mesh origin. */
+export const SKY_EYE = 2450;
+/**
+ * Eye height in fog_geom.txb. The rim is a ring from y 2540 (radius 2447, v 0) to 4755 (radius 2201, v 0.97) closed
+ * by a flat disc at 2540; fog_texture's alpha is 1 for v < 0.375 and fades to 0 by v 0.75 (tools/probe-sky-bodies.ts).
+ * At SKY_EYE the disc sat 90 units above the eye and covered the whole sky with fog (no sky picture, no sun); just
+ * above the disc it is the horizon band the texture describes: opaque at the horizon, clear from ~30 degrees up.
+ */
+export const FOG_RIM_EYE = 2560;
 
 type LayerName = 'stars' | 'cloudDome' | 'skyDome' | 'skyPan' | 'fogRim';
 /** Which .txb mesh each layer draws on. */
@@ -169,7 +180,7 @@ export class Sky implements Drawable {
       if (!g) return;
       g.texture = tex;
       if (tex) want.add(tex);
-      this.r.device.queue.writeBuffer(g.ubuf, 0, new Float32Array([...tint, alpha, scroll[0], scroll[1], 0, 0]));
+      this.r.device.queue.writeBuffer(g.ubuf, 0, new Float32Array([...tint, alpha, scroll[0], scroll[1], name === 'fogRim' ? FOG_RIM_EYE : SKY_EYE, 0]));
     };
     const t = performance.now() / 1000;
     const pan = (deg = 0, speed = 0): [number, number] => {

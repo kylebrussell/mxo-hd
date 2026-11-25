@@ -73,6 +73,13 @@ export function mountMovement(h: MovementHost) {
   return {
     controller: m,
     jump: start,
+    /** How far a walk (peak 60: the walking step-up) or a jump of `peak` gets along (dx, dz) from here, over the nav. */
+    probe(dx: number, dz: number, reach: number, peak = 60): number {
+      const f = h.feet();
+      if (!f) return 0;
+      const l = landing.landing(f, [f[0] + dx * reach, f[1], f[2] + dz * reach], peak);
+      return l ? Math.hypot(l.pos[0] - f[0], l.pos[2] - f[2]) : 0;
+    },
     /** One frame: the flight position (null when walking) and whether this frame landed. */
     step(): { pos: V3 | null; landed: boolean } {
       const s = m.step();

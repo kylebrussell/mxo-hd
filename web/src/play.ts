@@ -254,7 +254,12 @@ async function login() {
     if (e.t === 'view' && !stale) {
       const v = c.views[c.views.length - 1];
       const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
-      if (e.src === 'self') { objects?.noteCreations(r.events); onOwnCorrection(); }
+      if (e.src === 'self') {
+        objects?.noteCreations(r.events);
+        // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
+        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
+        onOwnCorrection();
+      }
     }
     if (e.t === 'rpc' && e.src === 'self') {
       const r = c.rpcs[c.rpcs.length - 1];
@@ -510,7 +515,6 @@ function onOwnCorrection() {
   const p = o.ev.state?.pos;
   // [world8 movement] own-view MovementScale (Hyper Speed) and the jump delta; the full-peak Hyper Jump's positional
   // self view is the takeoff point (AbilityPackets.SendHyperJumpWithOneStep), not a correction.
-  if (o.ev.attrs) moves.controller.onOwnAttrs(o.ev.attrs);
   // [world8 sky] the own view's sim time (ms) drives the game clock (src/world/game-clock.ts)
   if (o.ev.state?.time !== undefined && params.get('clock') !== 'wall') defaultGameClock().fromSimTime(o.ev.state.time);
   const jf = moves.controller.flight ?? moves.controller.pending;
@@ -1485,7 +1489,7 @@ const moves = mountMovement({
   playSelf: (n, loop) => { void avatars?.character(SELF_MARKER)?.play(n, { loop }); },
   stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
 });
-Object.assign((window as any).mxoPlay, { get moves() { return moves; } });
+Object.defineProperty((window as any).mxoPlay, 'moves', { get: () => moves });
 // [world8 music] ambient music by district / neighbourhood, day / night / indoors / combat (src/audio/music-host.ts)
 const music = mountMusic({
   store: () => store, log, uiRoot: $('ui'),
@@ -1496,7 +1500,9 @@ const music = mountMusic({
   night: () => !!streaming?.sky?.night,
   combat: () => !!combat?.inFight,
 });
-Object.assign((window as any).mxoPlay, { get music() { return music; } });
+// (defineProperty: Object.assign would copy a getter's value once, not the getter)
+Object.defineProperty((window as any).mxoPlay, 'music', { get: () => music });
+Object.defineProperty((window as any).mxoPlay, 'sky', { get: () => streaming?.sky });
 
 /** Input and movement for one step (the frame loop's; scripted runs pump it when rAF is throttled in a hidden tab). */
 let lastInputAt = performance.now();
@@ -1562,6 +1568,20 @@ function offerKeyBindingsInOptions() {
     .observe($('ui'), { childList: true, subtree: true });
 }
 
+/** A 1024-wide evidence JPEG (the notes folder is short of disk): the frame scaled down, then posted as snap() does. */
+async function snapSmall(name: string): Promise<boolean | string> {
+  try {
+    await tick(12);
+    drawFrame(performance.now(), 0);
+    const c = document.createElement('canvas');
+    c.width = 1024; c.height = Math.round((1024 * canvas.height) / Math.max(1, canvas.width));
+    c.getContext('2d')!.drawImage(canvas, 0, 0, c.width, c.height);
+    const b = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', 0.8));
+    if (!b) return 'no blob';
+    return (await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.jpg`, { method: 'POST', body: b })).ok;
+  } catch (e) { return (e as Error).message; }
+}
+
 /** ?e2e=world (src/world/world8-e2e.ts). */
 async function runWorld8E2e() {
   const { world8E2e } = await import('./world/world8-e2e');
@@ -1571,8 +1591,10 @@ async function runWorld8E2e() {
     props: () => (window as any).mxoPlay.props,
     hold: (a, down) => input.trigger(a, 'script', down), press: (a) => input.trigger(a, 'script', true),
     pump: async (ms) => { const end = performance.now() + ms; while (performance.now() < end) { await sleep(16); inputStep(performance.now()); } },
-    face: (y) => { cam.yaw = y; }, yaw: () => cam.yaw,
-    hardlineTrip, snap: (n) => (params.has('snap') ? snap(n) : Promise.resolve(false)),
+    face: (y, pitch) => { cam.yaw = y; if (pitch !== undefined) cam.pitch = pitch; }, yaw: () => cam.yaw,
+    skyBody: (b) => { const st = streaming?.sky?.state; return st ? { angles: st[b].angles, scale: st[b].scale, alpha: st[b].alpha, stars: st.stars.alpha } : null; },
+    setThirdPerson: (v) => { thirdPerson = v; },
+    hardlineTrip, snap: (n) => (params.has('snap') ? snapSmall(n) : Promise.resolve(false)),
     setHour: (hr) => { defaultGameClock().fixedHour = hr; streaming?.sky?.update(); },
     chat: (t) => client!.chat(t),
   });

@@ -23,7 +23,7 @@ export interface World8Host {
   saveAndCheck(): Promise<{ X: number; Y: number; Z: number } | null>;
   feet(): V3 | null;
   hud(): Hud | undefined;
-  moves: { controller: MovementController; jump(kind: 'jump' | 'hyper'): JumpRecord | string };
+  moves: { controller: MovementController; jump(kind: 'jump' | 'hyper'): JumpRecord | string; probe(dx: number, dz: number, reach: number, peak?: number): number };
   music(): Promise<MusicEngine | null>;
   musicGroup(): string | null;
   props(): { drawnNear(pos: readonly number[], r?: number): unknown[]; stats(near?: readonly number[], r?: number): unknown; refresh(eye?: readonly number[]): void } | undefined;
@@ -33,7 +33,9 @@ export interface World8Host {
   /** Pump input + movement for `ms` (rAF can be throttled in a hidden tab). */
   pump(ms: number): Promise<void>;
   /** Face (x, z) direction: sets the camera yaw. */
-  face(yaw: number): void;
+  face(yaw: number, pitch?: number): void;
+  skyBody(b: 'sun' | 'moon'): { angles: [number, number]; scale: number; alpha: number; stars: number } | null;
+  setThirdPerson(v: boolean): void;
   yaw(): number;
   hardlineTrip(to: { logical: number; hardline: number }): Promise<any>;
   snap(name: string): Promise<unknown>;
@@ -52,12 +54,28 @@ async function until<T>(f: () => T | null | undefined | false, ms: number, step 
   }
 }
 
+/**
+ * Face the open direction: of 16 headings, the one a walk (step-up 60) gets furthest along, up to `reach` (the spawn
+ * can face a kerb or a wall; a player would turn too). Camera yaw 0 faces +Z, increasing towards +X.
+ */
+async function faceOpen(h: World8Host, reach: number, peak = 60) {
+  let best = { yaw: h.yaw(), d: -1 };
+  for (let i = 0; i < 16; i++) {
+    const yaw = (i / 16) * Math.PI * 2;
+    const d = h.moves.probe(Math.sin(yaw), Math.cos(yaw), reach, peak);
+    if (d > best.d + 1) best = { yaw, d };
+  }
+  h.face(best.yaw);
+  await h.pump(50);
+  return { yaw: +best.yaw.toFixed(3), clear: +best.d.toFixed(1) };
+}
+
 /** Jump once (holding forward for a running jump) and follow it to the landing; then the server's view of it. */
 async function jumpCheck(h: World8Host, kind: 'jump' | 'hyper') {
   const m = h.moves.controller;
-  const before = h.feet()!;
-  const isBefore = h.hud()?.state.self.is ?? null;
   if (kind === 'jump') { h.hold('move.forward', true); h.hold('move.run', true); await h.pump(300); }
+  const before = h.feet()!; // the takeoff (after the run-up)
+  const isBefore = h.hud()?.state.self.is ?? null;
   const r = h.moves.jump(kind);
   if (kind === 'jump') { h.hold('move.forward', false); h.hold('move.run', false); }
   if (typeof r === 'string') return { kind, pass: false, error: r };
@@ -141,16 +159,19 @@ export async function world8E2e(h: World8Host) {
   }
 
   // ---- 4. jump and Hyper Jump
+  out.facing = await faceOpen(h, 2500);
   out.jump = await jumpCheck(h, 'jump');
   await h.sleep(500);
   const hjLoaded = await loadAbility(h, 11, 10, 9);
   out.hyperJumpLoaded = hjLoaded;
   // IS can be low on a fresh character: wait for a little regeneration
   await until(() => (h.hud()?.state.self.is ?? 0) >= 20, 15000, 250);
+  out.hyperFacing = await faceOpen(h, 8000, 10300);
   out.hyperJump = await jumpCheck(h, 'hyper');
   await h.snap('world-02-after-hyper-jump');
 
   // ---- 5. run lock and Hyper Speed
+  out.runFacing = await faceOpen(h, 3000);
   const walk = await forwardFor(h, 1000);
   h.press('move.runLock');
   const locked = await forwardFor(h, 1000);
@@ -168,10 +189,21 @@ export async function world8E2e(h: World8Host) {
   }
   out.hyperSpeed = hs;
 
-  // ---- sky evidence: noon sun, midnight moon and stars
-  h.setHour(12); h.face(h.yaw()); await h.snap('world-03-sky-noon');
-  h.setHour(0); await h.snap('world-04-sky-midnight');
-  h.setHour(null);
+  // ---- sky: look at the sun at 08:00 and noon, at the moon and stars at midnight (src/world/sky-bodies.ts)
+  const { bodyDirection } = await import('./sky-bodies');
+  const sky: Record<string, unknown> = {};
+  const yaw0 = h.yaw();
+  for (const [hour, body] of [[8, 'sun'], [12, 'sun'], [0, 'moon']] as const) {
+    h.setHour(hour);
+    const b = h.skyBody(body);
+    if (!b) continue;
+    const d = bodyDirection(b.angles[0], b.angles[1]);
+    h.face(Math.atan2(d[0], d[2]), Math.min(1.2, Math.asin(Math.max(-1, Math.min(1, d[1])))));
+    sky[`${body}${hour}`] = { ...b, dir: d.map((v) => +v.toFixed(3)) };
+    await h.snap(`world-03-sky-${body}-${String(hour).padStart(2, '0')}h`);
+  }
+  h.setHour(null); h.face(yaw0, -0.08);
+  out.sky = sky;
 
   // ---- 6. music after a hardline trip
   if (music) {
