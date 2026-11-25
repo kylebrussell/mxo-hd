@@ -71,6 +71,8 @@ export class GameSession {
   prompt: { hardline: number; toLoadingArea: boolean; at: number } | null = null;
   panel: { sector: number; region: number; at: number } | null = null;
   jackout: { startedAt: number; finishedAt: number | null } | null = null;
+  /** The last jack-out, kept after reset() (for checks). */
+  lastJackout: { startedAt: number; finishedAt: number | null } | null = null;
   /** Why the last world change started: 'travel', 'respawn', 'loadingArea', 'server'. */
   private reason = 'server';
   private chain: Promise<void> = Promise.resolve();
@@ -147,7 +149,7 @@ export class GameSession {
       this.note(`<- 80 fd ${fin}`);
       if (fin === 'quit') {
         if (this.phase === 'leaving') return; // the second 80 fd, after our 80 fe 00
-        if (this.jackout) this.jackout.finishedAt = this.now();
+        if (this.jackout) { this.jackout.finishedAt = this.now(); this.lastJackout = { ...this.jackout }; }
         this.send(S.gameFinishRecord(0), '80 fe 00 quit');
         this.set('leaving');
         void this.queue(() => this.host.leaveWorld('jack-out'));

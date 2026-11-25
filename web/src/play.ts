@@ -184,6 +184,7 @@ async function useInstall(fs: InstallFS) {
   occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   select = new SelectScreen(avatars);
+  defaultLighting ??= structuredClone(renderer.lighting);
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
 }
@@ -715,6 +716,8 @@ async function walkOffline(name: string, at: number[]) {
 
 // ---------------------------------------------------------------- session lifecycle (src/game/session.ts, docs/SESSION.md)
 let select: SelectScreen | undefined;
+/** The renderer's lighting before any sky changed it (restored when a world goes). */
+let defaultLighting: Renderer['lighting'] | undefined;
 const panel = new SessionPanel();
 let panelRemove: (() => void) | null = null;
 /** The booth used last (its hardline is the source of 81 8e) and the elevator panel used last. */
@@ -772,6 +775,8 @@ async function teardownWorld(why: string) {
   plates.layout(new Map(), new Float32Array(16), cam.pos, 1, 1);
   if (renderer) {
     renderer.textures.evict(0);
+    // The sky set the clear colour, fog and sun for its world: back to the renderer's own (character select, LA).
+    Object.assign(renderer.lighting, structuredClone(defaultLighting ?? renderer.lighting));
     await renderer.device.queue.onSubmittedWorkDone();
   }
   memNote(`after unload (${why})`);
@@ -784,12 +789,12 @@ async function leaveToSelect(why: string) {
   const t = performance.now();
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
-  session.reset();
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // no HUD at character select
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
   await showSelect();
+  session.reset(); // idle once the select screen is up
 }
 
 /** Action "jackOut": the 30 s jack-out (80 fc 02), then back to character select. */
@@ -1175,7 +1180,7 @@ async function jackoutE2e(ch: { charId: number; handle: string }) {
   await sleep(1000);
   const counting = panel.showing;
   await waitPhase(['idle'], 50000);
-  const jo = session.jackout;
+  const jo = session.lastJackout;
   const selectAt = performance.now();
   const r: Record<string, any> = {
     countdownShown: counting === 'jackout', serverFinishMs: jo?.finishedAt ? Math.round(jo.finishedAt - jo.startedAt) : null,
