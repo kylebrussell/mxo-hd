@@ -20,7 +20,8 @@ export interface InitOptions {
 
 export type Job =
   | { type: 'ext'; sector: SectorInfo; tier: number; params: TierParams; metr: string }
-  | { type: 'int'; sector: SectorInfo; lightmaps: boolean; metr: string }
+  /** Interiors near `centre` (a camera cell); `cell` names it for the cache. */
+  | { type: 'int'; sector: SectorInfo; lightmaps: boolean; metr: string; centre: [number, number, number]; radius: number; vradius: number; cell: string }
   | { type: 'slod'; sector: SectorInfo; rid: number; metr: string }
   | { type: 'textures'; rids: number[] }
   | { type: 'lightmaps'; keys: string[] }

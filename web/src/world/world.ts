@@ -51,6 +51,8 @@ interface GpuBatch extends BundleBatch {
 interface GpuBundle {
   layer: Layer;
   tier: number;
+  /** What was asked for: the tier for 'ext', the camera cell for 'int'. */
+  variant: string;
   vbuf?: GPUBuffer; ibuf?: GPUBuffer; lvbuf?: GPUBuffer; libuf?: GPUBuffer;
   batches: GpuBatch[];
   bytes: number;
@@ -61,13 +63,13 @@ interface GpuBundle {
   stagedAt?: number;
 }
 
-interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { tier: number; key: string; at: number } }
+interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
 
 interface SectorState {
   info: SectorInfo;
   d: number;
   ext: LayerState; int: LayerState; slod: LayerState;
-  extWant: number; intWant: boolean; slodWant: boolean;
+  extWant: number; intWant: string | null; slodWant: boolean;
 }
 
 export interface WorldStats {
@@ -84,6 +86,10 @@ export interface WorldStats {
 }
 
 const TEX_BATCH = 12;
+/** Interior streaming cell (world units) and storey height, and the vertical window around the camera. */
+const INTERIOR_CELL = 1500;
+const INTERIOR_STOREY = 400;
+const INTERIOR_VRADIUS = 1200;
 const STAGE_TIMEOUT_MS = 2500;
 
 export class World implements Drawable {
@@ -96,7 +102,7 @@ export class World implements Drawable {
   private camera: [number, number, number] = [0, 0, 0];
   private lastPlan: [number, number, number] = [Infinity, 0, 0];
   private lastPlanAt = 0;
-  private readyBundles: { s: SectorState; b: SectorBundle; at: number }[] = [];
+  private readyBundles: { s: SectorState; b: SectorBundle; at: number; variant: string }[] = [];
   private readyTextures: DecodedTexture[] = [];
   private texRequested = new Set<number | string>();
   private texWant = new Map<number | string, number>(); // key -> best priority
@@ -121,7 +127,7 @@ export class World implements Drawable {
     const t0 = performance.now();
     const store = await AssetStore.open(fs);
     const infos = parseMetr(await store.readPath(metrPath));
-    w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: false, slodWant: false }));
+    w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false }));
     w.exec = await createExecutor(fs, r.supportsBC, opts);
     const [sky, slod] = await Promise.all([
       Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
@@ -150,13 +156,21 @@ export class World implements Drawable {
   async ready(pos: ArrayLike<number>, timeoutMs = 20000): Promise<boolean> {
     const t0 = performance.now();
     this.update(pos);
+    this.readyTrace = { built: -1, staged: -1, shown: -1 };
     while (performance.now() - t0 < timeoutMs) {
-      if (this.nearMissing() === 0) return true;
+      const near = this.sectors.filter((s) => s.extWant === 0);
+      const t = Math.round(performance.now() - t0);
+      if (this.readyTrace.built < 0 && near.every((s) => !s.ext.pending)) this.readyTrace.built = t;
+      if (this.readyTrace.staged < 0 && near.every((s) => !s.ext.pending && (s.ext.staged || s.ext.shown?.tier === 0))) this.readyTrace.staged = t;
+      if (this.nearMissing() === 0) { this.readyTrace.shown = t; return true; }
       await new Promise((r) => setTimeout(r, 30));
       this.update(pos);
     }
     return false;
   }
+
+  /** When ready() saw the near sectors built, uploaded (staged) and shown (ms after the call). */
+  readyTrace = { built: -1, staged: -1, shown: -1 };
 
   /** Sectors within the near radius not yet showing tier 0 (interiors not counted). */
   nearMissing(): number {
@@ -183,42 +197,49 @@ export class World implements Drawable {
 
   private plan(): void {
     const q = this.q, c = this.camera;
+    // Interiors follow a camera cell (INTERIOR_CELL wide, a storey high): only placements near the camera load.
+    const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
+    const cellKey = cell.join('_');
+    this.interiorCentre = [cell[0] * INTERIOR_CELL, cell[1] * INTERIOR_STOREY, cell[2] * INTERIOR_CELL];
     for (const s of this.sectors) {
       const d = boxDistanceXZ(c, s.info.min, s.info.max);
       s.d = d;
       s.extWant = desiredTier(d, q, s.ext.shown?.tier ?? -1);
-      s.intWant = q.interior > 0 && d < (s.int.shown ? q.interior * 1.2 : q.interior);
+      s.intWant = q.interior > 0 && d < q.interior + INTERIOR_CELL ? cellKey : null;
       s.slodWant = this.slodRids.has(s.info.index) && d < (s.slod.shown ? q.slod * 1.1 : q.slod);
-      this.planLayer(s, 'ext', s.extWant, d);
-      this.planLayer(s, 'int', s.intWant ? 0 : -1, d + 3000);
-      this.planLayer(s, 'slod', s.slodWant ? 0 : -1, d * 0.3);
+      this.planLayer(s, 'ext', s.extWant >= 0 ? String(s.extWant) : null, d * (1 + s.extWant));
+      this.planLayer(s, 'int', s.intWant, d + 2000);
+      this.planLayer(s, 'slod', s.slodWant ? '0' : null, 6000 + d * 0.3); // after the near detail, before mid tiers
     }
   }
+  private interiorCentre: [number, number, number] = [0, 0, 0];
 
-  private planLayer(s: SectorState, layer: Layer, want: number, priority: number): void {
+  private planLayer(s: SectorState, layer: Layer, want: string | null, priority: number): void {
     const L = s[layer];
-    if (want < 0) {
+    if (want === null) {
       if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
       if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
       if (L.shown) { this.destroy(L.shown); L.shown = undefined; }
       return;
     }
-    if (L.shown?.tier === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
-    if (L.staged?.tier === want) return;
-    if (L.pending?.tier === want) { this.exec.reprioritise(L.pending.key, priority); return; }
+    if (L.shown?.variant === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
+    if (L.staged?.variant === want) return;
+    if (L.pending?.variant === want) { this.exec.reprioritise(L.pending.key, priority); return; }
     if (L.pending) this.exec.cancel(L.pending.key);
     const key = `${layer}:${s.info.index}`;
+    const tier = layer === 'ext' ? Number(want) : 0;
     const job: Job = layer === 'ext'
-      ? { type: 'ext', sector: s.info, tier: want, params: this.tiers[want], metr: this.metr }
+      ? { type: 'ext', sector: s.info, tier, params: this.tiers[tier], metr: this.metr }
       : layer === 'int'
-        ? { type: 'int', sector: s.info, lightmaps: this.q.lightmaps, metr: this.metr }
+        ? { type: 'int', sector: s.info, lightmaps: this.q.lightmaps, metr: this.metr, centre: this.interiorCentre,
+            radius: this.q.interior, vradius: INTERIOR_VRADIUS, cell: want }
         : { type: 'slod', sector: s.info, rid: this.slodRids.get(s.info.index) ?? 0, metr: this.metr };
-    const pend = { tier: want, key, at: performance.now() };
+    const pend = { variant: want, key, at: performance.now() };
     L.pending = pend;
     this.exec.submit(key, job, priority).then((res) => {
       if (L.pending !== pend || this.disposed) return;
       L.pending = undefined;
-      if (res.type === 'bundle') this.readyBundles.push({ s, b: res.bundle, at: pend.at });
+      if (res.type === 'bundle') this.readyBundles.push({ s, b: res.bundle, at: pend.at, variant: want });
     }, (e) => {
       if (L.pending === pend) L.pending = undefined;
       if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} ${layer}: ${(e as Error).message}`);
@@ -233,13 +254,13 @@ export class World implements Drawable {
     // Nearest first.
     if (this.readyBundles.length > 1) this.readyBundles.sort((a, b) => a.s.d - b.s.d);
     while (this.readyBundles.length && budget > 0) {
-      const { s, b, at } = this.readyBundles.shift()!;
+      const { s, b, at, variant } = this.readyBundles.shift()!;
       const L = s[b.layer];
-      const wantTier = b.layer === 'ext' ? s.extWant : b.layer === 'int' ? (s.intWant ? 0 : -1) : (s.slodWant ? 0 : -1);
-      if (wantTier !== b.tier) continue; // superseded while in flight
+      const want = b.layer === 'ext' ? (s.extWant >= 0 ? String(s.extWant) : null) : b.layer === 'int' ? s.intWant : (s.slodWant ? '0' : null);
+      if (want !== variant) continue; // superseded while in flight
       budget -= bundleBytes(b);
       this.built++; this.buildMs += b.stats.buildMs; if (b.stats.cached) this.cachedN++;
-      const g = this.createGpu(b);
+      const g = this.createGpu(b, variant);
       if (L.staged) this.destroy(L.staged);
       g.stagedAt = performance.now();
       (g as any).requestedAt = at;
@@ -249,6 +270,7 @@ export class World implements Drawable {
       const t = this.readyTextures.shift()!;
       budget -= t.bytes;
       this.r.textures.add(t);
+      this.texRequested.delete(t.key); // re-requestable after an eviction
     }
     // Promote staged bundles whose textures are resident (or that waited long enough).
     const now = performance.now();
@@ -257,7 +279,7 @@ export class World implements Drawable {
         const L = s[layer];
         const g = L.staged;
         if (!g) continue;
-        const done = g.keys.every((k) => this.r.textures.has(k));
+        const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
         if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
         if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
@@ -269,7 +291,7 @@ export class World implements Drawable {
     this.lastUploadMs = performance.now() - t0;
   }
 
-  private createGpu(b: SectorBundle): GpuBundle {
+  private createGpu(b: SectorBundle, variant: string): GpuBundle {
     const d = this.r.device;
     const buf = (data: ArrayBufferView, usage: number) => {
       if (!data.byteLength) return undefined;
@@ -278,7 +300,7 @@ export class World implements Drawable {
       return x;
     };
     const g: GpuBundle = {
-      layer: b.layer, tier: b.tier,
+      layer: b.layer, tier: b.tier, variant,
       vbuf: buf(b.vertices, GPUBufferUsage.VERTEX), ibuf: buf(b.indices, GPUBufferUsage.INDEX),
       lvbuf: buf(b.lmVertices, GPUBufferUsage.VERTEX), libuf: buf(b.lmIndices, GPUBufferUsage.INDEX),
       batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,

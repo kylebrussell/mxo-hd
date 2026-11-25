@@ -75,11 +75,11 @@ export class WorkerPool extends QueueExecutor {
 
   private constructor(private perWorker: number) { super(); }
 
-  static async create(init: InitOptions, count: number, perWorker = 2): Promise<WorkerPool> {
+  static async create(init: InitOptions, count: number, perWorker = 4): Promise<WorkerPool> {
     const pool = new WorkerPool(perWorker);
     const ready: Promise<void>[] = [];
     for (let i = 0; i < count; i++) {
-      const w = new Worker(new URL('./asset-worker.ts', import.meta.url), { type: 'module', name: `mxo-assets-${i}` });
+      const w = new Worker(new URL('./asset-worker.ts', import.meta.url), { type: 'module', name: 'mxo-assets' });
       const slot = { w, busy: 0 };
       pool.workers.push(slot);
       w.onmessage = (e: MessageEvent<FromWorker>) => pool.onMessage(e.data);

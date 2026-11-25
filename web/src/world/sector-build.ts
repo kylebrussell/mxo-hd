@@ -270,7 +270,16 @@ export async function buildExterior(ctx: BuildContext, s: SectorInfo, tier: numb
 }
 
 /** Interior prefabs (.iprf) placed by the sector's .sidi, with lightmap uvs. */
-export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: { lightmaps: boolean; props: boolean } = { lightmaps: true, props: true }): Promise<SectorBundle> {
+export interface InteriorParams {
+  lightmaps: boolean;
+  props: boolean;
+  /** Only placements whose box is within `radius` (XZ) and `vradius` (Y) of `centre` (world). Omit for all. */
+  centre?: [number, number, number];
+  radius?: number;
+  vradius?: number;
+}
+
+export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: InteriorParams = { lightmaps: true, props: true }): Promise<SectorBundle> {
   const t0 = performance.now();
   const bytes0 = ctx.store.bytesRead;
   const groups = new Groups();
@@ -278,6 +287,7 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: { li
   if (s.sidi && ctx.store.has(s.sidi)) {
     const insts = parseInteriorInstances(await ctx.store.read(s.sidi));
     for (const ii of insts) {
+      if (opts.centre && !interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity)) continue;
       const ip = await iprf(ctx, ii.rid);
       if (!ip) { missing++; continue; }
       interiors++;
@@ -294,6 +304,15 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: { li
   }
   const a = assemble(s.index, 'int', 0, groups, ctx.wasm);
   return finish(a, { prefabs: 0, props, interiors, missing }, t0, ctx.store.bytesRead - bytes0);
+}
+
+/** Is an interior placement's (sector-local) box within r (XZ) and vr (Y) of a world point? */
+export function interiorNear(ii: { boxMin: Vec3; boxMax: Vec3 }, s: SectorInfo, c: [number, number, number], r: number, vr: number): boolean {
+  const ox = s.min[0], oz = s.min[2];
+  const dx = Math.max(ii.boxMin[0] + ox - c[0], 0, c[0] - (ii.boxMax[0] + ox));
+  const dz = Math.max(ii.boxMin[2] + oz - c[2], 0, c[2] - (ii.boxMax[2] + oz));
+  const dy = Math.max(ii.boxMin[1] - c[1], 0, c[1] - ii.boxMax[1]);
+  return Math.hypot(dx, dz) <= r && dy <= vr;
 }
 
 /** The sector's far-LOD silhouette (.slod), untextured. */

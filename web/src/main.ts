@@ -85,7 +85,7 @@ async function load() {
   pixelRatio = Math.min(devicePixelRatio, world.q.maxPixelRatio);
   const ok = await world.ready(cam.pos, 60000);
   const s = world.stats();
-  log(`${w}: neighbourhood ${ok ? 'ready' : 'still loading'} in ${(performance.now() - t0).toFixed(0)} ms; ` +
+  log(`${w}: neighbourhood ${ok ? 'ready' : 'still loading'} in ${(performance.now() - t0).toFixed(0)} ms (ready() ${JSON.stringify(world.readyTrace)}); ` +
     `${s.resident.ext.join('/')} ext tiers, ${s.resident.int} interiors, ${s.resident.slod} slods, ${(s.triangles / 1e6).toFixed(2)} M tris`);
 }
 

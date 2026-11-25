@@ -12,7 +12,7 @@ import { DEFAULT_TSEC_RID, SKY_MESH_PATHS, parseRezEvents, parseSkyMesh, parseTs
 import type { InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
 import { DerivedCache, bundleCacheKey } from '../cache/opfs';
-import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture } from '../world/bundle';
+import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
 import { BuildContext, buildExterior, buildInterior, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import type { Job, JobResult, SkyAssets } from './protocol';
@@ -57,20 +57,23 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'ext', job.tier, job.params),
             () => buildExterior(ctx, job.sector, job.tier, job.params)));
         case 'int':
-          return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0),
-            () => buildInterior(ctx, job.sector, { lightmaps: job.lightmaps, props: true })));
+          return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-${job.cell}-${job.radius}-${job.vradius}`,
+            () => buildInterior(ctx, job.sector, { lightmaps: job.lightmaps, props: true, centre: job.centre, radius: job.radius, vradius: job.vradius })));
         case 'slod':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'slod', 0),
             () => buildSlod(ctx, job.sector, job.rid)));
         case 'textures': {
           const out: DecodedTexture[] = [];
-          for (const rid of job.rids) {
-            if (!store.has(rid)) continue;
+          await Promise.all(job.rids.map(async (rid) => {
+            if (!store.has(rid)) return;
+            const key = `tex-${(rid >>> 0).toString(16)}-${o.supportsBC ? 'bc' : 'rgba'}`;
             try {
+              const hit = cache ? await cache.get(key) : null;
+              if (hit) { out.push(decodeTextureBlob(hit)); return; }
               const t = decodeTexture(rid, await store.read(rid), o.supportsBC, ctx.wasm);
-              if (t) out.push(t);
+              if (t) { out.push(t); if (cache) await cache.put(key, encodeTexture(t)); }
             } catch { /* unreadable texture: the renderer keeps its fallback */ }
-          }
+          }));
           const transfer = [...new Set(out.flatMap(textureTransfer))];
           return { result: { type: 'textures', textures: out }, transfer };
         }

@@ -155,3 +155,37 @@ export function textureTransfer(t: DecodedTexture): ArrayBuffer[] {
   for (const m of t.mips) s.add(m.data.buffer as ArrayBuffer);
   return [...s];
 }
+
+const TEX_MAGIC = 0x58455454; // 'TTEX'
+
+/** [u32 magic][u32 json bytes][json][pad 4][mip data...] — for the local cache. */
+export function encodeTexture(t: DecodedTexture): Uint8Array {
+  const head = { key: t.key, format: t.format, width: t.width, height: t.height, bytes: t.bytes,
+    mips: t.mips.map((m) => ({ n: m.data.byteLength, bytesPerRow: m.bytesPerRow, rowsPerImage: m.rowsPerImage, width: m.width, height: m.height })) };
+  const json = new TextEncoder().encode(JSON.stringify(head));
+  const jp = (json.length + 3) & ~3;
+  let total = 8 + jp;
+  for (const m of t.mips) total += (m.data.byteLength + 3) & ~3;
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, TEX_MAGIC, true); dv.setUint32(4, json.length, true);
+  out.set(json, 8);
+  let p = 8 + jp;
+  for (const m of t.mips) { out.set(m.data, p); p += (m.data.byteLength + 3) & ~3; }
+  return out;
+}
+
+export function decodeTextureBlob(bytes: Uint8Array): DecodedTexture {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.byteLength < 8 || dv.getUint32(0, true) !== TEX_MAGIC) throw new Error('texture blob: bad magic');
+  const jl = dv.getUint32(4, true);
+  const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + jl)));
+  let p = 8 + ((jl + 3) & ~3);
+  const mips = (head.mips as { n: number; bytesPerRow: number; rowsPerImage: number; width: number; height: number }[]).map((m) => {
+    if (p + m.n > bytes.byteLength) throw new Error('texture blob: truncated');
+    const data = bytes.subarray(p, p + m.n);
+    p += (m.n + 3) & ~3;
+    return { data, bytesPerRow: m.bytesPerRow, rowsPerImage: m.rowsPerImage, width: m.width, height: m.height };
+  });
+  return { key: head.key, format: head.format, width: head.width, height: head.height, bytes: head.bytes, mips };
+}
