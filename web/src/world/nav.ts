@@ -354,7 +354,14 @@ function exitEdge(p: NavPolygon, x: number, z: number, dx: number, dz: number): 
     const tc = Math.max(0, t);
     const along = ((x + dx * tc - v.x) * ex + (z + dz * tc - v.z) * ez) / len;
     const on = along >= -0.01 && along <= len + 0.01;
-    if (!best || tc < best.t - 1e-6 || (Math.abs(tc - best.t) <= 1e-6 && on && !best.on)) best = { edge: j, t: tc, nx, nz, on };
+    // A line crossed ahead of us but outside its segment is not where we leave (see below); only a start already
+    // past an edge's line (t <= 0) keeps such an edge, as the fallback.
+    if (!on && t > 1e-6) continue;
+    // An edge whose segment holds the crossing beats one crossed only on its line's extension, even when that line is
+    // a little nearer: nearly collinear neighbours (a wall piece and a link piece of one side, Slums sector 915 region 5
+    // polygon 3, slopes 0.5777 and 0.5771) give t values far more than 1e-6 apart, and the wall's extension used to win,
+    // stopping the e2e's walk 20 units short of the waypoint (docs/SESSION.md, tools/probe-flaky-leg.ts).
+    if (!best || (on && !best.on) || (on === best.on && (tc < best.t - 1e-6 || (Math.abs(tc - best.t) <= 1e-6 && on && !best.on)))) best = { edge: j, t: tc, nx, nz, on };
   }
   return best && { edge: best.edge, t: best.t, nx: best.nx, nz: best.nz };
 }

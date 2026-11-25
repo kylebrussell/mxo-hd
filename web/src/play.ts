@@ -372,7 +372,8 @@ async function walkTo(x: number, z: number, speed = WALK) {
     const v = Math.min(d, speed * dt);
     const before = [...f];
     stepFeet([f[0] + ((x - f[0]) / d) * v, f[1], f[2] + ((z - f[2]) / d) * v], dt);
-    if (Math.hypot(net.feet![0] - before[0], net.feet![2] - before[2]) < 0.05 && ++stuck > 8) { log(`walk blocked at ${fmt(net.feet!)}`); break; }
+    // Stuck: 9 steps in a row that went nowhere (a count over the whole leg used to end long walks early).
+    if (Math.hypot(net.feet![0] - before[0], net.feet![2] - before[2]) < 0.05) { if (++stuck > 8) { log(`walk blocked at ${fmt(net.feet!)}`); break; } } else stuck = 0;
     sendPosition();
   }
   sendPosition(true);

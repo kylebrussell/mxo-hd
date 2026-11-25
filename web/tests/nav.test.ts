@@ -94,3 +94,35 @@ describe('nav: .nav decode and walking', () => {
     expect(w.move([5000, 495, 5000], [5100, 495, 5000], 0.1)).toMatchObject({ pos: [5100, 495, 5000], hit: null });
   });
 });
+
+describe('nav: nearly collinear edges', () => {
+  // Slums sector 915, outdoor region 5, polygons 3 and 4 (world = local here): polygon 3's south-east side is a wall
+  // piece (18387,3813 -> 18527,3894, slope 0.5777) and a link piece to polygon 4 (18527,3894 -> 18711,4000, slope
+  // 0.5771). Walking through the link piece used to stop on the edge: the wall's line, extended, was crossed a hair
+  // earlier and won (tools/probe-flaky-leg.ts: 48 of 48 offline runs of the e2e route stopped 20 units short).
+  const poly = (pts: [number, number, number, number][]): any => {
+    let area2 = 0;
+    for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; area2 += a[0] * b[1] - b[0] * a[1]; }
+    const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+    return { a: 0, b: -1, c: 0, d: 400, edges: pts.map(([x, z, region, polygon]) => ({ x, z, region, polygon, nx: 0, nz: 0 })),
+      minX: Math.min(...xs), minZ: Math.min(...zs), maxX: Math.max(...xs), maxZ: Math.max(...zs), winding: area2 >= 0 ? 1 : -1 };
+  };
+  const p3 = poly([[18711.1, 4000, WALL, WALL], [18550, 4000, WALL, WALL], [18279.5, 4000, WALL, WALL], [18387.4, 3813.1, WALL, WALL], [18527.6, 3894.1, 0, 1]]);
+  const p4 = poly([[18527.6, 3894.1, WALL, WALL], [18711.1, 3700, WALL, WALL], [18711.1, 4000, 0, 0]]);
+  const sector: SectorInfo = { ...info, min: [0, 0, 0], max: [40000, 1000, 40000] };
+
+  it('crosses the link piece, still stops at the wall piece', () => {
+    const w = new NavWorld();
+    w.add(sector, { regions: [[p3, p4]] });
+    const from: [number, number, number] = [18618.3, 495, 3948.8];
+    let pos = from;
+    for (let i = 0; i < 3; i++) pos = w.move(pos, [pos[0] + 3.6, 495, pos[2] - 6.3], 0.025).pos;
+    expect(w.locate(pos[0], pos[1], pos[2])?.polygon).toBe(1);
+    expect(Math.hypot(pos[0] - from[0], pos[2] - from[2])).toBeGreaterThan(20);
+    // the wall piece itself: walking straight through it is refused
+    w.current = null;
+    const b = w.move([18460, 495, 3950], [18500, 495, 3820], 0.1);
+    expect(b.blocked).toBe(true);
+    expect(w.locate(b.pos[0], b.pos[1], b.pos[2])?.polygon).toBe(0);
+  });
+});

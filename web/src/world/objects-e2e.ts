@@ -69,6 +69,7 @@ export async function indoorCheck(ctx: IndoorContext) {
   const gate0 = { ...objects.stats };
   const indoorsNow = () => { const p = ctx.feet(); const h = nav.locate(p[0], p[1], p[2]); return h && NavWorld.indoors(h) ? h : null; };
   const blockedAt: number[][] = [];
+  const retried: number[][] = [];
   const walkRoute = async (waypoints: [number, number][]) => { for (const [wx, wz] of waypoints) {
     for (let attempt = 0; attempt < 3; attempt++) {
       await ctx.walkTo(wx, wz);
@@ -76,7 +77,12 @@ export async function indoorCheck(ctx: IndoorContext) {
       if (Math.hypot(p[0] - wx, p[2] - wz) < 2) break;
       // Stopped short: a closed door here? Use it and wait for the server to open it.
       const d = objects.doorsNear(p[0], p[1] - POSITION_ABOVE_FLOOR, p[2], 200, 150)[0];
-      if (!d) { legsBlocked++; blockedAt.push([...p.map(Math.round), Math.round(wx), Math.round(wz)]); break; }
+      if (!d) {
+        // No door: a second go from where we stopped (a timer-dependent step can end on an edge). A leg that still
+        // stops short is a nav fault and fails the check; the retry is reported either way.
+        if (attempt === 0) { retried.push([...p.map(Math.round), Math.round(wx), Math.round(wz)]); continue; }
+        legsBlocked++; blockedAt.push([...p.map(Math.round), Math.round(wx), Math.round(wz)]); break;
+      }
       const before = objects.doorState(d);
       ctx.log(`indoor: stopped at ${p.map((v) => v.toFixed(0)).join(', ')} by door 0x${d.mxoId.toString(16)} (goid ${d.goid}, ${doorStateName(before)}): using it`);
       const sentAt = performance.now();
@@ -130,7 +136,7 @@ export async function indoorCheck(ctx: IndoorContext) {
   }
   out.walls = walls;
   out.checks = checks;
-  out.legsBlocked = legsBlocked; out.blockedAt = blockedAt;
+  out.legsBlocked = legsBlocked; out.blockedAt = blockedAt; out.retriedLegs = retried;
   out.gate = { blocks: objects.stats.gateBlocks - gate0.gateBlocks, passes: objects.stats.gatePasses - gate0.gatePasses };
   // Back to the start, then watch the used door's view to its delete.
   ctx.setFeet(f0);

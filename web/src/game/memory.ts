@@ -21,10 +21,11 @@ const BLOCK: Record<string, number> = {
 };
 
 export function textureBytes(d: { size: GPUExtent3D; format: GPUTextureFormat; mipLevelCount?: number; sampleCount?: number; dimension?: GPUTextureDimension }): number {
-  const s = d.size as any;
-  const w0 = Array.isArray(s) || ArrayBuffer.isView(s) ? s[0] : s.width;
-  const h0 = Array.isArray(s) || ArrayBuffer.isView(s) ? (s[1] ?? 1) : (s.height ?? 1);
-  const layers = Array.isArray(s) || ArrayBuffer.isView(s) ? (s[2] ?? 1) : (s.depthOrArrayLayers ?? 1);
+  const s: any = d.size;
+  const seq = typeof s[Symbol.iterator] === 'function' ? Array.from(s as Iterable<number>) : null;
+  const w0: number = seq ? seq[0] : s.width;
+  const h0: number = seq ? (seq[1] ?? 1) : (s.height ?? 1);
+  const layers: number = seq ? (seq[2] ?? 1) : (s.depthOrArrayLayers ?? 1);
   const mips = d.mipLevelCount ?? 1;
   let total = 0;
   for (let m = 0; m < mips; m++) {
