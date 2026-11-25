@@ -18,10 +18,11 @@ import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
 import type { Drawable, FrameContext, Renderer } from '../render/renderer';
+import type { ShadowContext } from '../render/post/shadows';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
 import type { InstallSource, Job } from '../workers/protocol';
-import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, bundleBytes } from './bundle';
+import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
 import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from './quality';
 import { DEFAULT_TIERS, TierParams, bundleTextures } from './sector-build';
 import { Sky } from './sky';
@@ -45,6 +46,8 @@ interface GpuBatch extends BundleBatch {
   pipeline?: GPURenderPipeline;
   blended: boolean;
   centre: [number, number, number];
+  /** [render] the batch's render style (shadow casters need alpha test) */
+  desc: StyleDesc;
   mg?: GPUBindGroup; mgOk?: boolean; mgEpoch?: number; mgVer?: number;
   lg?: GPUBindGroup; lgOk?: boolean; lgEpoch?: number; lgVer?: number;
 }
@@ -314,7 +317,7 @@ export class World implements Drawable {
       const style = b.styles[x.style];
       const blended = style.blend !== 'opaque' && style.blend !== 'alphaTest';
       g.batches.push({
-        ...x, blended,
+        ...x, blended, desc: style,
         centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
       });
       const gb = g.batches[g.batches.length - 1];
@@ -408,6 +411,37 @@ export class World implements Drawable {
     }
     this.drawn = { drawCalls: draws, triangles: tris };
     f.stats.drawCalls += draws; f.stats.triangles += tris;
+  }
+
+  /**
+   * [render] Sun shadows (post/shadows.ts): the shown exterior tiers' opaque and alpha-tested batches, depth only.
+   * Far-LOD silhouettes and interiors do not cast.
+   */
+  drawShadow(ctx: ShadowContext): void {
+    const pass = ctx.pass;
+    pass.setBindGroup(0, ctx.group);
+    let cur: GPURenderPipeline | undefined;
+    for (const s of this.sectors) {
+      const g = s.ext.shown;
+      if (!g || !g.batches.length || !ctx.visible(g.min, g.max)) continue;
+      const many = g.batches.length > 4;
+      let boundV = -1;
+      for (const b of g.batches) {
+        if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+        if (many && !ctx.visible(b.min, b.max)) continue;
+        const p = this.r.casterPipeline(b.layout, b.desc);
+        if (p !== cur) { pass.setPipeline(p); cur = p; }
+        if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+        const t = this.r.textures;
+        if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+          const m = this.r.materialGroup(b.texture, b.env);
+          b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+        }
+        pass.setBindGroup(1, b.mg);
+        pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+        ctx.stats.drawCalls++; ctx.stats.triangles += b.indexCount / 3;
+      }
+    }
   }
 
   drawTransparent(f: FrameContext): void {

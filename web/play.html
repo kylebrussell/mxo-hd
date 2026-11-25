@@ -20,6 +20,8 @@
       background: rgba(0,0,0,.55); color: #bfe8ff; text-shadow: 0 1px 1px #000; will-change: transform; }
     #plates .plate[data-kind="npc"] { color: #ffc690; }
     #plates .plate[data-kind="object"] { color: #e6e6a0; }
+    /* [render] HUD scale (graphics settings, F10): the DOM HUD scales on its own, crisp at any DPR and render scale */
+    .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
   </style>
 </head>
 <body>

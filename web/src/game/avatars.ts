@@ -27,6 +27,8 @@ import { CharacterLibrary, CharacterModel } from '../character/library';
 import type { MarkerKind, MarkerRenderer } from '../render/markers';
 import type { Drawable, FrameContext } from '../render/renderer';
 import { CharacterRenderer } from '../render/skinned';
+import type { MotionContext } from '../render/post/contract';
+import type { ShadowContext } from '../render/post/shadows';
 
 export type V3 = [number, number, number];
 
@@ -303,6 +305,10 @@ export class Avatars implements Drawable {
 
   /** After the static world (order 0), with the markers. */
   readonly order = 10;
+
+  /** [render] motion vectors (TAA) and sun shadows from the previous palettes (skinned.ts). */
+  drawMotion(ctx: MotionContext): void { this.characters.drawMotion(ctx); }
+  drawShadow(ctx: ShadowContext): void { this.characters.drawShadow(ctx); }
 
   draw(f: FrameContext): void {
     const r = this.characters.draw(f.pass, f.viewProj, f.eye);
