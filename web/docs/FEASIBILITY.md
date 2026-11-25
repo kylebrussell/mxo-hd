@@ -173,13 +173,24 @@ makes it a conservative, vsync-free upper bound on frame rate.
 | Stage | Scope | Effort |
 |---|---|---|
 | 0 ✅ | This spike: formats, world render, numbers, network plan | done |
-| 1 | **World completeness:** interiors (`.iprf`/`.sidi`), render styles (culling, blending, env), sky, `.slod` far LOD, worker-based sector streaming, OPFS cache, low-end GPU testing | 4–6 wk |
+| 1 ✅ | **World completeness:** interiors (`.iprf`/`.sidi`), render styles (culling, blending, env), sky, `.slod` far LOD, worker-based sector streaming, OPFS cache, low-end GPU testing | 4–6 wk |
 | 2 ✅ | **Smart proxy + enter world:** login, character select, load the `.metr` named by RPC `06`, spawn, send movement (W9) and see own position server-confirmed. Done as a minimum loop, see [STAGE2.md](STAGE2.md); its gaps feed stages 3–4 | done |
-| 3 | **Characters:** `.moa`/`.mga`/`.ska`/`.ana` decode, GPU skinning, RSI appearance assembly, idle and locomotion | 6–10 wk |
-| 4 | **Other entities:** 03 view parsing for players and NPCs (schemas from hds `CurrentViewSchemas`), interpolation, nameplates, collision vs `.nav` | 4–6 wk |
-| 5 | **UI/HUD:** chat, inventory, abilities, target, crew, mission UI, map (HTML/TS from `.uia`, Python as spec) | 8–12 wk |
-| 6 | **Combat:** abilities, interlock choreography (`.ilb`), FX (`.fxb`), audio | 10–16 wk |
-| 7 | Polish: settings, input remapping, gamepad, mobile and low-end fallbacks, Bink replacements | open-ended |
+| 3 ✅ | **Characters:** `.moa`/`.mga`/`.ska`/`.ana` decode, GPU skinning, RSI appearance assembly, idle and locomotion | 6–10 wk |
+| 4 ✅ | **Other entities:** 03 view parsing for players and NPCs (schemas from hds `CurrentViewSchemas`), interpolation, nameplates, collision vs `.nav` | 4–6 wk |
+| 5 ✅ | **UI/HUD:** chat, inventory, abilities, target, crew, mission UI, map (HTML/TS from `.uia`, Python as spec) | 8–12 wk |
+| 6 ✅ | **Combat:** abilities, interlock choreography (`.ilb`), FX (`.fxb`), audio | 10–16 wk |
+| 7 ✅ | Polish: settings, input remapping, gamepad, mobile and low-end fallbacks, Bink replacements | open-ended |
+
+**Status, 2026-11-25:** every stage has landed on `master`, built in parallel by agents in about a day of wall-clock
+time. Some open items remain. The stage docs hold the evidence:
+- Stage 1: [STAGE1.md](STAGE1.md)
+- Stage 3: [STAGE3.md](STAGE3.md) and [AVATARS.md](AVATARS.md)
+- Stage 4: [STAGE4.md](STAGE4.md) and [WORLDOBJ.md](WORLDOBJ.md)
+- Stage 5: [STAGE5.md](STAGE5.md) and [UIA.md](UIA.md)
+- Stage 6: [STAGE6.md](STAGE6.md) and [COMBAT.md](COMBAT.md)
+- Stage 7: [RENDER.md](RENDER.md), [INPUT.md](INPUT.md) and [SESSION.md](SESSION.md)
+
+[PROGRESS.md](PROGRESS.md) is the running log. The effort column below is the original estimate, kept for reference.
 
 That adds up to roughly **9–14 engineer-months** for a playable but rough client (walk, chat, missions, basic
 combat), and more for parity. Stages 1, 2 and 3 can run in parallel; 4 needs 2 and 3, and 6 needs 3 and 4.

@@ -26,7 +26,7 @@ Optional: put `MXO_INSTALL=C:/path/to/MxO` in `.env.local` (gitignored). The dev
 `/install/` (localhost only, Range requests, read-only), and `?auto&world=tutorial&count=36` loads straight away.
 `npm run probe -- "" slums` parses a whole district from the install and prints statistics only.
 
-Stage 2 (into the world through the proxy; needs Docker's `mxo-hd-mysql` and a built mxo-hd next to this repo):
+Playing (needs Docker's `mxo-hd-mysql` and a built mxo-hd next to this repo):
 
 ```
 npm run proxy:vendor && npm run proxy:build
@@ -34,16 +34,37 @@ npm run proxy                  # disposable mxo-hd server + throwaway DB on rand
 npm run dev                    # http://127.0.0.1:5174/play.html  (log in as webrunner, any password)
 ```
 
-Controls: click to capture the mouse, WASD to move, Space/C up and down, Shift for fast, mouse wheel for speed.
+For NPCs and fights, start the proxy with `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`. Stop it with
+`curl -X POST http://127.0.0.1:5175/dev/shutdown`, which drops the throwaway database.
+
+**Controls** (rebindable with F9; gamepad and touch work too, see `docs/INPUT.md`):
+- WASD to move, Shift to run, V for third person, E to use (doors, hardline booths, elevators);
+- Tab or click to target, G to engage, T for tactics, Q to withdraw, R to fire;
+- O for options (graphics presets Classic to Remastered, HUD scale).
+
+**Pages:**
+- `index.html`: free-camera world viewer.
+- `chars.html`: character viewer.
+- `hud.html`: offline HUD preview.
+
+**End-to-end checks in `play.html`:** `?e2e=relog`, `fight`, `travel`, `jackout`, `create` and `pad`.
+
+**Docs:** progress is in `docs/PROGRESS.md`, per-stage details in `docs/STAGE*.md` and the topic docs, and server
+change requests in `docs/SERVER-PROPOSALS.md`.
 
 ## Layout
 
 ```
-src/formats/   rezmap (.ltb), chunk files, txa, prop/eprf meshes, mla materials, metr worlds, sid sectors
-src/world/     district assembly: placement transforms, material resolution, batching
-src/render/    WebGPU renderer, camera maths
-src/net/       proxy client (WebSocket) and game records: 06 world load, chat, creations, 03 movement
-src/play.ts    Stage 2 page: login → character select → world → spawn → walk, server confirmations in the HUD
+src/formats/   install formats: rezmap, chunks, txa, meshes, metr/sid/sidi/iprf/slod worlds, rsa render styles,
+               moa/mga/ska/ana characters, ilb interlock, fxb effects, sound, uia layouts, ffa fonts
+src/world/     streaming world, sky, nav (exterior + interior), dynamic objects (doors, booths, elevators)
+src/workers/   sector build workers          src/cache/  local-only OPFS cache of derived data
+src/render/    WebGPU renderer, materials, skinned characters, markers, FX, post chain (src/render/post/), settings
+src/character/ character assembly, skinning, animation      src/game/  entities, avatars, nameplates, session
+src/net/       proxy client and game records (views, margin, combat, chat)
+src/combat/    interlock combat controller and HUD hookup  src/ui/    .uia-driven HUD (CSS fallback)
+src/input/     action layer, key bindings, gamepad, touch
+src/play.ts    the game page: login, select, world, HUD, combat, travel, jack-out
 proxy/         .NET smart proxy over mxo-hd's HeadlessClient sessions (+ disposable dev server)
 src/wasm.ts    wrapper over wasm/assembly (vertex bake, BC1/2/3 decode)
 tools/         Node probe and benchmark scripts (read-only against an install)
