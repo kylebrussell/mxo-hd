@@ -171,7 +171,7 @@ export interface CombatChecks {
   damage: { server: { entity: EntityId; amount: number; src: 'round' | 'shot' }[]; shown: { entity: EntityId; amount: number }[]; match: boolean };
   rounds: { round: number; result: number; names: string[]; damageToTarget: number; damageToPlayer: number }[];
   deaths: EntityId[];
-  fights: { started: number; ended: number; reasons: string[] };
+  fights: { started: number; ended: number; reasons: string[]; views: number[] };
   /** At-rest openers (no fight): each one's move, clips and end. */
   openers: OpenerRecord[];
   /** The last clips the avatars actually started (entity, clip, local ms), newest last. */
@@ -257,7 +257,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const truth: CombatChecks['damage']['server'] = [];
   const rounds: CombatChecks['rounds'] = [];
   const deaths: EntityId[] = [];
-  const fights = { started: 0, ended: 0, reasons: [] as string[] };
+  const fights = { started: 0, ended: 0, reasons: [] as string[], views: [] as number[] };
   const openers: OpenerRecord[] = [];
   let inFight = false;
   let currentTactic: Tactic = Tactic.Speed;
@@ -281,7 +281,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
           if (e.hit && e.damage > 0) truth.push({ entity: e.attackerIsYou ? lastTarget() ?? -1 : o.selfId, amount: e.damage, src: 'shot' });
           break;
         case 'combatStart': {
-          fights.started++;
+          fights.started++; fights.views.push(e.combatView);
           const mine = e.fighters.some((f) => f.entity === o.selfId);
           if (mine && !inFight) { inFight = true; o.onFight?.(true); }
           // The combat view itself is an object with a position (the centre): no marker for it.
@@ -466,7 +466,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       return {
         clips: { ...clipStats, missing: [...clipStats.missing] },
         damage: { server: [...truth], shown, match: a.length === b.length && a.every((x, i) => x === b[i]) },
-        rounds: [...rounds], deaths: [...deaths], fights: { ...fights, reasons: [...fights.reasons] }, shots: controller.stats.shots,
+        rounds: [...rounds], deaths: [...deaths], fights: { ...fights, reasons: [...fights.reasons], views: [...fights.views] }, shots: controller.stats.shots,
         openers: openers.map((r) => ({ ...r, clips: [...r.clips] })), playedClips: [...playedClips],
         controller: { ...controller.stats }, fx: { ...fx.stats, ...fxStats }, audio: { ...audio.stats, state: audio.state }, clipEvents: { ...events.stats },
       };

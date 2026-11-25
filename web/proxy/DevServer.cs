@@ -140,6 +140,11 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
             foreach (uint id in CompileChain)
                 sql += $"INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability_name)\n" +
                        $"  SELECT {s.Id}, MAX(slot) + 1, {unchecked((int)(0x80000000u | (id << 10)))}, 10, 0, '' FROM char_abilities WHERE char_id = {s.Id};\n";
+            // The template shares archive slots between abilities (slot 1: Hyper Sprint 184 and Combat Insight 113), and
+            // the server never loads from an ambiguous slot (AbilityMemory.Plan): drop such chain rows, re-added below.
+            sql += $"CREATE TEMPORARY TABLE shared_slots AS SELECT slot FROM char_abilities WHERE char_id = {s.Id} GROUP BY slot HAVING COUNT(*) > 1;\n" +
+                   $"DELETE FROM char_abilities WHERE char_id = {s.Id} AND slot IN (SELECT slot FROM shared_slots) AND ((ability_id & 0x7fffffff) >> 10) IN ({string.Join(", ", SpyChain.Select(x => x.Id))});\n" +
+                   "DROP TEMPORARY TABLE shared_slots;\n";
             foreach (var (id, level) in SpyChain)
             {
                 int descriptor = unchecked((int)(0x80000000u | (id << 10)));

@@ -131,6 +131,8 @@ const net = {
   serverSays: null as null | { text: string; at: number },
   sector: null as null | { text: string; at: number },
   observerView: null as number | null,
+  /** [openers] Positional own-view updates (the server setting or echoing our position), newest last. */
+  ownPositions: [] as { at: number; pos: V3; flags: number }[],
   /** Each position the observer's parsed stream carried for our view, and whether it equals one we sent. */
   relayed: { count: 0, matched: 0, unmatched: [] as V3[], last: null as V3 | null, at: 0 },
   saved: null as null | { X: number; Y: number; Z: number; at: number },
@@ -291,6 +293,8 @@ async function login() {
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
         // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs && !ev.guessed) gameHud?.state.onSelfAttrs(ev.attrs);
+        // [openers] every positional own-view update (a list can carry one, then an attribute-only one: world.own keeps the last)
+        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.state?.pos) { net.ownPositions.push({ at: performance.now(), pos: [...ev.state.pos], flags: ev.state.flags }); if (net.ownPositions.length > 200) net.ownPositions.shift(); }
         onOwnCorrection();
       }
     }
@@ -675,9 +679,9 @@ function landSelf(to: V3): V3 | null {
 function openers() {
   if (!combat || !gameHud || !client) throw new Error('not in world');
   return openerE2e({
-    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z),
+    combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
     face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log,
-    observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, own: () => world.own,
+    observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, ownPositions: () => net.ownPositions, pose: drawnPose,
     only: params.get('openers') ?? undefined,
   });
 }
@@ -1747,6 +1751,19 @@ const fmt = (p: number[]) => p.map((v) => v.toFixed(1)).join(', ');
 const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const wrap = (t: string) => t.replace(/(.{1,64})(\s|$)/g, '$1\n    ').trimEnd();
 const age = (t: number) => `${((performance.now() - t) / 1000).toFixed(1)} s ago`;
+
+/** Where drawEntities puts an entity now (the interlock override, else its own pose): for checks while no frame runs. */
+function drawnPose(id: number): { pos: V3; yaw: number } | null {
+  const now = performance.now();
+  if (id === SELF_MARKER) {
+    if (!net.feet) return null;
+    return combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw }) ?? { pos: [...net.feet], yaw: cam.yaw };
+  }
+  const e = world.entities.get(id);
+  const s = e && world.sample(e, now);
+  if (!s) return null;
+  return combat?.placement(id, now, { pos: s.pos, yaw: byteToYaw(s.yaw) }) ?? { pos: s.pos, yaw: byteToYaw(s.yaw) };
+}
 
 /** Positions this frame: markers and nameplates for every entity with a position. */
 function drawEntities(now: number, dt: number) {
