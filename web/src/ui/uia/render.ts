@@ -33,6 +33,36 @@ export interface UiaNode {
   input?: HTMLInputElement;
 }
 
+/**
+ * The client strings' inline markup: {c:RRGGBB}…{/c} colour, {b}…{/b} bold, {i}…{/i} italic (the only tags in
+ * stringtable_client). Returns DOM nodes; plain text otherwise.
+ */
+export function richText(s: string): Node[] {
+  const out: Node[] = [];
+  const stack: HTMLElement[] = [];
+  const add = (n: Node) => (stack.length ? stack[stack.length - 1].append(n) : out.push(n));
+  const re = /\{(c:([0-9a-fA-F]{6})|\/c|b|\/b|i|\/i)\}/g;
+  let last = 0;
+  for (let m: RegExpExecArray | null; (m = re.exec(s)); last = re.lastIndex) {
+    if (m.index > last) add(document.createTextNode(s.slice(last, m.index)));
+    const tag = m[1];
+    if (tag.startsWith('/')) { stack.pop(); continue; }
+    const el = document.createElement(tag === 'b' ? 'b' : tag === 'i' ? 'i' : 'span');
+    if (m[2]) el.style.color = '#' + m[2];
+    add(el);
+    stack.push(el);
+  }
+  if (last < s.length) add(document.createTextNode(s.slice(last)));
+  return out;
+}
+const hasMarkup = (s: string) => /\{(c:[0-9a-fA-F]{6}|b|i)\}/.test(s);
+
+/** Fills printf-style parameters (%s, %d, %U, %1 …) in a client string, in order. */
+export function fillParams(t: string, ...args: (string | number)[]): string {
+  let i = 0;
+  return t.replace(/%[UuDdSsIi1-9]/g, () => String(args[i++] ?? ''));
+}
+
 /** The string ids the layouts use as "no text" placeholders (" " and "0"). */
 const BLANK_TEXT = new Set([0x01000003]);
 
@@ -95,8 +125,17 @@ export class UiaView {
     const n = this.node(name);
     if (!n) return;
     if (!n.text) n.text = this.textEl(n);
-    if (n.text.textContent !== s) n.text.textContent = s;
+    if (n.text.dataset.src !== s) {
+      n.text.dataset.src = s;
+      if (hasMarkup(s)) n.text.replaceChildren(...richText(s)); else n.text.textContent = s;
+    }
     if (color) n.text.style.color = color;
+  }
+  /** The widget's own client string (its layout text id), with parameters filled and markup applied. */
+  textParams(name: string, ...args: (string | number)[]) {
+    const n = this.node(name);
+    const t = n && this.ctx.str(n.w.textId);
+    if (t) this.text(name, fillParams(t, ...args));
   }
   show(name: string, v: boolean) { for (const n of this.all(name)) n.el.classList.toggle('uia-hidden', !v); }
   /** Progress fill (0..1): the fill image is cropped, not squeezed, as the client's bars are. */
@@ -166,7 +205,7 @@ export class UiaView {
       node.input = input;
     } else if (w.textId && !BLANK_TEXT.has(w.textId)) {
       const s = this.ctx.str(w.textId);
-      if (s && s.trim()) { node.text = this.textEl(node); node.text.textContent = s; }
+      if (s && s.trim()) { node.text = this.textEl(node); node.text.dataset.src = s; if (hasMarkup(s)) node.text.replaceChildren(...richText(s.replace(/%[UuDdSsIi1-9]/g, ''))); else node.text.textContent = s; }
     }
     parentEl.append(el);
     for (const c of w.children) this.build(c, el, w.x, w.y);

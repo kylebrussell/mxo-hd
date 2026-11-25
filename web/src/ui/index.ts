@@ -15,12 +15,13 @@
  */
 import type { ProxyClient } from '../net/client';
 import { createCore, type HudCore, type HudGame, type HudSend, type WindowName } from './core';
-import { mountCssHud, type HudView } from './css';
+import { mountCssHud, type HudView, type HudSkin, type PanelOptions } from './css';
 import { mountUiaHud, loadHudLayouts } from './uia/hud';
 import type { HudState } from './state';
 import type { GameData } from './data';
 
 export type { HudGame } from './core';
+export type { HudSkin, PanelOptions } from './css';
 
 export interface Hud {
   state: HudState;
@@ -33,6 +34,15 @@ export interface Hud {
   /** Test/evidence hooks. */
   send: HudSend;
   toggle(win: WindowName, open?: boolean): void;
+  /**
+   * Adds another module's panel (combat log, buff bar, damage numbers ...) to whichever view is showing; it follows
+   * the css → uia swap. Returns a remover.
+   */
+  addPanel(id: string, el: HTMLElement, opts: PanelOptions): () => void;
+  /** The client's colours, buttons and sprites for such panels; undefined while the CSS view is showing. */
+  readonly skin: HudSkin | undefined;
+  /** Called after the view changes (css → uia), e.g. to re-skin a panel. */
+  onViewChange(f: (mode: 'uia' | 'css') => void): () => void;
   destroy(): void;
 }
 
@@ -44,6 +54,8 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
   let reason = forceCss ? '?hud=css' : 'waiting for the install';
   let destroyed = false;
   let tries = 0;
+  const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
+  const viewListeners = new Set<(mode: 'uia' | 'css') => void>();
 
   // The install may open after the HUD is mounted: poll for it, then swap to the .uia view once its layouts load.
   const tryUia = async () => {
@@ -52,9 +64,12 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     try {
       const layouts = await loadHudLayouts(game.store);
       if (destroyed) return;
+      for (const id of panels.keys()) view.removePanel(id);
       view.destroy();
       view = mountUiaHud(root, core, layouts);
       reason = '';
+      for (const [id, p] of panels) view.addPanel(id, p.el, p.opts);
+      for (const f of viewListeners) f(view.kind);
     } catch (e) {
       reason = 'uia layouts unavailable: ' + (e as Error).message;
       console.warn('[hud]', reason);
@@ -90,6 +105,13 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     get mode() { return view.kind; },
     get fallbackReason() { return reason; },
     toggle: (w, open) => view.toggle(w, open),
+    addPanel(id, el, opts) {
+      panels.set(id, { el, opts });
+      view.addPanel(id, el, opts);
+      return () => { if (panels.get(id)?.el === el) { panels.delete(id); view.removePanel(id); } };
+    },
+    get skin() { return view.skin; },
+    onViewChange(f) { viewListeners.add(f); return () => viewListeners.delete(f); },
     destroy() {
       destroyed = true;
       view.destroy(); core.destroy();

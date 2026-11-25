@@ -134,3 +134,36 @@ describe('.uia layouts (synthetic)', () => {
     expect(parseUia(extra).trailing).toBe(8);
   });
 });
+
+import { parseColormap, cssColor } from '../src/ui/install/colormap';
+import { fillParams } from '../src/ui/uia/render';
+import { spriteStyle } from '../src/ui/uia/art';
+
+describe('colormap.xml (synthetic)', () => {
+  const xml = `<?xml version="1.0"?><colormap>
+    <!-- <color name="Commented" value="0xFF000000"/> -->
+    <color name="Text_Normal" value="0xFFFFFFFF"/>
+    <color name="Text_Chat_Area" string_id="0x010003dd" value="0xFF40FF40" />
+    <color name="_Verts" tl="0xFF4AF85B" tr="0x804AF85B" br="0x004AF85B" bl="0xFF000000"/>
+  </colormap>`;
+  it('reads single values, string ids and per-corner colours; ignores comments', () => {
+    const m = parseColormap(xml);
+    expect([...m.keys()]).toEqual(['text_normal', 'text_chat_area', '_verts']);
+    expect(m.get('text_chat_area')).toEqual({ name: 'Text_Chat_Area', argb: 0xff40ff40, stringId: 0x010003dd });
+    expect(m.get('_verts')!.corners).toEqual([0xff4af85b, 0x804af85b, 0x004af85b, 0xff000000]);
+    expect(cssColor(0x8040ff40)).toBe('rgba(64,255,64,0.502)');
+  });
+});
+
+describe('uia rendering helpers', () => {
+  it('fills client-string parameters in order', () => {
+    expect(fillParams('{c:00FFFF}Selected Mission:{/c} {c:00FF00}%s{/c}', 'Courier')).toBe('{c:00FFFF}Selected Mission:{/c} {c:00FF00}Courier{/c}');
+    expect(fillParams('Information: %U', '1,000')).toBe('Information: 1,000');
+    expect(fillParams('%d of %d', 3)).toBe('3 of ');
+  });
+  it('maps a texture source rect onto a box (scaled sprite)', () => {
+    expect(spriteStyle({ width: 512, height: 512 }, { x: 192, y: 42, w: 15, h: 15 }, 15, 15)).toEqual({ size: '512px 512px', position: '-192px -42px' });
+    // a 1-texel edge stretched to 100 px
+    expect(spriteStyle({ width: 256, height: 256 }, { x: 48, y: 243, w: 35, h: 1 }, 35, 100)).toEqual({ size: '256px 25600px', position: '-48px -24300px' });
+  });
+});

@@ -18,9 +18,10 @@ import { worldToPage } from '../install/atlas';
 import { parseColormap, cssColor, COLORMAP_PATH, type ColorEntry } from '../install/colormap';
 import { parseSta, STA } from '../install/sta';
 import type { HudCore, WindowName } from '../core';
-import type { HudView } from '../css';
+import type { HudView, HudSkin, PanelOptions } from '../css';
 import { UiArt, spriteStyle } from './art';
-import { UIA_CSS, renderUia, layoutTextures, type UiaCtx, type UiaView } from './render';
+import { UIA_CSS, renderUia, layoutTextures, UiaView, type UiaCtx } from './render';
+import { UIA_FONT, type UiaWidget } from '../../formats/uia';
 
 /** The layouts the HUD uses: rezmap rids (resource/interface/GUI/layouts/800x600/<name>.uia) and the root each must have. */
 export const HUD_LAYOUTS = {
@@ -155,8 +156,6 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     b.append(h('span', { class: 'uia-text', style: { fontSize: '10px', color: color('Text_Btn_V2_Normal') } }, label));
     return b;
   }
-  /** Fills the client strings' printf-style parameters (%U, %d, %s, %1). */
-  const fmt = (t: string, ...args: (string | number)[]) => { let i = 0; return t.replace(/%[UuDdSsIi1-9]/g, () => String(args[i++] ?? '')); };
   const line = (text: string, cls = '', style: Record<string, string> = {}) => h('div', { class: 'uia-line ' + cls, style }, text);
 
   // ================================================================ vitals (Player.uia)
@@ -365,7 +364,7 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     inv.text('Inventory_ShortName', sn ? `${sn.name}${sel!.count > 1 ? ' ×' + sel!.count : ''}` : `${state.inventory.size} items`);
     inv.disabled('Inventory_Button_Recycle', !sel);
     // "Information: %U": the client's own label, with its parameter filled.
-    inv.text('Inventory_Info_Label', fmt(ctx.str(0x60000071) ?? 'Information: %U', state.info.toLocaleString()));
+    inv.textParams('Inventory_Info_Label', state.info.toLocaleString());
   }
   windows.inventory = { ids: ['inventory'], render: renderInventory };
 
@@ -404,12 +403,12 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
       else tree.append(h('div', { class: 'uia-row', onclick: () => send.missions(org) }, `Ask ${G.MISSION_ORGS[org]} for missions`));
       const mi = state.missionInfo;
       const title = mi && o ? o.list.find((m) => m.index === mi.index)?.title : undefined;
-      if (title) msel.text('Msn_Label_SelectedMission', title);
+      msel.textParams('Msn_Label_SelectedMission', title ?? '—');
       msel.text('Msn_Label_Details', mi ? mi.description || '(no description)' : '');
       msel.disabled('Msn_Button_Download', !mi);
     }
     if (active && mstat) {
-      mstat.text('Msn_Label_SelectedMission', active.title);
+      mstat.textParams('Msn_Label_SelectedMission', active.title);
       mstat.text('Msn_Label_ContactText', active.description ?? '');
       for (const [n, t] of [['MissionInfo_Option_Status', 'status'], ['MissionInfo_Option_Objectives', 'objectives'], ['MissionInfo_Option_Log', 'log']] as const) mstat.checked(n, mTab === t);
       const list = mstat.content('Msn_Frame_Tabs', 'uia-list uia-tabpage')!;
@@ -436,17 +435,19 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     if (team && isVisible('team')) {
       team.text('MiniTeam_Title', state.team ? state.team.name || 'Team' : (data.str(0x6000008e) ?? 'Team'));
       const list = team.content('MiniTeam_List', 'uia-list')!;
-      if (!list.contains(inviteInput)) list.innerHTML = '';
-      for (const c of [...list.children]) if (c !== inviteInput) c.remove();
-      if (state.team) for (const [id, handle] of state.team.members) list.insertBefore(line(`${id === state.team.leader ? '★ ' : ''}${handle}`, '', { color: color('Text_Chat_Team', '#8cf') }), inviteInput);
-      else list.insertBefore(line('Not in a team.', '', { color: color('Text_Disabled') }), inviteInput.isConnected ? inviteInput : null);
+      // Rows are rebuilt; the invite box stays put so typing in it survives re-renders.
+      let rows = list.querySelector(':scope > .uia-rows') as HTMLElement | null;
+      if (!rows) { rows = h('div', { class: 'uia-rows' }); list.append(rows, inviteInput); }
+      const out: HTMLElement[] = [];
+      if (state.team) for (const [id, handle] of state.team.members) out.push(line(`${id === state.team.leader ? '★ ' : ''}${handle}`, '', { color: color('Text_Chat_Team', '#8cf') }));
+      else out.push(line('Not in a team.', '', { color: color('Text_Disabled') }));
       for (const i of state.invites) {
         const r = h('div', { class: 'uia-line' }, `${i.inviter} invites you `);
         r.append(artButton('Accept', () => send.answerInvite(i.inviter, true), 48, 18), artButton('Decline', () => send.answerInvite(i.inviter, false), 48, 18));
-        list.insertBefore(r, inviteInput.isConnected ? inviteInput : null);
+        out.push(r);
       }
-      if (!inviteInput.isConnected) list.append(inviteInput);
-      if (state.team) list.append(artButton('Leave team', () => send.leaveTeam(), 80, 20));
+      if (state.team) out.push(artButton('Leave team', () => send.leaveTeam(), 80, 20));
+      rows.replaceChildren(...out);
     }
     if (crew && isVisible('crew')) {
       const c = state.crew;
@@ -537,6 +538,7 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     if (ph) {
       const c = stBase.content('StatusBase_CharacterRenderPlaceholder', 'uia-list')!;
       c.innerHTML = '';
+      c.classList.add('uia-onwhite');
       if (bg) {
         c.append(line(`CQ points ${bg.cq} · trait ${bg.trait} · ${bg.inWorld ? 'in world' : 'Loading Area'}`), line('Reputation', '', { color: color('Status_Headers', '#9cf') }));
         for (const [k, v] of Object.entries(bg.reputation)) c.append(line(`${k}: ${v}`));
@@ -624,9 +626,70 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
   (window as any).mxoUia = { placed, layouts: L, toggle };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
+  // ================================================================ other modules' panels, in the client's frame
+  /** The frame other panels borrow: MiniGroup's window (a small nine-slice frame), else the inventory base. */
+  const frameLayout = L.layouts.team ?? L.layouts.inventory;
+  const frameSource: UiaWidget | undefined = frameLayout?.roots[0];
+  const extra = new Map<string, Placed>();
+  const skin: HudSkin = {
+    color: (name, fallback = '#fff') => color(name, fallback),
+    button: (label, onclick, w = 104, hh = 25) => artButton(label, onclick, w, hh),
+    sprite(el, rid, src, w, hh) {
+      const tex = L.art.get(rid);
+      if (!tex) { L.art.load(rid).then((t) => { if (t) skin.sprite(el, rid, src, w, hh); }); return false; }
+      const st = spriteStyle(tex, src, w, hh);
+      Object.assign(el.style, { backgroundImage: `url("${tex.url}")`, backgroundSize: st.size, backgroundPosition: st.position, backgroundRepeat: 'no-repeat' });
+      return true;
+    },
+    font: { tiny: UIA_FONT[1].px, small: UIA_FONT[0].px, medium: UIA_FONT[2].px, large: UIA_FONT[3].px, family: '"Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif' },
+  };
+  function addPanel(id: string, el: HTMLElement, opts: PanelOptions) {
+    removePanel(id);
+    const r = opts.rect;
+    const framed = !!((opts.frame ?? !!opts.title) && frameSource && frameLayout);
+    const name = 'Panel_' + id;
+    // A frameless panel is an empty StaticImage; a framed one borrows the frame widget's nine-slice images.
+    const base: UiaWidget = framed ? frameSource! : { ...(frameSource ?? ({} as UiaWidget)), classId: 7, className: 'StaticImage', images: [] };
+    const w: UiaWidget = { ...base, name, x: r.x, y: r.y, w: r.w, h: r.h, children: [], parent: undefined, action: opts.title ? 'Move' : 'NoOp', textId: 0, styles: base.styles ?? [] };
+    const view = new UiaView(frameLayout ?? ({ roots: [], widgets: [] } as any), ctx, [w], 'panel-' + id);
+    const node = view.node(name)!;
+    if (opts.title) {
+      view.text(name, opts.title, color('Text_TitleBar'));
+      Object.assign(node.text!.style, { alignItems: 'flex-start', justifyContent: 'flex-start', padding: '4px 8px', bottom: 'auto', height: '22px' });
+    }
+    const body = h('div', { class: 'uia-panel-body' });
+    Object.assign(body.style, opts.title ? { inset: '24px 6px 6px 6px' } : { inset: '0' });
+    body.append(el);
+    node.el.append(body);
+    screen.append(view.el);
+    const p: Placed = { key: 'panel-' + id, view, visible: true };
+    extra.set(id, p);
+    placed.set(p.key, p);
+    // Dragging by the title, like the layouts' own "Move" bars.
+    if (opts.title) node.el.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('.uia-panel-body')) return;
+      const rr = view.el.getBoundingClientRect();
+      const dx = e.clientX - rr.left, dy = e.clientY - rr.top;
+      const move = (m: PointerEvent) => { p.pos = { x: m.clientX - dx, y: m.clientY - dy }; placeOne(p); };
+      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+      addEventListener('pointermove', move); addEventListener('pointerup', up);
+    });
+    placeOne(p);
+  }
+  function removePanel(id: string) {
+    const p = extra.get(id);
+    if (!p) return;
+    p.view.destroy();
+    extra.delete(id);
+    placed.delete(p.key);
+  }
+
   return {
     kind: 'uia',
     toggle,
+    skin,
+    addPanel,
+    removePanel,
     focusChat() { input.focus(); },
     destroy() {
       off(); clearInterval(timer); removeEventListener('resize', placeAll);
@@ -657,9 +720,11 @@ const HUD_UIA_CSS = `
 .uia-ablist { padding: 4px 6px; }
 .uia-tabpage { inset: 30px 8px 8px 8px !important; }
 .uia-map { position: absolute; inset: 0; width: 100%; height: 100%; }
+.uia-onwhite .uia-line { color: #1d2a24 !important; text-shadow: none; }
 .uia-respawn { position: absolute !important; left: 40px; top: 66px; }
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
 .uia-cooldown { filter: brightness(.55); }
 .uia-collapsed > :not(.uia-piece):not([data-name="CUIStaticImage-2"]):not([data-name="Chat_Text_Title"]) { display: none; }
-.uia-artbtn .uia-text { position: absolute; }
+.uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
+.uia-artbtn .uia-text { position: absolute; justify-content: center; align-items: center; }
 `;

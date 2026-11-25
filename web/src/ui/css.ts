@@ -10,10 +10,39 @@ import { h, bar, pane } from './dom';
 import { worldToPage } from './install/atlas';
 import { WINDOWS, type HudCore, type WindowName } from './core';
 
+/** Placement and look of an extra HUD panel (combat log, buff bar ...) added by another module. */
+export interface PanelOptions {
+  /** Design-space rect at 800×600, like the .uia layouts' own rects. */
+  rect: { x: number; y: number; w: number; h: number };
+  /** Title shown in the panel's frame; omit for a frameless panel. */
+  title?: string;
+  /** Draw the client's window frame behind the panel (uia view) / the pane style (css view). Default: true when titled. */
+  frame?: boolean;
+}
+
+/**
+ * The client's look for other modules' components (uia view only): colormap.xml colours, the client's buttons and
+ * texture sprites, so new panels match the rest of the HUD.
+ */
+export interface HudSkin {
+  /** CSS colour of a colormap.xml name (e.g. 'Text_Chat_System_Combat_Dmg_Self'), or the fallback. */
+  color(name: string, fallback?: string): string;
+  /** A button drawn with the client's button art. */
+  button(label: string, onclick: () => void, w?: number, h?: number): HTMLElement;
+  /** A texture sprite from the install as a CSS background on `el` (rid, source rect in texels, drawn at w × h). */
+  sprite(el: HTMLElement, rid: number, src: { x: number; y: number; w: number; h: number }, w: number, h: number): boolean;
+  /** The client's FranklinGothic size classes (px) and a CSS font family for them. */
+  font: { tiny: number; small: number; medium: number; large: number; family: string };
+}
+
 export interface HudView {
   readonly kind: 'css' | 'uia';
   toggle(win: WindowName, open?: boolean): void;
   focusChat(): void;
+  /** Adds (or replaces) another module's panel; `el` is moved into the HUD. */
+  addPanel(id: string, el: HTMLElement, opts: PanelOptions): void;
+  removePanel(id: string): void;
+  readonly skin?: HudSkin;
   destroy(): void;
 }
 
@@ -319,10 +348,21 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   const off = core.onChange(renderAll);
   const timer = setInterval(() => { renderTarget(); renderBar(); if (windows.get('map')!.el.style.display !== 'none') renderMap(); }, 250);
   renderAll();
+  const extra = new Map<string, HTMLElement>();
   return {
     kind: 'css',
     toggle,
     focusChat() { chat.input.focus(); },
-    destroy() { off(); clearInterval(timer); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
+    addPanel(id, el, opts) {
+      extra.get(id)?.remove();
+      const framed = opts.frame ?? !!opts.title;
+      const p = framed ? pane('ext', opts.title ?? id) : { el: h('div', { class: 'ext' }), body: null as HTMLElement | null };
+      Object.assign(p.el.style, { left: opts.rect.x + 'px', top: opts.rect.y + 'px', width: opts.rect.w + 'px', position: 'absolute', pointerEvents: 'auto' });
+      (p.body ?? p.el).append(el);
+      root.append(p.el);
+      extra.set(id, p.el);
+    },
+    removePanel(id) { extra.get(id)?.remove(); extra.delete(id); },
+    destroy() { off(); clearInterval(timer); for (const e of extra.values()) e.remove(); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
   };
 }

@@ -359,3 +359,9 @@ if (cmd === 'tints') {
   }
   console.log([...h].sort((a, b) => b[1] - a[1]).slice(0, 25));
 }
+if (cmd === 'markup') {
+  const s = parseSta(await store.read(STA.client));
+  const tags = new Map<string, number>(); const ex = new Map<string, string>();
+  for (const [id, t] of s) for (const m of t.matchAll(/\{\/?[a-zA-Z]+[:=]?[^{}]{0,12}\}/g)) { const k = m[0].replace(/[:=].*\}/, ':…}'); tags.set(k, (tags.get(k) ?? 0) + 1); if (!ex.has(k)) ex.set(k, id.toString(16) + ' ' + t.slice(0, 80)); }
+  console.log([...tags].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([k, n]) => `${k} ${n}  e.g. ${ex.get(k)}`).join('\n'));
+}
