@@ -64,6 +64,8 @@ export class Renderer {
   /** The last frame's view-projection, for projecting world points to the screen (nameplates). */
   lastViewProj: Float32Array | null = null;
   get colorFormat(): GPUTextureFormat { return this.format; }
+  /** The last frame's depth (depth32float, reversed Z), kept after the pass for nameplate occlusion (src/game/occlusion.ts). */
+  get depthTexture(): GPUTexture | undefined { return this.depth; }
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
@@ -176,7 +178,7 @@ export class Renderer {
     const w = canvas.width, h = canvas.height;
     if (!this.depth || this.depth.width !== w || this.depth.height !== h) {
       this.depth?.destroy();
-      this.depth = d.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      this.depth = d.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     }
     const vp = mul4(perspectiveReversedLH(1.1, w / h, 10), viewLH(cam));
     this.lastViewProj = vp;
@@ -191,7 +193,7 @@ export class Renderer {
     const q = this.query && !this.query.busy ? this.query : undefined;
     const pass = enc.beginRenderPass({
       colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [...this.fogColor, 1] as [number, number, number, number] }],
-      depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
+      depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
       ...(q ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {}),
     });
     let draws = 0, tris = 0;

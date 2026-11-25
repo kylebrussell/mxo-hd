@@ -20,6 +20,7 @@ import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
 import { MarkerRenderer } from './render/markers';
 import { Avatars } from './game/avatars';
+import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
@@ -52,6 +53,11 @@ let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
 let avatars: Avatars | undefined;
+let occlusion: PlateOcclusion | undefined;
+/** This frame's nameplates (anchors for the occlusion test after rendering). */
+let framePlates = new Map<number, Plate>();
+/** Plate occlusion on (?plates=all turns it off). */
+let occludePlates = params.get('plates') !== 'all';
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
@@ -82,7 +88,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get occlusion() { return occlusion; }, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -132,6 +138,7 @@ async function useInstall(fs: InstallFS) {
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   avatars.log = log;
   renderer.drawables.add(avatars);
+  occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
@@ -454,7 +461,7 @@ async function avatarCheck(timeoutMs = 20000) {
     maxFeetDelta: +maxFeet.toFixed(4), maxSampleDelta: +maxSample.toFixed(2), npcsOnNavFloor: onFloor, maxFloorDelta: +maxFloor.toFixed(2),
     groundOffset: offsets.length ? { min: +Math.min(...offsets).toFixed(1), max: +Math.max(...offsets).toFixed(1) } : null,
     self: self && { look: self.look, model: self.model, avatar: self.avatar, feet: self.feet?.map((v) => +v.toFixed(1)), ok: selfOk },
-    stats: avatars.stats, sample: rows, pass: false,
+    stats: avatars.stats, plates: occlusion ? { ...occlusion.last, at: undefined } : null, sample: rows, pass: false,
   };
   r.pass = withRsi > 0 && withAvatar === withRsi && maxFeet < 0.01 && maxSample < 60 && selfOk;
   return r;
@@ -625,18 +632,21 @@ function drawEntities(now: number, dt: number) {
     // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
     const top = avatars.headTop(e.view);
     const at: V3 = top !== null ? [s.pos[0], top + PLATE_GAP - plates.lift, s.pos[2]] : s.pos;
-    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at });
+    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at, occluded: occludePlates && !!occlusion?.occluded(e.view) });
   }
   if (net.feet) avatars.place(SELF_MARKER, net.feet, cam.yaw, now);
   avatars.setHidden(SELF_MARKER, !thirdPerson);
   avatars.update(dt, cam.pos, renderer?.lastViewProj);
   if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
+  framePlates = pl;
 }
 /** Gap between the top of the head and the bottom of the nameplate. */
 const PLATE_GAP = 12;
 const avatarLine = () => {
   const s = avatars!.stats;
-  return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws`;
+  return `avatars        ${s.avatars}/${s.entities} drawn as characters (${s.models} models, ${s.loading} loading, ${s.failed} failed → marker), ${s.drawn} visible, ${s.animatedThisFrame} posed, update ${s.updateMs.toFixed(2)} ms, ${s.drawCalls} draws` +
+    (occlusion ? `
+plates         ${occlusion.last.occluded}/${occlusion.last.tested} hidden behind the world (depth test, read back in ${occlusion.last.ms} ms)` : '');
 };
 const label = (e: Entity) => (e.name ?? `${e.kind} ${e.goid}`) + (e.dead ? ' (dead)' : '');
 
@@ -651,6 +661,11 @@ function drawFrame(now: number, dt: number) {
       canvas.height = Math.max(1, canvas.clientHeight * devicePixelRatio);
     }
     lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
+    // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
+    if (occludePlates && occlusion) {
+      occlusion.test(renderer.depthTexture, renderer.lastViewProj,
+        [...framePlates].map(([id, p]) => ({ id, pos: [p.pos[0], p.pos[1] + plates.lift, p.pos[2]] as V3 })));
+    }
   }
 }
 
