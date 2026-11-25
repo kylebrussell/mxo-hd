@@ -25,7 +25,8 @@ import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
-import { loadDistrict, loadWorldIndex, nearestSectors } from './world/district';
+import { loadWorldIndex, nearestSectors } from './world/district';
+import { World } from './world/world';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
 import { mountHud, type Hud } from './ui';
 
@@ -52,6 +53,7 @@ const SELF_MARKER = -2;   // marker / avatar id of our own body (third person)
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
+let streaming: World | undefined;
 let avatars: Avatars | undefined;
 let occlusion: PlateOcclusion | undefined;
 /** This frame's nameplates (anchors for the occlusion test after rendering). */
@@ -223,16 +225,11 @@ async function enterWorld(charId: number, handle: string) {
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
-  const g = await loadDistrict(store, wasm, net.sectors, { sectors: pick.map((s) => s.index), includeProps: true });
-  renderer.setGeometry(g);
-  const queue = [...g.textures];
-  const worker = async () => {
-    for (let rid; (rid = queue.pop()) !== undefined;) {
-      if (!store!.has(rid) || renderer!.hasTexture(rid)) continue;
-      renderer!.addTexture(rid, await store!.read(rid), wasm!);
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts).
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? 'medium', log });
+  await streaming.ready(spawn);
+  const g = { stats: { triangles: streaming.stats().triangles } };
   const t2 = performance.now();
   const navCount = await loadNav(pick);
   net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
@@ -660,6 +657,7 @@ function drawFrame(now: number, dt: number) {
       canvas.width = Math.max(1, canvas.clientWidth * devicePixelRatio);
       canvas.height = Math.max(1, canvas.clientHeight * devicePixelRatio);
     }
+    streaming?.update(cam.pos);
     lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
     // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
     if (occludePlates && occlusion) {

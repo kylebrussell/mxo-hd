@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>mxo-web · WebGPU render proof</title>
+  <title>mxo-web · world viewer</title>
   <style>
     html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
     canvas { display: block; width: 100vw; height: 100vh; }
@@ -19,19 +19,19 @@
 <body>
   <canvas id="c"></canvas>
   <div id="panel">
-    <h1>mxo-web · static world render proof</h1>
+    <h1>mxo-web · streaming world viewer</h1>
     <div>
       <button id="pick">Choose MxO folder…</button>
       <button id="dev" hidden>Use dev-server install</button>
     </div>
     <div>
       <label>World <select id="world"></select></label>
-      <label>Centre <select id="centre"></select></label>
+      <label>Start <select id="centre"></select></label>
     </div>
     <div>
-      <label>Sectors <input id="count" type="number" min="1" max="2000" value="36" style="width:5em" /></label>
-      <label><input id="props" type="checkbox" checked /> props</label>
+      <label>Quality <select id="quality"></select></label>
       <button id="load" disabled>Load</button>
+      <button id="clear" title="Delete the locally cached, derived sector data (OPFS, this machine only)">Clear cache</button>
     </div>
     <div class="hint">Click the view to fly: mouse look, WASD, Space/C up/down, Shift fast, wheel = speed. Esc releases.</div>
     <div id="log"></div>

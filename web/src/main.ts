@@ -1,11 +1,19 @@
-import { AssetStore } from './assets';
-import { WORLDS } from './formats/metr';
+/**
+ * Free-camera viewer for the streaming world (Stage 1). Pick an install, a world and a quality; fly around; sectors
+ * stream in and out around the camera. Console: `mxo.goto(x, y, z, yaw, pitch)`, `await mxo.flythrough(...)`,
+ * `mxo.stats()`, `await mxo.clearCache()`.
+ *
+ * URL: ?auto&world=slums&quality=medium&at=x,y,z&yaw=0&pitch=-0.2&time=12&env=bluesky2&nocache&inthread
+ */
+import { WORLDS, parseMetr } from './formats/metr';
 import type { SectorInfo } from './formats/metr';
+import { AssetStore } from './assets';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
-import { MxoWasm } from './wasm';
-import { DistrictGeometry, loadDistrict, loadWorldIndex, nearestSectors } from './world/district';
+import { World } from './world/world';
+import { QUALITY } from './world/quality';
+import { clearDerivedCache, storageUsage } from './cache/opfs';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('c');
@@ -14,118 +22,71 @@ const logEl = $('log');
 const params = new URLSearchParams(location.search);
 const log = (s: string) => { logEl.textContent = (s + '\n' + (logEl.textContent ?? '')).slice(0, 4000); console.log('[mxo]', s); };
 
-let store: AssetStore | undefined;
+let fs: InstallFS | undefined;
 let renderer: Renderer | undefined;
-let wasm: MxoWasm | undefined;
+let world: World | undefined;
 let sectors: SectorInfo[] = [];
-let geo: DistrictGeometry | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.2 };
 let speed = 1500; // units per second (1 unit ~ 1 cm)
+let pixelRatio = 1;
 
-const state = {
-  frame: { fps: 0, frameMs: 0, cpuMs: 0, gpuMs: null as number | null, drawCalls: 0, triangles: 0 },
-  load: null as unknown,
-  bench: null as unknown,
+/** Frame timing: main-thread work per frame, rAF intervals, and long tasks (hitches). */
+const perf = {
+  frames: [] as number[], work: [] as number[], longTasks: [] as { at: number; ms: number }[],
 };
-(window as any).mxo = {
-  state, cam, get geo() { return geo; }, get renderer() { return renderer; },
-  /**
-   * Uncapped throughput: render `frames` frames of the benchmark orbit back-to-back, waiting for the GPU to finish
-   * each one. Independent of vsync and of rAF throttling (e.g. a hidden tab). Returns frames per second.
-   */
-  async throughput(frames = 300, radius = 6000) {
-    if (!renderer || !geo) throw new Error('load a world first');
-    const c = geo.sectors.length ? geo.sectors : [];
-    const cx = c.reduce((a, s) => a + (s.min[0] + s.max[0]) / 2, 0) / Math.max(1, c.length);
-    const cz = c.reduce((a, s) => a + (s.min[2] + s.max[2]) / 2, 0) / Math.max(1, c.length);
-    const saved = { ...cam, pos: [...cam.pos] as [number, number, number] };
-    const t0 = performance.now();
-    const cpu: number[] = [];
-    let draws = 0, tris = 0;
-    for (let i = 0; i < frames; i++) {
-      const a = (i / frames) * Math.PI * 2;
-      cam.pos = [cx + Math.sin(a) * radius, 1500, cz - Math.cos(a) * radius]; cam.yaw = -a + Math.PI * 0.5; cam.pitch = -0.12;
-      const s = renderer.render(cam, canvas);
-      cpu.push(s.cpuMs); draws += s.drawCalls; tris += s.triangles;
-      await renderer.device.queue.onSubmittedWorkDone();
-    }
-    const ms = performance.now() - t0;
-    Object.assign(cam, saved);
-    const r = { frames, ms: Math.round(ms), fps: +(frames / (ms / 1000)).toFixed(1), avgCpuEncodeMs: +(cpu.reduce((a, b) => a + b, 0) / frames).toFixed(3),
-      avgDraws: Math.round(draws / frames), avgTris: Math.round(tris / frames), width: canvas.width, height: canvas.height, memory: memory() };
-    log('throughput: ' + JSON.stringify(r));
-    return r;
-  },
-  async loadWorld(world: string, centre: number | undefined, count: number, props = true) {
-    $<HTMLSelectElement>('world').value = world;
-    await pickWorld();
-    if (centre !== undefined) $<HTMLSelectElement>('centre').value = String(centre);
-    $<HTMLInputElement>('count').value = String(count);
-    $<HTMLInputElement>('props').checked = props;
-    await load();
-    return state.load;
-  },
-};
+try {
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) perf.longTasks.push({ at: e.startTime, ms: e.duration }); })
+    .observe({ type: 'longtask', buffered: false } as PerformanceObserverInit);
+} catch { /* no long-task API */ }
 
 for (const w of Object.keys(WORLDS)) $<HTMLSelectElement>('world').add(new Option(w, w));
 $<HTMLSelectElement>('world').value = params.get('world') ?? 'tutorial';
+for (const q of Object.keys(QUALITY)) $<HTMLSelectElement>('quality').add(new Option(q, q));
+$<HTMLSelectElement>('quality').value = params.get('quality') ?? 'medium';
 
-async function useInstall(fs: InstallFS) {
+async function useInstall(f: InstallFS) {
   try {
-    wasm ??= await MxoWasm.load();
+    fs = f;
     renderer ??= await Renderer.create(canvas);
-    const t0 = performance.now();
-    store = await AssetStore.open(fs);
-    log(`install: ${fs.label}; rezmap ${store.rez.records.size} records in ${(performance.now() - t0).toFixed(0)} ms; BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+    log(`install: ${f.label}; BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
     await pickWorld();
     $<HTMLButtonElement>('load').disabled = false;
   } catch (e) { log('error: ' + (e as Error).message); throw e; }
 }
 
 async function pickWorld() {
-  if (!store) return;
+  if (!fs) return;
   const w = $<HTMLSelectElement>('world').value;
-  sectors = await loadWorldIndex(store, WORLDS[w]);
+  const store = await AssetStore.open(fs);
+  sectors = parseMetr(await store.readPath(WORLDS[w]));
   const sel = $<HTMLSelectElement>('centre');
   sel.innerHTML = '';
   for (const s of sectors) sel.add(new Option(`${s.index} ${s.name}`, String(s.index)));
   const want = params.get('centre');
   if (want) sel.value = want;
-  $<HTMLInputElement>('count').value = params.get('count') ?? String(Math.min(sectors.length, 36));
   log(`${w}: ${sectors.length} sectors`);
 }
 
 async function load() {
-  if (!store || !renderer || !wasm) return;
+  if (!fs || !renderer) return;
+  world?.dispose();
+  const w = $<HTMLSelectElement>('world').value;
   const centre = sectors.find((s) => String(s.index) === $<HTMLSelectElement>('centre').value) ?? sectors[0];
-  const count = Number($<HTMLInputElement>('count').value) || 36;
-  const pick = nearestSectors(sectors, centre, count);
-  log(`loading ${pick.length} sectors around ${centre.name}…`);
+  const at = params.get('at')?.split(',').map(Number);
+  if (at && at.length === 3 && at.every(Number.isFinite)) cam.pos = at as [number, number, number];
+  else cam.pos = [(centre.min[0] + centre.max[0]) / 2, 1800, (centre.min[2] + centre.max[2]) / 2 - 3000];
+  cam.yaw = Number(params.get('yaw') ?? 0); cam.pitch = Number(params.get('pitch') ?? -0.25);
   const t0 = performance.now();
-  const g = await loadDistrict(store, wasm, sectors, { sectors: pick.map((s) => s.index), includeProps: $<HTMLInputElement>('props').checked, onProgress: log });
-  const t1 = performance.now();
-  renderer.setGeometry(g);
-  let texBytes = 0, texN = 0;
-  const queue = [...g.textures];
-  const worker = async () => {
-    for (let rid; (rid = queue.pop()) !== undefined;) {
-      if (!store!.has(rid) || renderer!.hasTexture(rid)) continue;
-      const b = await store!.read(rid);
-      texBytes += b.length; texN++;
-      renderer!.addTexture(rid, b, wasm!);
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  await renderer.device.queue.onSubmittedWorkDone();
-  const t2 = performance.now();
-  geo = g;
-  state.load = { ...g.stats, textures: texN, textureFileBytes: texBytes, geometryMs: Math.round(t1 - t0), textureMs: Math.round(t2 - t1), totalMs: Math.round(t2 - t0) };
-  log(`loaded: ${g.stats.triangles.toLocaleString()} tris, ${g.batches.length} batches, ${texN} textures in ${(t2 - t0).toFixed(0)} ms ` +
-      `(parse ${g.stats.parseMs.toFixed(0)}, wasm bake ${g.stats.bakeMs.toFixed(0)}, textures ${(t2 - t1).toFixed(0)})`);
-  // camera: above the centre sector, looking along +Z
-  const cx = (centre.min[0] + centre.max[0]) / 2, cz = (centre.min[2] + centre.max[2]) / 2;
-  cam.pos = [cx, 1800, cz - 3000]; cam.yaw = 0; cam.pitch = -0.25;
-  if (params.has('bench')) bench(Number(params.get('bench')) || 20, cx, cz);
+  world = await World.create(renderer, fs, WORLDS[w], {
+    env: params.get('env') ?? '', quality: $<HTMLSelectElement>('quality').value, log,
+    cache: !params.has('nocache'), inThread: params.has('inthread'),
+  });
+  if (params.has('time') && world.sky) world.sky.clock = { day: 0, fraction: Number(params.get('time')) / 24 };
+  pixelRatio = Math.min(devicePixelRatio, world.q.maxPixelRatio);
+  const ok = await world.ready(cam.pos, 60000);
+  const s = world.stats();
+  log(`${w}: neighbourhood ${ok ? 'ready' : 'still loading'} in ${(performance.now() - t0).toFixed(0)} ms (ready() ${JSON.stringify(world.readyTrace)}); ` +
+    `${s.resident.ext.join('/')} ext tiers, ${s.resident.int} interiors, ${s.resident.slod} slods, ${(s.triangles / 1e6).toFixed(2)} M tris`);
 }
 
 // ---------------------------------------------------------------- input
@@ -152,63 +113,142 @@ function move(dt: number) {
   if (keys.has('KeyC')) cam.pos[1] -= v;
 }
 
-// ---------------------------------------------------------------- benchmark: scripted orbit
-let benchRun: { t0: number; dur: number; cx: number; cz: number; frames: number[]; cpu: number[]; gpu: number[] } | undefined;
-function bench(seconds: number, cx: number, cz: number) {
-  benchRun = { t0: performance.now(), dur: seconds * 1000, cx, cz, frames: [], cpu: [], gpu: [] };
-  log(`benchmark: ${seconds}s orbit`);
+// ---------------------------------------------------------------- scripted flight (benchmark)
+interface Flight { path: [number, number, number][]; speed: number; t0: number; legStart: number; leg: number; done: (r: unknown) => void; samples: { t: number; work: number; frame: number; s: ReturnType<World['stats']> | null }[]; lt0: number }
+let flight: Flight | undefined;
+
+function stepFlight(now: number) {
+  const fl = flight!;
+  const a = fl.path[fl.leg], b = fl.path[fl.leg + 1];
+  const len = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1;
+  const t = ((now - fl.legStart) / 1000) * fl.speed / len;
+  if (t >= 1) {
+    fl.leg++; fl.legStart = now;
+    if (fl.leg >= fl.path.length - 1) return finishFlight(now);
+    return;
+  }
+  for (let i = 0; i < 3; i++) cam.pos[i] = a[i] + (b[i] - a[i]) * t;
+  cam.yaw = Math.atan2(b[0] - a[0], b[2] - a[2]); cam.pitch = -0.08;
 }
+
+function stat(xs: number[]) {
+  const a = [...xs].sort((p, q) => p - q);
+  if (!a.length) return null;
+  const at = (p: number) => +a[Math.min(a.length - 1, Math.floor(a.length * p))].toFixed(2);
+  return { n: a.length, avg: +(a.reduce((p, q) => p + q, 0) / a.length).toFixed(2), p50: at(0.5), p95: at(0.95), p99: at(0.99), max: +a[a.length - 1].toFixed(2) };
+}
+
+function finishFlight(now: number) {
+  const fl = flight!;
+  flight = undefined;
+  const s = world!.stats();
+  const lt = perf.longTasks.filter((x) => x.at >= fl.lt0);
+  const res = {
+    seconds: +((now - fl.t0) / 1000).toFixed(1), distance: Math.round(fl.path.slice(1).reduce((d, p, i) => d + Math.hypot(p[0] - fl.path[i][0], p[2] - fl.path[i][2]), 0)),
+    speed: fl.speed, workMs: stat(fl.samples.map((x) => x.work)), frameMs: stat(fl.samples.slice(1).map((x) => x.frame)),
+    hitches: Object.fromEntries([33, 50, 100].map((t) => [`over${t}ms`, fl.samples.slice(1).filter((x) => x.frame > t).length])),
+    longTasks: { count: lt.length, totalMs: Math.round(lt.reduce((p, q) => p + q.ms, 0)), max: Math.round(Math.max(0, ...lt.map((x) => x.ms))) },
+    nearMissingFrames: fl.samples.filter((x) => x.s && x.s.nearMissing > 0).length, frames: fl.samples.length,
+    maxResident: Math.max(...fl.samples.map((x) => (x.s ? x.s.resident.ext.reduce((p, q) => p + q, 0) : 0))),
+    end: s, memory: memory(),
+  };
+  log('flythrough: ' + JSON.stringify(res));
+  fl.done(res);
+}
+
+function memory() {
+  return { gpuMB: +((renderer?.gpuBytes ?? 0) / 2 ** 20).toFixed(1), jsHeapMB: (performance as any).memory ? +((performance as any).memory.usedJSHeapSize / 2 ** 20).toFixed(1) : null };
+}
+
+(window as any).mxo = {
+  classes: { Renderer, World, HttpRangeFS },
+  cam, get world() { return world; }, get renderer() { return renderer; }, perf,
+  stats: () => world?.stats(),
+  goto(x: number, y: number, z: number, yaw = cam.yaw, pitch = cam.pitch) { cam.pos = [x, y, z]; cam.yaw = yaw; cam.pitch = pitch; },
+  async ready(timeout = 30000) { return world?.ready(cam.pos, timeout); },
+  async load(w: string, q = 'medium', centre?: number) {
+    $<HTMLSelectElement>('world').value = w; $<HTMLSelectElement>('quality').value = q;
+    await pickWorld();
+    if (centre !== undefined) $<HTMLSelectElement>('centre').value = String(centre);
+    await load();
+    return world?.stats();
+  },
+  /** Fly a polyline (world x, y, z points) at `speed` units/s; resolves with frame-time and streaming numbers. */
+  flythrough(path: [number, number, number][], flySpeed = 3000) {
+    return new Promise((done) => {
+      const now = performance.now();
+      cam.pos = [...path[0]];
+      flight = { path, speed: flySpeed, t0: now, legStart: now, leg: 0, done, samples: [], lt0: now };
+    });
+  },
+  /** flythrough, but frames run back to back (not paced by rAF), each waiting for the GPU: works in hidden tabs. */
+  flythroughUnpaced(path: [number, number, number][], flySpeed = 3000) {
+    const p = (window as any).mxo.flythrough(path, flySpeed);
+    manualLoop(() => !flight);
+    return p;
+  },
+  /** A path across the whole loaded world: corner to corner through the middle, at a given height. */
+  diagonal(y = 1500, margin = 0.1) {
+    const xs = sectors.flatMap((s) => [s.min[0], s.max[0]]), zs = sectors.flatMap((s) => [s.min[2], s.max[2]]);
+    const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+    const lx = (x1 - x0) * margin, lz = (z1 - z0) * margin;
+    return [[x0 + lx, y, z0 + lz], [x1 - lx, y, z1 - lz]];
+  },
+  async clearCache() { const ok = await clearDerivedCache(); log(`local cache ${ok ? 'cleared' : 'not available'}`); return ok; },
+  storageUsage,
+  setQuality(q: string) { world?.setQuality(q); pixelRatio = Math.min(devicePixelRatio, world?.q.maxPixelRatio ?? 1); },
+};
 
 // ---------------------------------------------------------------- loop
 let last = performance.now();
-const ring: number[] = [];
+/** Unthrottled loop (hidden tabs throttle rAF): frames back to back, each waiting for the GPU, real-time camera. */
+let manual = false;
+async function manualLoop(until: () => boolean) {
+  manual = true;
+  const ch = new MessageChannel();
+  const yieldNow = () => new Promise<void>((r) => { ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
+  try {
+    while (!until()) {
+      tick(performance.now());
+      await renderer?.device.queue.onSubmittedWorkDone();
+      await yieldNow();
+    }
+  } finally { manual = false; last = performance.now(); }
+}
 function frame(now: number) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (benchRun) {
-    const t = (now - benchRun.t0) / benchRun.dur;
-    const a = t * Math.PI * 2;
-    cam.pos = [benchRun.cx + Math.sin(a) * 6000, 1500 + 600 * Math.sin(a * 3), benchRun.cz - Math.cos(a) * 6000];
-    cam.yaw = -a + Math.PI * 0.5; cam.pitch = -0.12;
-  } else move(dt);
-  if (renderer) {
-    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
-      canvas.width = canvas.clientWidth * devicePixelRatio;
-      canvas.height = canvas.clientHeight * devicePixelRatio;
-    }
-    const s = renderer.render(cam, canvas);
-    ring.push(dt * 1000);
-    if (ring.length > 120) ring.shift();
-    const avg = ring.reduce((a, b) => a + b, 0) / ring.length;
-    Object.assign(state.frame, { fps: 1000 / avg, frameMs: avg, cpuMs: s.cpuMs, gpuMs: renderer.lastGpuMs, drawCalls: s.drawCalls, triangles: s.triangles });
-    if (benchRun) {
-      benchRun.frames.push(dt * 1000); benchRun.cpu.push(s.cpuMs);
-      if (renderer.lastGpuMs != null) benchRun.gpu.push(renderer.lastGpuMs);
-      if (now - benchRun.t0 > benchRun.dur) {
-        const stat = (xs: number[]) => {
-          const a = [...xs].sort((p, q) => p - q);
-          return a.length ? { avg: +(a.reduce((p, q) => p + q, 0) / a.length).toFixed(3), p50: +a[a.length >> 1].toFixed(3), p95: +a[Math.floor(a.length * 0.95)].toFixed(3), max: +a[a.length - 1].toFixed(3) } : null;
-        };
-        const fr = stat(benchRun.frames.slice(10));
-        state.bench = { frames: benchRun.frames.length, fps: fr ? +(1000 / fr.avg).toFixed(1) : 0, frameMs: fr, cpuMs: stat(benchRun.cpu), gpuMs: stat(benchRun.gpu),
-          width: canvas.width, height: canvas.height, memory: memory() };
-        log('benchmark: ' + JSON.stringify(state.bench));
-        benchRun = undefined;
-      }
-    }
-    const mem = memory();
-    hud.textContent =
-      `FPS ${state.frame.fps.toFixed(1)}  (${avg.toFixed(2)} ms)\n` +
-      `CPU encode ${s.cpuMs.toFixed(2)} ms   GPU ${renderer.lastGpuMs != null ? renderer.lastGpuMs.toFixed(2) + ' ms' : 'n/a'}\n` +
-      `draws ${s.drawCalls}  tris ${Math.round(s.triangles).toLocaleString()}\n` +
-      `GPU mem ~${(mem.gpuBytes / 2 ** 20).toFixed(1)} MiB  JS heap ${mem.jsHeapBytes ? (mem.jsHeapBytes / 2 ** 20).toFixed(1) + ' MiB' : 'n/a'}\n` +
-      `textures ${renderer.textureCount}  ${canvas.width}x${canvas.height}\n` +
-      `pos ${cam.pos.map((v) => v.toFixed(0)).join(', ')}  speed ${speed.toFixed(0)}`;
-  }
+  if (!manual) tick(now);
   requestAnimationFrame(frame);
 }
-function memory() {
-  return { gpuBytes: renderer?.gpuBytes ?? 0, jsHeapBytes: (performance as any).memory?.usedJSHeapSize ?? null };
+function tick(now: number) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  const frameMs = now - last;
+  last = now;
+  const w0 = performance.now();
+  if (flight) stepFlight(now); else move(dt);
+  if (renderer) {
+    const cw = Math.round(canvas.clientWidth * pixelRatio), ch = Math.round(canvas.clientHeight * pixelRatio);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    world?.update(cam.pos);
+    const s = renderer.render(cam, canvas);
+    const work = performance.now() - w0;
+    perf.frames.push(frameMs); perf.work.push(work);
+    if (perf.frames.length > 240) { perf.frames.shift(); perf.work.shift(); }
+    if (flight) flight.samples.push({ t: now, work, frame: frameMs, s: flight.samples.length % 10 === 0 && world ? world.stats() : null });
+    const avg = perf.frames.reduce((a, b) => a + b, 0) / Math.max(1, perf.frames.length);
+    const wavg = perf.work.reduce((a, b) => a + b, 0) / Math.max(1, perf.work.length);
+    const ws = world?.stats();
+    const mem = memory();
+    hud.textContent =
+      `FPS ${(1000 / avg).toFixed(1)}  (${avg.toFixed(2)} ms)   main-thread ${wavg.toFixed(2)} ms/frame\n` +
+      `GPU ${renderer.lastGpuMs != null ? renderer.lastGpuMs.toFixed(2) + ' ms' : 'n/a'}  draws ${s.drawCalls}  tris ${Math.round(s.triangles).toLocaleString()}\n` +
+      (ws ? `sectors ext ${ws.resident.ext.join('/')}  int ${ws.resident.int}  slod ${ws.resident.slod}  of ${ws.sectors}\n` +
+        `jobs ${ws.running} running ${ws.queued} queued  built ${ws.built} (${ws.cached} cached, ${ws.buildMsAvg} ms avg)\n` +
+        `load latency p50 ${ws.latency.p50} p95 ${ws.latency.p95} ms  near missing ${ws.nearMissing}\n` +
+        `resident ${(ws.triangles / 1e6).toFixed(2)} M tris  buffers ${(ws.bufferBytes / 2 ** 20).toFixed(0)} MiB  textures ${ws.textures} ${(ws.textureBytes / 2 ** 20).toFixed(0)} MiB\n` : '') +
+      `GPU mem ~${mem.gpuMB} MiB  JS heap ${mem.jsHeapMB ?? 'n/a'} MiB  ${canvas.width}x${canvas.height}  ${world?.q.name ?? ''}\n` +
+      `pos ${cam.pos.map((v) => v.toFixed(0)).join(', ')}  yaw ${cam.yaw.toFixed(2)}  speed ${speed.toFixed(0)}` +
+      (world?.sky?.state ? `\nsky ${world.sky.tsecRid.toString(16)}  clear ${world.sky.state.clearColor.map((v) => v.toFixed(2)).join(',')}` : '');
+  }
 }
 requestAnimationFrame(frame);
 
@@ -221,6 +261,8 @@ $('pick').addEventListener('click', async () => {
 $('dev').addEventListener('click', () => useInstall(new HttpRangeFS()));
 $('world').addEventListener('change', () => pickWorld());
 $('load').addEventListener('click', () => load());
+$('quality').addEventListener('change', () => (window as any).mxo.setQuality($<HTMLSelectElement>('quality').value));
+$('clear').addEventListener('click', () => (window as any).mxo.clearCache());
 
 // Dev server exposes the install at /install/ when MXO_INSTALL is set (vite.config.ts).
 fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
