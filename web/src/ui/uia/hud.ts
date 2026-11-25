@@ -28,7 +28,7 @@ import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { UIA_CSS, renderUia, layoutTextures, richText, fillParams, UiaView, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
-import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow } from './modules';
+import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
 
 /** The layouts the HUD uses: rezmap rids (resource/interface/GUI/layouts/800x600/<name>.uia) and the root each must have. */
 export const HUD_LAYOUTS = {
@@ -86,7 +86,7 @@ export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
       errors.push(msg);
     }
   }));
-  // [modules] the feature modules' layouts (./modules.ts), checked the same way, never required.
+  // [modules] the feature modules' layouts (./modules.ts: missions, items …), checked the same way, never required.
   const extra: Record<string, UiaLayout> = {};
   await Promise.all(moduleLayouts().map(async (d) => {
     try {
@@ -670,50 +670,11 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   send.ping();
 
   // ================================================================ windows
-  const windows: Record<WindowName, ModuleWindow> = {} as any;
+  // The HUD's own windows and the modules' (./modules.ts), by name.
+  const windows: Record<string, ModuleWindow> = {};
   const closeOn = (view: UiaView | undefined, names: string[], win: WindowName) => { if (view) for (const n of names) view.onClick(n, () => toggle(win, false)); };
 
-  // ---------------------------------------------------------------- inventory (Inventory.uia)
-  const inv = mount('inventory', ['Inventory_Base'], false);
-  let bag = 0, selSlot: number | null = null;
-  const BAG = 16;
-  if (inv) {
-    closeOn(inv, ['Inventory_Button_Close'], 'inventory');
-    for (let b = 1; b <= 6; b++) inv.onClick('Inventory_Option_Bag' + b, () => { bag = b - 1; renderInventory(); });
-    inv.onClick('Inventory_Button_Recycle', () => { if (selSlot != null) send.useItem(selSlot); });
-    inv.node('Inventory_Button_Recycle')!.el.title = 'Use the selected item (80 c6)';
-  }
-  function renderInventory() {
-    if (!inv || !isVisible('inventory')) return;
-    for (let b = 1; b <= 6; b++) inv.checked('Inventory_Option_Bag' + b, b - 1 === bag);
-    const grid = inv.content('Inventory_List', 'uia-grid')!;
-    grid.innerHTML = '';
-    for (let s = bag * BAG; s < (bag + 1) * BAG; s++) {
-      const it = state.inventory.get(s);
-      const cell = h('div', { class: 'uia-cell' + (selSlot === s ? ' sel' : '') });
-      cell.addEventListener('click', () => {
-        if (it) selSlot = selSlot === s ? null : s;
-        else if (selSlot != null) { send.moveItem(selSlot, s); selSlot = null; }
-        renderInventory();
-      });
-      cell.addEventListener('dblclick', () => { if (it) send.useItem(s); });
-      if (it) {
-        const n = it.ability ? named('ability', it.ability.id) : named('item', it.goid);
-        cell.title = n.name + (n.description ? '\n' + n.description : '');
-        if (n.icon) cell.style.backgroundImage = `url("${n.icon}")`;
-        else cell.append(h('span', { class: 'uia-celltxt' }, n.name));
-        if (it.count > 1) { const c = txt(String(it.count), '#fff', 1); c.classList.add('uia-count'); cell.append(c); }
-      }
-      grid.append(cell);
-    }
-    const sel = selSlot != null ? state.inventory.get(selSlot) : undefined;
-    const sn = sel ? (sel.ability ? named('ability', sel.ability.id) : named('item', sel.goid)) : undefined;
-    inv.text('Inventory_ShortName', sn ? `${sn.name}${sel!.count > 1 ? ' ×' + sel!.count : ''}` : `${state.inventory.size} items`);
-    inv.disabled('Inventory_Button_Recycle', !sel);
-    // "Information: %U": the client's own label, with its parameter filled.
-    inv.textParams('Inventory_Info_Label', state.info.toLocaleString());
-  }
-  windows.inventory = { ids: ['inventory'], render: renderInventory };
+  // Inventory (Inventory.uia, with the paper doll) is a window module: src/ui/items/inventory.ts.
 
   // ---------------------------------------------------------------- missions: the Stage 8 module (./missions.ts, via ./modules.ts)
   // MissionContact, MissionSelection, MissionMoreInfo, MissionStatus, MiniObjectives, the dialogue popup and the rest.
@@ -850,63 +811,18 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   }
   windows.character = { ids: ['statusCommon', 'statusBase'], render: renderCharacter };
 
-  // ---------------------------------------------------------------- abilities (InGame_Abilities.uia)
-  const abil = mount('abilities', ['Frame', 'CUIWindow-14', 'Button_Close', 'CUIStaticText-0'], false);
-  let selAbility: number | null = null;
-  if (abil) {
-    closeOn(abil, ['Button_Close', 'close'], 'abilities');
-    abil.checked('CS_Abilities_Option_List', true);
-    for (const n of ['CS_Abilities_Option_Tree', 'CS_Dsc_Button_Back', 'CS_Abilities_Description_LevelUpButton']) abil.disabled(n, true);
-    abil.show('CS_Abilities_MiniTreeFrame', false);
-    abil.show('CS_Dsc_Button_Back', false);
-    abil.text('CUIStaticText-0', 'Abilities');
-  }
-  function renderAbilities() {
-    if (!abil || !isVisible('abilities')) return;
-    const loadedById = new Map([...state.loaded.entries()].map(([slot, a]) => [a.id, slot]));
-    abil.text('CS_Abilities_Discipline_Label', `${state.known.length} known · ${state.loaded.size} loaded`);
-    abil.progress('CS_Progress_Abilities_Active', state.known.length ? state.loaded.size / state.known.length : 0);
-    abil.text('CS_MemCost_Numeric_Status', `${state.loaded.size} loaded (margin 06 + 80 b2/b3)`);
-    const list = abil.content('CS_Abilities_Discipline_BG', 'uia-list uia-ablist')!;
-    const top = list.scrollTop;
-    list.innerHTML = '';
-    const seen = new Set<number>();
-    for (const a of state.known) {
-      if (seen.has(a.id)) continue;
-      seen.add(a.id);
-      const n = named('ability', a.id);
-      const slot = loadedById.get(a.id);
-      const row = h('div', { class: 'uia-row' + (selAbility === a.id ? ' sel' : ''), onclick: () => { selAbility = a.id; renderAbilities(); } });
-      const ic = h('i', { class: 'uia-icon' });
-      if (n.icon) ic.style.backgroundImage = `url("${n.icon}")`;
-      ic.addEventListener('dblclick', () => send.cast(a.id));
-      const nm = txt(n.name, color(slot != null ? 'Text_Equipped' : 'Text_Normal', slot != null ? '#7f7' : '#fff'));
-      nm.style.flex = '1';
-      row.append(ic, nm, txt(`Lv ${a.level}`, color('Text_Disabled')),
-        artButton(slot != null ? 'Unload' : 'Load', () => (slot != null ? send.unload(a.id, slot) : send.load(a.id, a.level, a.slot)), 52, 18));
-      list.append(row);
-    }
-    list.scrollTop = top;
-    const sel = selAbility != null ? state.known.find((k) => k.id === selAbility) : undefined;
-    const n = sel ? named('ability', sel.id) : undefined;
-    abil.text('CS_Abilities_Description_Name', n?.name ?? 'Select an ability');
-    abil.text('CS_Abilities_Description_Level', sel ? String(sel.level) : '');
-    abil.text('CS_Abilities_Description_Info', sel ? (loadedById.has(sel.id) ? 'Loaded' : 'Not loaded') : '');
-    abil.text('CS_Abilities_Description_Cost', sel ? `ability ${sel.id}` : '');
-    abil.icon('CS_Abilities_Description_Icon', n?.icon);
-    const d = abil.content('CS_Abilities_Description_List', 'uia-list')!;
-    if (!d.classList.contains('uia-noscrollbar')) abil.bindScroll('CS_Abilities_Description_Slider', d);
-    d.innerHTML = '';
-    if (n?.description) d.append(line(n.description));
-    if (sel) d.append(artButton('Use', () => send.cast(sel.id), 60, 20));
-  }
-  windows.abilities = { ids: ['abilities'], render: renderAbilities };
+  // Abilities (InGame_Abilities.uia, the loadout and memory) is a window module: src/ui/items/abilities.ts.
 
-  // ================================================================ feature modules (./modules.ts: Stage 8 missions …)
+  // ================================================================ feature modules (./modules.ts: Stage 8 missions, items …)
   const host: UiaModuleHost = {
     core, ctx, art: L.art, fonts, strings: L.strings,
     layout: (key) => L.extra[key] ?? L.layouts[key as HudLayoutKey],
-    mount: (l, roots, o) => mountLayout(l, roots, o.visible ?? false, o.id, o.movable ?? true, o.follow),
+    mount: ((l: UiaLayout | string, roots?: (string | UiaWidget)[], o: Partial<MountOptions> = {}) => {
+      // By key: a module layout or one of the HUD's own (undefined when this install lacks it).
+      const layout = typeof l === 'string' ? L.extra[l] ?? L.layouts[l as HudLayoutKey] : l;
+      if (!layout) return undefined;
+      return mountLayout(layout, roots, o.visible ?? false, o.id ?? (typeof l === 'string' ? l : layout.roots[0]?.name ?? 'module'), o.movable ?? true, o.follow);
+    }) as UiaModuleHost['mount'],
     view: (id) => placed.get(id)?.view,
     setVisible, isVisible,
     place: (id) => { const p = placed.get(id); if (p) placeOne(p); },
@@ -921,12 +837,13 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   }
 
   // ================================================================ toggling, render loop
-  function toggle(name: WindowName, open?: boolean) {
+  function toggle(name: ModuleWindowName, open?: boolean) {
     const w = windows[name];
     if (w?.toggle) { w.toggle(open); return; }
     const ids = w ? w.ids.filter((id) => placed.has(id)) : [];
     if (!ids.length) { state.sys(`The ${name} layout is not available in this install (use ?hud=css).`); state.changed(); return; }
     const show = open ?? !ids.some(isVisible);
+    if (w.onToggle?.(show) === false) return;
     for (const id of ids) setVisible(id, show);
     if (show) w.render();
   }
@@ -1069,7 +986,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     restoreWindows(ids) {
       for (const id of ids) {
         if (id === 'panel-hud-options') { toggleOptions(true); continue; }
-        const win = (Object.entries(windows) as [WindowName, { ids: string[] }][]).find(([, w]) => w.ids.includes(id));
+        const win = Object.entries(windows).find(([, w]) => w.ids.includes(id));
         if (win) toggle(win[0], true); else setVisible(id, true);
       }
     },

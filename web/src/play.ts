@@ -35,6 +35,7 @@ import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
+import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
 import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
@@ -179,6 +180,10 @@ watch.on((what, e) => {
   }
 });
 
+// [items] Stage 8 lane A: the own avatar follows equip / unequip, ability effects play, ?e2e=items (src/ui/items/mount.ts)
+const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log, district: () => net.district, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to) });
+(window as any).mxoItemsMount = items;
+
 // ---------------------------------------------------------------- install
 let gfxPanel: SettingsPanel | undefined;
 async function useInstall(fs: InstallFS) {
@@ -273,6 +278,8 @@ async function login() {
         objects?.noteCreations(r.events);
         // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
+        // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
+        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs && !ev.guessed) gameHud?.state.onSelfAttrs(ev.attrs);
         onOwnCorrection();
       }
     }
@@ -1371,6 +1378,15 @@ async function e2e() {
     if (params.get('e2e') === 'create') {
       out.create = await createE2e();
       out.pass = (out.create as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
+    if (params.get('e2e') === 'items') {
+      // [items] a fresh character (trait and attribute rows, as creation saves them), so every rule is the server's own
+      const handle = 'Itm' + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+      await createCharacter({ handle, first: 'Item', last: 'Tester', background: 'Created by the mxo-web items e2e', trait: 304 });
+      if (client!.hello!.observer) await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
+      out.items = await items.e2e({ short: params.get('short') === '1' });
+      out.pass = (out.items as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
     if (params.get('e2e') === 'world') {

@@ -21,6 +21,8 @@ import { mountUiaHud, loadHudLayouts } from './uia/hud';
 import './uia/missions';
 import type { HudState } from './state';
 import type { GameData } from './data';
+// Stage 8 lane A windows (inventory, abilities, upgrade, loot) register with the .uia HUD on import.
+import './items';
 
 export type { HudGame } from './core';
 export type { HudSkin, PanelOptions } from './css';

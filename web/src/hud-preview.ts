@@ -51,6 +51,13 @@ sys('You do not have this ability loaded.'); sys('You enter combat.'); sys('Char
 sys('Crow Bars Braggart successfully hit Preview with a Speed Twin WestTek 49SAs for 13 damage.', 'ability');
 say('WebRunner', 'anyone up for the Courier mission in Richland?'); say('Preview', '?tactic power'); say('Ghost', 'meet at Mara hardline', 'team');
 say('Morpheus', 'The Matrix has you.', 'tell');
+// [items] bag, paper doll and archive for the Stage 8 inventory / abilities / upgrade windows (synthetic)
+for (const [slot, goid, count] of [[1, 7332, 12], [2, 39412, 3], [3, 2399, 5], [4, 47260, 1], [5, 2565, 1], [0x65, 47261, 1], [0x61, 43016, 1]]) s.inventory.set(slot, { slot, goid, count, purity: 0 });
+for (const [slot, id, level, loaded] of [[0, 2, 12, 1], [1, 198, 5, 1], [2, 57, 3, 1], [3, 12, 1, 0], [4, 188, 1, 0], [5, 184, 2, 0]]) {
+  s.known.push({ slot, descriptor: (0x80000000 | (id << 10) | level) >>> 0, id, level });
+  if (loaded) s.loaded.set(slot, { id, level });
+}
+for (const [id, v] of [[0x4e, 24], [0x4f, 27], [0x51, 28], [0x52, 25], [0x54, 26]]) s.attributes.set(id, v);
 s.changed();
 /** Feeds a synthetic server record (hex) through the stand-in client, e.g. the Stage 8 mission records. */
 const server = (h: string) => {

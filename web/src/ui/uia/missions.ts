@@ -403,7 +403,9 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   lootV?.onClick('Container_Button_TakeAll', () => { ms.takeAll(); host.setVisible('missionLoot', false); });
   lootV?.onClick('Container_Button_Close', () => host.setVisible('missionLoot', false));
   function showLoot(l: M.Loot) {
-    if (!lootV) return;
+    // [items] One Container window: when the items module's loot window is mounted (src/ui/items/loot.ts), it shows
+    // every 81 19 (corpses and mission containers, with Take All / Close); this one only without it.
+    if (!lootV || host.view('loot')) return;
     lootV.text('Container_Title', S(l.titleId) ?? S(STR.loot) ?? 'Loot', col('Text_TitleBar', '#9cf'));
     const list = rows(lootV, 'Container_List', 'Container_Slider')!;
     list.replaceChildren();
