@@ -128,7 +128,18 @@ export class ItemsModel {
         return true;
       }
       case 0x811a: if (isLootClosed(b) && this.loot) { this.loot.open = false; return true; } return false;
-      case 0x80b8: { const u = parseUpgraded(b); if (!u) return false; this.upgrades.push({ at, ability: u.ability, level: u.level, ok: u.status === 0 }); return true; }
+      case 0x80b8: {
+        const u = parseUpgraded(b);
+        if (!u) return false;
+        const ok = u.status === 0;
+        this.upgrades.push({ at, ability: u.ability, level: u.level, ok });
+        // The new level applies to the archive row and, when loaded, to the loadout (the server sends no 80 b2 for it).
+        if (ok) {
+          for (const k of this.hud.known) if (k.id === u.ability && isAbilityDescriptor(k.descriptor)) { k.level = u.level; k.descriptor = (0x80000000 | (u.ability << 10) | u.level) >>> 0; }
+          for (const a of this.hud.loaded.values()) if (a.id === u.ability) a.level = u.level;
+        }
+        return true;
+      }
       case 0x80b6: {
         const r = parseAttributeReply(b);
         if (!r) return false;
