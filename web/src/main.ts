@@ -263,6 +263,8 @@ function memory() {
     cam.pos = centre as [number, number, number]; cam.yaw = yaw0; cam.pitch = pitch0;
     return out;
   },
+  /** One frame with a fixed time step (ms), outside rAF (hidden tabs, scripted captures). */
+  async step(ms = 1000 / 60) { const now = performance.now(); last = now - ms; tick(now); await renderer?.device.queue.onSubmittedWorkDone(); },
   /**
    * Animated pedestrians walking in circles in front of the camera at height `y` (default: 165 below the eye), to
    * check skinned motion vectors (no TAA ghosting), character shadows and character shading.
