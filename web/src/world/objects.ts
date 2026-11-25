@@ -37,6 +37,8 @@ import { Character } from '../character/character';
 import { CharacterLibrary, type CharacterModel } from '../character/library';
 import { CharacterRenderer } from '../render/skinned';
 import type { Drawable, FrameContext } from '../render/renderer';
+import type { MotionContext } from '../render/post/contract';
+import type { ShadowContext } from '../render/post/shadows';
 import type { Entity } from '../game/entities';
 import { attrPosition, objectClass } from '../net/views';
 import { GOB_PACK, GOB_START, parseGobHeader, parseGobIndex } from '../ui/install/gob';
@@ -511,12 +513,19 @@ export class WorldObjects extends ObjectIndex implements Drawable {
         else if (w.state === DOOR_STATE.closed && s.clips?.closing) {
           // closed after closing: hold the closing clip's last frame (it is already there if it played)
           c.player.play(s.clips.closing, { loop: false, restart: false, fade: 0 });
+        } else if (w.state == null) {
+          // No live view (never opened, or the server deleted it after closing): the bind pose, which is shut.
+          c.player.stop();
         }
       }
     }
     this.stats.drawn = drawn;
     this.renderer.update(dt);
   }
+
+  /** [render] motion vectors (a swinging door moves; TAA) and sun shadows, as Avatars forwards them. */
+  drawMotion(ctx: MotionContext): void { this.renderer.drawMotion(ctx); }
+  drawShadow(ctx: ShadowContext): void { this.renderer.drawShadow(ctx); }
 
   draw(f: FrameContext): void {
     const r = this.renderer.draw(f.pass, f.viewProj, f.eye);

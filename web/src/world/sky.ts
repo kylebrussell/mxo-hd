@@ -8,6 +8,7 @@
  */
 import type { Drawable, FrameContext, Renderer } from '../render/renderer';
 import { DEPTH_FORMAT, FRAME_WGSL } from '../render/renderer';
+import { sampleCountFor } from '../render/post/contract';
 import { RGB, SkyState, Tsec, skyAt } from '../formats/sky';
 import type { StaticMesh } from '../formats/mesh';
 import type { Executor } from '../workers/pool';
@@ -28,7 +29,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
   let c = textureSample(tex, samp, i.uv);
-  return vec4f(c.rgb * layer.tint.rgb, c.a * layer.tint.a);
+  return vec4f(c.rgb * toScene(layer.tint.rgb), c.a * layer.tint.a);
 }`;
 
 type LayerName = 'cloudDome' | 'skyDome' | 'skyPan' | 'fogRim';
@@ -83,6 +84,7 @@ export class Sky implements Drawable {
       } }, ...(this.r.motionFormat ? [{ format: this.r.motionFormat, writeMask: 0 }] : [])] }, // no motion output: the sky is at infinity
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
+      multisample: { count: sampleCountFor(this.r.format) }, // [render] the scene's MSAA
     });
     for (const name of ['cloudDome', 'skyDome', 'skyPan', 'fogRim'] as LayerName[]) {
       const mesh = a.meshes[name];
