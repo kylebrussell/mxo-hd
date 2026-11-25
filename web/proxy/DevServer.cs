@@ -132,6 +132,21 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
         return (v[0], v[1], v[2], v[3]);
     }
 
+    /// <summary>The rsivalues row of a character (hds getRsiValues order: sex, body, hat, face, shirt, coat, pants, shoes,
+    /// gloves, glasses, hair, facialdetail, shirtcolor, pantscolor, coatcolor, shoecolor, glassescolor, haircolor, skintone,
+    /// tattoo, facialdetailcolor, leggins), for the character-select avatars; the browser packs it (src/game/rsi-pack.ts).</summary>
+    public async Task<(uint CharId, int[] Values)[]> RsiValuesAsync(string user)
+    {
+        if (user.Length is 0 or > 32 || !user.All(char.IsAsciiLetterOrDigit)) throw new ArgumentException("bad user");
+        string rows = (await Database.ExecuteAsync(
+            "SELECT c.charId, r.sex, r.body, r.hat, r.face, r.shirt, r.coat, r.pants, r.shoes, r.gloves, r.glasses, r.hair, r.facialdetail, " +
+            "r.shirtcolor, r.pantscolor, r.coatcolor, r.shoecolor, r.glassescolor, r.haircolor, r.skintone, r.tattoo, r.facialdetailcolor, r.leggins " +
+            $"FROM characters c JOIN users u ON u.userId = c.userId JOIN rsivalues r ON r.charid = c.charId WHERE u.username = '{user}' AND c.is_deleted = 0")).Trim();
+        if (rows.Length == 0) return Array.Empty<(uint, int[])>();
+        return rows.Split('\n').Select(l => l.Trim().Split('\t')).Where(f => f.Length == 23)
+            .Select(f => (uint.Parse(f[0]), f.Skip(1).Select(v => int.TryParse(v, out int x) ? x : 0).ToArray())).ToArray();
+    }
+
     /// <summary>
     /// Drops databases this proxy left after a hard kill: mxotest_&lt;Label&gt;_* only (never mxotest_run_* or anything else,
     /// which other sessions' harness runs own). Same `docker exec` pattern as scripts/throwaway-db.sh; no passwords here.

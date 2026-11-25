@@ -11,9 +11,11 @@ namespace MxoProxy;
 /// WorldSession), so the browser needs no legacy crypto and a throttled background tab can't get the player dropped.
 ///
 /// Browser to proxy:  {t:"login", user, pass} {t:"select", charId} {t:"rpc", hex} {t:"view", hex} {t:"logout"}
+///                    {t:"deselect"} (back to character select: the world and margin sessions close, the login stays)
+///                    {t:"create", handle, first, last, background, trait, appearance[16]} (margin 0a + 0c, then into the world)
 /// Proxy to browser:  {t:"hello"} {t:"auth", userId, characters} {t:"margin", charId, sections, records[{type,name,hex}]} {t:"udp"}
 ///                    {t:"rpc", src, n, hex} {t:"view", src, hex} {t:"creation", src, view, goid, spawn, name, attrs}
-///                    {t:"problem", src, text} {t:"error", text}
+///                    {t:"deselected", charId} {t:"created", charId, handle} {t:"problem", src, text} {t:"error", text}
 /// The proxy doesn't interpret game records: the browser decodes RPCs and view lists (src/net/protocol.ts).
 /// </summary>
 public sealed class BrowserSession : IDisposable
@@ -28,6 +30,10 @@ public sealed class BrowserSession : IDisposable
     private MarginSession? margin;
     private WorldSession? world;
     private Task? pump;
+    /// <summary>Stops the current world session's pump (a new one starts with each select).</summary>
+    private CancellationTokenSource? worldStop;
+    /// <summary>Characters this connection created (not in the auth ticket's list).</summary>
+    private readonly HashSet<uint> created = new();
     public string Id { get; } = Guid.NewGuid().ToString("N")[..6];
     public uint CharId { get; private set; }
 
@@ -105,7 +111,7 @@ public sealed class BrowserSession : IDisposable
                 if (ticket == null) throw new InvalidOperationException("log in first");
                 if (margin != null) throw new InvalidOperationException("a character is already loaded on this connection");
                 uint charId = m.GetProperty("charId").GetUInt32();
-                if (ticket.Characters.All(c => c.CharId != charId)) throw new InvalidOperationException("not one of this account's characters");
+                if (ticket.Characters.All(c => c.CharId != charId) && !created.Contains(charId)) throw new InvalidOperationException("not one of this account's characters");
                 using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
                 margin = new MarginSession();
                 try
@@ -120,22 +126,52 @@ public sealed class BrowserSession : IDisposable
                     margin = null;
                     throw;
                 }
-                CharId = charId;
-                // The character data blocks as the margin sent them (one per data type, the 0x0c UI chunks joined), raw:
-                // the browser decodes them (src/net/margin.ts), as it does RPCs.
-                await SendAsync(new
+                await EnterWorldAsync(charId, timeout.Token);
+                break;
+            }
+            case "create":
+            {
+                // Margin character creation (mxo-hd docs/CHARACTER-CREATION-PERSONALITY.md, HeadlessClient
+                // CharacterCreationWire / ScenariosCharacterCreation): 0a reserves the handle, 0c creates the character
+                // and the margin answers with its data blocks, as a load does; the first world entry uses the same margin.
+                if (ticket == null) throw new InvalidOperationException("log in first");
+                if (margin != null) throw new InvalidOperationException("a character is already loaded on this connection");
+                string handle = m.GetProperty("handle").GetString() ?? "";
+                if (handle.Length is < 3 or > 31 || !handle.All(char.IsAsciiLetterOrDigit)) throw new InvalidOperationException("handle: 3 to 31 letters or digits");
+                string Text(string name) => m.TryGetProperty(name, out JsonElement e) ? e.GetString() ?? "" : "";
+                uint trait = m.TryGetProperty("trait", out JsonElement t) ? t.GetUInt32() : 308;
+                uint[]? appearance = m.TryGetProperty("appearance", out JsonElement a) && a.ValueKind == JsonValueKind.Array
+                    ? a.EnumerateArray().Select(x => x.GetUInt32()).ToArray() : null;
+                byte[] body = CharacterCreationWire.Create(trait, Text("first"), Text("last"), Text("background"), "", appearance);
+                using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+                margin = new MarginSession();
+                uint charId;
+                try
                 {
-                    t = "margin", charId, sections = margin.CharacterData.Keys.OrderBy(k => k).ToArray(),
-                    records = margin.CharacterData.OrderBy(kv => kv.Key)
-                        .Select(kv => new { type = kv.Key, name = MarginTypeName(kv.Key), hex = WireFormat.ToHex(kv.Value) }).ToArray(),
-                });
-                // Margin must stay open for the whole world session (the server answers the UDP open on it).
-                world = new WorldSession(server.Host, server.WorldPort);
-                pump = Task.Run(() => PumpAsync(world, "self", stop.Token));
-                world.SendSessionRequest(charId);
-                await margin.WaitForUdpSessionAsync(timeout.Token);
-                log($"[{Id}] world session up for char {charId}");
-                await SendAsync(new { t = "udp", charId });
+                    await margin.ConnectAsync(server.Host, server.MarginPort, ticket, timeout.Token);
+                    charId = await margin.ReserveCharacterAsync(handle, timeout.Token);
+                    await margin.CreateCharacterAsync(charId, body, timeout.Token);
+                }
+                catch
+                {
+                    margin.Dispose();
+                    margin = null;
+                    throw;
+                }
+                created.Add(charId);
+                log($"[{Id}] created character {handle} ({charId})");
+                await SendAsync(new { t = "created", charId, handle });
+                await EnterWorldAsync(charId, timeout.Token);
+                break;
+            }
+            case "deselect":
+            {
+                // Back to character select: close this character's world and margin sessions, keep the login. The server
+                // releases the character when it reaps the silent UDP endpoint (30 s), as after any disconnect.
+                uint was = CharId;
+                StopWorld();
+                log($"[{Id}] deselected character {was}");
+                await SendAsync(new { t = "deselected", charId = was });
                 break;
             }
             case "rpc":
@@ -150,6 +186,44 @@ public sealed class BrowserSession : IDisposable
             default:
                 throw new InvalidOperationException("unknown message " + type);
         }
+    }
+
+    /// <summary>After a load or a creation: forward the margin's data blocks, open the world session, wait for the margin's 11.</summary>
+    private async Task EnterWorldAsync(uint charId, CancellationToken cancel)
+    {
+        CharId = charId;
+        // The character data blocks as the margin sent them (one per data type, the 0x0c UI chunks joined), raw:
+        // the browser decodes them (src/net/margin.ts), as it does RPCs.
+        await SendAsync(new
+        {
+            t = "margin", charId, sections = margin!.CharacterData.Keys.OrderBy(k => k).ToArray(),
+            records = margin.CharacterData.OrderBy(kv => kv.Key)
+                .Select(kv => new { type = kv.Key, name = MarginTypeName(kv.Key), hex = WireFormat.ToHex(kv.Value) }).ToArray(),
+        });
+        // Margin must stay open for the whole world session (the server answers the UDP open on it).
+        world = new WorldSession(server.Host, server.WorldPort);
+        worldStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        CancellationToken token = worldStop.Token;
+        WorldSession w = world;
+        pump = Task.Run(() => PumpAsync(w, "self", token));
+        world.SendSessionRequest(charId);
+        await margin.WaitForUdpSessionAsync(cancel);
+        log($"[{Id}] world session up for char {charId}");
+        await SendAsync(new { t = "udp", charId });
+    }
+
+    private void StopWorld()
+    {
+        worldStop?.Cancel();
+        try { pump?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        worldStop?.Dispose();
+        worldStop = null;
+        pump = null;
+        world?.Dispose();
+        world = null;
+        margin?.Dispose();
+        margin = null;
+        CharId = 0;
     }
 
     /// <summary>Margin character data types (hds/margin/MarginClient.cs loadCharacter), as a tag for the browser.</summary>
@@ -197,8 +271,7 @@ public sealed class BrowserSession : IDisposable
     {
         if (stop.IsCancellationRequested) return;
         stop.Cancel();
-        world?.Dispose();
-        margin?.Dispose();
+        StopWorld();
         log($"[{Id}] closed");
     }
 }

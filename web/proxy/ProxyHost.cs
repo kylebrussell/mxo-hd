@@ -73,6 +73,8 @@ public static class ProxyHost
                     var saved = await dev.SavedPositionAsync(handle);
                     return saved == null ? Results.NotFound() : Results.Json(new { handle, saved.Value.X, saved.Value.Y, saved.Value.Z, saved.Value.Rotation });
                 });
+                app.MapGet("/dev/rsi", async (string user) =>
+                    Results.Json((await dev.RsiValuesAsync(user)).Select(r => new { charId = r.CharId, values = r.Values })));
                 app.MapGet("/dev/log", (string? q, int? n) =>
                 {
                     string[] lines = q == null ? dev.Server.OutputTail(n ?? 100).Split('\n') : dev.Server.OutputLines(q).TakeLast(n ?? 100).ToArray();
