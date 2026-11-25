@@ -97,6 +97,8 @@ export class InputPanel {
     for (const ev of ['pointerdown', 'click', 'wheel', 'keyup'] as const) this.el.addEventListener(ev, (e) => e.stopPropagation());
     this.el.addEventListener('contextmenu', (e) => e.preventDefault());
     this.offStore = input.store.subscribe(() => { if (!this.waiting) this.render(); });
+    // Escape closes the floating window (while not waiting for a control: there it cancels the wait).
+    addEventListener('keydown', (e) => { if (e.code === 'Escape' && !o.embedded && this.visible && !this.waiting) this.toggle(false); });
     this.render();
   }
 
