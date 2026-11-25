@@ -44,6 +44,8 @@ import { attrPosition, objectClass } from '../net/views';
 import { GOB_PACK, GOB_START, parseGobHeader, parseGobIndex } from '../ui/install/gob';
 import type { ByteSource } from '../vfs';
 import type { NavHit } from './nav';
+import { BOOTH_GOID, PANEL_GOID } from '../net/session';
+import type { TransportSpace } from '../formats/codf';
 
 export type V3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -68,6 +70,12 @@ export function staticUseRecord(mxoId: number, use = 3): Uint8Array {
 export function dynamicUseRecord(view: number, spawn: number, use: number): Uint8Array {
   return new Uint8Array([0x80, 0xc7, view & 0xff, (view >> 8) & 0xff, spawn & 0xff, (spawn >> 8) & 0xff, use, 0x00]);
 }
+
+/**
+ * Non-door statics drawn from their gob model: hardline booths (goid 592 Hardline_PhoneBooth, a .moa). Elevator panels
+ * (6952) have no model of their own: they are part of the building mesh.
+ */
+export const DRAWN_GOIDS = new Set<number>([BOOTH_GOID]);
 
 export const mxoIdOf = (sector: number, staticId: number) => ((sector << 20) | (staticId & 0xfffff)) >>> 0;
 
@@ -298,6 +306,62 @@ export class ObjectIndex {
     this.stats.sectors++; this.stats.statics = this.statics.length;
   }
 
+  /** Forget everything (a world change: the next world's statics come in through addStatics). */
+  resetIndex(): void {
+    this.statics.length = 0;
+    this.byId.clear(); this.bySector.clear(); this.views.clear(); this.createdStatic.clear();
+    this.past.length = 0;
+    Object.assign(this.stats, { sectors: 0, statics: 0, doors: 0, drawn: 0, views: 0, gateBlocks: 0, gatePasses: 0 });
+  }
+
+  /**
+   * Usable statics near a point (world x, z; feet height), nearest first: doors, hardline booths and elevator panels
+   * (src/net/session.ts BOOTH_GOID / PANEL_GOID). One per server id.
+   */
+  usableNear(x: number, feet: number, z: number, radius = 250, height = 250): { o: StaticObject; kind: 'door' | 'booth' | 'panel'; d: number }[] {
+    const out: { o: StaticObject; kind: 'door' | 'booth' | 'panel'; d: number }[] = [];
+    const seen = new Set<number>();
+    for (const o of this.statics) {
+      const kind = o.door ? 'door' : o.goid === BOOTH_GOID ? 'booth' : o.goid === PANEL_GOID ? 'panel' : null;
+      if (!kind || seen.has(o.mxoId) || Math.abs(o.pos[1] - feet) > height) continue;
+      const d = Math.hypot(o.pos[0] - x, o.pos[2] - z);
+      if (d <= radius) { out.push({ o, kind, d }); seen.add(o.mxoId); }
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+
+  /** Each sector's elevator floors from <world>.cooked_cod (src/formats/codf.ts), in TransportSpace order. */
+  readonly transport = new Map<number, TransportSpace[]>();
+  setTransportSpaces(sector: number, spaces: TransportSpace[]) { this.transport.set(sector, spaces); }
+
+  /** A sector's elevator panels, one per static id, by static id (the k-th is TransportSpace k). */
+  private sectorPanels(sector: number): StaticObject[] {
+    const seen = new Set<number>();
+    const out: StaticObject[] = [];
+    for (const o of this.bySector.get(sector) ?? []) if (o.goid === PANEL_GOID && !seen.has(o.staticId)) { seen.add(o.staticId); out.push(o); }
+    return out.sort((a, b) => a.staticId - b.staticId);
+  }
+
+  /**
+   * A panel's floor and its shaft: from the cooked_cod (the k-th panel of a sector by static id is TransportSpace k;
+   * its group is the shaft, its TSSI the floor, button = TSSI + 1, TSPI the region 81 3f sends: hds Elevators.cs).
+   * Without cooked data (or when the counts disagree): the panels standing above each other, bottom first.
+   */
+  elevatorShaft(panel: StaticObject, tolerance = 40): { panel: StaticObject; button: number; region: number | null }[] {
+    const panels = this.sectorPanels(panel.sector);
+    const spaces = this.transport.get(panel.sector);
+    if (spaces && spaces.length === panels.length) {
+      const k = panels.findIndex((p) => p.staticId === panel.staticId);
+      const me = spaces[k];
+      if (me) {
+        return panels.map((p, i) => ({ p, s: spaces[i] })).filter((x) => x.s.group === me.group)
+          .sort((a, b) => a.s.floor - b.s.floor).map((x) => ({ panel: x.p, button: x.s.floor + 1, region: x.s.region }));
+      }
+    }
+    return panels.filter((o) => Math.abs(o.pos[0] - panel.pos[0]) <= tolerance && Math.abs(o.pos[2] - panel.pos[2]) <= tolerance)
+      .sort((a, b) => a.pos[1] - b.pos[1]).map((p, i) => ({ panel: p, button: i + 1, region: null }));
+  }
+
   /** Doors near a point (world x, z; feet height), nearest first. */
   doorsNear(x: number, feet: number, z: number, radius = 300, height = 250): StaticObject[] {
     const out: StaticObject[] = [];
@@ -334,7 +398,7 @@ export class ObjectIndex {
       if (v) v.statik = this.resolve(ev.staticId, v.entity) ?? v.statik;
     }
   }
-  private createdStatic = new Map<number, number>();
+  protected createdStatic = new Map<number, number>();
 
   /** Of the statics a server id names, the one of the view's goid nearest the view. */
   private resolve(mxoId: number, e: Entity): StaticObject | null {
@@ -492,10 +556,10 @@ export class WorldObjects extends ObjectIndex implements Drawable {
       const yaw = v.statik?.yaw ?? (e.attrs.Orientation?.length === 16 ? yawOf(quatOf(e.attrs.Orientation)) : 0);
       want.set(v.statik ? 's' + v.statik.key : 'v' + e.view, { goid: e.goid, pos, yaw, state: v.state });
     }
-    // Closed doors from the statics; of the statics one server id names at one spot, the first only.
+    // Closed doors and hardline booths from the statics; of the statics one server id names at one spot, the first only.
     const placed = new Map<number, V3[]>();
     for (const o of this.statics) {
-      if (!o.door || live.has(o.mxoId) || !near(o.pos)) continue;
+      if (!(o.door || DRAWN_GOIDS.has(o.goid)) || live.has(o.mxoId) || !near(o.pos)) continue;
       const at = placed.get(o.mxoId);
       if (at?.some((p) => Math.hypot(p[0] - o.pos[0], p[1] - o.pos[1], p[2] - o.pos[2]) < 5)) continue;
       if (at) at.push(o.pos); else placed.set(o.mxoId, [o.pos]);
