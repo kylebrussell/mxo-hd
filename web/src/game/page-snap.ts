@@ -43,8 +43,15 @@ export function backgroundBox(size: string, pos: string, w: number, h: number, i
   return { x: off(px0, w - bw), y: off(py0, h - bh), w: bw, h: bh };
 }
 
-async function paint(g: CanvasRenderingContext2D, el: Element, alpha: number, skip: Set<Element>): Promise<void> {
-  if (skip.has(el)) return;
+interface Scene { el: Element | null; frame: CanvasImageSource | null; skip: Set<Element> }
+
+async function paint(g: CanvasRenderingContext2D, el: Element, alpha: number, sc: Scene): Promise<void> {
+  if (sc.skip.has(el)) return;
+  if (el === sc.el) {
+    // The 3D view, in its place in the paint order (the page's own backgrounds lie under it).
+    if (sc.frame) { const r = el.getBoundingClientRect(); g.drawImage(sc.frame, r.x, r.y, r.width, r.height); }
+    return;
+  }
   const cs = getComputedStyle(el);
   if (cs.display === 'none') return;
   const a = alpha * (parseFloat(cs.opacity) || (cs.opacity === '0' ? 0 : 1));
@@ -90,7 +97,7 @@ async function paint(g: CanvasRenderingContext2D, el: Element, alpha: number, sk
   }
   const kids = [...el.children].map((c, i) => ({ c, i, z: parseInt(getComputedStyle(c).zIndex) || 0 }));
   kids.sort((x, y) => x.z - y.z || x.i - y.i);
-  for (const k of kids) await paint(g, k.c, a, skip);
+  for (const k of kids) await paint(g, k.c, a, sc);
   g.restore();
 }
 
@@ -107,10 +114,9 @@ export async function pageSnapshot(frame: CanvasImageSource | null, scene: Eleme
   g.scale(k, k);
   g.fillStyle = getComputedStyle(document.body).backgroundColor || '#000';
   g.fillRect(0, 0, W, H);
-  if (frame && scene) { const r = scene.getBoundingClientRect(); g.drawImage(frame, r.x, r.y, r.width, r.height); }
-  const skip = new Set<Element>(scene ? [scene] : []);
+  const skip = new Set<Element>();
   for (const q of o.skip ?? []) for (const e of document.querySelectorAll(q)) skip.add(e);
-  await paint(g, o.root ?? document.body, 1, skip);
+  await paint(g, o.root ?? document.body, 1, { el: scene, frame, skip });
   return new Promise((ok) => c.toBlob(ok, 'image/jpeg', o.quality ?? 0.82));
 }
 

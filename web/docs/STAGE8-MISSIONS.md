@@ -119,9 +119,10 @@ and the observer saw no updates. On a fresh DB the spawn is beside the observer 
 Evidence (notes folder `s8missions-evidence/`, not the repo): `00-contacts-list-tyndall.jpg`,
 `01-mission-selection-details.jpg`, `02-mission-more-info-confirm.jpg`, `03-mission-status-accepted.jpg`,
 `04-phase{0,1}-mission-floor-dialogue.jpg`, `06-phase{0,1}-goals-complete-tracker.jpg`,
-`07-mission-completed-summary.jpg` (run B: the HUD only; the frame was painted under the page background before the
-fix), and `welcome-to-the-matrix-*.jpg` (run C: the same windows, the Talk dialogue popup, the Defeat done, the
-summary). The older `*-tyndall-courier.jpg`, `*-147m.png`, `04-phase0-leto-...`, `05-phase0-elevator-...`,
+`07-mission-completed-summary.jpg` (run B) and `welcome-to-the-matrix-*.jpg` (run C: the same windows, the Talk
+dialogue popup, the Defeat done, the summary). Both show the HUD over black: the frame was painted under the page's
+own background until the last fix (`page-snap.ts` now draws it in the canvas's place in the paint order, checked on
+the page afterwards; no mission run since, because of the disk stop). The older `*-tyndall-courier.jpg`, `*-147m.png`, `04-phase0-leto-...`, `05-phase0-elevator-...`,
 `06-phase1-neris-...` and `07-...-6300-info-4040-xp.jpg` are page screenshots from the previous agent's run on
 `93bd36ca4`.
 
