@@ -17,11 +17,15 @@ export interface PlayOptions {
   offsetMs?: number;
   /** Keep the clip's root motion (interlock clips move the fighters). */
   keepRootMotion?: boolean;
+  /** The clip's `.ana` event strings as playback crosses them (sounds, FX, `pronestate_end_faceup`, ...). */
+  onEvent?: (text: string) => void;
 }
 
 /** Stage 3: `characters.add(...)` returns `c` with `c.play(name)`; the host maps entity ids to characters. */
 export interface AnimationSink {
   play(entity: EntityId, clipName: string, opts?: PlayOptions): unknown;
+  /** Start loading a clip that a scheduled step will play (round entries arrive ~200 ms ahead). */
+  prefetch?(entity: EntityId, clipName: string): void;
 }
 
 /** Placement and facing (interlock positions fighters around the combat centre). Yaw in radians, 0 = +Z. */
@@ -65,12 +69,13 @@ export type HudEvent =
   | { type: 'health'; entity: EntityId; health: number; max?: number }
   | { type: 'innerStrength'; entity: EntityId; value: number }
   | { type: 'death'; entity: EntityId }
+  | { type: 'revive'; entity: EntityId }
   | { type: 'conditions'; entity: EntityId; flags: number; names: string[] }
   | { type: 'combatantMode'; entity: EntityId; ready: boolean }
   | { type: 'cast'; ability: number; seconds: number }
   | { type: 'cooldown'; id: number; seconds: number; start: boolean }
   | { type: 'refused'; ability: number; error: number }
-  | { type: 'modifier'; ability: number; stat: number; value: number; on: boolean; record: number; kind: number }
+  | { type: 'modifier'; ability: number; stat: number; value: number; on: boolean; record: number; kind: number; seconds: number }
   | { type: 'combatLog'; text: string; hit: boolean; damage: number; attackerIsYou: boolean }
   | { type: 'shot'; shooter: EntityId; target: EntityId | undefined; hit: boolean | undefined }
   | { type: 'loot'; info: number };
@@ -89,7 +94,17 @@ export interface MoveSource {
   move(id: number, rid: number): IlMove | undefined;
   /** animations.tbl id -> clip name (the `.ana` the host resolves on the entity's model). */
   clipName(animId: number): string | undefined;
+  /**
+   * The `.ana` events of an animation id's clip (times in seconds), if already loaded: used for exact hit times
+   * (see choreography.hitTime). Optional.
+   */
+  clipEvents?(animId: number): ClipEvent[] | undefined;
+  /** Load the events of these animation ids (so clipEvents answers). Optional. */
+  prepare?(animIds: number[]): Promise<void>;
 }
+
+/** One `.ana` event: time in seconds from the clip's start, and its command string. */
+export interface ClipEvent { time: number; text: string }
 
 /** How the host names entities: views from the 03 lists, handles (view | spawn << 16) from RPCs and round records. */
 export interface EntityResolver {

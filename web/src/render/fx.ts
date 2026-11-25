@@ -35,7 +35,7 @@
  *
  * Coordinates: world units are cm, Y up, left-handed; yaw 0 faces +Z, positive yaw turns towards +X.
  */
-import type { Drawable } from './renderer';
+import type { Drawable, FrameContext } from './renderer';
 import type { AssetStore } from '../assets';
 import type { FxLibrary } from '../combat/fxlib';
 import { FxEffect, FxKey, FxProp, propIdList, propU32 } from '../formats/fxb';
@@ -690,6 +690,8 @@ type TexState = { state: 'loading' } | { state: 'ready'; group: GPUBindGroup } |
 export class FxRenderer implements Drawable {
   readonly sim: FxSimulation;
   private pipelines: Record<FxBlend, GPURenderPipeline>;
+  private pipelineKey: string;
+  private makePipelines: (fmt: GPUTextureFormat, motion?: GPUTextureFormat) => Record<FxBlend, GPURenderPipeline>;
   private uniform: GPUBuffer;
   private group0: GPUBindGroup;
   private texLayout: GPUBindGroupLayout;
@@ -718,21 +720,27 @@ export class FxRenderer implements Drawable {
     ] });
     this.texLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [bgl0, this.texLayout] });
-    const make = (blend: GPUBlendState) => d.createRenderPipeline({
-      layout,
-      vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: INST_FLOATS * 4, stepMode: 'instance', attributes: [
-        { shaderLocation: 0, offset: 0, format: 'float32x4' },
-        { shaderLocation: 1, offset: 16, format: 'float32x2' },
-        { shaderLocation: 2, offset: 24, format: 'float32x4' },
-      ] }] },
-      fragment: { module, entryPoint: 'fs', targets: [{ format, blend, writeMask: GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater' },
-    });
-    this.pipelines = {
-      add: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
-      alpha: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
+    this.makePipelines = (fmt: GPUTextureFormat, motion?: GPUTextureFormat) => {
+      const make = (blend: GPUBlendState) => d.createRenderPipeline({
+        layout,
+        vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: INST_FLOATS * 4, stepMode: 'instance', attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x4' },
+          { shaderLocation: 1, offset: 16, format: 'float32x2' },
+          { shaderLocation: 2, offset: 24, format: 'float32x4' },
+        ] }] },
+        // A motion-vector target (Stage 1 post chain) gets writeMask 0: effects don't move the scene.
+        fragment: { module, entryPoint: 'fs', targets: [{ format: fmt, blend, writeMask: GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE },
+          ...(motion ? [{ format: motion, writeMask: 0 }] : [])] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater' },
+      });
+      return {
+        add: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
+        alpha: make({ color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } }),
+      };
     };
+    this.pipelineKey = format + '|';
+    this.pipelines = this.makePipelines(format);
     this.uniform = d.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
     this.group0 = d.createBindGroup({ layout: bgl0, entries: [{ binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: samp }] });
@@ -815,7 +823,15 @@ export class FxRenderer implements Drawable {
     this.stats.textures++;
   }
 
-  draw(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: readonly number[]): void {
+  /** Blended effects, after the opaque world and characters (Stage 1 FrameContext). */
+  drawTransparent(f: FrameContext): void {
+    const key = f.format + '|' + (f.motionFormat ?? '');
+    if (key !== this.pipelineKey) { this.pipelineKey = key; this.pipelines = this.makePipelines(f.format, f.motionFormat); }
+    this.drawQuads(f.pass, f.viewProj, f.eye);
+  }
+
+  /** Draws the current quads into `pass` (also usable outside the renderer's frame). */
+  drawQuads(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: readonly number[]): void {
     const all = this.sim.collect(this.quads);
     this.stats.sprites = this.sim.lastSprites;
     const ready = (q: FxQuad) => this.textures.get(q.texture)?.state === 'ready';

@@ -20,7 +20,8 @@ import type { MoveSource } from './types';
 
 export * from './types';
 export { CombatController, resultNames, conditionNames } from './controller';
-export { planEntry, hitTime, yawTowards } from './choreography';
+export { planEntry, hitTime, hitTiming, yawTowards, HIT_MARKER, ABILITY_INVOKE } from './choreography';
+export type { HitSource } from './choreography';
 export type { ChoreographyPlan, PlanStep } from './choreography';
 export { chooseExchange, openingTransition, outcomeCode, TACTIC_LETTER } from './exchange';
 
