@@ -12,7 +12,7 @@
  * our own from the self-view creation (third person, V); markers stay as the fallback.
  */
 import { AssetStore } from './assets';
-import type { SectorInfo } from './formats/metr';
+import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient } from './net/client';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
@@ -266,7 +266,8 @@ async function loadNav(sectors: SectorInfo[]) {
     try {
       // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
       const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache);
-      nav.add(s, { regions: l.regions }, l.outdoorRegions, l.serverShift); n++;
+      // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
+      nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
       await objects?.addSector(s);
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
   }));
@@ -520,6 +521,25 @@ function runIndoorCheck() {
   });
 }
 
+/**
+ * ?walk=<world>&at=x,y,z: no server. Streams the world and its nav (interiors, doors) around a position and walks
+ * there locally (nothing is sent), for checking indoor walking and the drawn objects without a disposable server.
+ */
+async function walkOffline(name: string, at: number[]) {
+  if (!store || !renderer) throw new Error('open an install first');
+  const metr = WORLDS[name] ?? name;
+  net.sectors = await loadWorldIndex(store, metr);
+  const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? 'medium', log });
+  await streaming.ready(spawn);
+  const here = sectorAt(spawn) ?? net.sectors[0];
+  await loadNav(nearestSectors(net.sectors, here, 25));
+  net.spawn = spawn; net.feet = [...spawn]; net.inWorld = true;
+  cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
+  log(`offline walk in ${name} at ${fmt(spawn)}: ${objects?.stats.doors ?? 0} doors among ${objects?.stats.statics ?? 0} statics`);
+}
+
 // ---------------------------------------------------------------- end-to-end check (?e2e)
 async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
@@ -769,6 +789,7 @@ fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
   await useInstall(new HttpRangeFS());
   if (params.has('e2e')) await e2e();
+  else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
     // ?auto&user=…&char=…: log in and enter the world (for two-tab runs).
     const auth = await login();

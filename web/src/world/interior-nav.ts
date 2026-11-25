@@ -115,7 +115,11 @@ const PREFAB_PACKS = new Set([0x04, 0x06, 0x08, 0x0c, 0x1a, 0x2c, 0x32, 0x38, 0x
  * It finds placements by their shape anywhere in the .sidi, and in 290 of the 1,493 Slums sectors (tools/probe-interior-nav.ts)
  * a run of the DSHD schema header in front of buffer 0 passes for one (rid 0x02000000, a box of zeros and 256/512):
  * there the server's interior region numbers are one higher than the client's (k-th placement = outdoor + k + 1).
- * The client numbers them by the record walk, as retail does. Used to compare with the server's ?sector answer.
+ * The client numbers them by the record walk, as retail does.
+ *
+ * NOT what the live server does: on the disposable server (2026-11-24) every indoor ?sector answer in Slums sector
+ * 915, one of the sectors this flags (shift 1), named region outdoor + k with no shift (20 of 20 indoor points,
+ * docs/WORLDOBJ.md). Kept for the record and for the probes; play.ts does not apply it.
  */
 export function serverPlacementShift(sidi: Uint8Array, has: (rid: number) => boolean): number {
   let buffer0: number;

@@ -52,6 +52,8 @@ export const DOOR_CLASSES = new Set([363, 364, 365]);
 export const DOOR_STATE = { open: 0x834, closed: 0x835, locked: 0x836, closing: 0x838, trapped: 0x839, disarmed: 0x83a, triggered: 0x83b, reopened: 0x842 } as const;
 export const doorStateName = (s: number | null | undefined) =>
   s == null ? 'none' : (Object.entries(DOOR_STATE).find(([, v]) => v === s)?.[0] ?? '0x' + s.toString(16));
+/** How far above its static record's origin the server stands a door (its CSV position: 145 in every Slums door). */
+export const DOOR_ABOVE_RECORD = 145;
 /** States a walker can pass a door in. */
 export const PASSABLE = new Set<number>([DOOR_STATE.open, DOOR_STATE.reopened]);
 
@@ -377,7 +379,8 @@ export class ObjectIndex {
         let best = Infinity;
         for (const o of this.statics) {
           if (Math.abs(o.pos[1] - pos[1]) > 300 || !(o.goid === e.goid || (isDoor && o.door))) continue;
-          const d = Math.hypot(o.pos[0] - pos[0], o.pos[2] - pos[2]) + (o.goid === e.goid ? 0 : 1);
+          // Height counts too: doors of one stairwell stand on top of each other (Slums 0x3930019d / 0x39300162).
+          const d = Math.hypot(o.pos[0] - pos[0], o.pos[2] - pos[2]) + Math.abs(o.pos[1] + DOOR_ABOVE_RECORD - pos[1]) * 0.1 + (o.goid === e.goid ? 0 : 1);
           if (d < 20 && d < best) { best = d; statik = o; }
         }
       }
@@ -527,7 +530,8 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     return {
       mxoId: '0x' + o.mxoId.toString(16), key: o.key, goid: o.goid, source: o.source, pos: o.pos.map((x) => +x.toFixed(1)), yaw: +o.yaw.toFixed(3),
       view: v?.entity.view ?? null, state: doorStateName(v?.state), history: v?.history.map((h) => doorStateName(h.state)) ?? [],
-      drawn: !!s?.character, model: s?.character?.model.name ?? null, failed: s?.failed ?? null,
+      drawn: !!s?.character, model: s?.character?.model.name ?? null, failed: s?.failed ?? null, playing: s ? doorStateName(s.playing) : null,
+      clip: s?.character?.player.current?.name ?? null, clipTime: s?.character ? +s.character.player.currentTime.toFixed(3) : null,
       clips: s?.clips ? Object.keys(s.clips).filter((k) => (s.clips as any)[k]) : [],
     };
   }

@@ -223,21 +223,25 @@ export class NavWorld {
    * A walking route over the mesh (breadth first over polygons): from a position (floor + 95) to the reachable polygon
    * that `goal` scores highest (null: not a goal), at most `maxNodes` polygons searched. Polygons join where walking
    * joins them: an outdoor edge's link unless it is a wall, else (indoors, doorways) a floor within a step just past
-   * the edge's midpoint. Doors are not considered (the gate is the caller's business). Waypoints are world x, z:
-   * 20 units into each next polygon through the middle of the shared edge.
+   * the edge's midpoint. Doors are not considered (the gate is the caller's business). Waypoints are world x, z, two per
+   * crossing: 2 units before the middle of the shared edge, then 20 units into the next polygon (straight lines between
+   * them stay inside the convex polygons, so a walker following them never cuts a corner into a wall). A goal score of Infinity stops the search
+   * there (the nearest such polygon); `within` keeps the search to the polygons it accepts.
    */
-  route(from: [number, number, number], goal: (h: NavHit) => number | null, maxNodes = 30000, rules = WALK_RULES):
+  route(from: [number, number, number], goal: (h: NavHit) => number | null, maxNodes = 30000, rules = WALK_RULES,
+    within?: (h: NavHit) => boolean):
     { waypoints: [number, number][]; end: NavHit; polygons: number; searched: number } | null {
     const start = this.locate(from[0], from[1], from[2]);
     if (!start) return null;
     const key = (h: NavHit) => `${h.sector.info.index}/${h.region}/${h.polygon}`;
-    const prev = new Map<string, { from: string | null; wx: number; wz: number; h: NavHit }>([[key(start), { from: null, wx: from[0], wz: from[2], h: start }]]);
+    const prev = new Map<string, { from: string | null; bx: number; bz: number; wx: number; wz: number; h: NavHit }>([[key(start), { from: null, bx: from[0], bz: from[2], wx: from[0], wz: from[2], h: start }]]);
     const queue: NavHit[] = [start];
     let best: string | null = null, bestScore = -Infinity;
     for (let qi = 0; qi < queue.length && prev.size < maxNodes; qi++) {
       const h = queue[qi], k = key(h);
       const sc = goal(h);
       if (sc !== null && sc > bestScore) { bestScore = sc; best = k; }
+      if (sc === Infinity) break; // the first polygon that scores Infinity ends the search
       const p = h.poly, s = h.sector, inside = NavWorld.indoors(h);
       for (let i = 0; i < p.edges.length; i++) {
         const e = p.edges[i];
@@ -250,15 +254,15 @@ export class NavWorld {
         const n = this.locateFeet(mx + nx + s.originX, fl, mz + nz + s.originZ, rules.stepUp, p);
         if (!n || Math.abs(n.floorY - fl) > rules.stepUp) continue;
         const nk = key(n);
-        if (prev.has(nk)) continue;
-        prev.set(nk, { from: k, wx: mx + nx * 20 + s.originX, wz: mz + nz * 20 + s.originZ, h: n });
+        if (prev.has(nk) || (within && !within(n))) continue;
+        prev.set(nk, { from: k, bx: mx - nx * 2 + s.originX, bz: mz - nz * 2 + s.originZ, wx: mx + nx * 20 + s.originX, wz: mz + nz * 20 + s.originZ, h: n });
         queue.push(n);
       }
     }
     if (!best) return null;
-    const chain: { wx: number; wz: number; h: NavHit }[] = [];
+    const chain: { bx: number; bz: number; wx: number; wz: number; h: NavHit }[] = [];
     for (let k: string | null = best; k; k = prev.get(k)!.from) chain.unshift(prev.get(k)!);
-    return { waypoints: chain.slice(1).map((c) => [c.wx, c.wz]), end: chain[chain.length - 1].h, polygons: chain.length, searched: prev.size };
+    return { waypoints: chain.slice(1).flatMap((c): [number, number][] => [[c.bx, c.bz], [c.wx, c.wz]]), end: chain[chain.length - 1].h, polygons: chain.length, searched: prev.size };
   }
 
   /** As the server's ?sector: position y is floor + 95. */
