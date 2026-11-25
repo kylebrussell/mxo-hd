@@ -99,3 +99,23 @@ update, and watch for repeated self-position handoffs. Checking `playerData.isDe
 
 **Scope:** investigation. If (1) is the cause it's a real bug: characters migrated or edited to a high level would
 spawn unable to move.
+
+## 5. Don't open a close-combat round with an NPC the first shot killed (combat)
+
+**What:** in the three-record fire batch, the trailing `40` starts a close-combat round even when the first shot has
+already killed the NPC. Skip it when the target is dead.
+
+**Why:** it happened twice in the browser client's gunfight e2e: a close-combat round of 22 and of 45 damage against a
+dead NPC.
+
+**Evidence:** `docs/COMBAT.md` (server proposals; `?e2e=fight` runs).
+
+**Scope:** server combat start path.
+
+## 6. `?weaken` should send the NPC's new health (minor, dev command)
+
+**What:** after `?weaken`, send the target's health view update to clients, as damage does.
+
+**Why:** the browser HUD's target health stays stale until the next combat round.
+
+**Evidence:** `docs/COMBAT.md`.

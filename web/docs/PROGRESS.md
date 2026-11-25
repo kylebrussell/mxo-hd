@@ -3,6 +3,34 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Stage 6, playable combat (`21782bc`)
+
+- **Works:**
+  - `mountCombat(...)` (`src/combat/mount.ts`) adds interlock combat to `play.html`, on the real avatars, with
+    interlock placement and facing.
+  - Hit times come from the hit and block markers in each clip's `.ana` file.
+  - FX are drawn through the drawable hook and match the HDR, motion and MSAA targets. Sound plays through WebAudio.
+  - Combat HUD panels: combat log, round and tactic, action bar, a buff bar from `80 bc` at the client's own rect,
+    and damage numbers.
+  - Input: Tab or click to target, G engage, T tactics, Q withdraw, R fire, X stand down, and the ability bar.
+  - Gunfights (Free Fire weapon picked by the client), NPC and player death poses, withdraw.
+  - The proxy's bare `null` frames were ASP.NET keepalive Pongs. The keepalive is now off, and the client drops
+    anything that isn't a proxy message.
+- **Evidence:** `docs/COMBAT.md`; 268 tests pass.
+
+  | `?e2e=fight` run | Melee | Gunfight | Clips played | Damage shown = server | Decode failures |
+  |---|---|---|---|---|---|
+  | Medium | Crusader died after 13 rounds | Blood Noble died, 2 shots of 8 | 181/181 | 10/10 | 0 |
+  | Classic | Gray Kunoichi died after 4 rounds | Sati died to the first shot | 34/34 | 5/5 | 0 |
+
+  Screenshots are in `combat-evidence/`.
+- **Open:**
+  - Respawn sends you to the Loading Area, a world change `play.html` can't follow yet.
+  - Camera moves and time dilation from the moves.
+  - Footstep surfaces, per-weapon gun FX, and deciding whether an item is a gun from its name.
+  - In the combat agent's relog e2e, one indoor walk leg stopped about 20 units short, with combat on or off.
+  - Server proposals 5 and 6.
+
 ## 2026-11-24: Indoor nav and doors (`233c597`)
 
 - **Works:**
