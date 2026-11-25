@@ -25,6 +25,19 @@ public sealed class DevServer : IDisposable
         (4201, "webwatcher", "WebWatcher", 17320, 495, 2693),
     };
 
+    /// <summary>
+    /// Throwaway database label: mxotest_&lt;label&gt;_*. Parallel worktrees set MXO_PROXY_DB_LABEL (web1, web3, …) so one
+    /// proxy's --drop-leftovers never drops another live proxy's database.
+    /// </summary>
+    public static readonly string Label = LabelFromEnvironment();
+
+    private static string LabelFromEnvironment()
+    {
+        string label = Environment.GetEnvironmentVariable("MXO_PROXY_DB_LABEL") ?? "web";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(label, "^web[0-9a-z]{0,6}$")) throw new ArgumentException("MXO_PROXY_DB_LABEL must match web[0-9a-z]{0,6}");
+        return label;
+    }
+
     public ThrowawayDatabase Database { get; }
     public ServerInstance Server { get; }
 
@@ -114,15 +127,15 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
     }
 
     /// <summary>
-    /// Drops databases this proxy left after a hard kill: mxotest_web_* only (never mxotest_run_* or anything else,
+    /// Drops databases this proxy left after a hard kill: mxotest_&lt;Label&gt;_* only (never mxotest_run_* or anything else,
     /// which other sessions' harness runs own). Same `docker exec` pattern as scripts/throwaway-db.sh; no passwords here.
     /// </summary>
     public static async Task DropLeftoversAsync(Action<string> log)
     {
-        string names = await Docker("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -N -B -e \"SHOW DATABASES LIKE 'mxotest\\_web\\_%';\"");
+        string names = await Docker($"MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -N -B -e \"SHOW DATABASES LIKE 'mxotest\\_{Label}\\_%';\"");
         foreach (string name in names.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^mxotest_web_[0-9a-f]{10}$")) continue;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(name, $"^mxotest_{Label}_[0-9a-f]{{10}}$")) continue;
             await Docker("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -e \"DROP DATABASE IF EXISTS \\`$1\\`;\"", name);
             log("dropped leftover " + name);
         }

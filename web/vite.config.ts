@@ -48,9 +48,9 @@ export default defineConfig(({ mode }) => ({
   // MXO_INSTALL from the environment or a gitignored .env.local
   plugins: [installRoute(process.env.MXO_INSTALL ?? loadEnv(mode, process.cwd(), 'MXO_').MXO_INSTALL)],
   server: {
-    host: '127.0.0.1', port: 5174, strictPort: true,
+    host: '127.0.0.1', port: Number(process.env.MXO_VITE_PORT ?? 5174), strictPort: true,
     // The game proxy (proxy/, `npm run proxy`) behind the same origin: /proxy/ws and its dev-only /proxy/dev/* evidence routes.
-    proxy: { '/proxy': { target: 'http://127.0.0.1:5175', ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
+    proxy: { '/proxy': { target: `http://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5175}`, ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
   },
   build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html') } } },
   test: { include: ['tests/**/*.test.ts'] },
