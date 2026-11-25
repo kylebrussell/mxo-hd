@@ -92,6 +92,8 @@ export type HudEvent =
   | { type: 'modifier'; ability: number; stat: number; value: number; on: boolean; record: number; kind: number; seconds: number }
   | { type: 'combatLog'; text: string; hit: boolean; damage: number; attackerIsYou: boolean }
   | { type: 'shot'; shooter: EntityId; target: EntityId | undefined; hit: boolean | undefined }
+  /** An at-rest special motion (PlayThrow): the built-in action, the ability that caused it, the clip the caster plays. */
+  | { type: 'specialMotion'; caster: EntityId; target: EntityId | undefined; action: number; name: string; ability: number; clip: string }
   | { type: 'loot'; info: number };
 
 export interface HudSink { emit(e: HudEvent): void }

@@ -193,6 +193,7 @@ export class CombatHud {
         this.log(`${n(e.shooter)} ${e.shooter === this.o.self ? 'fire' : 'fires'} at ${n(e.target)}${e.hit === undefined ? '' : e.hit ? ': hit' : ': miss'}`, e.hit ? (e.shooter === this.o.self ? 'hit' : 'got') : 'miss');
         if (e.hit === false && e.target !== undefined) this.floater(e.target, 'miss', 'miss');
         break;
+      case 'specialMotion': this.ability(e.ability).then((a) => this.log(`${n(e.caster)}: ${a} at ${n(e.target)}`, e.caster === this.o.self ? 'hit' : 'got')); break;
       case 'loot': this.log('Loot available'); break;
       case 'openerStart': this.log(`${e.fighters.map((f) => n(f.entity)).join(' → ')}: ${e.name}`, 'hit'); break;
       default: break;

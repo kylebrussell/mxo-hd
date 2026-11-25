@@ -177,6 +177,8 @@ export interface CombatChecks {
   /** The last clips the avatars actually started (entity, clip, local ms), newest last. */
   playedClips: { entity: EntityId; clip: string; at: number }[];
   shots: number;
+  /** At-rest special motions (PlayThrow) on any caster, newest last (local ms). */
+  motions: { at: number; caster: EntityId; target: EntityId | undefined; action: number; name: string; ability: number; clip: string }[];
   controller: CombatController['stats'];
   fx: FxRenderer['stats'] & { played: number; failures: number };
   audio: CombatAudio['stats'] & { state: string };
@@ -259,6 +261,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const deaths: EntityId[] = [];
   const fights = { started: 0, ended: 0, reasons: [] as string[], views: [] as number[] };
   const openers: OpenerRecord[] = [];
+  const motions: CombatChecks['motions'] = [];
   let inFight = false;
   let currentTactic: Tactic = Tactic.Speed;
 
@@ -308,6 +311,10 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
           if (r) { r.endedAt = performance.now(); r.reason = e.reason; r.released = e.released; }
           break;
         }
+        case 'specialMotion':
+          motions.push({ at: performance.now(), caster: e.caster, target: e.target, action: e.action, name: e.name, ability: e.ability, clip: e.clip });
+          if (motions.length > 100) motions.splice(0, 50);
+          break;
         case 'death': deaths.push(e.entity); break;
         case 'nextMove': currentTactic = e.tactic as Tactic; break;
         default: break;
@@ -467,7 +474,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
         clips: { ...clipStats, missing: [...clipStats.missing] },
         damage: { server: [...truth], shown, match: a.length === b.length && a.every((x, i) => x === b[i]) },
         rounds: [...rounds], deaths: [...deaths], fights: { ...fights, reasons: [...fights.reasons], views: [...fights.views] }, shots: controller.stats.shots,
-        openers: openers.map((r) => ({ ...r, clips: [...r.clips] })), playedClips: [...playedClips],
+        motions: [...motions], openers: openers.map((r) => ({ ...r, clips: [...r.clips] })), playedClips: [...playedClips],
         controller: { ...controller.stats }, fx: { ...fx.stats, ...fxStats }, audio: { ...audio.stats, state: audio.state }, clipEvents: { ...events.stats },
       };
     },

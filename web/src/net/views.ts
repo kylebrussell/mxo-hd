@@ -78,7 +78,9 @@ export interface ViewContext {
 
 export type PartsReader = (list: Uint8Array, at: number, mask: number) => { end: number; value: unknown };
 
-export interface ViewParse { events: ViewEvent[]; errors: { offset: number; reason: string }[]; skipped: number }
+export interface ViewParse { events: ViewEvent[]; errors: { offset: number; reason: string }[]; skipped: number;
+  /** Closing view ids (`00 00`) inside the section, read past: see parseViewList. */
+  closings?: number }
 
 export class ViewError extends Error {}
 /** An update for a view whose creation this client never saw (e.g. it joined a stream already running). */
@@ -279,6 +281,10 @@ export function parseViewList(section: Uint8Array, ctx: ViewContext): ViewParse 
   const memo = new Map<number, boolean>();
   while (c.o < section.length) {
     const at = c.o;
+    // A closing view id with more to come: a message that brought its own list end, batched with others into one 03
+    // (mxo-hd PlayerPackets.sendPlayerAnimation ends with `00 00`: the cast-time animation of every ability with a
+    // casting time, then the same flush's attribute updates). The entries after it read as usual.
+    if (section[at] === 0 && section[at + 1] === 0 && at + 2 < section.length) { c.o = at + 2; out.closings = (out.closings ?? 0) + 1; continue; }
     try {
       let ev: ViewEvent;
       try { ev = readEntry(c, local); } catch (e) {

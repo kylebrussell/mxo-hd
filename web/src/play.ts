@@ -39,6 +39,7 @@ import { mountCombat, type CombatMount } from './combat/mount';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
 import { openerE2e } from './combat/opener-e2e';
+import { throwsE2e } from './combat/throws-e2e';
 import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
@@ -147,7 +148,7 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[] };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -682,8 +683,25 @@ function openers() {
     combat, world, watch, hud: gameHud, avatars: avatars!, nav, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
     face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log,
     observerView: () => net.observerView, lastSentYaw: () => net.lastSentYaw, ownPositions: () => net.ownPositions, pose: drawnPose,
-    only: params.get('openers') ?? undefined,
+    only: params.get('openers') ?? undefined, serverLog,
   });
+}
+
+/** ?e2e=throws (src/combat/throws-e2e.ts): the at-rest special motions (PlayThrow) of 279, 280, 130 and 454. */
+function throwsRun() {
+  if (!combat || !gameHud || !client) throw new Error('not in world');
+  return throwsE2e({
+    combat, world, watch, hud: gameHud, client, selfId: SELF_MARKER, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), runTo: (x, z) => walkTo(x, z, RUN),
+    face: (yaw) => { cam.yaw = yaw; sendPosition(true); }, chat: (t) => client!.chat(t), log, observerView: () => net.observerView,
+    only: params.get('throws') ?? undefined,
+    home: [17320 - 300, 495, 2693], // beside the observer WebWatcher's seeded spot (proxy/DevServer.cs Seeds)
+  });
+}
+
+/** The disposable server's log lines matching `q` (the proxy's dev-only /dev/debuglog). */
+async function serverLog(q: string): Promise<string[]> {
+  const r = await fetch(`${devBase()}/dev/debuglog?q=${encodeURIComponent(q)}&n=50`);
+  return r.ok ? (await r.text()).split('\n').filter(Boolean) : [];
 }
 
 // ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
@@ -1517,6 +1535,11 @@ async function e2e() {
       if (!combat) throw new Error('combat did not mount');
       out.opener = await openers();
       out.pass = out.pass && (out.opener as any).pass;
+    }
+    if (params.get('e2e') === 'throws') {
+      if (!combat) throw new Error('combat did not mount');
+      out.throws = await throwsRun();
+      out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'travel') {
