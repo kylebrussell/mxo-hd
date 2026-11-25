@@ -124,5 +124,16 @@ describe('world objects', () => {
     expect(idx.viewOf(door)).toBeUndefined();
     expect(idx.views.size).toBe(0);
     expect(idx.stats).toMatchObject({ doors: 1, gateBlocks: 2, gatePasses: 1 });
+    expect(idx.past.map((v) => v.history.map((h) => h.state))).toEqual([[DOOR_STATE.open, DOOR_STATE.closing]]);
+
+    // A door stored once per side (same server id, the other side's record): the one view opens both.
+    const other = { ...door, key: '915:99', goid: 6954, yaw: 0, source: 'interior' as const };
+    idx.addStatics(916, [other]);
+    store.ingest(new Uint8Array(create), 3);
+    idx.noteCreations(store.ingest(new Uint8Array([...u16(1), 0x01, ...u16(1), ...u16(40)]), 4).events as any);
+    const r2 = store.ingest(new Uint8Array(create), 5);
+    idx.noteCreations(r2.events as any);
+    expect(idx.viewOf(other)?.entity.view).toBe(40);
+    expect(idx.doorState(other)).toBe(DOOR_STATE.open);
   });
 });

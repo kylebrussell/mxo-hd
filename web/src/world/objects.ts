@@ -304,11 +304,19 @@ export class ObjectIndex {
     return out.sort((a, b) => Math.hypot(a.pos[0] - x, a.pos[2] - z) - Math.hypot(b.pos[0] - x, b.pos[2] - z));
   }
 
-  /** The live view of a static (a door the server opened), if any. */
+  /**
+   * The live view of a static (a door the server opened), if any. Matched by server id too: a door between a prefab
+   * and an interior (or between two interior placements) is stored once per side with the same mxoId, and the server
+   * spawns one view for it.
+   */
   viewOf(o: StaticObject): ObjectView | undefined {
     for (const v of this.views.values()) if (v.statik === o) return v;
+    for (const v of this.views.values()) if (v.statik && v.statik.mxoId === o.mxoId) return v;
     return undefined;
   }
+
+  /** Views the server deleted (newest last, at most 20), with their state history, for checks. */
+  readonly past: ObjectView[] = [];
 
   doorState(o: StaticObject): number | null { return this.viewOf(o)?.state ?? null; }
 
@@ -317,8 +325,9 @@ export class ObjectIndex {
     for (const ev of events) {
       if (ev.type !== 'create' || ev.staticId === undefined || ev.view === undefined) continue;
       this.createdStatic.set(ev.view, ev.staticId);
+      // The static id the creation names beats the position match onEntity made without it.
       const v = this.views.get(ev.view);
-      if (v && !v.statik) v.statik = this.resolve(ev.staticId, v.entity);
+      if (v) v.statik = this.resolve(ev.staticId, v.entity) ?? v.statik;
     }
   }
   private createdStatic = new Map<number, number>();
@@ -352,6 +361,7 @@ export class ObjectIndex {
       const v = this.views.get(e.view);
       if (v) this.log(`object view ${e.view} (goid ${e.goid}${v.statik ? ', static 0x' + v.statik.mxoId.toString(16) : ''}) deleted, last state ${doorStateName(v.state)}`);
       this.views.delete(e.view);
+      if (v) { this.past.push(v); if (this.past.length > 20) this.past.shift(); }
       this.stats.views = this.views.size;
       return;
     }
@@ -464,18 +474,24 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     if (!this.catalog) return;
     const want = new Map<string, { goid: number; pos: V3; yaw: number; state: number | null }>();
     const near = (p: V3) => Math.hypot(p[0] - eye[0], p[2] - eye[2]) < this.drawRadius;
-    const live = new Set<StaticObject>();
+    // Server ids with a live view: every static of that id gives way to the view (a door stored once per side).
+    const live = new Set<number>();
     for (const v of this.views.values()) {
       const e = v.entity;
       const pos = v.statik?.pos ?? (e.pos ? [e.pos[0], e.pos[1], e.pos[2]] as V3 : null);
       if (!pos || !near(pos)) continue;
-      if (v.statik) live.add(v.statik);
+      if (v.statik) live.add(v.statik.mxoId);
       // A door the server opened is drawn where its static is (the server sends the CSV pose; see WORLDOBJ.md).
       const yaw = v.statik?.yaw ?? (e.attrs.Orientation?.length === 16 ? yawOf(quatOf(e.attrs.Orientation)) : 0);
       want.set(v.statik ? 's' + v.statik.key : 'v' + e.view, { goid: e.goid, pos, yaw, state: v.state });
     }
+    // Closed doors from the statics; of the statics one server id names at one spot, the first only.
+    const placed = new Map<number, V3[]>();
     for (const o of this.statics) {
-      if (!o.door || live.has(o) || !near(o.pos)) continue;
+      if (!o.door || live.has(o.mxoId) || !near(o.pos)) continue;
+      const at = placed.get(o.mxoId);
+      if (at?.some((p) => Math.hypot(p[0] - o.pos[0], p[1] - o.pos[1], p[2] - o.pos[2]) < 5)) continue;
+      if (at) at.push(o.pos); else placed.set(o.mxoId, [o.pos]);
       want.set('s' + o.key, { goid: o.goid, pos: o.pos, yaw: o.yaw, state: null });
     }
     for (const key of [...this.shown.keys()]) if (!want.has(key)) this.hide(key);
