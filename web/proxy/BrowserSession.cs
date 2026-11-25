@@ -38,8 +38,10 @@ public sealed class BrowserSession : IDisposable
         this.log = log;
     }
 
-    public Task SendAsync(object message)
+    public Task SendAsync(object? message)
     {
+        // Every frame to the browser is a JSON object with a "t" field: never serialise a null into a "null" frame.
+        if (message is null) return Task.CompletedTask;
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(message, Json);
         return SendRawAsync(bytes);
     }

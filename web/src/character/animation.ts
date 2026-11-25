@@ -120,9 +120,21 @@ export interface PlayOptions {
   restart?: boolean;
   /** Called once when a non-looping clip reaches its end. */
   onEnd?: () => void;
+  /** Start this far into the clip (seconds): late starts. Events before it don't fire. */
+  startAt?: number;
+  /** The clip's `.ana` events (footsteps, `mc hit_mf`, `wc weapon_fire`, ...) as playback crosses their times. */
+  onEvent?: (e: AnaEvent) => void;
 }
 
-interface Layer { clip: Clip; time: number; speed: number; loop: boolean; weight: number; target: number; fadeRate: number; onEnd?: () => void; ended: boolean }
+interface Layer { clip: Clip; time: number; speed: number; loop: boolean; weight: number; target: number; fadeRate: number; onEnd?: () => void; ended: boolean; onEvent?: (e: AnaEvent) => void }
+
+/** Events with time in (from, to], for a clip advanced from `from` to `to` (looping clips wrap). */
+export function crossedEvents(events: AnaEvent[], from: number, to: number, duration: number, loop: boolean): AnaEvent[] {
+  if (!events.length || to === from) return [];
+  if (!loop || to > from) return events.filter((e) => e.time > from && e.time <= to);
+  // wrapped past the end of a looping clip
+  return [...events.filter((e) => e.time > from && e.time <= duration), ...events.filter((e) => e.time <= to)];
+}
 
 /**
  * Plays clips on a rig with cross-fades. The newest layer fades in while older ones fade out; the pose is the
@@ -167,7 +179,11 @@ export class AnimationPlayer {
     if (top && top.clip === clip && !o.restart) { top.speed = speed; top.loop = o.loop ?? top.loop; return; }
     const fade = o.fade ?? 0.2;
     for (const l of this.layers) { l.target = 0; l.fadeRate = fade > 0 ? 1 / fade : Infinity; }
-    this.layers.push({ clip, time: 0, speed, loop: o.loop ?? true, weight: fade > 0 && this.layers.length ? 0 : 1, target: 1, fadeRate: fade > 0 ? 1 / fade : Infinity, onEnd: o.onEnd, ended: false });
+    const time = Math.max(0, Math.min(o.startAt ?? 0, clip.duration));
+    const layer: Layer = { clip, time, speed, loop: o.loop ?? true, weight: fade > 0 && this.layers.length ? 0 : 1, target: 1, fadeRate: fade > 0 ? 1 / fade : Infinity, onEnd: o.onEnd, ended: false, onEvent: o.onEvent };
+    this.layers.push(layer);
+    // Events at time 0 fire when the clip starts (they would be skipped by the (from, to] window otherwise).
+    if (layer.onEvent && time === 0) for (const e of clip.events) if (e.time === 0) layer.onEvent(e);
   }
 
   setSpeed(speed: number): void { const top = this.layers[this.layers.length - 1]; if (top) top.speed = speed; }
@@ -176,9 +192,13 @@ export class AnimationPlayer {
 
   update(dt: number): void {
     for (const l of this.layers) {
+      const from = l.time;
       l.time += dt * l.speed;
       if (l.loop) l.time = ((l.time % l.clip.duration) + l.clip.duration) % l.clip.duration;
-      else if (l.time >= l.clip.duration) { l.time = l.clip.duration; if (!l.ended) { l.ended = true; l.onEnd?.(); } }
+      else if (l.time > l.clip.duration) l.time = l.clip.duration;
+      // Only the layer that is fading in or holding fires events (an older, fading-out clip has been replaced).
+      if (l.onEvent && l.target > 0 && !l.ended) for (const e of crossedEvents(l.clip.events, from, l.time, l.clip.duration, l.loop)) l.onEvent(e);
+      if (!l.loop && l.time >= l.clip.duration) { l.time = l.clip.duration; if (!l.ended) { l.ended = true; l.onEnd?.(); } }
       const step = dt * l.fadeRate;
       l.weight = l.weight < l.target ? Math.min(l.target, l.weight + step) : Math.max(l.target, l.weight - step);
     }

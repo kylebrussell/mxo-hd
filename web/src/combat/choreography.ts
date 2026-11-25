@@ -16,7 +16,7 @@
  */
 import type { IlCameraEvent, IlEvent, IlMove } from '../formats/ilb';
 import type { MoveRef, RoundEntry } from '../net/combat';
-import type { EntityId, MoveSource, Vec3 } from './types';
+import type { ClipEvent, EntityId, MoveSource, Vec3 } from './types';
 
 export type PlanStep =
   | { at: number; kind: 'place'; entity: EntityId; position: Vec3; yaw: number; overMs: number }
@@ -32,8 +32,12 @@ export interface ChoreographyPlan {
   steps: PlanStep[];
   /** Main exchange start and end (ms from the entry's start). */
   mainAt: number; mainEnd: number;
-  /** When the defender is hit (ms from the entry's start): see `hitTime`. */
+  /** When the hit lands (ms from the entry's start): see `hitTime`. */
   hitAt: number;
+  /** Where hitAt came from: an `ability_invoke` key, a hit/shot marker in the `.ana`, the reaction clip, or a fraction. */
+  hitSource: HitSource;
+  /** When the last clip of the entry ends (recoveries included), ms from the entry's start. */
+  end: number;
   /** Moves referenced but missing from the database, and animation ids without a clip name. */
   missing: { moves: MoveRef[]; animIds: number[] };
   main?: IlMove;
@@ -42,20 +46,60 @@ export interface ChoreographyPlan {
 /** Yaw (radians, 0 = +Z, increasing towards +X, the server's yaw byte direction) looking from a to b. */
 export const yawTowards = (a: Vec3, b: Vec3) => Math.atan2(b[0] - a[0], b[2] - a[2]);
 
+/** `.ana` events that mark the moment a blow or bullet lands: the reaction clip's hit/block sound or the shot impact. */
+export const HIT_MARKER = /^\s*(mc\s+hit_|mc\s+block_|wc\s+shot_)/i;
+/** The key the client reads for ability hits (62659db0). In 91 events of the 2,516 interlock clips. */
+export const ABILITY_INVOKE = /ability_invoke/i;
+
+export type HitSource = 'abilityInvoke' | 'marker' | 'reaction' | 'fraction' | 'none';
+
 /**
- * When the defender takes the hit inside the main exchange. The client times it with the `ability_invoke` key of the
- * aggressor's animation (62659db0), which lives in the `.ana` file, not the ILDB. Without that, use the defender
- * track's second clip (its reaction) when there is one, else `fraction` of the exchange.
+ * When the hit lands inside the main exchange (ms from the exchange's start, before secondDelayMs for the defender
+ * track), from the clips' `.ana` events when `events` knows them:
+ *  1. the first `ability_invoke` key on the aggressor's clips (what the client uses, 62659db0);
+ *  2. the first hit/block/shot marker (`mc hit_mf`, `wc shot_hf`, ...) on the track of the fighter who is hit:
+ *     the defender for AHITS_*, the aggressor for AMISSES_DHITS, either for AHITS_DHITS and for moves with no outcome
+ *     bit (opportunity attacks, specials). The install measures it:
+ *     10,719 of 11,265 hit exchanges carry one; median 10 ms after the reaction clip starts (tools/probe-combat-events.ts);
+ *  3. without events: the defender track's second clip (its reaction), else `fraction` of the exchange.
  */
-export function hitTime(main: IlMove | undefined, fraction = 0.5): number {
-  if (!main) return 0;
+export function hitTime(main: IlMove | undefined, fraction = 0.5, events?: (animId: number) => ClipEvent[] | undefined): number {
+  return hitTiming(main, fraction, events).ms;
+}
+
+export function hitTiming(main: IlMove | undefined, fraction = 0.5, events?: (animId: number) => ClipEvent[] | undefined): { ms: number; source: HitSource; track?: 'aggressor' | 'defender' } {
+  if (!main) return { ms: 0, source: 'none' };
+  const first = (track: IlEvent[], re: RegExp): number | undefined => {
+    let best: number | undefined;
+    for (const e of track) {
+      if ((e.kind !== 'anim' && e.kind !== 'refAnim') || !e.animId) continue;
+      for (const ev of events?.(e.animId) ?? []) {
+        if (!re.test(ev.text)) continue;
+        const t = e.timeMs + ev.time * 1000;
+        if (best === undefined || t < best) best = t;
+      }
+    }
+    return best;
+  };
+  if (events) {
+    const inv = first(main.aggressor, ABILITY_INVOKE);
+    if (inv !== undefined) return { ms: Math.round(inv), source: 'abilityInvoke', track: 'aggressor' };
+    // Moves without an outcome bit (opportunity attacks, specials such as ability moves) say nothing about who is
+    // hit: the first marker on either track, the defender's first.
+    const o = main.flagInfo.outcome;
+    const d = o === undefined || o === 'AHITS_DMISSES' || o === 'AHITS_DHITS' ? first(main.defender, HIT_MARKER) : undefined;
+    const a = o === undefined || o === 'AMISSES_DHITS' || o === 'AHITS_DHITS' ? first(main.aggressor, HIT_MARKER) : undefined;
+    if (d !== undefined && (a === undefined || d <= a)) return { ms: Math.round(d), source: 'marker', track: 'defender' };
+    if (a !== undefined) return { ms: Math.round(a), source: 'marker', track: 'aggressor' };
+  }
   const reactions = main.defender.filter((e) => e.kind === 'anim' || e.kind === 'refAnim');
-  if (reactions.length >= 2 && reactions[1].timeMs > 0) return reactions[1].timeMs;
-  return Math.round(main.durationMs * fraction);
+  if (reactions.length >= 2 && reactions[1].timeMs > 0) return { ms: reactions[1].timeMs, source: 'reaction', track: 'defender' };
+  return { ms: Math.round(main.durationMs * fraction), source: 'fraction' };
 }
 
 export function planEntry(entry: RoundEntry, fighters: { first?: EntityId; second?: EntityId }, centre: Vec3, moves: MoveSource,
   opts: { hitFraction?: number } = {}): ChoreographyPlan {
+  const eventsOf = moves.clipEvents ? (id: number) => moves.clipEvents!(id) : undefined;
   const steps: PlanStep[] = [];
   const missing = { moves: [] as MoveRef[], animIds: [] as number[] };
   const look = (r: MoveRef) => {
@@ -93,7 +137,8 @@ export function planEntry(entry: RoundEntry, fighters: { first?: EntityId; secon
     clips(second, main.defender, mainAt + entry.secondDelayMs, main, 'main');
     mainEnd = mainAt + main.durationMs;
   }
-  const hitAt = mainAt + hitTime(main, opts.hitFraction);
+  const ht = hitTiming(main, opts.hitFraction, eventsOf);
+  const hitAt = mainAt + ht.ms + (ht.track === 'defender' ? entry.secondDelayMs : 0);
   if (main && second !== undefined && (main.flagInfo.outcome === 'AHITS_DMISSES' || main.flagInfo.outcome === 'AHITS_DHITS')) {
     steps.push({ at: hitAt, kind: 'hit', entity: second });
   }
@@ -104,5 +149,6 @@ export function planEntry(entry: RoundEntry, fighters: { first?: EntityId; secon
   if (rA) clips(first, rA.aggressor, mainEnd, rA, 'recovery');
   if (rB) clips(second, rB.aggressor, mainEnd + entry.secondDelayMs, rB, 'recovery');
   steps.sort((a, b) => a.at - b.at);
-  return { first, second, steps, mainAt, mainEnd, hitAt, missing, main };
+  const end = Math.max(mainEnd, mainEnd + (rA?.durationMs ?? 0), mainEnd + entry.secondDelayMs + (rB?.durationMs ?? 0));
+  return { first, second, steps, mainAt, mainEnd, hitAt, hitSource: ht.source, end, missing, main };
 }

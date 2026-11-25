@@ -21,7 +21,7 @@ import { animCommandCandidates, parseAnimFxCommands } from '../formats/fxb';
 import {
   CombatRpc, CombatViewEvent, Condition, RoundEntry, RoundRecord, RoundResult, decodeCombatRpc,
 } from '../net/combat';
-import { ChoreographyPlan, planEntry } from './choreography';
+import { ChoreographyPlan, HitSource, planEntry } from './choreography';
 import type { Clock, CombatSinks, EntityId, EntityResolver, FxNames, MoveSource, Vec3 } from './types';
 
 export interface ControllerOptions {
@@ -38,6 +38,8 @@ export interface ControllerOptions {
   hitFraction?: number;
   /** The own player's entity (view 2). */
   selfEntity?: EntityId;
+  /** The player's current target (for gunfire damage when no shot named one yet). */
+  currentTarget?: () => EntityId | undefined;
 }
 
 interface Fight {
@@ -57,6 +59,15 @@ const realClock: Clock = {
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 
+/** Gunshot presentation by the weapon class byte of the shot's animation block. */
+export const SHOT_CLASSES: Record<number, { name: string; clip: string; muzzle: string }> = {
+  0x37: { name: 'rifle', clip: 'Aggro_FreeAttackWeaponRifle', muzzle: 'fx_weapon_automaticrifle1_muzzle_flash' },
+  0x38: { name: 'handgun', clip: 'Aggro_FreeAttackWeaponPistol', muzzle: 'fx_weapon_semiauto_pistol1_muzzle_flash' },
+  0x39: { name: 'SMG', clip: 'Aggro_FreeAttackWeaponSubM', muzzle: 'fx_weapon_submachinegun1_muzzle_flash' },
+  0x3a: { name: 'dual handguns', clip: 'Aggro_FreeAttackWeaponDualPistol', muzzle: 'fx_weapon_semiauto_pistol1_muzzle_flash' },
+  0x3b: { name: 'dual SMGs', clip: 'Aggro_FreeAttackWeaponDualSubM', muzzle: 'fx_weapon_submachinegun1_muzzle_flash' },
+};
+
 export const RESULT_NAMES: [number, string][] = [
   [RoundResult.ONE_HIT, 'oneHit'], [RoundResult.NO_HIT, 'noHit'], [RoundResult.BOTH_HIT, 'bothHit'], [RoundResult.DRAW, 'draw'],
   [RoundResult.FINISHING_MOVE, 'finishingMove'], [RoundResult.SPECIAL_MOVE, 'specialMove'], [RoundResult.WITHDRAW, 'withdraw'],
@@ -71,7 +82,17 @@ export const conditionNames = (f: number) => ([
 export class CombatController {
   readonly fights = new Map<number, Fight>();
   /** Diagnostics: entries planned, steps run, moves / animation ids the data couldn't resolve. */
-  readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0 };
+  readonly stats = { entries: 0, steps: 0, lateEntries: 0, missingMoves: 0, missingAnimIds: 0, rpcs: 0, viewEvents: 0,
+    /** Where each entry's damage time came from (choreography.hitTiming). */
+    hitSources: {} as Partial<Record<HitSource, number>>, clipEvents: 0, deathPoses: 0, revives: 0, shots: 0,
+    /** Combat RPCs whose layout didn't decode (CombatDecodeError), with the first few reasons. */
+    decodeFailures: 0, decodeErrors: [] as string[] };
+  /** Who the own player last shot at (81 68 lines carry names, not handles). */
+  private lastShotTarget: EntityId | undefined;
+  /** Per entity: when its scheduled clips end (local ms), and its last prone state from clip events. */
+  private busyUntil = new Map<EntityId, number>();
+  private prone = new Map<EntityId, 'faceup' | 'facedown'>();
+  private dead = new Map<EntityId, boolean>();
   private readonly clock: Clock;
   private readonly effectCounters = new Map<EntityId, number>();
   private pendingDamage: { amount: number; absorbed: number; entity: EntityId }[] = [];
@@ -87,7 +108,12 @@ export class CombatController {
 
   /** A raw server RPC record; non-combat ones are ignored. */
   rpcRecord(rec: Uint8Array) {
-    const d = decodeCombatRpc(rec);
+    let d: CombatRpc | null;
+    try { d = decodeCombatRpc(rec); } catch (e) {
+      this.stats.decodeFailures++;
+      if (this.stats.decodeErrors.length < 10) this.stats.decodeErrors.push((e as Error).message);
+      return;
+    }
     if (d) this.rpc(d);
   }
 
@@ -117,10 +143,20 @@ export class CombatController {
       }
       case 'castBar': hud?.emit({ type: 'cast', ability: r.ability, seconds: r.seconds }); break;
       case 'abilityRefused': hud?.emit({ type: 'refused', ability: r.ability, error: r.error }); break;
-      case 'modifier': hud?.emit({ type: 'modifier', ability: r.ability, stat: r.stat, value: r.value, on: !r.off, record: r.record, kind: r.kind }); break;
+      case 'modifier': hud?.emit({ type: 'modifier', ability: r.ability, stat: r.stat, value: r.value, on: !r.off, record: r.record, kind: r.kind, seconds: r.seconds }); break;
       case 'timer': if (r.timerType === 1) hud?.emit({ type: 'cooldown', id: r.id, seconds: r.seconds, start: r.start }); break;
-      case 'combatLog': hud?.emit({ type: 'combatLog', hit: r.result === 3, damage: r.damage, attackerIsYou: r.attackerIsYou,
-        text: `${r.attackerName} ${r.result === 3 ? 'hits' : 'misses'} ${r.defenderName}${r.result === 3 ? ` for ${r.damage}` : ''}` }); break;
+      case 'combatLog': {
+        const hit = r.result === 3;
+        hud?.emit({ type: 'combatLog', hit, damage: r.damage, attackerIsYou: r.attackerIsYou,
+          text: `${r.attackerName} ${hit ? 'hits' : 'misses'} ${r.defenderName}${hit ? ` for ${r.damage}` : ''}` });
+        // Gunfire: the line follows the shot (CombatHandler.ResolveRangedShot), so its damage shows at once on whoever
+        // was shot: our last target when we fired, else us.
+        if (hit && r.damage > 0) {
+          const victim = r.attackerIsYou ? this.lastShotTarget ?? this.o.currentTarget?.() : this.self;
+          if (victim !== undefined) hud?.emit({ type: 'damage', entity: victim, amount: r.damage, absorbed: r.modifier });
+        }
+        break;
+      }
       case 'lootWindow': hud?.emit({ type: 'loot', info: r.info }); break;
       default: break;
     }
@@ -140,7 +176,15 @@ export class CombatController {
       case 'deleted': if (this.fights.has(e.view)) this.endFight(e.view, 'deleted'); break;
       case 'health': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'health', entity: id, health: e.health, max: e.max }); break; }
       case 'innerStrength': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'innerStrength', entity: id, value: e.value }); break; }
-      case 'dead': { const id = ent(e.view); if (id !== undefined && e.dead) hud?.emit({ type: 'death', entity: id }); break; }
+      case 'dead': {
+        const id = ent(e.view);
+        if (id === undefined) break;
+        const was = this.dead.get(id) ?? false;
+        this.dead.set(id, e.dead);
+        if (e.dead && !was) { hud?.emit({ type: 'death', entity: id }); this.deathPose(id); }
+        else if (!e.dead && was) { hud?.emit({ type: 'revive', entity: id }); this.revive(id); }
+        break;
+      }
       case 'conditions': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'conditions', entity: id, flags: e.flags, names: conditionNames(e.flags) }); break; }
       case 'combatantMode': { const id = ent(e.view); if (id !== undefined) hud?.emit({ type: 'combatantMode', entity: id, ready: e.mode === 0x21 }); break; }
       case 'effect': {
@@ -156,7 +200,11 @@ export class CombatController {
       case 'action': {
         const id = ent(e.view);
         if (id !== undefined && e.target !== undefined && e.kind === 0x01) {
-          hud?.emit({ type: 'shot', shooter: id, target: this.o.entities.entityOfHandle(e.target), hit: e.hit });
+          const target = this.o.entities.entityOfHandle(e.target);
+          this.stats.shots++;
+          if (id === this.self && target !== undefined) this.lastShotTarget = target;
+          hud?.emit({ type: 'shot', shooter: id, target, hit: e.hit });
+          this.shot(id, target, e.action, e.hit);
         }
         break;
       }
@@ -169,6 +217,10 @@ export class CombatController {
    * effect ids played.
    */
   clipEvent(entity: EntityId, command: string): number[] {
+    this.stats.clipEvents++;
+    const pr = /pronestate_end_(faceup|facedown)/i.exec(command);
+    if (pr) this.prone.set(entity, pr[1].toLowerCase() as 'faceup' | 'facedown');
+    else if (/pronestate_(begin|recover)/i.test(command)) this.prone.delete(entity);
     const names = this.o.fxNames;
     if (!names) return [];
     const played: number[] = [];
@@ -190,6 +242,7 @@ export class CombatController {
   dispose() {
     for (const f of this.fights.values()) for (const t of f.timers) this.clock.clearTimeout(t);
     this.fights.clear();
+    this.busyUntil.clear(); this.prone.clear(); this.dead.clear();
     if (this.damageTimer !== undefined) this.clock.clearTimeout(this.damageTimer);
   }
 
@@ -234,7 +287,9 @@ export class CombatController {
 
   private schedule(f: Fight, e: RoundEntry) {
     const ent = (slot: number) => { const h = f.slots.get(slot); return h === undefined ? undefined : this.o.entities.entityOfHandle(h); };
-    const plan = planEntry(e, { first: ent(e.firstSlot), second: ent(e.secondSlot) }, f.centre, this.o.moves, { hitFraction: this.o.hitFraction });
+    const fighters = { first: ent(e.firstSlot), second: ent(e.secondSlot) };
+    const opts = { hitFraction: this.o.hitFraction };
+    const plan = planEntry(e, fighters, f.centre, this.o.moves, opts);
     f.plans.push(plan);
     this.stats.entries++;
     this.stats.missingMoves += plan.missing.moves.length;
@@ -243,6 +298,8 @@ export class CombatController {
     const late = Math.max(0, this.clock.now() - start);
     if (late > 0) this.stats.lateEntries++;
     const { anim, place, camera } = this.o.sinks;
+    for (const s of plan.steps) if (s.kind === 'clip') anim.prefetch?.(s.entity, s.clip);
+    for (const id of [plan.first, plan.second]) if (id !== undefined) this.busyUntil.set(id, Math.max(this.busyUntil.get(id) ?? 0, start + plan.end));
     // Damage from the RPC 45 that came with this entry lands at the hit.
     const damage = this.pendingDamage;
     if (damage.length) {
@@ -259,15 +316,71 @@ export class CombatController {
         this.stats.steps++;
         switch (s.kind) {
           case 'place': place?.place(s.entity, s.position, s.yaw, { overMs: Math.max(0, s.overMs - offsetMs) }); break;
-          case 'clip': anim.play(s.entity, s.clip, { keepRootMotion: true, fade: 0.1, offsetMs: offsetMs || undefined }); break;
+          case 'clip': anim.play(s.entity, s.clip, { keepRootMotion: true, fade: 0.1, offsetMs: offsetMs || undefined, onEvent: (text) => this.clipEvent(s.entity, text) }); break;
           case 'camera': camera?.camera(s.event, { aggressor: plan.first, defender: plan.second, centre: f.centre }); break;
           case 'dilate': camera?.dilateTime?.(s.duration, s.scale); break;
           case 'hit': break;
         }
       }, s.at);
     }
-    if (damage.length) {
-      run(() => { for (const d of damage) this.o.sinks.hud?.emit({ type: 'damage', entity: d.entity, amount: d.amount, absorbed: d.absorbed }); }, plan.hitAt);
+    if (!damage.length) return;
+    // The exact hit time needs the clips' .ana events (MoveSource.prepare / clipEvents). They usually arrive well before
+    // the exchange starts; if not, the estimate stands. Damage is emitted once.
+    let done = false;
+    const emit = (src: HitSource, at: number) => {
+      if (done) return;
+      run(() => {
+        if (done) return;
+        done = true;
+        this.stats.hitSources[src] = (this.stats.hitSources[src] ?? 0) + 1;
+        for (const d of damage) this.o.sinks.hud?.emit({ type: 'damage', entity: d.entity, amount: d.amount, absorbed: d.absorbed });
+      }, at);
+    };
+    const animIds = plan.main ? [...plan.main.aggressor, ...plan.main.defender].flatMap((x) => ((x.kind === 'anim' || x.kind === 'refAnim') && x.animId ? [x.animId] : [])) : [];
+    const exact = plan.hitSource === 'marker' || plan.hitSource === 'abilityInvoke';
+    if (exact || !this.o.moves.prepare || !animIds.length) { emit(plan.hitSource, plan.hitAt); return; }
+    // Fall back to the estimate if the events aren't in by then.
+    const fallback = this.clock.setTimeout(() => emit(plan.hitSource, plan.hitAt), Math.max(0, start + plan.hitAt - this.clock.now()));
+    f.timers.push(fallback);
+    this.o.moves.prepare(animIds).then(() => {
+      if (done) return;
+      const again = planEntry(e, fighters, f.centre, this.o.moves, opts);
+      this.clock.clearTimeout(fallback);
+      emit(again.hitSource, again.hitAt);
+    }, () => {});
+  }
+
+  /** The fighter lies where the finishing move left it: prone face up / down (`pronestate_end_*` events), else `Dead`. */
+  private deathPose(id: EntityId) {
+    const clip = this.prone.get(id) === 'facedown' ? 'ProneF' : this.prone.get(id) === 'faceup' ? 'Prone' : 'Dead';
+    const at = Math.max(0, (this.busyUntil.get(id) ?? 0) - this.clock.now());
+    this.stats.deathPoses++;
+    const play = () => { if (this.dead.get(id)) this.o.sinks.anim.play(id, clip, { loop: true, fade: 0.3 }); };
+    this.o.sinks.anim.prefetch?.(id, clip);
+    if (at > 0) this.clock.setTimeout(play, at); else play();
+  }
+
+  private revive(id: EntityId) {
+    this.stats.revives++;
+    this.prone.delete(id);
+    this.o.sinks.anim.play(id, 'Prone-Stand_Resurrect', { fade: 0.2 });
+  }
+
+  /**
+   * A gunshot (own-view or NPC animation block with a target): the shooter's free-attack clip for its weapon class,
+   * the muzzle flash on the shooter and, on a hit, the bullet impact on the target. Class bytes 0x37 rifle, 0x38
+   * handgun, 0x39 SMG, 0x3a dual handguns, 0x3b dual SMGs (mxo-hd CombatPackets). The client picks muzzle and impact
+   * effects per weapon item; these are the generic ones of each class (docs/COMBAT.md).
+   */
+  private shot(shooter: EntityId, target: EntityId | undefined, weaponClass: number, hit: boolean | undefined) {
+    const w = SHOT_CLASSES[weaponClass] ?? SHOT_CLASSES[0x38];
+    this.o.sinks.anim.play(shooter, w.clip, { fade: 0.1, onEvent: (text) => this.clipEvent(shooter, text) });
+    const names = this.o.fxNames;
+    const fire = names?.find(w.muzzle)[0];
+    if (fire !== undefined) { this.o.sinks.fx?.play(fire, { entity: shooter }); this.o.sinks.audio?.playFx(fire, { entity: shooter }); }
+    if (hit && target !== undefined) {
+      const impact = names?.find('fx_weapon_bullet_impacts_shot_mf')[0];
+      if (impact !== undefined) { this.o.sinks.fx?.play(impact, { entity: target }); this.o.sinks.audio?.playFx(impact, { entity: target }); }
     }
   }
 

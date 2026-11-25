@@ -16,11 +16,14 @@
  */
 import { AssetStore } from '../assets';
 import { COMBAT_MASTER_RID, InterlockLibrary, parseAnimationTable, parseIldb } from '../formats/ilb';
+export { ClipEventCache, withClipEvents } from './clip-events';
+import type { AnimationTable } from '../formats/ilb';
 import type { MoveSource } from './types';
 
 export * from './types';
 export { CombatController, resultNames, conditionNames } from './controller';
-export { planEntry, hitTime, yawTowards } from './choreography';
+export { planEntry, hitTime, hitTiming, yawTowards, HIT_MARKER, ABILITY_INVOKE } from './choreography';
+export type { HitSource } from './choreography';
 export type { ChoreographyPlan, PlanStep } from './choreography';
 export { chooseExchange, openingTransition, outcomeCode, TACTIC_LETTER } from './exchange';
 
@@ -28,8 +31,8 @@ export { chooseExchange, openingTransition, outcomeCode, TACTIC_LETTER } from '.
 export const ANIMATIONS_TBL_RID = 0x2400002d;
 
 /** A MoveSource from the shipped data: the combat master ILDB and the animation table. */
-export async function loadInterlock(store: AssetStore): Promise<MoveSource & { library: InterlockLibrary }> {
+export async function loadInterlock(store: AssetStore): Promise<MoveSource & { library: InterlockLibrary; table: AnimationTable }> {
   const library = new InterlockLibrary().add(COMBAT_MASTER_RID, parseIldb(await store.read(COMBAT_MASTER_RID)));
   const table = parseAnimationTable(await store.read(ANIMATIONS_TBL_RID));
-  return { library, move: (id, rid) => library.move(id, rid), clipName: (id) => table.names.get(id) };
+  return { library, table, move: (id, rid) => library.move(id, rid), clipName: (id) => table.names.get(id) };
 }
