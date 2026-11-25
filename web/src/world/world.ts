@@ -516,7 +516,7 @@ export class World implements Drawable {
   dispose(): void {
     this.disposed = true;
     this.r.removeDrawable(this);
-    if (this.sky) this.r.removeDrawable(this.sky);
+    if (this.sky) { this.r.removeDrawable(this.sky); this.sky.dispose(); }
     for (const s of this.sectors) for (const L of [s.ext, s.int, s.slod]) {
       if (L.shown) this.destroy(L.shown);
       if (L.staged) this.destroy(L.staged);
