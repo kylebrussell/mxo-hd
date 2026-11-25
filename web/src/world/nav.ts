@@ -1,0 +1,259 @@
+/**
+ * Ground and walls from the client's sector nav meshes (`.nav`, one per sector, rid in the .metr SCIN record).
+ *
+ * Layout (mxo-hd research/world-data/navmesh.py, read-only; confirmed against the install by tools/probe-nav.ts):
+ *   u32 0, u32 0, u32 N, u32 0, then N x (u32 offset, u32 size).
+ *   Section 0 is SNAV (sector edges). Section i >= 1 is the nav mesh of the sector's outdoor region i - 1:
+ *   a chunk header, then 'NVPS', u32 size, u32 size | 0x81000000, u32 polygon count, and per polygon
+ *   plane a, b, c, d (f32; floor y = -(a x + c z + d) / b), u32 edge count, and per edge
+ *   u16 neighbour region, u16 neighbour polygon (0xffff = wall; 0x1000/0x2000/0x3000 + n = across a sector side),
+ *   f32 normal x, f32 normal z, f32 x, f32 z (the edge's first vertex).
+ *   x and z are sector-local: world x - the sector's min x, world z - its min z.
+ *
+ * Positions the server stores and relays stand 95 units above the floor (NavMesh.Locate: "retail's y is floor + 95").
+ * Interiors (floor prefabs placed by .sidi, INAV meshes) are not handled here yet.
+ */
+import type { SectorInfo } from '../formats/metr';
+
+export const POSITION_ABOVE_FLOOR = 95;
+export const WALL = 0xffff;
+
+export interface NavEdge {
+  /** Neighbour region (0xffff: wall; 0x1000 and up: across a sector side) and polygon. */
+  region: number; polygon: number;
+  nx: number; nz: number;
+  /** The edge's first vertex, sector-local. */
+  x: number; z: number;
+}
+
+export interface NavPolygon {
+  a: number; b: number; c: number; d: number;
+  edges: NavEdge[];
+  minX: number; minZ: number; maxX: number; maxZ: number;
+  /** +1 for counter-clockwise (x right, z up), -1 for clockwise. */
+  winding: number;
+}
+
+export interface SectorNav { regions: NavPolygon[][] }
+
+const tag = (b: Uint8Array, at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+
+export function parseNav(bytes: Uint8Array): SectorNav {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 16) throw new Error('nav: too short');
+  const n = dv.getUint32(8, true);
+  if (n > 4096 || 16 + n * 8 > bytes.length) throw new Error(`nav: bad section count ${n}`);
+  const regions: NavPolygon[][] = [];
+  for (let s = 1; s < n; s++) {
+    const off = dv.getUint32(16 + s * 8, true), size = dv.getUint32(20 + s * 8, true);
+    if (off + size > bytes.length) throw new Error(`nav: section ${s} overruns the file`);
+    let p = -1;
+    for (let i = off; i + 4 <= off + size; i++) if (bytes[i] === 0x4e && tag(bytes, i) === 'NVPS') { p = i; break; }
+    if (p < 0) { regions.push([]); continue; }
+    const count = dv.getUint32(p + 12, true);
+    let q = p + 16;
+    const polys: NavPolygon[] = [];
+    for (let k = 0; k < count; k++) {
+      if (q + 20 > bytes.length) throw new Error(`nav: polygon ${k} of section ${s} overruns the file`);
+      const a = dv.getFloat32(q, true), b = dv.getFloat32(q + 4, true), c = dv.getFloat32(q + 8, true), d = dv.getFloat32(q + 12, true);
+      const ne = dv.getUint32(q + 16, true);
+      q += 20;
+      if (ne > 256 || q + ne * 20 > bytes.length) throw new Error(`nav: bad edge count ${ne}`);
+      const edges: NavEdge[] = [];
+      let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+      for (let e = 0; e < ne; e++, q += 20) {
+        const edge = {
+          region: dv.getUint16(q, true), polygon: dv.getUint16(q + 2, true),
+          nx: dv.getFloat32(q + 4, true), nz: dv.getFloat32(q + 8, true),
+          x: dv.getFloat32(q + 12, true), z: dv.getFloat32(q + 16, true),
+        };
+        edges.push(edge);
+        minX = Math.min(minX, edge.x); maxX = Math.max(maxX, edge.x);
+        minZ = Math.min(minZ, edge.z); maxZ = Math.max(maxZ, edge.z);
+      }
+      let area2 = 0;
+      for (let e = 0; e < ne; e++) {
+        const v = edges[e], w = edges[(e + 1) % ne];
+        area2 += v.x * w.z - w.x * v.z;
+      }
+      polys.push({ a, b, c, d, edges, minX, minZ, maxX, maxZ, winding: area2 >= 0 ? 1 : -1 });
+    }
+    regions.push(polys);
+  }
+  return { regions };
+}
+
+export const floorAt = (p: NavPolygon, x: number, z: number) => (p.b === 0 ? -p.d : -(p.a * x + p.c * z + p.d) / p.b);
+
+/** How far outside a convex polygon (x, z) is: <= 0 inside. */
+export function outside(p: NavPolygon, x: number, z: number): number {
+  const n = p.edges.length;
+  let worst = -Infinity;
+  for (let j = 0; j < n; j++) {
+    const v = p.edges[j], w = p.edges[(j + 1) % n];
+    const ex = w.x - v.x, ez = w.z - v.z, len = Math.hypot(ex, ez);
+    if (len < 1e-6) continue;
+    worst = Math.max(worst, (-p.winding * (ex * (z - v.z) - ez * (x - v.x))) / len);
+  }
+  return worst;
+}
+
+export interface NavSector { info: SectorInfo; originX: number; originZ: number; nav: SectorNav }
+
+export interface NavHit {
+  sector: NavSector; region: number; polygon: number; poly: NavPolygon;
+  /** World floor height at the point. */
+  floorY: number;
+}
+
+/** Edge slack as the server's (players stand on edges). */
+const EDGE_SLACK = 2;
+/** The server's MaxFloorDistance: a floor further than this from (y - 95) doesn't count. */
+export const MAX_FLOOR_DISTANCE = 200;
+
+export interface MoveResult {
+  /** New position (server convention: floor + 95 when grounded). */
+  pos: [number, number, number];
+  grounded: boolean;
+  /** A wall stopped (part of) the move. */
+  blocked: boolean;
+  hit: NavHit | null;
+}
+
+/** Walking rules. Units are the world's (about 1 cm). */
+export const WALK_RULES = {
+  stepUp: 60,      // a floor this much higher still counts as walkable
+  stepDown: 45,    // dropping further than this is a fall
+  gravity: 2400,   // units / s^2 (snappier than 980, as games do)
+  maxFall: 5000,   // terminal speed
+};
+
+/**
+ * The nav meshes of loaded sectors, in world coordinates. Sector origins are the .metr box min x and z, which match
+ * the server's sector_properties.csv min_x / min_z (checked by tools/probe-nav.ts).
+ */
+export class NavWorld {
+  readonly sectors: NavSector[] = [];
+  private byIndex = new Map<number, NavSector>();
+  vy = 0;
+
+  add(info: SectorInfo, nav: SectorNav) {
+    if (this.byIndex.has(info.index)) return;
+    const s: NavSector = { info, originX: info.min[0], originZ: info.min[2], nav };
+    this.sectors.push(s);
+    this.byIndex.set(info.index, s);
+  }
+
+  has(index: number) { return this.byIndex.has(index); }
+
+  sectorAt(x: number, z: number): NavSector | undefined {
+    for (const s of this.sectors) {
+      const i = s.info;
+      if (x >= i.min[0] && x < i.max[0] && z >= i.min[2] && z < i.max[2]) return s;
+    }
+    return undefined;
+  }
+
+  /**
+   * The polygon under a world position, as the server's NavMesh.Locate: of the polygons containing (x, z), the one
+   * whose floor is nearest to `feet`, within maxDistance; on the same floor the one the point is further inside.
+   */
+  locateFeet(x: number, feet: number, z: number, maxDistance = MAX_FLOOR_DISTANCE, exclude?: NavPolygon): NavHit | null {
+    const s = this.sectorAt(x, z);
+    if (!s) return null;
+    const lx = x - s.originX, lz = z - s.originZ;
+    let best = maxDistance, bestOutside = EDGE_SLACK, hit: NavHit | null = null;
+    s.nav.regions.forEach((polys, g) => {
+      for (let k = 0; k < polys.length; k++) {
+        const p = polys[k];
+        if (p === exclude) continue;
+        if (lx < p.minX - EDGE_SLACK || lx > p.maxX + EDGE_SLACK || lz < p.minZ - EDGE_SLACK || lz > p.maxZ + EDGE_SLACK) continue;
+        const out = outside(p, lx, lz);
+        if (out > EDGE_SLACK) continue;
+        const floor = floorAt(p, lx, lz), dist = Math.abs(floor - feet);
+        if (dist < best - 0.01 || (dist <= best + 0.01 && out <= bestOutside + 0.01)) {
+          best = dist; bestOutside = out;
+          hit = { sector: s, region: g, polygon: k, poly: p, floorY: floor };
+        }
+      }
+    });
+    return hit;
+  }
+
+  /** As the server's ?sector: position y is floor + 95. */
+  locate(x: number, y: number, z: number) { return this.locateFeet(x, y - POSITION_ABOVE_FLOOR, z); }
+
+  /**
+   * Walks from `from` towards (`to`.x, `to`.z) over the mesh: crossing an edge whose neighbour is a wall, or onto a
+   * floor more than stepUp higher, slides along it instead; leaving the floor by more than stepDown starts a fall
+   * (gravity over `dt`). Positions use the server convention (floor + 95). Off the mesh (no nav loaded, or standing
+   * nowhere) the move is free, so a bad spawn can't trap the player.
+   */
+  move(from: [number, number, number], to: [number, number, number], dt: number, rules = WALK_RULES): MoveResult {
+    const feet0 = from[1] - POSITION_ABOVE_FLOOR;
+    const start = this.locateFeet(from[0], feet0, from[2], Math.max(MAX_FLOOR_DISTANCE, rules.stepDown + 1));
+    if (!start) { this.vy = 0; return { pos: [to[0], from[1], to[2]], grounded: false, blocked: false, hit: null }; }
+    let x = from[0], z = from[2], dx = to[0] - x, dz = to[2] - z;
+    let cur = start, blocked = false;
+    // Edge walking: at most a few slides and crossings per step.
+    for (let iter = 0; iter < 8 && (Math.abs(dx) > 1e-4 || Math.abs(dz) > 1e-4); iter++) {
+      const s = cur.sector, p = cur.poly;
+      const lx = x - s.originX, lz = z - s.originZ;
+      const exit = exitEdge(p, lx, lz, dx, dz);
+      if (!exit) { x += dx; z += dz; dx = dz = 0; break; }
+      // Move to the edge.
+      x += dx * exit.t; z += dz * exit.t;
+      const rx = dx * (1 - exit.t), rz = dz * (1 - exit.t);
+      const e = p.edges[exit.edge];
+      const feetHere = floorAt(p, x - s.originX, z - s.originZ);
+      let next: NavHit | null = null;
+      if (e.region !== WALL) {
+        // Step a hair past the edge and find the floor there, near this one.
+        const len = Math.hypot(rx, rz) || 1;
+        const px = x + (rx / len) * 0.5 + exit.nx * 0.05, pz = z + (rz / len) * 0.5 + exit.nz * 0.05;
+        const cand = this.locateFeet(px, feetHere, pz, Math.max(rules.stepUp, 400), p);
+        if (cand && cand.floorY - feetHere <= rules.stepUp) next = cand;
+      }
+      if (next) { cur = next; dx = rx; dz = rz; continue; }
+      // A wall: back off the edge a little and slide along it.
+      blocked = true;
+      x -= exit.nx * 0.5; z -= exit.nz * 0.5;
+      const dot = rx * exit.nx + rz * exit.nz;
+      dx = rx - exit.nx * dot; dz = rz - exit.nz * dot;
+    }
+    // Make sure we ended somewhere walkable; otherwise stay put.
+    const feetGuess = cur.floorY;
+    let end = this.locateFeet(x, feetGuess, z, Math.max(rules.stepUp, 400));
+    if (!end || end.floorY - feetGuess > rules.stepUp) { x = from[0]; z = from[2]; end = start; blocked = true; }
+    const floor = end.floorY;
+    let feet = feet0;
+    let grounded = true;
+    if (feet - floor > rules.stepDown || this.vy > 0) {
+      // Falling (or still in the air).
+      this.vy = Math.min(rules.maxFall, this.vy + rules.gravity * dt);
+      feet -= this.vy * dt;
+      if (feet <= floor) { feet = floor; this.vy = 0; } else grounded = false;
+    } else { feet = floor; this.vy = 0; }
+    return { pos: [x, feet + POSITION_ABOVE_FLOOR, z], grounded, blocked, hit: end };
+  }
+}
+
+/** Where a segment from (x, z) by (dx, dz) leaves a convex polygon: the edge and the fraction t in [0, 1]. */
+function exitEdge(p: NavPolygon, x: number, z: number, dx: number, dz: number): { edge: number; t: number; nx: number; nz: number } | null {
+  const n = p.edges.length;
+  let best: { edge: number; t: number; nx: number; nz: number } | null = null;
+  for (let j = 0; j < n; j++) {
+    const v = p.edges[j], w = p.edges[(j + 1) % n];
+    const ex = w.x - v.x, ez = w.z - v.z, len = Math.hypot(ex, ez);
+    if (len < 1e-6) continue;
+    // Outward normal from the winding.
+    const nx = (p.winding * ez) / len, nz = (-p.winding * ex) / len;
+    const denom = nx * dx + nz * dz;
+    if (denom <= 1e-9) continue; // not heading out through this edge
+    const t = (nx * (v.x - x) + nz * (v.z - z)) / denom;
+    if (t >= 1) continue;
+    const tc = Math.max(0, t);
+    if (!best || tc < best.t) best = { edge: j, t: tc, nx, nz };
+  }
+  return best;
+}

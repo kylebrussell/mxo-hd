@@ -29,6 +29,12 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1)
   return vec4f(mix(c.rgb * light, u.fog.rgb, fogT * fogT), 1.0);
 }`;
 
+/**
+ * Something else drawn in the world pass after the static geometry (Stage 4 markers; later avatars). Same colour
+ * target and depth32float buffer (reversed Z: compare greater), so it is depth-tested against the world.
+ */
+export interface Drawable { draw(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: readonly number[]): void }
+
 export interface FrameStats {
   fps: number; frameMs: number; cpuMs: number; gpuMs: number | null;
   drawCalls: number; trianglesDrawn: number; gpuBytes: number; jsHeapBytes: number | null; textures: number;
@@ -53,6 +59,11 @@ export class Renderer {
   lastGpuMs: number | null = null;
   readonly fogColor = [0.06, 0.09, 0.07];
   viewDistance = 40000;
+  /** Extra draws in the world pass (see Drawable). */
+  readonly drawables = new Set<Drawable>();
+  /** The last frame's view-projection, for projecting world points to the screen (nameplates). */
+  lastViewProj: Float32Array | null = null;
+  get colorFormat(): GPUTextureFormat { return this.format; }
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
@@ -168,6 +179,7 @@ export class Renderer {
       this.depth = d.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
     }
     const vp = mul4(perspectiveReversedLH(1.1, w / h, 10), viewLH(cam));
+    this.lastViewProj = vp;
     const u = new Float32Array(28);
     u.set(vp, 0);
     u.set([...cam.pos, 1], 16);
@@ -202,6 +214,7 @@ export class Renderer {
         draws++; tris += b.indexCount / 3;
       }
     }
+    for (const x of this.drawables) x.draw(pass, vp, cam.pos);
     pass.end();
     if (q) {
       enc.resolveQuerySet(q.set, 0, 2, q.resolve, 0);
