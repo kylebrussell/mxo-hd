@@ -31,6 +31,7 @@ export interface MissionE2eResult {
   phases: Record<string, unknown>[];
   legs: { to: string; walked: number; placed: boolean; from: number[] | null; end: number[] | null }[];
   end: Record<string, unknown> | null;
+  returnedTo?: number[] | null;
   steps: string[];
   problems: string[];
 }
@@ -38,6 +39,7 @@ export interface MissionE2eResult {
 export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopted: { at: number; pos: V3 }[], opts: { mission?: string } = {}): Promise<MissionE2eResult> {
   const title = opts.mission ?? 'Courier';
   const t0 = performance.now();
+  const start = o.position() ? ([...o.position()!] as V3) : null;
   const out: MissionE2eResult = { mission: title, pass: false, ms: 0, ui: {}, phases: [], legs: [], end: null, steps: [], problems: [] };
   const problems = out.problems;
   const waitFor = <T>(f: () => T | null | undefined | false, what: string, ms_ = 15000) => o.client.waitFor(() => f() || null, what, ms_) as Promise<T>;
@@ -146,6 +148,7 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
     await waitStep('80a3', since, 'the first briefing (80 a3)');
     await waitStep('809e', since, 'the first waypoint (80 9e)');
     await waitStep('80a0', since, 'the first goal (80 a0)');
+    await sleep(700); // the windows render on the next frames
     out.ui.statusShown = ui ? ui.visible('missionStatus') : false;
     out.ui.trackerShown = ui ? ui.visible('missionObjectives') : false;
     await snap('03-mission-status-accepted');
@@ -168,7 +171,9 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
       await sleep(800); // statics and views around the new spot
       // The elevator shaft at the entrance: its doors share x and z (MissionSites). Using the street floor's door rides
       // up when the site is on another floor (MissionElevatorTrips.Choose); a street-floor site gives no ride.
-      const near = objects?.elevatorDoorsNear(br.areaA[0], br.areaA[2], 800) ?? [];
+      // The statics around a spot just reached may still be loading: give them a few seconds.
+      let near = objects?.elevatorDoorsNear(br.areaA[0], br.areaA[2], 800) ?? [];
+      for (let i = 0; i < 25 && !near.length; i++) { await sleep(200); near = objects?.elevatorDoorsNear(br.areaA[0], br.areaA[2], 800) ?? []; }
       const shaft = near.filter((d) => Math.hypot(d.o.pos[0] - near[0].o.pos[0], d.o.pos[2] - near[0].o.pos[2]) < 50).map((d) => d.o);
       const lobbyY = br.areaA[1] - 145;
       const lobbyDoor = shaft.filter((d) => Math.abs(d.pos[1] - lobbyY) < 200).sort((x, y) => Math.abs(x.pos[1] - lobbyY) - Math.abs(y.pos[1] - lobbyY))[0];
@@ -275,6 +280,9 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
     await snap('99-mission-e2e-failure');
   }
   out.ms = Math.round(performance.now() - t0);
+  // Back where the run started (the other e2e modes expect the character near the dev observer at Mara).
+  ui?.closeBox?.();
+  if (start) { o.moveTo(start); await sleep(500); out.returnedTo = r0(start); }
   out.steps = ms.steps.filter((s) => s.at >= t0).map((s) => `${Math.round(s.at - t0)} ${s.op} ${s.detail}`);
   return out;
 }
