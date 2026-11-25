@@ -18,6 +18,11 @@ public sealed class DevServer : IDisposable
     private const int TemplateUser = 28;
     private const int TemplateCharacter = 2;
 
+    // Memory capacity follows experience (hds AbilityMemory.ForExperience: 16 at level 1, 100 at level 50). The template
+    // loadout copied below is far over the level-1 cap, so every load was refused. Seed level 50 with exactly the
+    // level-50 experience (hds PlayerProgression.ExperienceForLevel(50)), so loads fit after unloading what's in the way.
+    private const long Level50Experience = 296_082_500;
+
     public static readonly (int Id, string User, string Handle, double X, double Y, double Z)[] Seeds =
     {
         (4101, "webrunner", "WebRunner", 17020, 495, 2693),
@@ -104,7 +109,7 @@ INSERT INTO characters (charId, userId, worldId, status, handle, firstName, last
     healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash,
     district, districtId, factionId, crewId, is_deleted, is_online, created)
   VALUES ({s.Id}, {userId}, 1, 0, '{s.Handle}', 'Web', 'Client', '', {s.X}, {s.Y}, {s.Z}, 0,
-    500, 500, 200, 200, 10, 2, 0, 0, 0, 0, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
+    500, 500, 200, 200, 50, 2, 0, 0, 0, {Level50Experience}, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
 CREATE TEMPORARY TABLE rsi_copy AS SELECT * FROM rsivalues WHERE charid = {TemplateCharacter};
 UPDATE rsi_copy SET charid = {s.Id};
 INSERT INTO rsivalues SELECT * FROM rsi_copy;

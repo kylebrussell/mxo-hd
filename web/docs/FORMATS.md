@@ -155,11 +155,16 @@ Placement works the same way the client does it (client.dll 0x6246b0c0/0x6211167
   prefab transform for props nested in an EPI.
 - **Prop textures:** taken from the prop's `TEXT` list. The record tokens name materials whose BASE is the same texture.
 
+## Characters: `.ska`, `.mga`, `.moa`, `.ana`, `.tbl`, `library.rsia` (Stage 3)
+
+Decoded in Stage 3; the byte layouts, coverage numbers and how they fit together (skinning, retargeting, RSI
+assembly) are in [STAGE3.md](STAGE3.md#formats). Every file of each type in the install parses to the byte:
+318 `.ska`, 2,989 `.mga`, 4,281 `.moa`, 8,400 `.ana`, 22 `.tbl`, and `library.rsia` (1,314 component records).
+
 ## Not decoded in this spike (evidence)
 
 | Format | What it is | Notes |
 |---|---|---|
-| `.moa` / `.mga` / `.ska` / `.ana` | Character models, mesh parts, skeletons, animations | Header `u32 12, u16 ver, u16 flags`, then a packed, unaligned serialisation (length-prefixed names, `$`-tagged fields). It is not the chunk tree. Prior research already maps `.moa` RSIs to NPC appearances (`mxo-research/client-data/npc_appearances.json`). |
 | `.rsa` | Render styles (D3D9 fixed-function state) | Version 5. Lists BASE/… stages with blend factors. It is needed for correct culling, transparency and env maps. |
 | `.ilb` (ILDB chunk file) | Interlock combat choreography | 1,524 files. `GRP`/`NAME`/`DATA` chunks name sequences such as "DP vs KP:Finishing Moves". |
 | `.uia` | UI layouts | 228 files. Read together with the Python 2.3 UI scripts in `resource/Python/*.ltp`. |
