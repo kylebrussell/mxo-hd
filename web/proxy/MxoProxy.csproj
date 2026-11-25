@@ -13,6 +13,8 @@
     <RootNamespace>MxoProxy</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <VendorDir>$(MSBuildThisFileDirectory)..\.local\headless\</VendorDir>
+    <!-- In a stage worktree (mxo-web/.worktrees/<stage>/proxy) the vendored build output is three levels up. -->
+    <VendorDir Condition="!Exists('$(VendorDir)HeadlessClient.dll')">$(MSBuildThisFileDirectory)..\..\..\.local\headless\</VendorDir>
   </PropertyGroup>
 
   <ItemGroup>
