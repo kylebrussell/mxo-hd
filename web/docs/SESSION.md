@@ -128,6 +128,57 @@ The server moves its copy of the position (`Elevators.ChooseFloor`). Its next ow
 (seen live: flags 1f, 11100, 4495, 2490). The client moves itself at the ding, by the height between the two panels,
 and the update then agrees.
 
+#### Arrival in either order (follow-up, server `aef3bbaca`)
+
+- **What changed on the server:** `ChooseFloor` now also queues an own-view teleport
+  (`MissionProxyIntroduction.Arrival` → `02 00 01 1c <id> <sector> <region> <polygon> <yaw> <x y z> <time>`, the new
+  floor's absolute position) just before the ding. The two are an object message and an RPC in the same flush, and they
+  reach the page as two records. Live: `81 42` at 37.683, `server set our position to 11100, 7295, 2490 (own view,
+  flags 1c)` at 37.685.
+- **The bug:** when the teleport came first, `onOwnCorrection` put us on floor 18, and the ding then added the 400
+  step again: feet at 7695, where neither our nav nor `?sector` finds a floor (the final sweep's `travel` failure).
+- **The fix** (`src/game/elevator-ride.ts`, `ElevatorRide`): 81 40 records the start height (`begin`), own-view
+  positions during the ride are noted (`server`), and the ding (`arrive`) returns the start height plus the step,
+  or the server's height when it is already within 100 of that floor. Arrival is idempotent: the order no longer
+  matters. The ride is cancelled on a closed panel or a world change.
+- **Check:** `elevatorCheck` now waits for the ding's own entry (a height change alone can be the teleport) and also
+  requires `dy` = the floors' step. `tests/elevator-ride.test.ts` (7) plays both orders, a near-miss server height, a
+  correction on the old floor, a ride down, and a ding with no ride.
+- **Live** (`?e2e=travel`, panel 0x2f005bc, sector 47, floor 17 → 18). Each run: `dy` 400 = step 400, `?sector`
+  floor 7200, `endCheck` match.
+  - Three whole passes, two on one server and one on a fresh DB: 5/5 trips, respawn, leak, elevator, base checks.
+  - A fourth run, an HMR reload that spawned where a manual `?tp` had saved us rather than at Mara, passed its travel
+    part. It failed only the base checks that assume the Mara spawn (indoor route, observer relay distance).
+  - The ding came first every time. The arrival log records the order (`by: 'step' | 'server'`), and the e2e
+    reports it as `serverFirst`. The other order is covered by the unit test.
+  - On the same build, `relog` and `fight` passed. `fight`'s post-fight handoff (`flags c`) echoed our own yaw, so
+    it didn't turn us.
+
+### Teleport heading (follow-up)
+
+- The own-view teleport carries a yaw byte (0x04 in flags 0x1c). `?tp <x y z sector region polygon> - <yaw>` sets
+  it; the server's other teleports echo the yaw it last stored from us. The post-fight position handoff
+  (`02 00 01 0c <yaw> <x y z> <time>`, `CombatPackets.BuildSelfPositionHandoff`) carries one too.
+- We used to take only the position. Now `onOwnCorrection` turns the character and the camera (`cam.yaw`, which is
+  also the heading we send and draw ourselves with) to it, with the Stage 2 mapping (`byteToYaw`: 0x00 north = +Z,
+  0x40 east = +X) (`src/game/teleport-yaw.ts`). This applies to flags with 0x1c set and to exactly 0x0c. A yaw equal
+  to the last one we sent is only the echo, so it is left alone: turning in place sends no position, so applying the
+  echo would undo the turn.
+- `tests/teleport-yaw.test.ts` (4) includes a teleport record built as `createTeleportPacket` writes it, parsed by
+  `parseViewList`.
+- **Live:**
+  - Starting from 180°, `?tp 17000 495 6400 4e2 12 4 - 00` logged `server turned us to yaw 0 (0°)` and `- 40`
+    logged `yaw 64 (90°)`. The camera followed both times.
+  - Evidence: `followup-evidence/02-tp-00-north-view.jpg`, `02-tp-40-east-view.jpg`.
+- **Compass:** the HUD ring (`Compass_BG`, the `_v2_compass_ring` letters) already turns by −yaw under the base's
+  fixed pointer (`Compass_Base`, the orange mark at 12 o'clock): the dial moves and the needle stays.
+  - On screen, facing east put E at the top (`rotate(-1.5708rad)`).
+  - The "N at the top whatever the heading" in the comparison shots came from `src/game/page-snap.ts`. It painted
+    backgrounds by bounding box, and a quarter or half turn of a square has the same box.
+  - It now draws rotated elements (and their children) turned about the box's centre: `transformAngle`,
+    `rotatedBox`, tested in `tests/compass.test.ts`.
+  - Evidence: `followup-evidence/01-tp-east-compass-E-at-top.jpg` (a page snapshot: NE, E, SE across the top).
+
 ## What the client knows from the install
 
 - **Hardline networks** (`.hdl`, packed, found by path in `rezmap.lta`): 149 hardlines in 9 networks, with names from

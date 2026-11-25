@@ -20,6 +20,7 @@ import { opcodeOf } from '../../net/game';
 import { experienceForLevel, levelForExperience, rsiDiff, isAbilityDescriptor, EQUIP, PILLS, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import { decodeRsi } from '../../formats/rsil';
 import { currentItems, type ItemsWindows } from '.';
+import { rangedPhase, castUntilHit } from './ranged';
 
 type V3 = [number, number, number];
 export interface ItemsHostOptions {
@@ -39,6 +40,8 @@ export interface ItemsHostOptions {
   district?(): number | null;
   phase?(): string;
   leaveLoadingArea?(to: { logical: number; hardline: number }): boolean;
+  /** Walks to (x, z) with collision (play.ts walkTo); the ranged phase steps back from a too-close NPC with it. */
+  walkTo?(x: number, z: number): Promise<V3 | null>;
 }
 
 export interface ItemsE2eOptions {
@@ -327,61 +330,6 @@ async function stackPhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcM
   return out;
 }
 
-/**
- * Upgrade the ranged ability by one level in the Upgrade window (80 b7 → 80 e7 / 80 e4 / 80 b8), load it from the
- * abilities window (80 ae; its prerequisite discipline comes along), weaken the NPCs (dev ?weaken 1) and cast it at the
- * nearest one from where we stand: 80 ac cast bar, 80 bd cooldown, the hit (81 67 / NPC view update), the NPC's death.
- */
-async function rangedPhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcMark: () => number, rpcsSince: (m: number) => Uint8Array[], id: number) {
-  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
-  const out: Record<string, any> = { ability: id };
-  const known = () => st.known.find((k) => k.id === id && isAbilityDescriptor(k.descriptor));
-  if (!known()) return { ...out, pass: false, error: 'ability not owned' };
-  // Upgrade (the window's + then Accept), when it is below level 1.
-  const level0 = known()!.level, info0 = st.info, up0 = m.upgrades.length;
-  if (level0 < 1) {
-    await cx.fields(id);
-    w.levelup!.open(id, 'abilities');
-    w.levelup!.request(id, 1);
-    (w.levelup!.view.node('LevelUp_ApplyUpgrade')!.el as HTMLElement).click();
-    await until(() => m.upgrades.length > up0, 8000);
-    w.toggle('upgrade', false);
-  }
-  out.upgrade = { from: level0, to: known()!.level, info: [info0, st.info], reply: m.upgrades.slice(up0) };
-  const loaded = () => [...st.loaded.values()].some((a) => a.id === id);
-  if (!loaded()) { await w.abilities!.toggleLoad(id); await until(loaded, 8000); }
-  out.loaded = loaded();
-  if (!out.loaded) return { ...out, pass: false, error: 'not loaded', modal: m.modal.slice(-2) };
-
-  chat('?weaken 1'); // dev: nearby NPCs to 1 health, so the hit kills (and drops loot)
-  await sleep(1000);
-  const f = o.selfPosition()!;
-  const npc = [...o.world.entities.values()]
-    .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !/^Agent /.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200)
-    .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
-    .sort((a, b) => a.d - b.d)[0];
-  if (!npc || npc.d > 1500) return { ...out, pass: false, error: 'no NPC in range', nearest: npc && Math.round(npc.d) };
-  out.npc = { view: npc.e.view, name: npc.e.name, distance: Math.round(npc.d) };
-  hud.send.target(npc.e.view);
-  await sleep(400);
-  const mark = rpcMark(), loot0 = m.loot?.at ?? 0, feet0 = [...o.selfPosition()!];
-  hud.send.cast(id);
-  await until(() => o.world.entities.get(npc.e.view)?.dead || (m.loot && m.loot.at !== loot0) || rpcsSince(mark).some((b) => b[0] === 0x80 && b[1] === 0xba), 12000);
-  await sleep(800);
-  const recs = rpcsSince(mark);
-  const cd = st.cooldowns.get(id);
-  out.cast = {
-    rpc: [...new Set(recs.map((b) => opcodeOf(b).toString(16)))], castBar: recs.some((b) => b[0] === 0x80 && b[1] === 0xac),
-    cooldown: cd ? +((cd.until - performance.now()) / 1000).toFixed(1) : null, refusals: recs.filter((b) => b[0] === 0x80 && b[1] === 0xba).map(hex),
-    npcDead: !!o.world.entities.get(npc.e.view)?.dead || o.combat()?.checks().deaths.includes(npc.e.view) || false,
-    loot: !!(m.loot && m.loot.at !== loot0),
-    // The cast-time animation (own view, action 0x29) must not move us: it carries our position (views.ts readState).
-    feetMoved: +Math.hypot(...o.selfPosition()!.map((v, i) => v - feet0[i]) as [number, number, number]).toFixed(2),
-  };
-  out.pass = out.upgrade.to >= 1 && !out.cast.refusals.length && out.cast.castBar && (out.cast.npcDead || out.cast.loot) && out.cast.feetMoved < 1;
-  return out;
-}
-
 /** The kill's loot window (81 1a + 81 19), Take All (81 1f → 80 e4 / 5e / 69 / 81 20), the window closing. */
 async function lootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[], npc?: { view: number }) {
   const { cx } = w, st = cx.core.state, m = cx.model;
@@ -426,30 +374,28 @@ async function takeOneRow(w: ItemsWindows, rpcMark: () => number, opsSince: (m: 
  * loaded ranged ability until a corpse has one, then take that row alone (takeOneRow), then the rest with Take All.
  */
 async function singleLootPhase(o: ItemsHostOptions, w: ItemsWindows, rpcMark: () => number, opsSince: (m: number) => string[], id: number) {
-  const { cx } = w, st = cx.core.state, m = cx.model, hud = o.hud()!;
-  const tried: number[] = [];
+  const { cx } = w, m = cx.model;
+  const tried: number[] = [], casts: string[][] = [];
   for (let k = 0; k < 6; k++) {
     const f = o.selfPosition()!;
     const npc = [...o.world.entities.values()]
       .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !tried.includes(e.view) && !/^Agent /.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200)
       .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
       .sort((a, b) => a.d - b.d)[0];
-    if (!npc || npc.d > 1500) return { pass: false, error: 'no more NPCs in range', kills: tried.length };
+    if (!npc || npc.d > 1500) return { pass: false, error: 'no more NPCs in range', kills: tried.length, casts };
     tried.push(npc.e.view);
-    hud.send.target(npc.e.view);
-    await until(() => ((st.cooldowns.get(id)?.until ?? 0) <= performance.now() ? true : undefined), 8000);
-    await sleep(400);
     const loot0 = m.loot?.at ?? 0;
-    hud.send.cast(id);
-    const l = await until(() => (m.loot && m.loot.at !== loot0 && m.loot.open ? m.loot : undefined), 10000);
+    // [followup] recast after a deflect (the viral contest, src/ui/items/ranged.ts): the deflected NPC fights back
+    casts.push(await castUntilHit(o, w, id, npc.e.view));
+    const l = await until(() => (m.loot && m.loot.at !== loot0 && m.loot.open ? m.loot : undefined), 6000);
     if (!l) continue;
     await sleep(500);
     if (!l.items.length) { cx.send.lootAll(); await sleep(600); if (l.open) cx.send.lootClose(); await sleep(300); continue; }
     const r = await takeOneRow(w, rpcMark, opsSince);
     cx.send.lootAll(); await sleep(800); if (l.open) cx.send.lootClose();
-    return { ...r, kills: tried.length, npc: npc.e.name };
+    return { ...r, kills: tried.length, npc: npc.e.name, casts };
   }
-  return { pass: false, error: 'no corpse with an item', kills: tried.length };
+  return { pass: false, error: 'no corpse with an item', kills: tried.length, casts };
 }
 const bagOfCount = (w: ItemsWindows, goid: number) => bagOf(w).filter((i) => i.goid === goid).reduce((n, i) => n + i.count, 0);
 

@@ -76,6 +76,64 @@ that position to the server. Action 0x29 now reads `anim u32` before the ability
 `tests/views.test.ts`), and `?e2e=items` checks that a ranged cast leaves our position unchanged. This is a small edit
 in a shared file (`readState`, two lines and a field on `AnimBlock`); it was found by this lane's ranged cast.
 
+## Fixed: the ranged-phase flake (follow-up, server `aef3bbaca`)
+
+**The failure.** In the final sweep, server B: Logic Barrage at E Pluribus Neo Crusader, 126 units away. The records
+were `80 ac`, `80 bd`, `81 67`, `81 68`, `2e`, with no refusal, no death within the fixed 12 s, and no corpse for the
+loot phase.
+
+**Cause.** The distance was not it.
+- Logic Barrage is a free-cast viral attack. Before damage, the server rolls our viral accuracy against the NPC's
+  defence (`FreeCastViralContest.Npc`, called from `AbilityTargets.LandOne`). The `81 67` line says which way it went:
+  - `0x240000f1`: a hit, values `[attack, 0, defence, 0]`;
+  - `0x240000f2`: a deflect, which does no damage and gets no refusal.
+- A fresh level-20 character rolls on bonus 0 against bonus 0 (`inputs=0/0`): live rolls 39/25, 47/3, 50/34 and
+  others, mostly hits, but not always.
+- After a deflect the 1-health NPC (`?weaken 1`) fights back (`AbilityTargets.Land` → `MobAggro.Retaliate`).
+  E Pluribus Neo Crusader is a gunman and opens fire: the sweep's `81 68` lines. The old phase never cast again.
+- Checked on a throwaway server with the server's QA draws forced to a deflect (`MXO_FREECAST_VIRAL_QA=1`, attack
+  draw 12000, defence draw 30383, so rolls 22/58), from 430 units:
+  - three deflects (`hit=False qa=True`);
+  - `[AGGRO] E Pluribus Neo Crusader opens fire on <char>` at 4.3 m, hits of about 349;
+  - the 1,300-health character died in the fourth round, and the next cast was refused because the caster was dead.
+  - Excerpt: `followup-evidence/forced-deflect-server-log.txt` in the notes folder.
+- On a normal server a cast from **64 units** hit (47/3) and killed the same NPC type, with its loot window. So
+  distance changes neither the roll nor the retaliation.
+
+**Fix** (`src/ui/items/ranged.ts`; the phase moved out of `mount.ts`).
+- **Target.** The nearest NPC in the 400–1,300 band (the passing runs' setup) is chosen (`pickRangedTarget`). With
+  none in the band, the phase steps back from the nearest one to 700 units (`retreatPoint`, through play.ts `walkTo`,
+  a new optional `walkTo` on `ItemsHostOptions`). If a wall is in the way, it tries the spot turned ±0.5, ±1 and
+  ±1.6 rad around the NPC.
+- **Waits.** These follow the server:
+  - the contest line (`81 67`, parsed by `src/net/ability-message.ts`), the NPC's death or a refusal (`80 ba`), with
+    a 10 s safety cap;
+  - on a hit, the death (at most 5 s);
+  - on a deflect, the cooldown from `80 bd`, then another cast at once (up to four casts);
+  - on silence (the cast fizzled: out of range or sight), another NPC.
+- **Result.** Each cast is recorded in `ranged.cast.attempts` (`outcome`, distance, ms). `feetMoved` is measured from
+  the last cast to its outcome, so retaliation can't fail the cast-animation check.
+- **Tests.** `tests/ability-message.test.ts` (5): the `81 67` layout built as `AbilityMessages.Build` writes it, hit
+  and deflect, a truncated record, target choice and the stand-off point.
+
+**Live.**
+- `?e2e=items` passed on three fresh servers (each run last on its server):
+  - Blood Noble at 804, 628 units, and E Pluribus Neo Crusader at 415;
+  - one cast each, a hit and the kill in about 2.1 s;
+  - loot and storage passed.
+- The step-back, driven live with the same functions: 120 → 700 units in one try.
+- The forced-deflect run above failed as it should: three deflects, then the refusal of a dead caster.
+- On the same build: `?e2e=travel` (×3), `relog` and `fight` passed. `items` ran last on each server.
+- **After merging master (followup2: per-row loot, up to six kills for a single-item corpse).** That phase casts
+  through the same `castUntilHit`: a deflected NPC is cast at again after the cooldown instead of being left shooting.
+  - One fresh server: `?e2e=travel`, then `?e2e=items`, both passed.
+  - The items run also met a second silent failure: the first cast (E Pluribus Neo Crusader, 597 units) logged
+    `[ABILITY] Sight blocked ability 57 on view 16` (`AbilityTargets.Land` → `CombatSight.Between`): no line, no
+    refusal.
+  - The phase saw no outcome within 10 s and moved on to the next NPC: Blood Noble at 952, a hit (83/36) and the
+    kill.
+  - The single-item take passed.
+
 ## One `.uia` module registry (merge with master, 2026-11-25)
 
 Lanes A (items) and B (missions) each wrote a `src/ui/uia/modules.ts`. The merge keeps **one**: lane B's API is the
