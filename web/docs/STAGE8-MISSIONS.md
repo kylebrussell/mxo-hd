@@ -20,6 +20,7 @@ waypoints, mission NPC and object uses, items, rides into generated mission floo
 | Shared "use" hook for mission NPCs / objects and props (lane D) | `src/world/interact.ts`; `ObjectIndex.elevatorDoorsNear` in `src/world/objects.ts` | `tests/missions-ui.test.ts` |
 | Page mount: state, server teleports, E, the e2e | `src/game/mission-mount.ts` (one `mountMissions` call in `play.ts`, plus the `?e2e=mission` branch) | |
 | `?e2e=mission` | `src/game/mission-e2e.ts` | live |
+| The e2e's site rules: elevator candidates, shafts, the server's leave rule (MissionExit) | `src/game/mission-site.ts` | `tests/mission-site.test.ts` (6) |
 | Whole-page evidence snapshots for the e2e (the 3D frame with the HUD's DOM painted over it, JPEG to the evidence route) | `src/game/page-snap.ts`; a `frame` option in the `mountMissions` call | `tests/missions-ui.test.ts` (background boxes) |
 | Offline preview of the windows | `hud.html` + `mxoPreview.missionDemo(stage)` (`src/game/mission-demo.ts`, synthetic records) | |
 
@@ -125,6 +126,53 @@ own background until the last fix (`page-snap.ts` now draws it in the canvas's p
 the page afterwards; no mission run since, because of the disk stop). The older `*-tyndall-courier.jpg`, `*-147m.png`, `04-phase0-leto-...`, `05-phase0-elevator-...`,
 `06-phase1-neris-...` and `07-...-6300-info-4040-xp.jpg` are page screenshots from the previous agent's run on
 `93bd36ca4`.
+
+## Mission e2e on 36db113aa: generated elevators and leaving the area
+
+**Problem** (verify runs on `a70a7ff96`, notes `verify-a70a7ff96/mission-run{1,2}.json`): the e2e looked for the lobby car
+within 800 units of the briefing's area point. That point is the lobby door's row in the server's data files, and
+`MissionSites.InShaft` notes that some ids sit on two rows (2800100d at 28800, 545, 14700 and at 27800, 545, 13700). The
+car the server actually uses (its measured witness) is at 28500, 545, 14400, 990 units from the 27800 row. The e2e found
+no shaft, placed the character beside Leto and Neris without a ride, and then walked out to 70 m from the street
+waypoint. That spot was only about 56 m from the floor car, so `MissionExit.IsOutside` (6,000 units, in 3D, from the
+floor car and from the lobby car) never fired. The fixed 25 s wait for the next briefing also counted the walk itself,
+and run 1's 80 a2 came 245 ms after it ran out.
+
+**Fix** (`src/game/mission-e2e.ts`, new `src/game/mission-site.ts`):
+- **Ride up.** Candidate doors are the elevator doors (goids 417 / 419) within 2,500 units of the area point or of any
+  80 9e waypoint of the phase, at the lobby height. A door that a waypoint names comes first; this is the street
+  guidance, which names the car once the player is in the lobby. The e2e stands at each door and uses it (80 c8 … 03).
+  Only the site's own car gets the operator's elevator line (`MissionElevatorTrips.Choose` checks the lobby key and a
+  height within 200), so the first door that answers is the one to ride. Live, the first candidate answered every time.
+  The client's door statics stand 145 units below the server's rows (lobby car y 0 against 145; floor door 800 against 945).
+- **Ride down** with that shaft's door on the current floor; next in line are the door the waypoint names, then the
+  nearest door. For a floor reached by a ride, the ride down is what counts as leaving (`HasGeneratedDeparture`). The
+  next 80 a3, or the 80 a2, came 5.5 to 8.4 s after the leave started.
+- **Leaving with no ride** (authored interiors, street-floor sites, or a ride that didn't end the area): the reference
+  points are the area points, every waypoint of the phase, the shaft's doors and the ride points. The e2e goes to the
+  first spot that is at least 6,000 + 1,500 units (3D) from all of them, and is placed there if the walk falls short.
+- **Waits** are on server events: the next 80 a3 or 80 a2 after the leave, with a 90 s ceiling (15 s after a ride down
+  before falling back to walking out).
+- **Pass** also needs a ride up and down on every phase whose NPC stands upstairs, when the area point has an elevator.
+  Authored interiors (no elevator there) are still reached by placement, as before.
+
+**Live** (disposable `36db113aa`, `--repo .local/src-36db113aa`, label `web3`, proxy 5193, vite 5183, 2026-11-25
+11:36 to 12:05). Each run except the last two was on a fresh server. All Courier sites were generated elevator sites.
+
+| Run | Mission | Sites (server log) | Result |
+|---|---|---|---|
+| 0 | Courier | SlumApt 945 (lobby 7306e04b), SlumApt 6145 (lobby 5101f002) | pass, 60.4 s; ride up/down 2.0–2.1 s each, first candidate |
+| 1 | Courier | **Office 2145, the building that failed before** (floor 1800100d, lobby 2800100d at 28500, 545, 14400; area point 28800, 545, 14700), GenericApt 1745 | pass, 59.8 s |
+| 2 | Courier | Office 1345 (2000100d, same building), GenericApt 1745 | pass, 65.9 s; then `?e2e=relog` on the same server: pass (relogDistance 0) |
+| 3 | Courier | Office 2145 (same building), GenericApt 1745 | pass, 59.9 s |
+| 4a | Welcome to the Matrix | authored interior at 2495, no elevator | mission completed, but the e2e failed it: the first form of the upstairs check didn't allow for authored sites. Fixed (see Pass above) |
+| 4b | Welcome to the Matrix | same | pass, 52.0 s; walked out from 1,479 to 7,341 units from the nearest reference; 80 a2 came 376 ms later |
+| 4c | Courier (same server as 4b, final code) | Office 1345, GenericApt 1745 | pass, 65.4 s |
+
+Runs 0 and 1 to 3 ran before the final pass-rule change. That change only relaxes the check for sites with no
+elevator, and run 4c repeats Courier on the final code. Every run also passed the page's base checks. The area point
+was 28800 in every run here, not the 27800 row that failed before. The unit tests cover the 27800 case: a car 990 units
+away is the first candidate. Summaries: notes folder `missione2e-evidence/`.
 
 ## Gaps
 
