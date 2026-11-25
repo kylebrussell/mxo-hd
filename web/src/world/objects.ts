@@ -460,7 +460,9 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     it.loading = this.loadModel(goid).then(({ model, clips }) => {
       if (this.shown.get(key) !== it) return;
       const c = new Character(model, { position: pos, yaw });
-      c.standOnGround = false;
+      // Door models are centred on their origin (goid 6954: y -145..145); the record origin is on the floor, and the
+      // server stands the door 145 higher (DOOR_ABOVE_RECORD): standing the model on the floor puts it there.
+      c.standOnGround = true;
       it.character = c; it.clips = clips;
       this.renderer.add(c);
     }, (e) => { it.failed = (e as Error).message; this.failures.set(key, it.failed); });
