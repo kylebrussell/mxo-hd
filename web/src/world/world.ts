@@ -115,6 +115,10 @@ export class World implements Drawable {
   private texWant = new Map<number | string, number>(); // key -> best priority
   private slodRids = new Map<number, number>();
   private blendedList: { b: GpuBatch; g: GpuBundle; d: number }[] = [];
+  /** [world8] prop shadow decals of the visible bundles, drawn after the opaque geometry */
+  private decalList: { b: GpuBatch; g: GpuBundle }[] = [];
+  /** [world8] decal batches / triangles drawn last frame (checks) */
+  decalStats = { batches: 0, triangles: 0 };
   private latencies: number[] = [];
   private built = 0; private cachedN = 0; private buildMs = 0;
   private lastUploadMs = 0; private lastUpdateMs = 0;
@@ -384,6 +388,8 @@ export class World implements Drawable {
     const pass = f.pass;
     const maxD = Math.max(this.q.far, this.q.slod) * this.q.lodBias * 1.2;
     this.blendedList.length = 0;
+    this.decalList.length = 0;
+    const decals = this.r.settings?.settings.shadowDecals !== false;
     let draws = 0, tris = 0;
     let curPipe: GPURenderPipeline | undefined;
     pass.setBindGroup(0, f.frameGroup);
@@ -401,6 +407,7 @@ export class World implements Drawable {
         let boundV: number = -1;
         for (const b of g.batches) {
           if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+          if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
           if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
           if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
           if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
@@ -410,6 +417,18 @@ export class World implements Drawable {
         }
       }
     }
+    // [world8] decals onto the ground just drawn (depth-tested, no depth write), before anything transparent
+    let dTris = 0;
+    let curG: GpuBundle | undefined;
+    for (const { b, g } of this.decalList) {
+      if (!b.pipeline) continue;
+      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+      if (g !== curG) { this.bindBuffers(pass, g, b.layout); curG = g; }
+      this.bindMaterial(pass, b);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3; dTris += b.indexCount / 3;
+    }
+    this.decalStats = { batches: this.decalList.length, triangles: dTris };
     this.drawn = { drawCalls: draws, triangles: tris };
     f.stats.drawCalls += draws; f.stats.triangles += tris;
   }
@@ -435,7 +454,7 @@ export class World implements Drawable {
         if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
         const t = this.r.textures;
         if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
-          const m = this.r.materialGroup(b.texture, b.env);
+          const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
           b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
         }
         pass.setBindGroup(1, b.mg);
@@ -470,7 +489,7 @@ export class World implements Drawable {
   private bindMaterial(pass: GPURenderPassEncoder, b: GpuBatch) {
     const t = this.r.textures;
     if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
-      const m = this.r.materialGroup(b.texture, b.env);
+      const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
       b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
     }
     pass.setBindGroup(1, b.mg);

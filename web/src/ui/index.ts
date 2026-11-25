@@ -45,6 +45,8 @@ export interface Hud {
   readonly skin: HudSkin | undefined;
   /** Called after the view changes (css → uia), e.g. to re-skin a panel. */
   onViewChange(f: (mode: 'uia' | 'css') => void): () => void;
+  /** [world8 hotbar] The .uia tool bar's panes (Bar 1-10, next / previous, row 2); null on the CSS view. */
+  readonly hotbar: import('./uia/hud').UiaHotbar | null;
   destroy(): void;
 }
 
@@ -111,6 +113,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     state: core.state, data: core.data, core, send: core.send,
     get mode() { return view.kind; },
     get fallbackReason() { return reason; },
+    get hotbar() { return (view as { hotbar?: import('./uia/hud').UiaHotbar }).hotbar ?? null; },
     toggle: (w, open) => view.toggle(w, open),
     addPanel(id, el, opts) {
       panels.set(id, { el, opts });

@@ -29,6 +29,14 @@ export function bindHudActions(input: InputManager, hud: () => Hud | undefined):
     const i = list.findIndex((x) => x.view === h.state.target);
     h.send.target(list[(i <= 0 ? list.length : i) - 1].view);
   }));
+  // [world8 hotbar] Bar 1-10 show that pane of the tool bar, next / previous step through them, and the second row's
+  // slots cast from it (the HUD's own arrows and buttons do the same).
+  for (let n = 1; n <= 10; n++) {
+    offs.push(input.register(`hotbar.bar${n}`, () => hud()?.hotbar?.setPane(n - 1)));
+    offs.push(input.register(`hotbar.row2.slot${n}`, () => hud()?.hotbar?.cast(1, n - 1)));
+  }
+  offs.push(input.register('hotbar.next', () => hud()?.hotbar?.step(1)));
+  offs.push(input.register('hotbar.prev', () => hud()?.hotbar?.step(-1)));
   offs.push(input.register('target.clear', () => { const h = hud(); if (h && h.state.target != null) h.send.target(null); }));
   return () => offs.forEach((f) => f());
 }

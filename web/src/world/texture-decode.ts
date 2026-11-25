@@ -31,7 +31,27 @@ export function decodeTexture(key: number | string, bytes: Uint8Array, supportsB
     }
     return { key, format: t.format === 'bgra8' ? 'bgra8unorm' : 'rgba8unorm', width: t.width, height: t.height, mips, bytes: bytesOut };
   }
-  return null; // 16-bit bump maps: not used for colour
+  if (t.format === 'raw16') return bumpTexture(key, t);
+  return null;
+}
+
+/**
+ * [world8] Format 15 (16 bits per pixel, only on bump maps): D3DFMT_V8U8, two signed bytes du, dv per texel (u first;
+ * mean 0, |v| mostly < 16 in 0x54000099, the bump map of every rs_interior_bumpenvmap_base material). Uploaded as
+ * rg8unorm with a +128 bias (WebGPU has rg8snorm, but a biased unorm keeps 0 exact and filters the same); the shader
+ * maps it back with (x * 255 - 128) / 127.
+ */
+export function bumpTexture(key: number | string, t: { width: number; height: number; data: Uint8Array; mips: { offset: number; size: number; width: number; height: number }[] }): DecodedTexture {
+  const mips: DecodedTexture['mips'] = [];
+  let bytes = 0;
+  for (const m of t.mips) {
+    const src = t.data.subarray(m.offset, m.offset + m.size);
+    const px = new Uint8Array(m.width * m.height * 2);
+    for (let i = 0; i < px.length && i < src.length; i++) px[i] = (src[i] + 128) & 0xff;
+    mips.push({ data: px, bytesPerRow: m.width * 2, rowsPerImage: m.height, width: m.width, height: m.height });
+    bytes += px.length;
+  }
+  return { key, format: 'rg8unorm', width: t.width, height: t.height, mips, bytes };
 }
 
 /** An RGBA8 image (lightmaps) with a box-filtered mip chain. */

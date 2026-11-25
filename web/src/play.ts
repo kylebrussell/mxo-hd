@@ -46,6 +46,9 @@ import { FocusRing } from './input/focus-ring';
 import { TouchControls, isTouchDevice } from './input/touch';
 import { VirtualGamepad } from './input/gamepad-shim';
 import { padE2e } from './input/e2e';
+import { mountMovement } from './input/world-moves';
+import { mountMusic } from './audio/music-host';
+import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
 import { applyMobileDefaults } from './platform/device';
@@ -209,6 +212,17 @@ async function useInstall(fs: InstallFS) {
   objects.log = log;
   renderer.drawables.add(objects);
   nav.gate = objects.gate;
+  // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
+  // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
+  {
+    const mp = (window as any).mxoPlay;
+    if (mp.props) { renderer.removeDrawable(mp.props); mp.props.dispose(); }
+    const { WorldProps } = await import('./world/props');
+    mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    mp.props.log = log;
+    renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
+  }
+  // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   select = new SelectScreen(avatars);
@@ -255,7 +269,12 @@ async function login() {
     if (e.t === 'view' && !stale) {
       const v = c.views[c.views.length - 1];
       const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
-      if (e.src === 'self') { objects?.noteCreations(r.events); onOwnCorrection(); }
+      if (e.src === 'self') {
+        objects?.noteCreations(r.events);
+        // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
+        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
+        onOwnCorrection();
+      }
     }
     if (e.t === 'rpc' && e.src === 'self') {
       const r = c.rpcs[c.rpcs.length - 1];
@@ -267,6 +286,7 @@ async function login() {
       }
       // World changes, the Loading Area, jack-out, booths and elevators (src/game/session.ts).
       if (r) session.onRpc(r.bytes);
+      if (r) moves.controller.onRpc(r.bytes); // [world8 movement] the jump's 80 c3 clock echo
     }
   });
   net.user = $<HTMLInputElement>('user').value;
@@ -310,35 +330,64 @@ async function showSelect() {
   box.append(c);
 }
 
-/** Personality traits as the creation screen orders them (CHARACTER-CREATION-PERSONALITY.md: UI index -> TraitID). */
-const TRAITS = [308, 304, 303, 306, 305, 302, 307, 299, 301, 300];
-function createForm(box: HTMLElement) {
-  if (box.querySelector('.create')) return;
-  const f = document.createElement('div');
-  f.className = 'create';
-  f.innerHTML = `<label>Handle <input name="handle" size="12" /></label><label>First <input name="first" size="8" value="Web" /></label>` +
-    `<label>Last <input name="last" size="8" value="Client" /></label><label>Trait <select name="trait">${TRAITS.map((t, i) => `<option value="${t}">${i + 1} (${t})</option>`).join('')}</select></label>` +
-    `<button name="go">Create and enter</button>`;
-  const get = (n: string) => (f.querySelector(`[name=${n}]`) as HTMLInputElement).value;
-  (f.querySelector('[name=go]') as HTMLButtonElement).onclick = () =>
-    createCharacter({ handle: get('handle'), first: get('first'), last: get('last'), background: 'Made in the browser client', trait: Number(get('trait')) })
-      .catch((e) => log('create: ' + (e as Error).message));
-  box.append(f);
+// [world8 create] The creation screen (src/game/create-panel.ts): name, trait, sex, body and every appearance choice of
+// the install's StartingCharacterData.xml, previewed as the select screen's only avatar; margin 0c gets the 16 fields.
+// mxoPlay.createCharacter({ handle, sex: 'female', body: 'slender', head, hair, clothes: { shirt: 842 }, ... }) creates
+// and enters the world, and returns what it sent plus the server's row and self-view RSI (compareCreated).
+let creationData: { store: AssetStore; data: Promise<import('./game/creation-data').CreationData> } | undefined;
+async function loadCreation() {
+  if (!store || !avatars) throw new Error('open an install first');
+  if (creationData?.store !== store) {
+    const lib = avatars.lib.rsiLibrary();
+    creationData = { store, data: import('./game/creation-data').then((m) => m.loadCreationData(store!, lib)) };
+  }
+  const data = await creationData.data;
+  return { data, panel: await import('./game/create-panel'), appearance: await import('./game/appearance') };
 }
+let createPanel: import('./game/create-panel').CreatePanel | undefined;
+function createForm(_box: HTMLElement) {
+  if (createPanel?.el.isConnected) return;
+  log('creation: reading the install…');
+  loadCreation().then(({ data, panel }) => {
+    log(`creation: ready in ${data.ms} ms (${data.catalog.male.unresolved.length + data.catalog.female.unresolved.length} unresolved choices)`);
+    createPanel = new panel.CreatePanel({
+      data,
+      preview: (rsi) => { if (!net.inWorld) select?.show([{ charId: -1, handle: '', rsi, source: 'none' }]); },
+      onCreate: async (r) => { await createCharacter(r); createPanel?.close(); },
+      onCancel: () => { void showSelect(); },
+    });
+    document.body.append(createPanel.el);
+  }).catch((e) => log('creation: ' + (e as Error).message));
+}
+async function scriptedCreate(o: import('./game/create-panel').CreateOptions) {
+  const { data, panel } = await loadCreation();
+  const req = panel.createRequest(data, o);
+  const sent = panel.describeRequest(data, req);
+  const created = await createCharacter(req);
+  const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1)?.attrs.RSIDescription ?? null;
+  let row: number[] | null = null;
+  if (client!.hello?.dev) {
+    try { row = ((await (await fetch(`${devBase()}/dev/rsi?user=${encodeURIComponent(net.user)}`)).json()) as { charId: number; values: number[] }[]).find((x) => x.charId === created.charId)?.values ?? null; } catch { /* not a dev server */ }
+  }
+  return { ...created, ...sent, server: panel.compareCreated(sent.row, row, self) };
+}
+Object.assign((window as any).mxoPlay, { createCharacter: scriptedCreate, creation: () => loadCreation().then((x) => x.data), get createPanel() { return createPanel; } });
 
 /** Margin character creation, then into the world on the same margin (proxy create). Throwaway DB only. */
-async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number }) {
+async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number; appearance?: import('./game/appearance').Appearance }) {
   if (!client) throw new Error('log in first');
-  log(`creating ${c.handle} (trait ${c.trait})…`);
+  log(`creating ${c.handle} (trait ${c.trait}${c.appearance ? ', ' + c.appearance.sex : ''})…`);
   const mark = client.rpcs.length;
   remountHud();
-  const created = await client.create(c);
+  const { appearance, ...rest } = c;
+  const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance) : undefined });
   log(`created ${created.handle} (${created.charId})`);
   net.characters.push({ handle: created.handle, charId: created.charId });
   net.charId = created.charId; net.handle = created.handle;
   await enterLoaded(mark);
   return created;
 }
+// [/world8 create]
 
 async function enterWorld(charId: number, handle: string) {
   if (!client || !store || !renderer || !wasm) throw new Error('connect and open an install first');
@@ -480,6 +529,13 @@ function onOwnCorrection() {
   if (!o || o.at === ownSeen) return;
   ownSeen = o.at;
   const p = o.ev.state?.pos;
+  // [world8 movement] own-view MovementScale (Hyper Speed) and the jump delta; the full-peak Hyper Jump's positional
+  // self view is the takeoff point (AbilityPackets.SendHyperJumpWithOneStep), not a correction.
+  // [world8 sky] the own view's sim time (ms) drives the game clock (src/world/game-clock.ts)
+  if (o.ev.state?.time !== undefined && params.get('clock') !== 'wall') defaultGameClock().fromSimTime(o.ev.state.time);
+  const jf = moves.controller.flight ?? moves.controller.pending;
+  if (p && jf && Math.hypot(p[0] - jf.from[0], p[1] - jf.from[1], p[2] - jf.from[2]) < 5) return;
+  if (p && net.inWorld && moves.controller.busy) moves.controller.abort('the server set our position');
   if (p && net.inWorld) {
     log(`server set our position to ${fmt(p)} (own view, flags ${o.ev.state!.flags.toString(16)})`);
     net.feet = [...p]; net.lastSent = [...p];
@@ -832,6 +888,7 @@ async function teardownWorld(why: string) {
   memNote(`before unload (${why})`);
   session.bumpGeneration(); // loads still running for this world drop their results
   net.inWorld = false;
+  moves.controller.abort(`world unload (${why})`);
   combat?.dispose(); combat = undefined;
   if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
   streaming?.dispose(); streaming = undefined;
@@ -1316,6 +1373,12 @@ async function e2e() {
       out.pass = (out.create as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
+    if (params.get('e2e') === 'world') {
+      // [world8] female creation, props, music, jump / Hyper Jump, run lock, Hyper Speed, music after a hardline trip
+      out.world = await runWorld8E2e();
+      out.pass = (out.world as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await enterWorld(ch.charId, ch.handle);
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
@@ -1447,6 +1510,36 @@ bindings.subscribe(syncTouch);
 /** ?gamepad=shim: a scripted virtual pad (src/input/gamepad-shim.ts) in place of a physical one, driven from scripts. */
 const pad = params.get('gamepad') === 'shim' ? new VirtualGamepad().install() : undefined;
 offerKeyBindingsInOptions();
+// [world8 movement] Jump (Space), Hyper Jump (CTRL+Space), Run Lock (CapsLock): src/input/world-moves.ts
+const moves = mountMovement({
+  input, log, nav, serverRegion: (h) => NavWorld.serverRegion(h as NavHit),
+  send: (r) => client?.rpc(r),
+  feet: () => net.feet, inWorld: () => net.inWorld, flyMode: () => fly, inFight: () => !!combat?.inFight,
+  forward: () => { const { f } = cameraBasis(cam); const l = Math.hypot(f[0], f[2]) || 1; return [f[0] / l, f[2] / l]; },
+  moveInput: () => {
+    const mi = input.move(), { f, r } = cameraBasis(cam);
+    const fw = norm([f[0], 0, f[2]]);
+    return { dx: fw[0] * mi.forward + r[0] * mi.strafe, dz: fw[2] * mi.forward + r[2] * mi.strafe, run: mi.run };
+  },
+  innerStrength: () => gameHud?.state.self.is || null,
+  selfClips: () => avatars?.character(SELF_MARKER)?.model.clips ?? null,
+  playSelf: (n, loop) => { void avatars?.character(SELF_MARKER)?.play(n, { loop }); },
+  stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
+});
+Object.defineProperty((window as any).mxoPlay, 'moves', { get: () => moves });
+// [world8 music] ambient music by district / neighbourhood, day / night / indoors / combat (src/audio/music-host.ts)
+const music = mountMusic({
+  store: () => store, log, uiRoot: $('ui'),
+  scene: () => session.phase === 'loadingArea' ? 'loadingArea' : net.inWorld ? 'world' : select?.shown ? 'character' : 'none',
+  metr: () => (net.inWorld && net.metr ? net.metr : null),
+  sector: () => (net.feet ? sectorAt(net.feet)?.index ?? null : null),
+  indoors: () => !!net.navHit && NavWorld.indoors(net.navHit),
+  night: () => !!streaming?.sky?.night,
+  combat: () => !!combat?.inFight,
+});
+// (defineProperty: Object.assign would copy a getter's value once, not the getter)
+Object.defineProperty((window as any).mxoPlay, 'music', { get: () => music });
+Object.defineProperty((window as any).mxoPlay, 'sky', { get: () => streaming?.sky });
 
 /** Input and movement for one step (the frame loop's; scripted runs pump it when rAF is throttled in a hidden tab). */
 let lastInputAt = performance.now();
@@ -1465,12 +1558,21 @@ function move(dt: number) {
   cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + look.pitch));
   const { f, r } = cameraBasis(cam);
   const m = input.move();
-  const v = (m.run ? RUN : WALK) * dt * (fly ? 4 : 1);
+  // [world8 movement] run lock and the server's MovementScale (Hyper Speed) in the ground speed
+  const v = (fly ? (m.run ? RUN : WALK) : moves.controller.speed(m.run, WALK, RUN)) * dt * (fly ? 4 : 1);
   const fw: V3 = fly ? f : norm([f[0], 0, f[2]]);
   let dx = fw[0] * m.forward + r[0] * m.strafe, dy = fw[1] * m.forward, dz = fw[2] * m.forward + r[2] * m.strafe;
   if (fly) dy += m.up;
   if (fly || !net.feet || !net.inWorld) {
     cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
+    return;
+  }
+  // [world8 movement] in a jump the flight places us: no walking, no position updates until we land
+  const flight = moves.step();
+  if (flight.pos) {
+    net.feet = flight.pos; nav.current = null; nav.vy = 0;
+    if (flight.landed) { const hit = nav.locate(flight.pos[0], flight.pos[1], flight.pos[2]); net.navHit = hit; net.grounded = true; ensureNav(flight.pos); sendPosition(true); }
+    placeCamera();
     return;
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
@@ -1501,6 +1603,38 @@ function offerKeyBindingsInOptions() {
   };
   new MutationObserver(() => { for (const el of document.querySelectorAll('.uia-options')) if (el.childElementCount) add(el); })
     .observe($('ui'), { childList: true, subtree: true });
+}
+
+/** A 1024-wide evidence JPEG (the notes folder is short of disk): the frame scaled down, then posted as snap() does. */
+async function snapSmall(name: string): Promise<boolean | string> {
+  try {
+    await tick(12);
+    drawFrame(performance.now(), 0);
+    const c = document.createElement('canvas');
+    c.width = 1024; c.height = Math.round((1024 * canvas.height) / Math.max(1, canvas.width));
+    c.getContext('2d')!.drawImage(canvas, 0, 0, c.width, c.height);
+    const b = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', 0.8));
+    if (!b) return 'no blob';
+    return (await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.jpg`, { method: 'POST', body: b })).ok;
+  } catch (e) { return (e as Error).message; }
+}
+
+/** ?e2e=world (src/world/world8-e2e.ts). */
+async function runWorld8E2e() {
+  const { world8E2e } = await import('./world/world8-e2e');
+  return world8E2e({
+    log, sleep, createCharacter: (o) => scriptedCreate(o as any), avatarCheck, askSector, navCheck, saveAndCheck,
+    feet: () => net.feet, hud: () => gameHud, moves, music: () => music.ready(), musicGroup: () => music.groupOf(),
+    props: () => (window as any).mxoPlay.props,
+    hold: (a, down) => input.trigger(a, 'script', down), press: (a) => input.trigger(a, 'script', true),
+    pump: async (ms) => { const end = performance.now() + ms; while (performance.now() < end) { await sleep(16); inputStep(performance.now()); } },
+    face: (y, pitch) => { cam.yaw = y; if (pitch !== undefined) cam.pitch = pitch; }, yaw: () => cam.yaw,
+    skyBody: (b) => { const st = streaming?.sky?.state; return st ? { angles: st[b].angles, scale: st[b].scale, alpha: st[b].alpha, stars: st.stars.alpha } : null; },
+    setThirdPerson: (v) => { thirdPerson = v; },
+    hardlineTrip, snap: (n) => (params.has('snap') ? snapSmall(n) : Promise.resolve(false)),
+    setHour: (hr) => { defaultGameClock().fixedHour = hr; streaming?.sky?.update(); },
+    chat: (t) => client!.chat(t),
+  });
 }
 
 /** ?e2e=pad: a whole session on the gamepad (src/input/e2e.ts). */
