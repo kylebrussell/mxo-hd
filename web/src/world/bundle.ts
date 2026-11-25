@@ -35,6 +35,16 @@ export interface StyleDesc {
   fullbright: boolean;
   /** Untextured flat colour (slod silhouettes). */
   flat?: boolean;
+  /**
+   * [world8] A prop shadow decal (lighting.ts parseSidShadows): the shadow colour blended by the texture's alpha onto
+   * the ground, depth-biased, no depth write; drawn right after the opaque geometry when settings.shadowDecals.
+   */
+  decal?: boolean;
+  /**
+   * [world8] The interior bump-env style (rs_interior_bumpenvmap_base): the env texture, looked up with a reflection
+   * texgen perturbed by the bump map's du/dv, added masked by the base alpha (settings.bumpMaps).
+   */
+  bumpEnv?: boolean;
 }
 
 export interface BundleBatch {
@@ -43,6 +53,8 @@ export interface BundleBatch {
   texture: number;
   /** Env-map texture rid (0 = none). */
   env: number;
+  /** [world8] Bump (du/dv) texture rid for bumpEnv styles (0 = none; absent in older cached bundles). */
+  bump?: number;
   /** Lightmap key ("iprfRid:room" in hex/decimal), '' = none. */
   lightmap: string;
   /** Index into SectorBundle.styles. */

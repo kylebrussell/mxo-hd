@@ -626,6 +626,9 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     this.views.clear();
   }
 
+  /** [world8 props] Called at the end of reset(): layers drawn from these statics release theirs (src/world/props.ts). */
+  readonly onReset = new Set<() => void>();
+
   /** A world change: nothing drawn, no statics, views or elevator data left (model and clip caches stay). */
   reset(): void {
     this.clear();
@@ -633,6 +636,7 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     this.transport.clear();
     this.renderer.update(0);
     this.renderer.pruneTextures();
+    for (const f of this.onReset) f(); // [world8 props]
   }
 }
 

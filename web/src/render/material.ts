@@ -49,6 +49,14 @@ export interface MaterialDesc {
   envTexGen: TexGen | null;
   envCombine: EnvCombine | null;
   bump: string;
+  /**
+   * [world8] A pass with useBumpEnvMap (texbem): the env stage's texture (`env`, by RSDB key) is looked up with its
+   * texgen perturbed by the bump stage's du/dv texture (`bump`) times `scale`, and added masked by the base alpha
+   * (the ps_1_1 of rs_interior_bumpenvmap_base: tex t0; texbem t1, t0; ...; mad r0, t1, t3.a, r1). The fixed-function
+   * stages of that style are disabled after stage 0, so these are read from every stage of the pass, not only the
+   * active ones. null when no pass sets it.
+   */
+  bumpEnv: { bump: string; env: string; base: string; texGen: TexGen; scale: number } | null;
   lightmaps: string[];
   passes: number;
   shaders: boolean;
@@ -67,6 +75,14 @@ export function materialFromRenderStyle(rs: RenderStyle): MaterialDesc {
   const decal2 = key((s) => s.source === 'DCL2');
   const env = key((s) => ENV_GEN.has(s.texGen));
   const bump = key((s) => s.source === 'BUMP');
+  let bumpEnv: MaterialDesc['bumpEnv'] = null;
+  for (const p of rs.passes) {
+    if (!p.bumpEnvMap) continue;
+    const b = p.stages.find((s) => s.source === 'BUMP');
+    const e = p.stages[p.bumpEnvMapStage] ?? p.stages.find((s) => s.source && ENV_GEN.has(s.texGen));
+    const bs = p.stages.find((s) => s.source === 'BASE' && !ENV_GEN.has(s.texGen));
+    if (b && e?.source) { bumpEnv = { bump: b.source!, env: e.source, base: bs?.source ?? '', texGen: e.texGen, scale: p.bumpScale || 1 }; break; }
+  }
   const op0 = rs.stages[0]?.colorOp;
   // Colour op 7 (arg1 + (1 - arg1.alpha) * arg2) on a non-reflection stage adds that texture unlit where its
   // alpha says so: the "fullbright" / glow styles (FULB, DCFB, SKDF, rs_fullbright_*).
@@ -84,7 +100,7 @@ export function materialFromRenderStyle(rs: RenderStyle): MaterialDesc {
     base: base?.source ?? '', colorMask: cmap?.source ?? '', decal: decal?.source ?? '', decal2: decal2?.source ?? '',
     decalUv: decal?.uvSet ?? 0,
     env: env?.source ?? '', envTexGen: env?.texGen ?? null, envCombine,
-    bump: bump?.source ?? '',
+    bump: bump?.source ?? '', bumpEnv,
     lightmaps: rs.inputs.filter((i) => /^LMP\d$/.test(i.key)).map((i) => i.key),
     passes: rs.passes.length, shaders: rs.shaders,
   };
@@ -101,5 +117,7 @@ export function styleFromMaterial(m: MaterialDesc): StyleDesc {
     env: !!m.env && m.envCombine !== 'modulate',
     // Glow stages are approximated as lit in the world shader; unlit and texture-only styles draw fullbright.
     fullbright: !m.lit || m.selectBase,
+    // [world8] the bump-perturbed env reflection (drawn by the world uber-shader when settings.bumpMaps)
+    ...(m.bumpEnv ? { bumpEnv: true } : {}),
   };
 }

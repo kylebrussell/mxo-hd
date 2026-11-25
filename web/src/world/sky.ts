@@ -126,6 +126,8 @@ export class Sky implements Drawable {
     L.ambient = s.ambient;
     L.sunColor = s.sunLightColor;
     L.interiorAmbient = brighten(s.interiorAmbient, 0.12);
+    // [world8] prop shadow decals: the time of day's shadow colour and strength (0 at night)
+    L.shadowColor = s.shadow.color; L.shadowAlpha = s.shadow.alpha;
     const [ew, ns] = s.sunLightAngles.map((a) => (a * Math.PI) / 180);
     const dir: RGB = [Math.cos(ew), Math.sin(ew) * Math.sin(ns), Math.sin(ew) * Math.cos(ns)];
     if (dir[1] < 0.15) dir[1] = 0.15; // keep some top light when the sun is at the horizon

@@ -26,6 +26,8 @@ import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
 import { SettingsStore } from './settings';
 
 export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
+/** [world8] Decal alpha until a sky sets the .tsec SHADOW_ALPHA (pages without a sky, tests). */
+export const DEFAULT_SHADOW_ALPHA = 0.5;
 
 /** Frame uniform, group 0 binding 0. Byte size FRAME_BYTES. */
 export const FRAME_WGSL = /* wgsl */ `
@@ -42,12 +44,14 @@ struct Frame {
   prevViewProj: mat4x4f,     // last frame's unjittered view-projection (motion vectors)
   viewProjNoJitter: mat4x4f, // this frame's, unjittered
   jitter: vec4f,             // xy this frame's sub-pixel jitter in NDC, zw last frame's
+  shadow: vec4f,             // [world8] prop shadow decals: rgb shadow colour, a its alpha (0 = decals off)
+  surface: vec4f,            // [world8] x: bump-env reflections on (1) / off (0)
 };
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var lmSamp: sampler;
 ${featuresWgsl(0, 3)}`;
-const FRAME_BYTES = 64 + 16 * 8 + 64 + 64 + 16;
+const FRAME_BYTES = 64 + 16 * 8 + 64 + 64 + 16 + 32;
 
 export interface Lighting {
   sunDir: [number, number, number];
@@ -62,6 +66,9 @@ export interface Lighting {
   flatColor: [number, number, number];
   interiorAmbient: [number, number, number];
   lightmapScale: number;
+  /** [world8] Prop shadow decal colour and alpha (the .tsec SHADOW_COLOR / SHADOW_ALPHA for the time of day). */
+  shadowColor?: [number, number, number];
+  shadowAlpha?: number;
 }
 
 /**
@@ -155,6 +162,7 @@ export function worldShader(layout: number, s: StyleDesc, motion = false): strin
   const lines: string[] = [FRAME_WGSL, `
 @group(1) @binding(0) var baseTex: texture_2d<f32>;
 @group(1) @binding(1) var envTex: texture_2d<f32>;
+@group(1) @binding(2) var bumpTex: texture_2d<f32>;
 ${lm ? '@group(2) @binding(0) var lmTex: texture_2d<f32>;' : ''}
 struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) wp: vec3f${lm ? ', @location(3) luv: vec2f' : ''}${mv ? ', @location(4) cur: vec4f, @location(5) prev: vec4f' : ''} };
 ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' : ''}
@@ -165,13 +173,27 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   return o;
 }
 @fragment fn fs(i: VOut) -> ${mv ? 'FOut' : '@location(0) vec4f'} {
-  let toEye = f.eye.xyz - i.wp;
+  let toEye = f.eye.xyz - i.wp;${s.decal ? `
+  // [world8] prop shadow decal: the shadow colour by the texture's alpha, faded out with the fog
+  let dc = textureSampleBias(baseTex, samp, i.uv, mipBias());
+  let dd = length(toEye);
+  let dt = clamp((dd - f.fog.x) / max(f.fog.y - f.fog.x, 1.0), 0.0, 1.0) * f.fog.z * f.fog.w;
+  let da = dc.a * f.shadow.a * (1.0 - dt);
+  if (da < 0.004) { discard; }
+  let decalOut = vec4f(toScene(f.shadow.rgb), da);
+  ${mv ? 'return FOut(decalOut, vec4f(i.cur.xy / i.cur.w - i.prev.xy / i.prev.w, 0.0, 1.0));' : 'return decalOut;'}
+}` : ''}${s.decal ? '' : `
   var n = normalize(i.n);
   if (dot(n, toEye) < 0.0) { n = -n; } // two-sided lighting, whatever the winding
   ${s.flat ? 'let c = vec4f(toScene(f.flatColor.rgb), f.flatColor.a);' : 'let c = textureSampleBias(baseTex, samp, i.uv, mipBias());'}
   ${s.env ? `let r = reflect(-normalize(toEye), n);
   let m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0)) + 1e-4;
   let e = textureSampleBias(envTex, samp, r.xy / m + vec2f(0.5), mipBias()).rgb;` : ''}
+  ${s.bumpEnv ? `// [world8] texbem: the bump map's du/dv (rg8unorm, 128 = 0) offsets the env lookup
+  let bm = (textureSampleBias(bumpTex, samp, i.uv, mipBias()).rg * 255.0 - vec2f(128.0)) / 127.0;
+  let br = reflect(-normalize(toEye), n);
+  let bmm = 2.0 * sqrt(br.x * br.x + br.y * br.y + (br.z + 1.0) * (br.z + 1.0)) + 1e-4;
+  let be = textureSampleBias(envTex, samp, br.xy / bmm + vec2f(0.5) + bm, mipBias()).rgb;` : ''}
   ${lm ? 'let lmc = textureSample(lmTex, lmSamp, i.luv).rgb;' : ''}
   ${s.alphaTest ? `if (c.a < ${Math.max(0.004, s.alphaRef).toFixed(4)}) { discard; }` : ''}
   ${s.fullbright ? 'let light = vec3f(1.0);'
@@ -184,17 +206,18 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   var rgb = c.rgb * light;
   ${s.fullbright || s.blend === 'additive' ? 'rgb = emissive(rgb);' : ''}
   ${s.env ? 'rgb = rgb + (1.0 - c.a) * e;' : ''}
+  ${s.bumpEnv ? 'rgb = rgb + be * c.a * f.surface.x;' : ''}
   let d = length(toEye);
   let t = clamp((d - f.fog.x) / max(f.fog.y - f.fog.x, 1.0), 0.0, 1.0) * f.fog.z * f.fog.w;
   ${s.blend === 'additive' ? 'rgb = rgb * (1.0 - t);' : s.blend === 'multiply' ? 'rgb = mix(rgb, vec3f(1.0), t);' : 'rgb = fogMix(rgb, f.fogColor.rgb, t);'}
   let outc = vec4f(rgb, ${s.blend === 'opaque' || s.blend === 'alphaTest' ? '1.0' : 'c.a'});
   ${mv ? 'return FOut(outc, vec4f(i.cur.xy / i.cur.w - i.prev.xy / i.prev.w, 0.0, 1.0));' : 'return outc;'}
-}`];
+}`}`];
   return lines.join('\n');
 }
 
 export function pipelineKey(layout: number, s: StyleDesc): string {
-  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat].join('|');
+  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat, +!!s.decal, +!!s.bumpEnv].join('|');
 }
 
 const SRGB: Record<string, GPUTextureFormat> = {
@@ -322,7 +345,7 @@ export class Renderer {
   private pipelines = new Map<string, GPURenderPipeline>();
   private modules = new Map<string, GPUShaderModule>();
   private groups = new Map<string, { g: GPUBindGroup; ver: number; complete: boolean; epoch: number }>();
-  private fallback!: { grey: GPUTextureView; black: GPUTextureView; white: GPUTextureView };
+  private fallback!: { grey: GPUTextureView; black: GPUTextureView; white: GPUTextureView; flat: GPUTextureView };
   private query?: { set: GPUQuerySet; resolve: GPUBuffer; read: GPUBuffer; busy: boolean };
   private t0 = performance.now();
   /** Bytes in vertex/index buffers, maintained by whoever creates them (World does). */
@@ -393,6 +416,8 @@ export class Renderer {
     this.materialLayout = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      // [world8] bump (du/dv) texture of bump-env styles; a neutral 128 texel elsewhere
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     ] });
     this.lightmapLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
     this.frameBuffer = d.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -403,7 +428,7 @@ export class Renderer {
       d.queue.writeTexture({ texture: t }, new Uint8Array(rgba), { bytesPerRow: 4 }, [1, 1]);
       return t.createView();
     };
-    this.fallback = { grey: solid([150, 150, 150, 255]), black: solid([0, 0, 0, 0]), white: solid([255, 255, 255, 255]) };
+    this.fallback = { grey: solid([150, 150, 150, 255]), black: solid([0, 0, 0, 0]), white: solid([255, 255, 255, 255]), flat: solid([128, 128, 128, 255]) };
     if (timestamps) {
       this.query = {
         set: d.createQuerySet({ type: 'timestamp', count: 2 }),
@@ -525,22 +550,33 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         // Blended surfaces are sorted back to front and never write depth.
         depthWriteEnabled: s.depthWrite && !blended,
         depthCompare: !s.depthTest ? 'always' : blended ? 'greater-equal' : 'greater',
+        // [world8] decals lie on the ground they shadow: pulled towards the camera (reversed Z: towards larger depth)
+        ...(s.decal ? { depthBias: 8, depthBiasSlopeScale: 2, depthBiasClamp: 0 } : {}),
       },
     };
   }
 
   get pipelineCount(): number { return this.pipelines.size; }
 
-  /** Bind group 1 for a base + env texture; falls back to grey / black until they are resident. */
-  materialGroup(base: number, env: number): { group: GPUBindGroup; complete: boolean } {
-    const key = base + ':' + env;
+  /** [world8] Frame.shadow and Frame.surface: decal colour / alpha and the bump-env switch, from lighting and settings. */
+  private surfaceUniform(u: Float32Array): void {
+    const L = this.lighting, s = this.settings?.settings;
+    const on = (k: 'shadowDecals' | 'bumpMaps') => (s ? s[k] !== false : true);
+    u.set([...(L.shadowColor ?? [0, 0, 0]), on('shadowDecals') ? (L.shadowAlpha ?? DEFAULT_SHADOW_ALPHA) : 0], 84);
+    u.set([on('bumpMaps') ? 1 : 0, 0, 0, 0], 88);
+  }
+
+  /** Bind group 1 for a base + env (+ bump) texture; falls back to grey / black / flat until they are resident. */
+  materialGroup(base: number, env: number, bump = 0): { group: GPUBindGroup; complete: boolean } {
+    const key = base + ':' + env + (bump ? ':' + bump : '');
     const t = this.textures;
     const c = this.groups.get(key);
     if (c && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return { group: c.g, complete: c.complete };
-    const bv = base ? t.view(base) : undefined, ev = env ? t.view(env) : undefined;
-    const complete = (!base || !!bv) && (!env || !!ev);
+    const bv = base ? t.view(base) : undefined, ev = env ? t.view(env) : undefined, mv = bump ? t.view(bump) : undefined;
+    const complete = (!base || !!bv) && (!env || !!ev) && (!bump || !!mv);
     const g = this.device.createBindGroup({ layout: this.materialLayout, entries: [
       { binding: 0, resource: bv ?? this.fallback.grey }, { binding: 1, resource: ev ?? this.fallback.black },
+      { binding: 2, resource: mv ?? this.fallback.flat },
     ] });
     this.groups.set(key, { g, ver: t.version, complete, epoch: t.epoch });
     return { group: g, complete };
@@ -603,6 +639,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     u.set(prev, 48);
     u.set(vp0, 64);
     u.set([jit[0], jit[1], ...this.prevJitter], 80);
+    this.surfaceUniform(u);
     d.queue.writeBuffer(this.frameBuffer, 0, u);
     this.prevVP = vp0; this.prevJitter = jit;
     const enc = d.createCommandEncoder();
@@ -677,6 +714,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         u.set(prev, 48);
         u.set(sf.viewProjStable, 64);
         u.set([sf.setup.jitterNdc[0], sf.setup.jitterNdc[1], 0, 0], 80);
+        this.surfaceUniform(u);
         d.queue.writeBuffer(this.frameBuffer, 0, u);
         this.prevVP = sf.viewProjStable;
         const f: FrameContext = {

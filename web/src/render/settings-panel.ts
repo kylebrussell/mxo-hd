@@ -90,6 +90,10 @@ const SECTIONS: [string, Field[]][] = [
   ['World', [
     { k: 'drawDistance', label: 'Draw distance', type: 'range', min: 0.5, max: 4, step: 0.25, fmt: (v) => v.toFixed(2) + 'x' },
     { k: 'atmosphere', label: 'Atmosphere', type: 'check' },
+    // [world8] the original's surface detail (on in every preset, Classic included)
+    { k: 'shadowDecals', label: 'Prop shadow decals', type: 'check' },
+    { k: 'bumpMaps', label: 'Bump-mapped reflections', type: 'check' },
+    { k: 'props', label: 'Object props', type: 'check' },
   ]],
   ['', [{ k: 'showStats', label: 'Frame-time overlay', type: 'check' }]],
 ];
