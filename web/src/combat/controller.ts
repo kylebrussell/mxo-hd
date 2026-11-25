@@ -129,6 +129,10 @@ export class CombatController {
       }
       case 'roundResult': {
         const target = this.o.entities.entityOfHandle(r.target);
+        // hds applies Math.Max(0, damage) but writes the round's damage fields as (UInt16)damage unclamped, so a negative
+        // outcome arrives as e.g. 65493 (-43). Show what the server applied. SERVER-PROPOSALS.md #7.
+        const applied = (v: number) => (v >= 0x8000 ? 0 : v);
+        r = { ...r, damageToPlayer: applied(r.damageToPlayer), damageToTarget: applied(r.damageToTarget) };
         hud?.emit({ type: 'round', round: r.round, won: r.won === 1, result: r.result, resultNames: resultNames(r.result),
           damageToPlayer: r.damageToPlayer, playerAbsorbed: r.playerAbsorbed, damageToTarget: r.damageToTarget, targetAbsorbed: r.targetAbsorbed,
           playerTactic: r.player.tactic, opponentTactic: r.opponent.tactic, playerRoll: r.player.attackRoll, opponentRoll: r.opponent.attackRoll,

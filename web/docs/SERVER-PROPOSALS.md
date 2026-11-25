@@ -119,3 +119,17 @@ dead NPC.
 **Why:** the browser HUD's target health stays stale until the next combat round.
 
 **Evidence:** `docs/COMBAT.md`.
+
+## 7. Clamp the round's damage fields before writing them (combat, small bug)
+
+**What:** in `CombatHandler.cs` (around line 433) the round result writes `(UInt16)outcome.DamageToPlayer` unclamped,
+while the damage actually applied is `Math.Max(0, outcome.DamageToPlayer)` (line 414). Write the clamped value (and
+the same for the NPC side if it can go negative).
+
+**Why:** a negative outcome (-43 in the browser e2e fight) goes out as 65493, so a client shows "you take 65493" even
+though no damage was applied. The browser client now shows the applied value (`src/combat/controller.ts`).
+
+**Evidence:** `?e2e=fight` on master, round 9 of the melee fight: server round field `damageToPlayer = 65493`, player
+health unchanged.
+
+**Scope:** one cast in the round-result writer.
