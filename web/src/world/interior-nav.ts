@@ -4,99 +4,26 @@
  * How the server numbers them (mxo-hd hds/world/Structures/NavMesh.cs, research/world-data/navmesh.py; read-only):
  * the k-th prefab placed by the sector's .sidi is region (outdoor region count + k), and the polygon is the index in
  * that prefab's INAV mesh, after undoing the placement's pivot and quarter turns. Retail's own-view records agree
- * (65 of 65 interior records, mxo-hd's WORLD-DATA notes).
+ * (65 of 65 interior records, per mxo-hd's notes). The client's outdoor .nav links into them: a doorway's outdoor
+ * polygon has an edge whose neighbour is (outdoor count + k, INAV polygon), e.g. Slums sector 915 outdoor region 5
+ * polygon 25 -> region 0x1d polygon 8 (tools/probe-walk-indoor.ts). INAV edges themselves link nothing: all 825,404
+ * edges of the 670 Slums prefabs are 0xffff (tools/probe-interior-nav.ts).
  *
- * .sidi buffer 0 (interior prefab instances), walked record by record. The layout is the one Stage 1 established on
- * every .sidi of the install (stage1 branch src/formats/sidi.ts; this is a minimal copy for nav so the two branches
- * don't depend on each other at runtime: only the first 24 bytes of each record are kept, the rest is skipped):
- *   u32 count, then per record:
- *   u32 prefab rid, i16 pivot[3], boxMin[3], boxMax[3] (tens of units, sector-local), u16 rotation, u16 0,
- *   u32 .imap rid, u16 flags, u32 n + n x 74 bytes, u32 a + a x 26, u32 c + u32 + c x prop record,
- *   u32 m + m x 8, u32 k + k x 2, u32 r + r x (16 x char[4] + u8 + u16 + u16 + u16 + ISHD block),
- *   u32 b + b x 12 (six i16 arrays), u32 t + t x ISHD block.
- *
- * .iprf: a 0x800-byte table of (u32 offset, u32 size); entry 1 is the 'IPRF' chunk file whose root 'INAV' chunk holds
- * u16 polygon count, u16, then polygons exactly as in a .nav NVPS (plane, u32 edge count, 20-byte edges), in prefab-local
- * x / z / y.
+ * The .sidi placements (buffer 0) and the .iprf container come from Stage 1's parsers (src/formats/sidi.ts,
+ * src/formats/iprf.ts, byte-exact on every file of the install); nav needs only each placement's rid, pivot and
+ * rotation, and the INAV chunk of the 'IPRF' header entry (polygons as in a .nav NVPS, prefab-local x / z / y).
  */
-import { Reader } from '../formats/bin';
 import { find, parseChunkFile, payload } from '../formats/chunk';
-import { osidBuffers, readPropRecord } from '../formats/sid';
+import { iprfEntries, parseInav, type InavPolygon } from '../formats/iprf';
+import { parseInteriorInstances, type InteriorInstance } from '../formats/sidi';
 import type { NavEdge, NavPolygon } from './nav';
 
-export interface InteriorPlacement {
-  rid: number;
-  /** World units, sector-local. */
-  pivot: [number, number, number];
-  boxMin: [number, number, number];
-  boxMax: [number, number, number];
-  /** Quarter turns: prefab (x, z) -> 0 (x, z), 1 (z, -x), 2 (-x, -z), 3 (-z, x). */
-  rotation: number;
-}
+/** What nav needs of a placement (sidi.ts InteriorInstance): world units, sector-local. */
+export type InteriorPlacement = Pick<InteriorInstance, 'rid' | 'pivot' | 'boxMin' | 'boxMax' | 'rotation'>;
 
-function skipIshd(r: Reader) {
-  if (r.tag() !== 'ISHD') throw new Error(`sidi: expected ISHD at 0x${(r.pos - 4).toString(16)}`);
-  r.u32();
-  const size = r.u32();
-  r.u32();
-  r.skip(size);
-}
-
-function count(r: Reader, unit: number): number {
-  const n = r.u32();
-  if (n * unit > r.remaining) throw new Error(`sidi: count ${n} at 0x${(r.pos - 4).toString(16)} overruns the buffer`);
-  return n;
-}
-
-/** The interior prefab placements of a .sidi buffer 0, in file order (index k = interior region outdoor + k). */
-export function parseInteriorPlacementBuffer(buf: Uint8Array): InteriorPlacement[] {
-  if (!buf.length) return [];
-  const r = new Reader(buf);
-  const n = r.u32();
-  const out: InteriorPlacement[] = [];
-  for (let i = 0; i < n; i++) {
-    const rid = r.u32();
-    const s = Array.from({ length: 9 }, () => r.i16() * 10);
-    const rotation = r.u16();
-    if (rotation > 3 || r.u16() !== 0) throw new Error(`sidi: placement ${i}: bad rotation`);
-    r.u32(); // .imap rid
-    r.u16(); // flags
-    r.skip(count(r, 74) * 74);
-    r.skip(count(r, 26) * 26);
-    const c = count(r, 80);
-    r.u32();
-    for (let k = 0; k < c; k++) readPropRecord(r);
-    r.skip(count(r, 8) * 8);
-    r.skip(count(r, 2) * 2);
-    const rooms = count(r, 87);
-    for (let k = 0; k < rooms; k++) { r.skip(64 + 1 + 2 + 2 + 2); skipIshd(r); }
-    r.skip(count(r, 12) * 12);
-    const t = count(r, 16);
-    for (let k = 0; k < t; k++) skipIshd(r);
-    out.push({ rid, pivot: [s[0], s[1], s[2]], boxMin: [s[3], s[4], s[5]], boxMax: [s[6], s[7], s[8]], rotation });
-  }
-  if (r.pos !== buf.length) throw new Error(`sidi: ${buf.length - r.pos} bytes after ${n} placements`);
-  return out;
-}
-
+/** The interior prefab placements of a .sidi, in file order (index k = interior region outdoor + k). */
 export function parseInteriorPlacements(sidi: Uint8Array): InteriorPlacement[] {
-  return parseInteriorPlacementBuffer(osidBuffers(sidi)[0]);
-}
-
-/** Polygons in NVPS layout (plane, u32 edge count, edges) from `r`, `n` of them. */
-export function readNavPolygons(r: Reader, n: number): NavPolygon[] {
-  const out: NavPolygon[] = [];
-  for (let k = 0; k < n; k++) {
-    const [a, b, c, d] = r.f32s(4);
-    const ne = r.u32();
-    if (ne > 256 || ne * 20 > r.remaining) throw new Error(`nav: polygon ${k}: bad edge count ${ne}`);
-    const edges: NavEdge[] = [];
-    for (let e = 0; e < ne; e++) {
-      edges.push({ region: r.u16(), polygon: r.u16(), nx: r.f32(), nz: r.f32(), x: r.f32(), z: r.f32() });
-    }
-    out.push(polygon(a, b, c, d, edges));
-  }
-  return out;
+  return parseInteriorInstances(sidi).map(({ rid, pivot, boxMin, boxMax, rotation }) => ({ rid, pivot, boxMin, boxMax, rotation }));
 }
 
 export function polygon(a: number, b: number, c: number, d: number, edges: NavEdge[]): NavPolygon {
@@ -107,25 +34,27 @@ export function polygon(a: number, b: number, c: number, d: number, edges: NavEd
     minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z);
     area2 += v.x * w.z - w.x * v.z;
   }
-  return { a, b, c, d, edges, minX, minZ, maxX, maxZ, winding: area2 >= 0 ? 1 : -1 };
+  const winding = area2 >= 0 ? 1 : -1;
+  // iprf.ts skips the stored edge normals; walking derives its own, these are for completeness (outward, unit).
+  for (let e = 0; e < edges.length; e++) {
+    const v = edges[e], w = edges[(e + 1) % edges.length], ex = w.x - v.x, ez = w.z - v.z, l = Math.hypot(ex, ez) || 1;
+    if (!v.nx && !v.nz) { v.nx = (winding * ez) / l; v.nz = (-winding * ex) / l; }
+  }
+  return { a, b, c, d, edges, minX, minZ, maxX, maxZ, winding };
 }
 
-/** The INAV nav mesh of an .iprf, prefab-local; null when the prefab has none. */
+export function navPolygonsFromInav(inav: InavPolygon[]): NavPolygon[] {
+  return inav.map((q) => polygon(q.plane[0], q.plane[1], q.plane[2], q.plane[3],
+    q.vertices.map(([x, z], i) => ({ region: q.links[i][0], polygon: q.links[i][1], nx: 0, nz: 0, x, z }))));
+}
+
+/** The INAV nav mesh of an .iprf, prefab-local; null when the prefab has none. Reads only the header entry. */
 export function parseIprfNav(bytes: Uint8Array): NavPolygon[] | null {
-  if (bytes.length < 0x800) throw new Error('iprf: shorter than its table');
-  const t = new Reader(bytes, 8);
-  const off = t.u32(), size = t.u32();
-  if (!off || off + size > bytes.length) throw new Error('iprf: bad entry 1');
-  const head = bytes.subarray(off, off + size);
+  const e = iprfEntries(bytes)[0];
+  const head = bytes.subarray(e.offset, e.offset + e.size);
   if (String.fromCharCode(head[0], head[1], head[2], head[3]) !== 'IPRF') throw new Error('iprf: entry 1 is not IPRF');
   const inav = find(parseChunkFile(head), 'INAV');
-  if (!inav) return null;
-  const r = new Reader(payload(head, inav));
-  const n = r.u16();
-  r.u16();
-  const polys = readNavPolygons(r, n);
-  if (r.remaining) throw new Error(`iprf: ${r.remaining} bytes after ${n} INAV polygons`);
-  return polys;
+  return inav ? navPolygonsFromInav(parseInav(payload(head, inav))) : null;
 }
 
 /** Prefab-local (x, z) -> sector-local, as the client places prefabs (quarterTurn + pivot). */

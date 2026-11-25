@@ -145,6 +145,8 @@ export class NavWorld {
   readonly sectors: NavSector[] = [];
   private byIndex = new Map<number, NavSector>();
   vy = 0;
+  /** Where the last move ended (see move). Cleared when the walker is put somewhere else (teleport, respawn). */
+  current: NavHit | null = null;
 
   /** `outdoorRegions`: how many of nav.regions are outdoor (the rest are interior placements in sector-local space). */
   add(info: SectorInfo, nav: SectorNav, outdoorRegions = nav.regions.length, serverShift = 0) {
@@ -217,6 +219,48 @@ export class NavWorld {
     return hit;
   }
 
+  /**
+   * A walking route over the mesh (breadth first over polygons): from a position (floor + 95) to the reachable polygon
+   * that `goal` scores highest (null: not a goal), at most `maxNodes` polygons searched. Polygons join where walking
+   * joins them: an outdoor edge's link unless it is a wall, else (indoors, doorways) a floor within a step just past
+   * the edge's midpoint. Doors are not considered (the gate is the caller's business). Waypoints are world x, z:
+   * 20 units into each next polygon through the middle of the shared edge.
+   */
+  route(from: [number, number, number], goal: (h: NavHit) => number | null, maxNodes = 30000, rules = WALK_RULES):
+    { waypoints: [number, number][]; end: NavHit; polygons: number; searched: number } | null {
+    const start = this.locate(from[0], from[1], from[2]);
+    if (!start) return null;
+    const key = (h: NavHit) => `${h.sector.info.index}/${h.region}/${h.polygon}`;
+    const prev = new Map<string, { from: string | null; wx: number; wz: number; h: NavHit }>([[key(start), { from: null, wx: from[0], wz: from[2], h: start }]]);
+    const queue: NavHit[] = [start];
+    let best: string | null = null, bestScore = -Infinity;
+    for (let qi = 0; qi < queue.length && prev.size < maxNodes; qi++) {
+      const h = queue[qi], k = key(h);
+      const sc = goal(h);
+      if (sc !== null && sc > bestScore) { bestScore = sc; best = k; }
+      const p = h.poly, s = h.sector, inside = NavWorld.indoors(h);
+      for (let i = 0; i < p.edges.length; i++) {
+        const e = p.edges[i];
+        if (!inside && e.region === WALL) continue;
+        const u = p.edges[(i + 1) % p.edges.length];
+        const ex = u.x - e.x, ez = u.z - e.z, len = Math.hypot(ex, ez);
+        if (len < 30) continue; // narrower than a body
+        const nx = (p.winding * ez) / len, nz = (-p.winding * ex) / len;
+        const mx = (e.x + u.x) / 2, mz = (e.z + u.z) / 2, fl = floorAt(p, mx, mz);
+        const n = this.locateFeet(mx + nx + s.originX, fl, mz + nz + s.originZ, rules.stepUp, p);
+        if (!n || Math.abs(n.floorY - fl) > rules.stepUp) continue;
+        const nk = key(n);
+        if (prev.has(nk)) continue;
+        prev.set(nk, { from: k, wx: mx + nx * 20 + s.originX, wz: mz + nz * 20 + s.originZ, h: n });
+        queue.push(n);
+      }
+    }
+    if (!best) return null;
+    const chain: { wx: number; wz: number; h: NavHit }[] = [];
+    for (let k: string | null = best; k; k = prev.get(k)!.from) chain.unshift(prev.get(k)!);
+    return { waypoints: chain.slice(1).map((c) => [c.wx, c.wz]), end: chain[chain.length - 1].h, polygons: chain.length, searched: prev.size };
+  }
+
   /** As the server's ?sector: position y is floor + 95. */
   locate(x: number, y: number, z: number) { return this.locateFeet(x, y - POSITION_ABOVE_FLOOR, z); }
 
@@ -228,8 +272,16 @@ export class NavWorld {
    */
   move(from: [number, number, number], to: [number, number, number], dt: number, rules = WALK_RULES): MoveResult {
     const feet0 = from[1] - POSITION_ABOVE_FLOOR;
-    const start = this.locateFeet(from[0], feet0, from[2], Math.max(MAX_FLOOR_DISTANCE, rules.stepDown + 1));
-    if (!start) { this.vy = 0; return { pos: [to[0], from[1], to[2]], grounded: false, blocked: false, hit: null }; }
+    // Stay on the polygon the last move ended on while it still holds us: on a shared edge locate would pick the later
+    // polygon (the server's tie rule), which would step through a doorway without crossing it (and past its gate).
+    const c = this.current;
+    let start: NavHit | null = null;
+    if (c) {
+      const lx = from[0] - c.sector.originX, lz = from[2] - c.sector.originZ;
+      if (outside(c.poly, lx, lz) <= EDGE_SLACK && Math.abs(floorAt(c.poly, lx, lz) - feet0) <= rules.stepDown) start = { ...c, floorY: floorAt(c.poly, lx, lz) };
+    }
+    start ??= this.locateFeet(from[0], feet0, from[2], Math.max(MAX_FLOOR_DISTANCE, rules.stepDown + 1));
+    if (!start) { this.vy = 0; this.current = null; return { pos: [to[0], from[1], to[2]], grounded: false, blocked: false, hit: null }; }
     let x = from[0], z = from[2], dx = to[0] - x, dz = to[2] - z;
     let cur = start, blocked = false;
     // Edge walking: at most a few slides and crossings per step.
@@ -258,8 +310,12 @@ export class NavWorld {
     }
     // Make sure we ended somewhere walkable; otherwise stay put.
     const feetGuess = cur.floorY;
-    let end = this.locateFeet(x, feetGuess, z, Math.max(rules.stepUp, 400));
+    // The polygon walked onto holds the end point (it is where the edge walk left us); else locate.
+    const lcx = x - cur.sector.originX, lcz = z - cur.sector.originZ;
+    let end: NavHit | null = outside(cur.poly, lcx, lcz) <= EDGE_SLACK ? { ...cur, floorY: floorAt(cur.poly, lcx, lcz) }
+      : this.locateFeet(x, feetGuess, z, Math.max(rules.stepUp, 400));
     if (!end || end.floorY - feetGuess > rules.stepUp) { x = from[0]; z = from[2]; end = start; blocked = true; }
+    this.current = end;
     const floor = end.floorY;
     let feet = feet0;
     let grounded = true;

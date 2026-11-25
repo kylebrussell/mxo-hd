@@ -142,3 +142,59 @@ if (process.env.EDGES) {
   console.log(`region ${g} meets:`);
   for (const [k, o] of out) console.log(`  ${k}: ${o.n} edges, e.g. at ${o.at}`);
 }
+
+// ROUTE=<region>: a route from the start over every walkable edge (outdoor links, floors just beyond edges) to the
+// highest floor of that region, printed as waypoints (edge midpoints, 20 units inside the next polygon) and walked.
+if (process.env.ROUTE) {
+  const goal = +process.env.ROUTE;
+  const startHit = nav.locate(x0, y0, z0)!;
+  type Node = { h: NavHit; key: string };
+  const key = (h: NavHit) => `${h.sector.info.index}/${h.region}/${h.polygon}`;
+  const prev = new Map<string, { from: string | null; wx: number; wz: number; h: NavHit }>();
+  prev.set(key(startHit), { from: null, wx: x0, wz: z0, h: startHit });
+  const queue: Node[] = [{ h: startHit, key: key(startHit) }];
+  let best: string | null = null, bestFloor = -Infinity;
+  while (queue.length) {
+    const { h, key: k } = queue.shift()!;
+    if (h.sector === startHit.sector && h.region === goal && h.floorY > bestFloor + 1) { bestFloor = h.floorY; best = k; }
+    const p = h.poly, s = h.sector;
+    p.edges.forEach((e, i) => {
+      if (!NavWorld.indoors(h) && e.region === 0xffff) return;
+      const u = p.edges[(i + 1) % p.edges.length];
+      const ex = u.x - e.x, ez = u.z - e.z, len = Math.hypot(ex, ez);
+      if (len < 30) return;
+      const nx = (p.winding * ez) / len, nz = (-p.winding * ex) / len;
+      const mx = (e.x + u.x) / 2, mz = (e.z + u.z) / 2, fl = floorAt(p, mx, mz);
+      const n = nav.locateFeet(mx + nx * 1 + s.originX, fl, mz + nz * 1 + s.originZ, 60, p);
+      if (!n || n.floorY - fl > 60 || Math.abs(n.floorY - fl) > 60) return;
+      const nk = key(n);
+      if (prev.has(nk)) return;
+      prev.set(nk, { from: k, wx: mx + nx * 20 + s.originX, wz: mz + nz * 20 + s.originZ, h: n });
+      queue.push({ h: n, key: nk });
+    });
+  }
+  if (!best) console.log(`no route to region ${goal}`);
+  else {
+    const chain: { wx: number; wz: number; h: NavHit }[] = [];
+    for (let k: string | null = best; k; k = prev.get(k)!.from) chain.unshift(prev.get(k)!);
+    // keep the waypoints where the region changes or the floor changes by 50+, plus every 4th
+    console.log(`route to region ${goal} floor ${bestFloor.toFixed(1)}: ${chain.length} polygons (searched ${prev.size})`);
+    pos = [x0, y0, z0];
+    let legsBlocked = 0;
+    const floors: number[] = [];
+    for (const c of chain.slice(1)) {
+      for (let i = 0; i < 400; i++) {
+        const d = Math.hypot(c.wx - pos[0], c.wz - pos[2]);
+        if (d < 0.5) break;
+        const k = Math.min(1, v / d);
+        const r = nav.move(pos, [pos[0] + (c.wx - pos[0]) * k, pos[1], pos[2] + (c.wz - pos[2]) * k], 1 / 30);
+        if (r.blocked && Math.hypot(r.pos[0] - pos[0], r.pos[2] - pos[2]) < 0.01) { legsBlocked++; break; }
+        pos = r.pos;
+      }
+      const f = Math.round(pos[1] - POSITION_ABOVE_FLOOR);
+      if (!floors.length || Math.abs(f - floors[floors.length - 1]) >= 100) floors.push(f);
+    }
+    console.log('waypoints', chain.slice(1).map((c) => `${c.wx.toFixed(0)} ${c.wz.toFixed(0)}`).join('  '));
+    console.log(`walked: ${legsBlocked} legs blocked; floors passed ${floors.join(' -> ')}; end`, pos.map((x) => x.toFixed(1)).join(', '), desc(nav.locate(...pos)));
+  }
+}
