@@ -209,7 +209,9 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
           const down = await ride(since, 'the elevator ride down (own-view teleport)');
           ph.rideDown = { ms: Math.round(down.at - since), to: r0(down.pos) };
         } else {
-          await go([wp.pos[0] + 2500, wp.pos[1], wp.pos[2]], `phase ${phase}: out of the area`, 200);
+          // Authored and ground-floor sites: 60 m or more from every way out (MissionExit.IsOutside); 70 m from the waypoint.
+          const f = o.position()!; const d = flat(f, wp.pos) || 1;
+          await go([wp.pos[0] + ((f[0] - wp.pos[0]) / d) * 7000, f[1], wp.pos[2] + ((f[2] - wp.pos[2]) / d) * 7000], `phase ${phase}: out of the area`, 300);
         }
       }
       // The next phase's briefing, or the end.
