@@ -26,11 +26,14 @@ export class ProxyClient {
   readonly problems: string[] = [];
   hello?: Extract<ProxyEvent, { t: 'hello' }>;
   sent = { rpcs: 0, views: 0 };
+  /** Frames that weren't a proxy message (e.g. Node 20 delivering a WebSocket pong as a null message). */
+  dropped = 0;
   private listeners = new Set<(e: ProxyEvent) => void>();
 
   private constructor(private ws: WebSocket) {
     ws.addEventListener('message', (m) => {
-      const e = JSON.parse(m.data as string) as ProxyEvent;
+      const e = parseProxyMessage(m.data);
+      if (!e) { this.dropped++; return; }
       const at = performance.now();
       if (e.t === 'hello') this.hello = e;
       else if (e.t === 'rpc') this.rpcs.push({ src: e.src, n: e.n, bytes: unhex(e.hex), at });
@@ -110,6 +113,17 @@ export class ProxyClient {
   }
 
   close() { if (this.open) this.send({ t: 'logout' }); this.ws.close(); }
+}
+
+/**
+ * One WebSocket message as a proxy event, or null when it isn't one: a non-string payload (Node 20's WebSocket hands
+ * a control-frame Pong over as `data === null`), unparsable JSON, or JSON that isn't an object with a string `t`.
+ */
+export function parseProxyMessage(data: unknown): ProxyEvent | null {
+  if (typeof data !== 'string') return null;
+  let v: unknown;
+  try { v = JSON.parse(data); } catch { return null; }
+  return v && typeof v === 'object' && typeof (v as { t?: unknown }).t === 'string' ? v as ProxyEvent : null;
 }
 
 const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');

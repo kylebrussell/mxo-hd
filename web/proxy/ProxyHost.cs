@@ -42,7 +42,10 @@ public static class ProxyHost
             builder.Logging.SetMinimumLevel(LogLevel.Warning);
             builder.WebHost.UseUrls($"http://127.0.0.1:{options.Port}");
             WebApplication app = builder.Build();
-            app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+            // No protocol keepalive: .NET 8 sends it as an unsolicited Pong every interval, which Node 20's WebSocket
+            // (the tools under tools/) delivers as a message with data null: the "bare null frame" of docs/STAGE6.md.
+            // Browsers ignore it; the socket is local and the world pump keeps it busy. See docs/COMBAT.md.
+            app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.Zero });
 
             app.Map("/ws", async context =>
             {

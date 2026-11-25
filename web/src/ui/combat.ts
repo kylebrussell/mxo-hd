@@ -13,23 +13,28 @@ import { Tactic } from '../net/combat';
 import { h } from './dom';
 
 export const COMBAT_CSS = `
-.mxo-combat { position: fixed; inset: 0; pointer-events: none; font: 12px/1.35 Tahoma, Verdana, ui-sans-serif, sans-serif; color: #cfe8d0; z-index: 11; }
-.mxo-combat .cpane { pointer-events: auto; position: absolute; background: rgba(4, 14, 8, .82); border: 1px solid #2f6b3c; border-radius: 4px; }
-.mxo-combat .cpane h3 { margin: 0; padding: 2px 8px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #8fe39b; background: #0d2a15; border-bottom: 1px solid #2f6b3c; }
-.mxo-combat .clog { left: 8px; bottom: 236px; width: 340px; }
-.mxo-combat .clog .lines { height: 120px; overflow: auto; padding: 3px 6px; font-size: 11px; }
-.mxo-combat .clog .hit { color: #ff9a7a; } .mxo-combat .clog .got { color: #ff5a5a; } .mxo-combat .clog .miss { color: #8a9a8a; }
-.mxo-combat .clog .round { color: #e0e090; } .mxo-combat .clog .buff { color: #8fd0ff; } .mxo-combat .clog .sys { color: #b0c0b0; }
-.mxo-combat .cbar { left: 50%; bottom: 92px; transform: translateX(-50%); display: flex; gap: 4px; padding: 4px 6px; align-items: center; }
-.mxo-combat button { font: inherit; color: #d8f5da; background: #0c2414; border: 1px solid #3a7a48; border-radius: 3px; padding: 2px 7px; cursor: pointer; }
-.mxo-combat button:hover { background: #164226; } .mxo-combat button.on { background: #2a6a3a; border-color: #8fe39b; }
-.mxo-combat .cround { left: 50%; top: 96px; transform: translateX(-50%); padding: 3px 10px; text-align: center; min-width: 260px; }
-.mxo-combat .cround b { color: #e8ffe8; }
-.mxo-combat .buffs { left: 50%; top: 64px; transform: translateX(-102%); display: flex; gap: 3px; flex-wrap: wrap; max-width: 250px; background: none; border: none; }
-.mxo-combat .buff { width: 26px; height: 26px; border: 1px solid #3a7a48; border-radius: 3px; background: #0c2414 center / cover no-repeat; position: relative; font-size: 9px; overflow: hidden; }
-.mxo-combat .buff.debuff { border-color: #a04040; }
-.mxo-combat .buff span { position: absolute; right: 1px; bottom: 0; color: #fff; text-shadow: 0 0 2px #000; }
-.mxo-combat .buff i { position: absolute; left: 1px; top: 0; font-style: normal; color: #cfe; font-size: 8px; line-height: 9px; }
+.mxo-combat { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
+.mxo-cp { pointer-events: auto; font: 12px/1.35 Tahoma, Verdana, ui-sans-serif, sans-serif; color: #cfe8d0; }
+.mxo-combat > .mxo-cp { position: absolute; background: rgba(4, 14, 8, .82); border: 1px solid #2f6b3c; border-radius: 4px; }
+.mxo-cp h3 { margin: 0; padding: 2px 8px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #8fe39b; background: #0d2a15; border-bottom: 1px solid #2f6b3c; }
+.mxo-combat > .clog { left: 8px; bottom: 236px; width: 340px; }
+.mxo-cp.clog .lines { height: 120px; overflow: auto; padding: 3px 6px; font-size: 11px; }
+.mxo-cp.clog.framed .lines { height: 100%; }
+.mxo-cp .hit { color: #ff9a7a; } .mxo-cp .got { color: #ff5a5a; } .mxo-cp .miss { color: #8a9a8a; }
+.mxo-cp .round { color: #e0e090; } .mxo-cp .buffl { color: #8fd0ff; } .mxo-cp .sys { color: #b0c0b0; }
+.mxo-combat > .cbar { left: 50%; bottom: 92px; transform: translateX(-50%); }
+.mxo-cp.cbar { display: flex; gap: 4px; padding: 4px 6px; align-items: center; }
+.mxo-cp button { font: inherit; color: #d8f5da; background: #0c2414; border: 1px solid #3a7a48; border-radius: 3px; padding: 2px 7px; cursor: pointer; }
+.mxo-cp button:hover { background: #164226; } .mxo-cp button.on { background: #2a6a3a; border-color: #8fe39b; }
+.mxo-combat > .cround { left: 50%; top: 96px; transform: translateX(-50%); }
+.mxo-cp.cround { padding: 3px 10px; text-align: center; min-width: 260px; }
+.mxo-cp.cround b { color: #e8ffe8; }
+.mxo-combat > .buffs { left: 50%; top: 64px; transform: translateX(-102%); background: none; border: none; }
+.mxo-cp.buffs { display: flex; gap: 3px; flex-wrap: wrap; max-width: 250px; min-height: 28px; }
+.mxo-cp .buff { width: 26px; height: 26px; border: 1px solid #3a7a48; border-radius: 3px; background: #0c2414 center / cover no-repeat; position: relative; font-size: 9px; overflow: hidden; }
+.mxo-cp .buff.debuff { border-color: #a04040; }
+.mxo-cp .buff span { position: absolute; right: 1px; bottom: 0; color: #fff; text-shadow: 0 0 2px #000; }
+.mxo-cp .buff i { position: absolute; left: 1px; top: 0; font-style: normal; color: #cfe; font-size: 8px; line-height: 9px; }
 .mxo-combat .dmg { position: absolute; left: 0; top: 0; font: bold 20px/1 Tahoma, sans-serif; color: #ffd040; text-shadow: 0 0 3px #000, 0 0 6px #000; will-change: transform, opacity; white-space: nowrap; }
 .mxo-combat .dmg.self { color: #ff4040; } .mxo-combat .dmg.miss { color: #c0c0c0; font-size: 15px; }
 `;
@@ -75,11 +80,11 @@ export class CombatHud {
     this.root = h('div', { class: 'mxo-combat' });
     container.append(this.root);
     this.lines = h('div', { class: 'lines' });
-    const log = h('div', { class: 'cpane clog' }, h('h3', {}, 'Combat log'), this.lines);
-    this.roundEl = h('div', { class: 'cpane cround', style: { display: 'none' } });
-    this.buffsEl = h('div', { class: 'cpane buffs' });
+    this.logEl = h('div', { class: 'mxo-cp clog' }, h('h3', {}, 'Combat log'), this.lines);
+    this.roundEl = h('div', { class: 'mxo-cp cround', style: { display: 'none' } });
+    this.buffsEl = h('div', { class: 'mxo-cp buffs' });
     const a = o.actions ?? {};
-    const bar = h('div', { class: 'cpane cbar' },
+    const bar = this.barEl = h('div', { class: 'mxo-cp cbar' },
       h('button', { title: 'Close combat with the target (40)', onclick: () => a.engage?.() }, 'Engage'),
       ...([Tactic.Speed, Tactic.Power, Tactic.Grab, Tactic.Block] as Tactic[]).map((t) => {
         const b = h('button', { title: `${TACTIC_NAMES[t]} tactic (42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
@@ -89,14 +94,49 @@ export class CombatHud {
       h('button', { title: 'Withdraw (44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
       h('button', { title: 'Free fire at the target (3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
       h('button', { title: 'Stand down (3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
-    this.root.append(log, this.roundEl, this.buffsEl, bar);
+    this.root.append(this.logEl, this.roundEl, this.buffsEl, bar);
   }
+
+  /**
+   * The panels, for a host HUD to place (Stage 5/.uia `hud.addPanel`): until then they sit in this component's own
+   * overlay. Design-space rects at 800×600 next to the client's layouts.
+   */
+  panels(): { id: string; el: HTMLElement; rect: { x: number; y: number; w: number; h: number }; title?: string }[] {
+    return [
+      { id: 'combat-log', el: this.logEl, rect: { x: 4, y: 330, w: 250, h: 110 }, title: 'Combat' },
+      { id: 'combat-round', el: this.roundEl, rect: { x: 260, y: 70, w: 280, h: 22 } },
+      { id: 'combat-buffs', el: this.buffsEl, rect: { x: 210, y: 46, w: 190, h: 28 } },
+      { id: 'combat-actions', el: this.barEl, rect: { x: 230, y: 505, w: 340, h: 26 } },
+    ];
+  }
+
+  /** The host HUD's look (uia view): log colours and font from the client's colormap. */
+  applySkin(skin: { color(name: string, fallback?: string): string; font: { small: number; family: string } } | undefined) {
+    const set = (cls: string, name: string, fb: string) => this.root.ownerDocument.querySelectorAll<HTMLElement>(`.mxo-cp .${cls}`).forEach((el) => { el.style.color = skin ? skin.color(name, fb) : ''; });
+    this.colors = skin ? {
+      hit: skin.color('Text_Chat_System_Combat_Dmg_Other', '#ff9a7a'), got: skin.color('Text_Chat_System_Combat_Dmg_Self', '#ff5a5a'),
+      miss: skin.color('Text_Chat_System_Combat_Miss', '#8a9a8a'), round: skin.color('Text_Chat_System_Combat', '#e0e090'),
+    } : null;
+    for (const [cls, name, fb] of [['hit', 'Text_Chat_System_Combat_Dmg_Other', '#ff9a7a'], ['got', 'Text_Chat_System_Combat_Dmg_Self', '#ff5a5a'],
+      ['miss', 'Text_Chat_System_Combat_Miss', '#8a9a8a'], ['round', 'Text_Chat_System_Combat', '#e0e090']] as const) set(cls, name, fb);
+    for (const el of [this.logEl, this.roundEl, this.barEl]) {
+      el.style.fontFamily = skin ? skin.font.family : '';
+      el.style.fontSize = skin ? skin.font.small + 'px' : '';
+    }
+    this.logEl.classList.toggle('framed', !!skin);
+    this.logEl.querySelector('h3')!.style.display = skin ? 'none' : '';
+  }
+  private colors: Record<string, string> | null = null;
+  private logEl: HTMLElement;
+  private barEl: HTMLElement;
 
   destroy() { this.root.remove(); }
 
   log(text: string, cls = 'sys') {
     const time = new Date().toTimeString().slice(0, 8);
-    this.lines.append(h('div', { class: cls }, h('span', { style: { color: '#6a8a70' } }, time + ' '), text));
+    const line = h('div', { class: cls }, h('span', { style: { color: '#6a8a70' } }, time + ' '), text);
+    if (this.colors?.[cls]) line.style.color = this.colors[cls];
+    this.lines.append(line);
     while (this.lines.childElementCount > 200) this.lines.firstElementChild!.remove();
     this.lines.scrollTop = this.lines.scrollHeight;
     this.shown.log.push(text);
@@ -192,7 +232,7 @@ export class CombatHud {
       el.title = `${a.name} · stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value}${e.seconds > 0 ? ` · ${e.seconds.toFixed(0)} s` : ''}`;
       if (a.icon) el.style.backgroundImage = `url(${a.icon})`; else (el.firstChild as HTMLElement).textContent = a.name.slice(0, 6);
     }, () => {});
-    this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value})`, 'buff');
+    this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value})`, 'buffl');
   }
 
   /** Active buffs (records shown in the bar). */
