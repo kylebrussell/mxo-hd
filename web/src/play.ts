@@ -63,6 +63,8 @@ import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
+import { ElevatorRide } from './game/elevator-ride';
+import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 
@@ -121,7 +123,7 @@ const plates = new Nameplates($('plates'));
 const net = {
   user: '', handle: '', charId: 0, metr: '', env: '',
   spawn: null as V3 | null, feet: null as V3 | null,
-  inWorld: false, movesSent: 0, lastSent: null as V3 | null, lastSentAt: 0,
+  inWorld: false, movesSent: 0, lastSent: null as V3 | null, lastSentAt: 0, lastSentYaw: null as number | null,
   /** Every position sent, as the f32 values on the wire. */
   sentPositions: [] as V3[],
   serverSays: null as null | { text: string; at: number },
@@ -181,7 +183,7 @@ watch.on((what, e) => {
 });
 
 // [items] Stage 8 lane A: the own avatar follows equip / unequip, ability effects play, ?e2e=items (src/ui/items/mount.ts)
-const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log, district: () => net.district, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to) });
+const items = mountItems({ client: () => client, hud: () => gameHud, avatars: () => avatars, combat: () => combat, world, watch, observerView: () => net.observerView, selfId: SELF_MARKER, handle: () => net.handle, selfPosition: () => net.feet, log, district: () => net.district, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), walkTo: (x, z) => walkTo(x, z).then((f) => (f ? [...f] as V3 : null)) });
 (window as any).mxoItemsMount = items;
 
 // ---------------------------------------------------------------- install
@@ -546,6 +548,13 @@ function onOwnCorrection() {
   if (p && net.inWorld) {
     log(`server set our position to ${fmt(p)} (own view, flags ${o.ev.state!.flags.toString(16)})`);
     net.feet = [...p]; net.lastSent = [...p];
+    elevatorRide.server(p[1]);
+    // A teleport's (or the post-fight handoff's) heading turns the character and the camera (src/game/teleport-yaw.ts).
+    const yaw = teleportYaw(o.ev.state, net.lastSentYaw);
+    if (yaw !== null) {
+      log(`server turned us to yaw ${o.ev.state!.yaw} (${Math.round((yaw * 180) / Math.PI)}°)`);
+      cam.yaw = yaw; net.lastSentYaw = o.ev.state!.yaw! & 0xff;
+    }
   }
 }
 
@@ -555,7 +564,9 @@ function sendPosition(force = false) {
   const now = performance.now();
   const moved = !net.lastSent || Math.hypot(net.feet[0] - net.lastSent[0], net.feet[1] - net.lastSent[1], net.feet[2] - net.lastSent[2]) > 1;
   if (!force && (!moved || now - net.lastSentAt < SEND_MS)) return;
-  client.view(selfMoveViewList(net.feet[0], net.feet[1], net.feet[2], yawToByte(cam.yaw)));
+  const yawByte = yawToByte(cam.yaw);
+  client.view(selfMoveViewList(net.feet[0], net.feet[1], net.feet[2], yawByte));
+  net.lastSentYaw = yawByte;
   net.sentPositions.push([Math.fround(net.feet[0]), Math.fround(net.feet[1]), Math.fround(net.feet[2])]);
   if (net.sentPositions.length > 5000) net.sentPositions.splice(0, 1000);
   net.lastSent = [...net.feet]; net.lastSentAt = now; net.movesSent++;
@@ -907,8 +918,8 @@ async function teardownWorld(why: string) {
   if (avatars) { avatars.remove(SELF_MARKER); avatars.set(SELF_MARKER, { kind: 'self' }); }
   const pruned = avatars?.prune();
   if (pruned) log(`unload: ${pruned.models} cached looks and ${pruned.textures} character textures released`);
-  boothAt = null; elevatorAt = null;
-  net.feet = null; net.spawn = null; net.navHit = null; net.sectors = []; net.lastSent = null;
+  boothAt = null; elevatorAt = null; elevatorRide.cancel();
+  net.feet = null; net.spawn = null; net.navHit = null; net.sectors = []; net.lastSent = null; net.lastSentYaw = null;
   framePlates = new Map();
   plates.layout(new Map(), new Float32Array(16), cam.pos, 1, 1);
   if (renderer) {
@@ -1081,26 +1092,37 @@ function showFloors(p: { sector: number; region: number }) {
   elevatorLog.push({ at: performance.now(), panel: '0x' + at.mxoId.toString(16), serverRegion: p.region, ourRegion: here?.region ?? null, floors: shaft.length, match: here?.region === p.region });
   log(`elevator: ${shaft.length} floors; the server's region ${p.region}, ours ${here?.region ?? '?'}`);
   panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`, here: f.panel.mxoId === at.mxoId })),
-    (b) => { session.pickFloor(b); pendingFloor = b; }, () => session.closePanel());
+    (b) => pickFloor(b), () => { elevatorRide.cancel(); session.closePanel(); });
 }
 let pendingFloor: number | null = null;
+/** The ride under way (81 40 sent): the ding and the server's own-view teleport may come in either order. */
+const elevatorRide = new ElevatorRide();
+function pickFloor(b: number) {
+  pendingFloor = b;
+  if (net.feet) elevatorRide.begin(net.feet[1]);
+  session.pickFloor(b);
+}
 
-/** 81 42: the server moved us to the floor picked. The car stays where it is in x and z; y changes by the floors' gap. */
+/**
+ * 81 42: the server moved us to the floor picked. The car stays where it is in x and z; y is the ride's start height
+ * plus the floors' gap, or the server's own-view position when that already came (src/game/elevator-ride.ts).
+ */
 function elevatorArrive(d: { region: number; sector: number }) {
   const at = elevatorAt;
   panel.hide();
-  if (!at || !objects || !net.feet) return;
+  if (!at || !objects || !net.feet) { elevatorRide.cancel(); return; }
   const shaft = objects.elevatorShaft(at);
   const to = shaft.find((f) => f.region === d.region) ?? shaft.find((f) => f.button === pendingFloor);
-  if (!to) { log(`elevator: no floor with region ${d.region}`); return; }
+  if (!to) { elevatorRide.cancel(); log(`elevator: no floor with region ${d.region}`); return; }
   const dy = to.panel.pos[1] - at.pos[1];
   const f = net.feet;
-  net.feet = [f[0], f[1] + dy, f[2]];
+  const y = elevatorRide.arrive(f[1], dy);
+  net.feet = [f[0], y.y, f[2]];
   nav.current = null; nav.vy = 0;
   elevatorAt = to.panel;
   pendingFloor = null;
-  elevatorLog.push({ at: performance.now(), arrived: d.region, button: to.button, dy, feet: net.feet.map((v) => +v.toFixed(1)) });
-  log(`elevator: floor ${to.button} (region ${d.region}), ${dy > 0 ? 'up' : 'down'} ${Math.abs(dy).toFixed(0)}`);
+  elevatorLog.push({ at: performance.now(), arrived: d.region, button: to.button, dy, by: y.source, feet: net.feet.map((v) => +v.toFixed(1)) });
+  log(`elevator: floor ${to.button} (region ${d.region}), ${dy > 0 ? 'up' : 'down'} ${Math.abs(dy).toFixed(0)}${y.source === 'server' ? " (the server's position came first)" : ''}`);
   sendPosition(true);
 }
 
@@ -1276,18 +1298,21 @@ async function elevatorCheck() {
   const here = shaft.find((s) => s.panel.mxoId === p.mxoId)!;
   const target = shaft.find((s) => s.button === here.button + 1) ?? shaft.find((s) => s.button === here.button - 1)!;
   const t1 = performance.now();
-  pendingFloor = target.button;
-  session.pickFloor(target.button);
   const before = net.feet![1];
-  await client!.waitFor(() => (Math.abs(net.feet![1] - before) > 1 ? true : null), 'the elevator ding (81 42)', 8000);
+  const log0 = elevatorLog.length;
+  pickFloor(target.button);
+  // The ding's entry (not just a height change: the server's own-view teleport can come first and move us already).
+  await client!.waitFor(() => (elevatorLog.slice(log0).some((e) => (e as { arrived?: number }).arrived !== undefined) ? true : null), 'the elevator ding (81 42)', 8000);
   const rideMs = Math.round(performance.now() - t1);
   await sleep(500);
   const end = await navCheck();
   if (params.has('snap')) { placeCamera(); await snap(`05-elevator-floor-${target.button}-of-${shaft.length}`); }
   const r = { panel: '0x' + p.mxoId.toString(16), sector: p.sector, floors: shaft.length, from: here.button, to: target.button, panelMs, rideMs,
     serverRegion: (elevatorLog.at(-2) as any)?.serverRegion ?? null, ourRegion: here.region, dy: +(net.feet![1] - before).toFixed(1),
+    floorStep: +(target.panel.pos[1] - here.panel.pos[1]).toFixed(1), serverFirst: (elevatorLog.at(-1) as any)?.by === 'server',
     startCheck: start.match, endCheck: end, log: elevatorLog.slice(-2), pass: false };
-  r.pass = (elevatorLog.at(-2) as any)?.match === true && end.match;
+  // One floor's step, never two: the ding and the own-view teleport can come in either order (src/game/elevator-ride.ts).
+  r.pass = (elevatorLog.at(-2) as any)?.match === true && end.match && Math.abs(r.dy - r.floorStep) < 2;
   net.feet = f0; nav.current = null; sendPosition(true);
   return r;
 }
