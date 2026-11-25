@@ -145,7 +145,8 @@ function finishFlight(now: number) {
   const lt = perf.longTasks.filter((x) => x.at >= fl.lt0);
   const res = {
     seconds: +((now - fl.t0) / 1000).toFixed(1), distance: Math.round(fl.path.slice(1).reduce((d, p, i) => d + Math.hypot(p[0] - fl.path[i][0], p[2] - fl.path[i][2]), 0)),
-    speed: fl.speed, workMs: stat(fl.samples.map((x) => x.work)), frameMs: stat(fl.samples.map((x) => x.frame)),
+    speed: fl.speed, workMs: stat(fl.samples.map((x) => x.work)), frameMs: stat(fl.samples.slice(1).map((x) => x.frame)),
+    hitches: Object.fromEntries([33, 50, 100].map((t) => [`over${t}ms`, fl.samples.slice(1).filter((x) => x.frame > t).length])),
     longTasks: { count: lt.length, totalMs: Math.round(lt.reduce((p, q) => p + q.ms, 0)), max: Math.round(Math.max(0, ...lt.map((x) => x.ms))) },
     nearMissingFrames: fl.samples.filter((x) => x.s && x.s.nearMissing > 0).length, frames: fl.samples.length,
     maxResident: Math.max(...fl.samples.map((x) => (x.s ? x.s.resident.ext.reduce((p, q) => p + q, 0) : 0))),
@@ -179,6 +180,12 @@ function memory() {
       flight = { path, speed: flySpeed, t0: now, legStart: now, leg: 0, done, samples: [], lt0: now };
     });
   },
+  /** flythrough, but frames run back to back (not paced by rAF), each waiting for the GPU: works in hidden tabs. */
+  flythroughUnpaced(path: [number, number, number][], flySpeed = 3000) {
+    const p = (window as any).mxo.flythrough(path, flySpeed);
+    manualLoop(() => !flight);
+    return p;
+  },
   /** A path across the whole loaded world: corner to corner through the middle, at a given height. */
   diagonal(y = 1500, margin = 0.1) {
     const xs = sectors.flatMap((s) => [s.min[0], s.max[0]]), zs = sectors.flatMap((s) => [s.min[2], s.max[2]]);
@@ -193,7 +200,25 @@ function memory() {
 
 // ---------------------------------------------------------------- loop
 let last = performance.now();
+/** Unthrottled loop (hidden tabs throttle rAF): frames back to back, each waiting for the GPU, real-time camera. */
+let manual = false;
+async function manualLoop(until: () => boolean) {
+  manual = true;
+  const ch = new MessageChannel();
+  const yieldNow = () => new Promise<void>((r) => { ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
+  try {
+    while (!until()) {
+      tick(performance.now());
+      await renderer?.device.queue.onSubmittedWorkDone();
+      await yieldNow();
+    }
+  } finally { manual = false; last = performance.now(); }
+}
 function frame(now: number) {
+  if (!manual) tick(now);
+  requestAnimationFrame(frame);
+}
+function tick(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   const frameMs = now - last;
   last = now;
@@ -223,7 +248,6 @@ function frame(now: number) {
       `pos ${cam.pos.map((v) => v.toFixed(0)).join(', ')}  yaw ${cam.yaw.toFixed(2)}  speed ${speed.toFixed(0)}` +
       (world?.sky?.state ? `\nsky ${world.sky.tsecRid.toString(16)}  clear ${world.sky.state.clearColor.map((v) => v.toFixed(2)).join(',')}` : '');
   }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 

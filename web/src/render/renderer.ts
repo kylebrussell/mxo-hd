@@ -301,11 +301,33 @@ export class Renderer {
     return m;
   }
 
-  /** The uber-shader pipeline for a vertex layout and render style (cached). */
+  /** The uber-shader pipeline for a vertex layout and render style (cached; compiles synchronously if new). */
   worldPipeline(layout: number, s: StyleDesc): GPURenderPipeline {
     const key = pipelineKey(layout, s);
     let p = this.pipelines.get(key);
     if (p) return p;
+    p = this.device.createRenderPipeline(this.worldPipelineDesc(layout, s));
+    this.pipelines.set(key, p);
+    return p;
+  }
+
+  private pending = new Map<string, Promise<GPURenderPipeline>>();
+  /** Same, compiled off the frame (createRenderPipelineAsync): no hitch when a new render style streams in. */
+  worldPipelineAsync(layout: number, s: StyleDesc): GPURenderPipeline | Promise<GPURenderPipeline> {
+    const key = pipelineKey(layout, s);
+    const have = this.pipelines.get(key);
+    if (have) return have;
+    let p = this.pending.get(key);
+    if (!p) {
+      p = this.device.createRenderPipelineAsync(this.worldPipelineDesc(layout, s)).then((x) => {
+        this.pipelines.set(key, x); this.pending.delete(key); return x;
+      });
+      this.pending.set(key, p);
+    }
+    return p;
+  }
+
+  private worldPipelineDesc(layout: number, s: StyleDesc): GPURenderPipelineDescriptor {
     const module = this.shaderModule(worldShader(layout, s));
     const lm = layout === LAYOUT_PNTL;
     const attrs: GPUVertexAttribute[] = [
@@ -315,7 +337,7 @@ export class Renderer {
     ];
     if (lm) attrs.push({ shaderLocation: 3, offset: 32, format: 'float32x2' });
     const blended = s.blend !== 'opaque' && s.blend !== 'alphaTest';
-    p = this.device.createRenderPipeline({
+    return {
       layout: this.device.createPipelineLayout({ bindGroupLayouts: lm ? [this.frameLayout, this.materialLayout, this.lightmapLayout] : [this.frameLayout, this.materialLayout] }),
       vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: lm ? 40 : 32, attributes: attrs }] },
       fragment: { module, entryPoint: 'fs', targets: [{ format: this.format, blend: blendState(s) }] },
@@ -327,9 +349,7 @@ export class Renderer {
         depthWriteEnabled: s.depthWrite && !blended,
         depthCompare: !s.depthTest ? 'always' : blended ? 'greater-equal' : 'greater',
       },
-    });
-    this.pipelines.set(key, p);
-    return p;
+    };
   }
 
   get pipelineCount(): number { return this.pipelines.size; }

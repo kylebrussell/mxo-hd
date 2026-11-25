@@ -41,7 +41,8 @@ export interface WorldOptions {
 }
 
 interface GpuBatch extends BundleBatch {
-  pipeline: GPURenderPipeline;
+  /** Undefined while the pipeline compiles (the bundle stays staged until then). */
+  pipeline?: GPURenderPipeline;
   blended: boolean;
   centre: [number, number, number];
   mg?: GPUBindGroup; mgOk?: boolean; mgEpoch?: number; mgVer?: number;
@@ -61,6 +62,8 @@ interface GpuBundle {
   triangles: number;
   /** Uploaded, waiting for its textures before replacing what is shown. */
   stagedAt?: number;
+  /** Pipelines still compiling. */
+  compiling?: number;
 }
 
 interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
@@ -280,6 +283,7 @@ export class World implements Drawable {
         const g = L.staged;
         if (!g) continue;
         const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
+        if (g.compiling) continue;
         if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
         if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
@@ -310,12 +314,16 @@ export class World implements Drawable {
       const style = b.styles[x.style];
       const blended = style.blend !== 'opaque' && style.blend !== 'alphaTest';
       g.batches.push({
-        ...x, pipeline: this.r.worldPipeline(x.layout, style), blended,
+        ...x, blended,
         centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
       });
+      const gb = g.batches[g.batches.length - 1];
+      const p = this.r.worldPipelineAsync(x.layout, style);
+      if (p instanceof Promise) { g.compiling = (g.compiling ?? 0) + 1; p.then((pl) => { gb.pipeline = pl; g.compiling!--; }); }
+      else gb.pipeline = p;
     }
     // Blended last within the bundle; opaque grouped by pipeline then texture.
-    g.batches.sort((a, c) => Number(a.blended) - Number(c.blended) || (a.pipeline === c.pipeline ? 0 : pipelineId(a.pipeline) - pipelineId(c.pipeline)) || a.texture - c.texture);
+    g.batches.sort((a, c) => Number(a.blended) - Number(c.blended) || a.style - c.style || a.texture - c.texture);
     const { textures, lightmaps } = bundleTextures(b);
     g.keys = [...textures, ...lightmaps];
     this.r.textures.retain(g.keys);
@@ -390,7 +398,7 @@ export class World implements Drawable {
         for (const b of g.batches) {
           if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
           if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
-          if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+          if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
           if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
           this.bindMaterial(pass, b);
           pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
@@ -410,7 +418,7 @@ export class World implements Drawable {
     let curG: GpuBundle | undefined, curL = -1;
     pass.setBindGroup(0, f.frameGroup);
     for (const { b, g } of this.blendedList) {
-      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
       if (g !== curG || b.layout !== curL) { this.bindBuffers(pass, g, b.layout); curG = g; curL = b.layout; }
       this.bindMaterial(pass, b);
       pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
@@ -482,9 +490,6 @@ export class World implements Drawable {
   }
 }
 
-const pipeIds = new WeakMap<GPURenderPipeline, number>();
-let pipeSeq = 0;
-function pipelineId(p: GPURenderPipeline): number { let i = pipeIds.get(p); if (i === undefined) { i = pipeSeq++; pipeIds.set(p, i); } return i; }
 const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 
 function tierParams(q: Quality): TierParams[] {
