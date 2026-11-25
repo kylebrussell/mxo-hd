@@ -296,6 +296,23 @@ Tests: `tests/uia.test.ts` has 9 synthetic tests:
 | `05-chat-streams-window-slider-art-scroll.jpg`, `06-chat-resized-360x300-buddylist-streams.jpg` | Chat_Streams rows from ChatStreamListItem.uia; the buddy list; the chat resized to 360×300 by its SnapTo corners; the layout sliders tracking the lists |
 | `10-…scale1.5-dpr3-crop.png`, `11-…scale2-dpr3-crop.png` | Bitmap text at HUD scale 1.5 and 2 (DPR 3): crisp, no system-font fallback |
 
+**Live** (disposable server `mxotest_web2_*`, 2026-11-25; `play.html`, 1280×720):
+- **`?e2e` with the new HUD: `pass: true`, `problems: []`.** It ran twice, the second time on the final code.
+- **Latency:** the `81 4d` echo round trip is 17–73 ms. `Lag` fills to it, and the tooltip reads "Latency 73 ms".
+- **Buddy list:**
+  - Adding WebScout got `80 d7 … 84` (added; listed offline).
+  - Adding NoSuchHandleX got `80 d7 … 41 … 0e`, shown as "NoSuchHandleX: no such player."
+  - Adding WebWatcher (online) got `80 d7 84` then `80 de`, and the row shows online.
+  - Removing got `80 db 08 00 84 00 00 8e`.
+  - After a relog, the server's login list showed WebWatcher online and WebScout gone.
+- **Chevrons:** NPCs carry `NPCRank 01`, so the target "Agent Wilson" shows one chevron.
+- **Experience:** 1,282,500 at level 10 is exactly the level's threshold, so 0 pips. The preview's 3,260,000 at level 12 shows 5 pips and the bar at 55.6%.
+- **Hotbar:** loading ability 2 (`80 b2`) put its icon in `Button_Item1`; the panes read 1 / 2.
+- **Missions:** Tyndall with 2 offers, in MissionSelection.
+- **Options:** opened by Tabs.uia's options button; the floating gear is hidden while the uia HUD is up.
+- **HUD scale:** the embedded slider set to 1.5 moves `--mxo-ui-scale`, and the windows re-anchor. After the test, the scale and the HUD prefs were reset.
+- **Screenshots:** `12-live-…`, `13-live-e2e-pass-uia-hud.jpg`, `14-live-options-from-tabs-button-missions-tyndall.jpg`, `15-live-hudscale-1.5-from-panel-slider-chat-resized.jpg`.
+
 **Art cache** (same page and install, built-in browser):
 
 | Load | Art decode |
@@ -310,7 +327,7 @@ Tests: `tests/uia.test.ts` has 9 synthetic tests:
 
 ## Gaps and next steps
 
-1. **Live data still to verify on a server** (the main session's QA lock was held during this stage): buddy replies, the 81 4d latency, NPCRank chevrons and exp pips against real traffic. See STAGE7 notes in the final report.
+1. **Exp pips on a live level-up:** not watched live. The threshold math is unit-tested and the preview shows it; the live character sat exactly on a threshold.
 2. **Target vulnerabilities** (`Target_*_Vulnerability`): the server sends no vulnerability data (`PunishingBlows.cs` notes the retail counter is unrecovered), so they stay hidden.
 3. **Hotbar contents** are the loaded abilities by slot, paged. The retail client keeps its own shortcut layout (`cui.cfg`, margin type 0x0c only for a QA account), and the server doesn't store it. Drag-to-hotbar with local storage would be next.
 4. **FX widgets:** 303 of 308 name particle effects by an id outside the rezmap (the FX library), and aren't drawn. The few with textured flip-book blocks (CUIFX-Code/-Codeswap) now draw. The chat FX (`ChatToolbar_FXChat`) is a CSS pulse.
