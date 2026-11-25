@@ -215,10 +215,12 @@ export type CombatRpc =
   | { op: 'timer'; timerType: number; id: number; sub: number; seconds: number; start: boolean }
   /** RPC 81 68: a combat-log line (gunfire). */
   | ({ op: 'combatLog' } & CombatLogRpc)
-  /** RPC 81 19: the loot window. */
-  | { op: 'lootWindow'; head: Uint8Array; info: number; mid: Uint8Array; objects: number[] }
-  /** `2e <type> ... <string id u32> ...`: a system string by id; the death message is type 0x67, string 0x60000092. */
-  | { op: 'systemString'; type: number; stringId: number; raw: Uint8Array };
+  /**
+   * RPC 81 19: the loot window, `81 19 <6 bytes: 00 00 00 00 10 00> <info u32> <rest>`. MobPackets.SendLootWindow
+   * writes `00000000 01000000 08 [object u32]` after the info; the corpse window in the live fight sent 6 zero bytes.
+   */
+  | { op: 'lootWindow'; head: Uint8Array; info: number; rest: Uint8Array };
+// System strings (2e, e.g. the death message 0x60000092) are chat lines: src/net/game.ts parseChatLine (Stage 5).
 
 export interface RoundResultRpc {
   round: number; nextRound: number;
@@ -286,14 +288,6 @@ export function decodeCombatRpc(rec: Uint8Array): CombatRpc | null {
       return { op: 'roundResult', round, nextRound, won, pad0, player, opponentPad, opponent, pad1, target, target2, pad2, result, combatResult,
         damageToPlayer, playerAbsorbed, damageToTarget, targetAbsorbed, simMs, tail };
     }
-    case 0x2e: {
-      if (rec.length < 18) return null;
-      const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
-      // BuildDeathMessage: 2e 67 + 11 x 00 + string id u32 + 19 x 00. Chat lines (src/net/protocol.ts parseChat) share 2e.
-      const stringId = dv.getUint32(13, true);
-      if ((stringId >>> 24) === 0 || rec.slice(2, 13).some((b) => b !== 0)) return null;
-      return { op: 'systemString', type: rec[1], stringId, raw: rec };
-    }
     case 0x80: {
       r.o = 2;
       switch (rec[1]) {
@@ -324,10 +318,8 @@ export function decodeCombatRpc(rec: Uint8Array): CombatRpc | null {
           weaponGoid, attackerTactic, defenderName, attackerName };
       }
       if (rec[1] === 0x19) {
-        const head = r.bytes(6, 'loot head'); const info = r.u32('loot info'); const mid = r.bytes(10, 'loot mid');
-        const objects: number[] = []; while (r.left >= 4) objects.push(r.u32());
-        r.end('81 19');
-        return { op: 'lootWindow', head, info, mid, objects };
+        const head = r.bytes(6, 'loot head'); const info = r.u32('loot info');
+        return { op: 'lootWindow', head, info, rest: r.bytes(r.left) };
       }
       return null;
     }

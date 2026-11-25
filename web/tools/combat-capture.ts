@@ -24,6 +24,20 @@ const log = (o: object) => appendFileSync(out, JSON.stringify({ t: Math.round(pe
 const note = (text: string) => { console.log(`[${((performance.now() - t0) / 1000).toFixed(1)}s] ${text}`); log({ t2: 'note', text }); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// The proxy has been seen to send a bare `null` frame; ProxyClient (not Stage 6's) would throw on it. Drop and log those.
+const NativeWS = globalThis.WebSocket;
+class TolerantWS extends NativeWS {
+  addEventListener(type: string, fn: any, opts?: any) {
+    if (type !== 'message') return super.addEventListener(type, fn, opts);
+    return super.addEventListener('message', (m: MessageEvent) => {
+      let v: unknown;
+      try { v = JSON.parse(m.data as string); } catch { v = undefined; }
+      if (!v || typeof v !== 'object') { log({ dropped: String(m.data).slice(0, 200) }); return; }
+      fn(m);
+    }, opts);
+  }
+}
+(globalThis as any).WebSocket = TolerantWS;
 const c = await ProxyClient.connect(url);
 c.on((e: ProxyEvent) => { if (e.t !== 'hello') log({ e }); });
 const sendRpc = (b: Uint8Array, what: string) => { log({ sent: 'rpc', what, hex: hex(b) }); c.rpc(b); };
