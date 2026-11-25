@@ -36,6 +36,7 @@
 | Loot | Window visible with 1,185 Information and Code Bit 8 (7339); Take All: `80 e4`, `5e`, `81 20`; Information 800 → 1,985, Code Bit 8 in the bag |
 | Storage | Outside the Loading Area: `81 18` status 0x0c00029c (InvalidTransaction), shown as "Central storage is only open in the Loading Area."; `?die`, respawn into the Loading Area (district 901); deposit the 3 Code Bits (`5f`, `5e` storage entry 14, `81 18` 0); withdraw to slot 4 (`5f` storage, `5e` bag); out through Richland.Mara (Central) (152) back into the world |
 
+Final run on the committed code: 13:30, a second fresh server, after `?e2e=fight` on it: pass, all phases.
 Earlier runs the same day: 13:02 (the committed e2e, before the extra phases) and 13:12 / 13:13 (all phases) passed too.
 One 13:12 run failed only because an unrelated MODAL broadcast ("Player with View ID 5 jacked out!") ended the
 load wait early; the wait now ignores MODAL lines that aren't about abilities.
@@ -45,8 +46,13 @@ load wait early; the wait now ignores MODAL lines that aren't about abilities.
 | Run | Result |
 |---|---|
 | `?e2e=relog` | pass: nav, avatars, indoor, select; relog distance 0; the observer deleted our view after 30.9 s |
-| `?e2e=fight` | see below |
-| `?e2e=travel` | see below |
+| `?e2e=travel` | pass: 5/5 trips, leak, respawn through the Loading Area, elevator |
+| `?e2e=fight` (fresh server) | pass: E Pluribus Neo Crusader died in 8 rounds; gunfight 4 shots, Blood Noble died; clips, damage match |
+
+**Run `?e2e=items` last on a server, or on its own.** Its ranged phase uses `?weaken 1`, which leaves every hostile
+NPC within 5,000 units at 1 health for the rest of that server's life. A `?e2e=fight` run after it on the same server
+failed only its gun check: the Lupine Scrapper died in the close-combat round before a shot was fired (`shots 0`).
+On a fresh server `?e2e=fight` passed (above).
 
 ### Screenshots (notes folder `s8items-evidence/`, not in the repo)
 
