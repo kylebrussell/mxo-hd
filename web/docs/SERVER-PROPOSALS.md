@@ -39,6 +39,13 @@ before.
 
 **Scope:** server session lifecycle. Low risk if the release goes through the same path as the UDP reap.
 
+**Update (Stage 7 session work):** the browser client now does a proper retail jack-out: the 30 s countdown, then
+`80 fe 00`. The server still released the character only 31.5 s after the disconnect, against 30.8 s after simply
+closing the socket, so a proper jack-out buys nothing today. Proposal: release on `80 fe 00`, or when the margin
+connection closes, instead of waiting for the idle reap. Optional extra: a margin message with each character's
+appearance (RSI) for the select screen, so a client can draw characters it hasn't seen in the world. Details are in
+`docs/SESSION.md`.
+
 ## 3. Play a withdraw move when a withdraw round succeeds (combat presentation)
 
 **What:** when a Withdraw round succeeds, pick its exchange from the interlock database's `Withdraw` group (48 moves,

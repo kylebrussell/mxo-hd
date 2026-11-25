@@ -3,6 +3,31 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Stage 7, the session lifecycle (`d2ec99e`)
+
+- **Works** (in `play.html`, against the disposable server, no page reload):
+  - **World changes** go through `src/game/session.ts`: 81 07 → 81 08 → the transport reset → [81 09] 06 → 05 → spawn.
+    - Each one tears the old world down and loads the next with the same `loadInto`.
+    - With no world loaded, GPU memory is identical after every change (5 of 5: 242.23 MiB, 73 buffers, 39 textures).
+  - **Hardline travel** from a drawn booth (E → menu → destination map) between the Slums, Downtown and
+    International. The `.hdl` networks are read from the install, 149 hardlines with names.
+  - **Respawn** through the Loading Area and its hardline picker (6d, 80 ff).
+  - **Elevators:** floors from the world's `cooked_cod`, matching the server's region at 17,750 of 17,750 panels;
+    81 3f / 81 40 / ding.
+  - **Jack-out** with the 30 s countdown, then back to character select, and logout.
+  - **Character select** draws the characters as avatars; **character creation** goes through margin 0a / 0c.
+  - **The flaky indoor leg** is fixed (nav `exitEdge`: 48/48 offline runs stopped short, now 0/144).
+- **Evidence** (`docs/SESSION.md`): `?e2e=travel`, `jackout`, `create`, `relog` and `fight` pass on a fresh DB.
+  Screenshots are in `session-evidence/`.
+- **Fixed on the way:**
+  - leaks: the sky's buffers, the combat FX renderer, character textures and material uniform buffers;
+  - `AnimationPlayer.update(0)` after a cut turned the weights NaN, so characters vanished.
+- **Open:**
+  - The server holds a character for 30 s after a proper jack-out, as after closing the socket (31.5 s against
+    30.8 s): server proposal in `docs/SESSION.md`.
+  - Creation offers male defaults only.
+  - Select looks for characters this browser hasn't seen need the dev endpoint or a server change.
+
 ## 2026-11-25: Stage 7 input and platform (`fe2979b`), and the flaky indoor leg fix (`46bd9ec`)
 
 - **Works:**
@@ -60,31 +85,6 @@ One entry per milestone: stage, what works, evidence, what's open. Newest first.
   - Particle FX widgets aren't drawn.
   - Text inputs use the system font.
   - Italic markup is drawn upright.
-
-## 2026-11-25: Stage 7, the session lifecycle (branch `session`)
-
-- **Works** (in `play.html`, against the disposable server, no page reload):
-  - **World changes** go through `src/game/session.ts`: 81 07 → 81 08 → the transport reset → [81 09] 06 → 05 → spawn.
-    - Each one tears the old world down and loads the next with the same `loadInto`.
-    - With no world loaded, GPU memory is identical after every change (5 of 5: 242.23 MiB, 73 buffers, 39 textures).
-  - **Hardline travel** from a drawn booth (E → menu → destination map) between the Slums, Downtown and
-    International. The `.hdl` networks are read from the install, 149 hardlines with names.
-  - **Respawn** through the Loading Area and its hardline picker (6d, 80 ff).
-  - **Elevators:** floors from the world's `cooked_cod`, matching the server's region at 17,750 of 17,750 panels;
-    81 3f / 81 40 / ding.
-  - **Jack-out** with the 30 s countdown, then back to character select, and logout.
-  - **Character select** draws the characters as avatars; **character creation** goes through margin 0a / 0c.
-  - **The flaky indoor leg** is fixed (nav `exitEdge`: 48/48 offline runs stopped short, now 0/144).
-- **Evidence** (`docs/SESSION.md`): `?e2e=travel`, `jackout`, `create`, `relog` and `fight` pass on a fresh DB.
-  Screenshots are in `session-evidence/`.
-- **Fixed on the way:**
-  - leaks: the sky's buffers, the combat FX renderer, character textures and material uniform buffers;
-  - `AnimationPlayer.update(0)` after a cut turned the weights NaN, so characters vanished.
-- **Open:**
-  - The server holds a character for 30 s after a proper jack-out, as after closing the socket (31.5 s against
-    30.8 s): server proposal in `docs/SESSION.md`.
-  - Creation offers male defaults only.
-  - Select looks for characters this browser hasn't seen need the dev endpoint or a server change.
 
 ## 2026-11-24: Stage 6, playable combat (`21782bc`)
 
