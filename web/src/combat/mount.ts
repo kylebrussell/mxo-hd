@@ -16,9 +16,11 @@
  *  - sound: WebAudio (CombatAudio), listener on the camera;
  *  - HUD: CombatHud panels through `hud.addPanel` (combat log, round/tactic display, buff bar at the client's own
  *    BuffsHud.uia rect, actions) and damage numbers over the fighters;
- *  - input: click a character to target it (Tab cycles, from the HUD), G engage, T next tactic, Q withdraw, R fire,
- *    X stand down; abilities from the HUD's ability bar (1–0, `80 b9`).
+ *  - input: actions registered on the action layer (src/input, docs/INPUT.md): Select (click a character), Interlock
+ *    (G), Next Tactic (T), Withdraw (Q), Free Attack (R), Stand Down (X), and their gamepad buttons; Tab cycles and
+ *    the ability bar (1–0, `80 b9`) come from the HUD.
  */
+import type { InputManager } from '../input/manager';
 import type { AssetStore } from '../assets';
 import { parseAnimTable } from '../formats/animtbl';
 import { FxRenderer } from '../render/fx';
@@ -59,6 +61,11 @@ export interface CombatHostOptions {
   /** A fight starts / ends for the own player (e.g. go third person). */
   onFight?(active: boolean): void;
   decodeBC?: (f: 1 | 2 | 3, d: Uint8Array, w: number, h: number) => Uint8Array;
+  /**
+   * [input] The action layer (src/input): combat registers its actions there (Interlock, Free Attack, Next Tactic,
+   * Withdraw, Stand Down, Select) instead of reading keys; the player's bindings decide the keys and pad buttons.
+   */
+  input?: InputManager;
 }
 
 /** The client's buff bar (BuffsHud.uia rid 0x60000029, BuffHud_List): its 800×600 design rect (tools/probe-buffshud.ts). */
@@ -362,24 +369,24 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     standDown() { send(encodeCombatStance(false)); },
   };
 
-  const keydown = (e: KeyboardEvent) => {
-    if ((e.target as HTMLElement)?.matches?.('input, select, textarea')) return;
-    if (e.repeat) return;
-    if (e.code === 'KeyG') act.engage(); // E is "use object" (world objects)
-    else if (e.code === 'KeyT') act.nextTactic();
-    else if (e.code === 'KeyQ') act.withdraw();
-    else if (e.code === 'KeyR') act.fire();
-    else if (e.code === 'KeyX') act.standDown();
-  };
-  addEventListener('keydown', keydown);
-  // Click a character to target it: the cursor when the pointer is free, the screen centre when it is locked.
-  const click = (e: MouseEvent) => {
+  // [input] Actions, bound by the player (defaults: G engage, R fire, T tactic, Q withdraw, X stand down; pad X/Y/d-pad).
+  const inputOffs = o.input ? [
+    o.input.register('combat.engage', () => { act.engage(); }),
+    o.input.register('combat.tactic', () => act.nextTactic()),
+    o.input.register('combat.withdraw', () => act.withdraw()),
+    o.input.register('combat.fire', () => { act.fire(); }),
+    o.input.register('combat.standDown', () => act.standDown()),
+    o.input.register('target.select', (e) => pick(e.x, e.y)),
+  ] : [];
+  // Click a character to target it: the cursor when the pointer is free, the screen centre when it is locked (or for
+  // a select from a pad button or touch, which has no cursor).
+  const pick = (cx?: number, cy?: number) => {
     void audio.resume();
     const vp = renderer.lastViewProj;
     if (!vp || !hud) return;
     const rect = o.canvas.getBoundingClientRect();
-    const locked = document.pointerLockElement === o.canvas;
-    const x = locked ? rect.width / 2 : e.clientX - rect.left, y = locked ? rect.height / 2 : e.clientY - rect.top;
+    const centre = document.pointerLockElement === o.canvas || cx === undefined || cy === undefined;
+    const x = centre ? rect.width / 2 : cx - rect.left, y = centre ? rect.height / 2 : cy - rect.top;
     const cands: { id: number; feet: Vec3; top: number }[] = [];
     for (const en of world.entities.values()) {
       if (en.kind === 'object') continue;
@@ -390,7 +397,6 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     const id = pickEntity(vp, rect.width, rect.height, x, y, cands);
     if (id !== undefined && id !== hud.state.target) { act.target(id); ui.log(`Target: ${name(id)}`); }
   };
-  o.canvas.addEventListener('click', click);
 
   // ---------------------------------------------------------------- per frame
   const mount: CombatMount = {
@@ -419,8 +425,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       controller.dispose();
       world.parsed.delete(onParsed);
       offClient();
-      removeEventListener('keydown', keydown);
-      o.canvas.removeEventListener('click', click);
+      for (const f of inputOffs) f();
       for (const r of removers) r();
       ui.destroy();
       removeFx();

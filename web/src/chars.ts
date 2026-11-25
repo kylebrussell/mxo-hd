@@ -9,6 +9,8 @@ import { RSI_FIELDS, RsiValues, decodeRsi, encodeRsi } from './formats/rsil';
 import { CharacterRenderer } from './render/skinned';
 import { Camera, cameraBasis, mul4, perspectiveReversedLH, viewLH } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
+import { pickInstallFolder } from './platform/filelist-fs';
+import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { MxoWasm } from './wasm';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -246,9 +248,11 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('wheel', (e) => { orbit.dist = Math.max(60, Math.min(5000, orbit.dist * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
 
 $('pick').onclick = async () => {
-  const handle = await (window as any).showDirectoryPicker({ mode: 'read' });
-  await useInstall(new DirectoryHandleFS(handle));
+  // [platform] the directory picker, or <input webkitdirectory> where there is none
+  const f = await pickInstallFolder({ forceInput: params.get('picker') === 'input', directoryHandle: (d) => new DirectoryHandleFS(d) });
+  if (f) await useInstall(f);
 };
+void checkWebGPU().then((g) => { if (!g.ok) showFatal(webgpuMessage(g)); });
 const devBtn = $<HTMLButtonElement>('dev');
 devBtn.onclick = () => useInstall(new HttpRangeFS());
 fetch('/install/rezmap.ltb', { method: 'HEAD' }).then((r) => {

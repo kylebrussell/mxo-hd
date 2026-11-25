@@ -36,6 +36,19 @@ import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
 import { fightE2e } from './combat/e2e';
+import { SettingsStore } from './render/settings';
+import { BindingStore } from './input/bindings';
+import { InputManager } from './input/manager';
+import { bindHudActions } from './input/hud-actions';
+import { InputPanel } from './input/panel';
+import { FocusRing } from './input/focus-ring';
+import { TouchControls, isTouchDevice } from './input/touch';
+import { VirtualGamepad } from './input/gamepad-shim';
+import { padE2e } from './input/e2e';
+import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
+import { pickInstallFolder } from './platform/filelist-fs';
+import { applyMobileDefaults } from './platform/device';
+import { showSplash, splashEnabled } from './platform/splash';
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -101,7 +114,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -142,10 +155,18 @@ watch.on((what, e) => {
 let gfxPanel: SettingsPanel | undefined;
 async function useInstall(fs: InstallFS) {
   wasm ??= await MxoWasm.load();
-  renderer ??= await Renderer.create(canvas);
+  if (!renderer) {
+    // [platform] first run on a phone or tablet: Classic preset and a HUD scale that fits (src/platform/device.ts)
+    const settings = new SettingsStore(undefined, params.get('preset'));
+    const mobile = params.has('preset') ? null : applyMobileDefaults(settings);
+    if (mobile) log(`mobile device: first-run defaults ${mobile.preset} preset, HUD scale ${mobile.uiScale}`);
+    // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
+    renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
+    log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+  }
   if (!gfxPanel) {
-    // [render] graphics settings (F10): presets drive the post chain and the world's streaming distances
-    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => renderer?.host?.chain });
+    // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
+    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => renderer?.host?.chain, hotkey: '' });
     renderer.settings.subscribe((s) => streaming?.setQuality(worldQuality(s)));
   }
   if (!markers) {
@@ -389,7 +410,7 @@ async function startCombat() {
   const w = wasm;
   try {
     combat = await mountCombat({
-      client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER,
+      client, store, renderer, avatars, world, hud: gameHud, canvas, container: $('ui'), selfId: SELF_MARKER, input,
       selfPosition: () => net.feet, log,
       decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
       onFight: (on) => {
@@ -628,6 +649,11 @@ async function e2e() {
     const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
     const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
     out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass && (!out.indoor || (out.indoor as any).pass));
+    if (params.get('e2e') === 'pad') {
+      // [input] a session on the (shim) gamepad: walk, target, fight, use a door (src/input/e2e.ts)
+      out.pad = await runPadE2e();
+      out.pass = out.pass && (out.pad as any).pass;
+    }
     if (params.get('e2e') === 'fight') {
       if (!combat) throw new Error('combat did not mount');
       out.fight = await fight();
@@ -674,34 +700,56 @@ async function e2e() {
   return out;
 }
 
-// ---------------------------------------------------------------- input and frame loop
-const keys = new Set<string>();
-addEventListener('keydown', (e) => {
-  keys.add(e.code);
-  if (e.code === 'KeyF') { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); }
-  if (e.code === 'KeyV') { thirdPerson = !thirdPerson; }
-  if (e.code === 'KeyE') useDoor();
-});
-addEventListener('keyup', (e) => keys.delete(e.code));
-canvas.addEventListener('click', () => canvas.requestPointerLock());
-addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement !== canvas) return;
-  cam.yaw += e.movementX * 0.0025;
-  cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch - e.movementY * 0.0025));
-});
+// ---------------------------------------------------------------- input (src/input, docs/INPUT.md) and frame loop
+/** Bindings (saved per browser) and the action layer: every key, button, pad and touch input below is an action. */
+const bindings = new BindingStore();
+const input = new InputManager(bindings, { canvas, pointerLock: true });
+input.register('fly.toggle', () => { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
+input.register('camera.mode', () => { thirdPerson = !thirdPerson; });
+input.register('use', () => { useDoor(); });
+input.register('ui.graphics', () => gfxPanel?.toggle());
+bindHudActions(input, () => gameHud);
+/** The key-binding window (F9), also offered inside the HUD's options window. */
+const keyPanel = new InputPanel(input);
+input.register('ui.keybindings', () => keyPanel.toggle());
+/** Gamepad menu navigation over the HUD (Back): ability bar, target list, chat. */
+const focusRing = new FocusRing(undefined, (on) => log(on ? 'menu navigation: d-pad moves, A uses, B closes' : 'menu navigation off'));
+input.menu = focusRing;
+input.register('ui.menu', () => focusRing.toggle());
+/** Touch controls on touch screens (or ?touch=1), per the input settings. */
+let touch: TouchControls | undefined;
+const syncTouch = () => {
+  const want = params.get('touch') === '1' || (params.get('touch') !== '0' && (bindings.settings.touch === 'on' || (bindings.settings.touch === 'auto' && isTouchDevice())));
+  if (want && !touch) touch = new TouchControls(input);
+  if (touch) touch.visible = want;
+};
+syncTouch();
+bindings.subscribe(syncTouch);
+/** ?gamepad=shim: a scripted virtual pad (src/input/gamepad-shim.ts) in place of a physical one, driven from scripts. */
+const pad = params.get('gamepad') === 'shim' ? new VirtualGamepad().install() : undefined;
+offerKeyBindingsInOptions();
+
+/** Input and movement for one step (the frame loop's; scripted runs pump it when rAF is throttled in a hidden tab). */
+let lastInputAt = performance.now();
+function inputStep(now: number) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastInputAt) / 1000));
+  lastInputAt = now;
+  input.poll(now);
+  move(dt);
+}
 
 function move(dt: number) {
+  input.mode = fly ? 'fly' : null;
+  // Mouse look (pointer locked), turn keys, right stick and touch drag, in radians.
+  const look = input.takeLook(dt);
+  cam.yaw += look.yaw;
+  cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + look.pitch));
   const { f, r } = cameraBasis(cam);
-  const run = keys.has('ShiftLeft') || keys.has('ShiftRight');
-  const v = (run ? RUN : WALK) * dt * (fly ? 4 : 1);
+  const m = input.move();
+  const v = (m.run ? RUN : WALK) * dt * (fly ? 4 : 1);
   const fw: V3 = fly ? f : norm([f[0], 0, f[2]]);
-  let dx = 0, dy = 0, dz = 0;
-  if (keys.has('KeyW')) { dx += fw[0]; dy += fw[1]; dz += fw[2]; }
-  if (keys.has('KeyS')) { dx -= fw[0]; dy -= fw[1]; dz -= fw[2]; }
-  if (keys.has('KeyD')) { dx += r[0]; dz += r[2]; }
-  if (keys.has('KeyA')) { dx -= r[0]; dz -= r[2]; }
-  if (fly && keys.has('Space')) dy += 1;
-  if (fly && keys.has('KeyC')) dy -= 1;
+  let dx = fw[0] * m.forward + r[0] * m.strafe, dy = fw[1] * m.forward, dz = fw[2] * m.forward + r[2] * m.strafe;
+  if (fly) dy += m.up;
   if (fly || !net.feet || !net.inWorld) {
     cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
     return;
@@ -710,10 +758,41 @@ function move(dt: number) {
   if (combat?.inFight) { dx = 0; dz = 0; } // interlocked: the fight places us
   const l = Math.hypot(dx, dz);
   const f0 = net.feet;
-  const to: V3 = l > 0 ? [f0[0] + (dx / l) * v, f0[1], f0[2] + (dz / l) * v] : [...f0];
+  // Keys walk at full speed in any direction; a stick or touch stick part-way over walks slower (tilt < 1).
+  const step = v * Math.min(1, m.tilt);
+  const to: V3 = l > 0 ? [f0[0] + (dx / l) * step, f0[1], f0[2] + (dz / l) * step] : [...f0];
   stepFeet(to, dt);
   placeCamera();
   sendPosition();
+}
+
+/**
+ * The HUD's options window (src/ui) hosts the graphics panel; until it offers a section hook, an "Advanced Key
+ * Bindings" button (the original's Game_Button_KeyBindings label) is added to it from outside when it opens.
+ */
+function offerKeyBindingsInOptions() {
+  const add = (root: Element) => {
+    if (root.querySelector('.mxo-keys-open')) return;
+    const b = document.createElement('button');
+    b.className = 'mxo-keys-open'; b.textContent = 'Advanced Key Bindings';
+    b.title = 'Keyboard, mouse, gamepad and touch controls (F9)';
+    Object.assign(b.style, { margin: '4px 2px', font: '11px Tahoma, Verdana, sans-serif', color: '#d8f5da', background: '#0c2414', border: '1px solid #3a7a48', borderRadius: '3px', cursor: 'pointer', pointerEvents: 'auto' });
+    b.onclick = (e) => { e.stopPropagation(); keyPanel.toggle(true); };
+    root.prepend(b);
+  };
+  new MutationObserver(() => { for (const el of document.querySelectorAll('.uia-options')) if (el.childElementCount) add(el); })
+    .observe($('ui'), { childList: true, subtree: true });
+}
+
+/** ?e2e=pad: a whole session on the gamepad (src/input/e2e.ts). */
+async function runPadE2e() {
+  if (!gameHud || !client || !objects) throw new Error('not in world');
+  const p = pad ?? new VirtualGamepad().install();
+  return padE2e({
+    pad: p, input, hud: gameHud, world, objects, nav, combat: () => combat, cam, feet: () => net.feet, focusRing, log, sectorAt: () => net.sector?.at ?? 0,
+    chat: (t) => client!.chat(t), doorState: (d) => doorStateName(objects!.doorState(d)),
+    pump: () => { if (performance.now() - lastInputAt > 40) inputStep(performance.now()); },
+  });
 }
 
 function placeCamera() {
@@ -809,7 +888,7 @@ async function tick(n = 1, dt = 1 / 60) {
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  move(dt);
+  inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
   drawFrame(now, dt);
   const f = net.feet, h = net.navHit, rel = net.relayed;
   const ents = [...world.entities.values()];
@@ -838,17 +917,26 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- wiring
+// [platform] the directory picker where the browser has one, else <input webkitdirectory> (?picker=input forces it)
 $('pick').addEventListener('click', async () => {
-  if (!('showDirectoryPicker' in window)) { log('this browser has no directory picker; use the dev server route'); return; }
-  const dir = await (window as any).showDirectoryPicker({ mode: 'read' });
-  await useInstall(new DirectoryHandleFS(dir));
+  try {
+    const fs = await pickInstallFolder({ forceInput: params.get('picker') === 'input', directoryHandle: (d) => new DirectoryHandleFS(d) });
+    if (fs) await useInstall(fs);
+  } catch (e) { log('error: ' + (e as Error).message); }
 });
 $('login').addEventListener('click', () => login().catch((e) => log('error: ' + (e as Error).message)));
 $('ask').addEventListener('click', () => askServer());
 $('save').addEventListener('click', () => saveAndCheck());
 
+// [platform] no WebGPU: say so instead of a blank page; otherwise the title card (in place of the Bink splash videos)
+const gpuCheck = checkWebGPU();
+gpuCheck.then((g) => {
+  if (!g.ok) { showFatal(webgpuMessage(g)); log(`WebGPU unavailable: ${g.detail}`); }
+  else if (splashEnabled(params)) void showSplash({ install: () => store?.fs });
+});
 fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
+  if (!(await gpuCheck).ok) return;
   await useInstall(new HttpRangeFS());
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
