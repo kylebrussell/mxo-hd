@@ -3,6 +3,30 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: `.uia` layouts, HUD drawn from the client's own UI (`1ea8118`)
+
+- **Works:**
+  - **Format:** `.uia` reverse-engineered (`src/formats/uia.ts`, `docs/UIA.md`). It has a 20-byte header, then
+    widget records in depth-first order with child counts. Each record has an 800×600 position and size, text and
+    tooltip string ids, text styles from `colormap.xml`, and image blocks with states, texture rects and animation
+    frames.
+  - **Coverage:** all 228 files decode to the last byte: 7,138 widgets, 15,127 image blocks and 25,128 animation
+    frames. Every text and tooltip id resolves, and 84 of 85 UI textures decode; the missing one isn't in this
+    install's index.
+  - **HUD:** every Stage 5 panel now uses the original layout and art, with live data: vitals, target, ability and
+    cast bars, chat, inventory, missions, team and crew, map, character, abilities, compass. The CSS HUD remains as a
+    fallback (`?hud=css`).
+- **Evidence:** `docs/UIA.md`; `?e2e` passes with the new HUD; 209 tests pass; 12 screenshots are in `uia-evidence/`.
+  - Vitals show 500/500. The earlier "0 / 0" reading did not reproduce.
+  - In the original windows: an ability load was accepted, a mission was accepted, a team invite was accepted from
+    the chat window's own button, and a tell arrived.
+- **Open:**
+  - `.ffa` bitmap fonts: a system font stands in.
+  - Window anchoring on large screens is guessed.
+  - UI FX widgets aren't drawn.
+  - Not bound to data yet: experience pips, buddy and channel lists, the second hotbar row.
+  - Decoding the art takes 1.75 s on first load (a cache candidate).
+
 ## 2026-11-24: Stage 1, world completeness (`fe3cf6a`), and the seed fix (`580e28d`)
 
 - **Works:**

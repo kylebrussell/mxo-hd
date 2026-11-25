@@ -1,0 +1,95 @@
+/**
+ * The client's UI art, decoded from the user's install at runtime: a .uia image block names a texture rid
+ * (resource/interface/GUI/textures/*.txa, A8R8G8B8 or BC1/2/3) and a source rect in it. Each texture is decoded once
+ * on the CPU into a canvas and handed to the DOM as a blob: URL (memory only; never written anywhere).
+ */
+import type { AssetStore } from '../../assets';
+import { parseTxa } from '../../formats/txa';
+import { txaToRgba } from '../install/pixels';
+
+export interface UiTexture { rid: number; url: string; width: number; height: number; canvas: HTMLCanvasElement }
+
+export class UiArt {
+  private cache = new Map<number, Promise<UiTexture | undefined>>();
+  private done = new Map<number, UiTexture | undefined>();
+  private urls: string[] = [];
+  readonly failed = new Set<number>();
+  decodeMs = 0;
+
+  constructor(private store: AssetStore | undefined) {}
+
+  /** The texture if it is already decoded (sync), else undefined. */
+  get(rid: number): UiTexture | undefined { return this.done.get(rid >>> 0); }
+
+  load(rid: number): Promise<UiTexture | undefined> {
+    rid >>>= 0;
+    let p = this.cache.get(rid);
+    if (!p) {
+      p = this.decode(rid).then((t) => { this.done.set(rid, t); if (!t) this.failed.add(rid); return t; });
+      this.cache.set(rid, p);
+    }
+    return p;
+  }
+
+  private tints = new Map<string, string>();
+  /** The texture multiplied by an RGB tint (the image block's colour), as a data URL; alpha is left to the caller. */
+  tinted(tex: UiTexture, rgb: number): string {
+    rgb &= 0xffffff;
+    if (rgb === 0xffffff) return tex.url;
+    const key = tex.rid + ':' + rgb;
+    let u = this.tints.get(key);
+    if (!u) {
+      const c = document.createElement('canvas');
+      c.width = tex.width; c.height = tex.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(tex.canvas, 0, 0);
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = '#' + rgb.toString(16).padStart(6, '0');
+      g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(tex.canvas, 0, 0);
+      u = c.toDataURL();
+      this.tints.set(key, u);
+    }
+    return u;
+  }
+
+  async preload(rids: Iterable<number>): Promise<void> { await Promise.all([...new Set(rids)].map((r) => this.load(r))); }
+
+  private async decode(rid: number): Promise<UiTexture | undefined> {
+    const store = this.store;
+    if (!store?.has(rid) || typeof document === 'undefined') return undefined;
+    try {
+      const t0 = performance.now();
+      const px = txaToRgba(parseTxa(await store.read(rid)));
+      const c = document.createElement('canvas');
+      c.width = px.width; c.height = px.height;
+      c.getContext('2d')!.putImageData(new ImageData(px.rgba, px.width, px.height), 0, 0);
+      const blob = await new Promise<Blob | null>((res) => c.toBlob(res));
+      const url = blob ? URL.createObjectURL(blob) : c.toDataURL();
+      if (blob) this.urls.push(url);
+      this.decodeMs += performance.now() - t0;
+      return { rid, url, width: px.width, height: px.height, canvas: c };
+    } catch {
+      return undefined;
+    }
+  }
+
+  destroy() { for (const u of this.urls) URL.revokeObjectURL(u); this.urls = []; }
+}
+
+export interface Rect { x: number; y: number; w: number; h: number }
+
+/**
+ * CSS background for drawing texels `src` of a texture into a `dw` × `dh` box: the whole texture as the background,
+ * scaled so the source rect fills the box. Rects past the texture edge (the client's tiled scanline/slider strips)
+ * wrap, as the client's texture addressing does, through background-repeat.
+ */
+export function spriteStyle(tex: { width: number; height: number }, src: Rect, dw: number, dh: number) {
+  const sx = src.w > 0 ? dw / src.w : 1, sy = src.h > 0 ? dh / src.h : 1;
+  return {
+    size: `${round(tex.width * sx)}px ${round(tex.height * sy)}px`,
+    position: `${round(-src.x * sx)}px ${round(-src.y * sy)}px`,
+  };
+}
+const round = (v: number) => Math.round(v * 1000) / 1000;
