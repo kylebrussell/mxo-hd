@@ -122,8 +122,8 @@ describe('BindingStore', () => {
     s.bind('use', 0, 'KeyG');
     expect(s.keysOf('use')[0]).toBe('KeyG');
     expect(s.keysOf('combat.engage')[0]).toBeNull();
-    // Space is fly-up only in fly mode: binding a walking action to it is no conflict
-    expect(s.conflicts('combat.fire', 'Space')).toEqual([]);
+    // Space is fly-up only in fly mode and Jump otherwise: a walking action conflicts with Jump only
+    expect(s.conflicts('combat.fire', 'Space').map((c) => c.action.id)).toEqual(['move.jump']);
     expect(s.conflicts('fly.down', 'Space').map((c) => c.action.id)).toEqual(['fly.up']);
     // pad buttons too
     expect(s.conflicts('ui.map', 'Pad:A').map((c) => c.action.id)).toEqual(['use']);

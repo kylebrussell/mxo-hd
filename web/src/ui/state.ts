@@ -120,6 +120,21 @@ export class HudState {
     });
   }
 
+  /**
+   * [items] Own-view vitals from an update the world's view parser decoded (src/net/views.ts). The pattern search in
+   * onView only finds attribute-only updates (part mask 02); a jump reply carries state and attributes (mask 03), so
+   * a Hyper Jump's Inner Strength debit (100 → 80) reaches the HUD only this way.
+   */
+  onSelfAttrs(attrs: Record<string, Uint8Array | undefined>) {
+    const s = this.self, before = [s.health, s.maxHealth, s.is, s.isMax].join();
+    const n = (k: string, max: number) => { const v = attrUint(attrs[k]); return v !== undefined && v <= max ? v : undefined; };
+    s.is = n('InnerStrengthAvailable', 65000) ?? s.is;
+    s.isMax = n('InnerStrengthMax', 65000) ?? s.isMax;
+    s.health = n('Health', 65000) ?? s.health;
+    s.maxHealth = n('MaxHealth', 65000) || s.maxHealth;
+    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before) this.changed();
+  }
+
   onView(section: Uint8Array) {
     this.stats.views++;
     const okVitals = (v: AttrValues) => {

@@ -98,6 +98,18 @@ modules register and that layout keys are unique and don't shadow HUD layouts.
 
 Known overlap left as is: a level-up shows both lane B's EventMessage icon / dialogue line and lane A's toast.
 
+**HUD Inner Strength after a Hyper Jump** (reported by lane D): the jump reply is an own-view update with part mask 03
+(state and attributes); `HudState.onView`'s pattern search only matches mask 02, so the debit never reached the HUD.
+`play.ts` now passes every decoded own-view update's attributes to `HudState.onSelfAttrs` (IS, IS max, health, max
+health). Live: the HUD goes 100 → 80 within 24 ms of the jump, then 88, 96, 100 as the server regenerates it (5.5 s).
+`?e2e=world` still reports `innerStrength.after` 100 because it samples about 15 s after takeoff.
+
+**Live after the merges** (mxo-hd `ad8aa10bd`, fresh disposable servers, label `web1`): server 1 (master `55623aa`):
+`?e2e=mission` (Courier, 60 s), `?e2e=social` (vendor, peer, trade, compile, chat, groups, emote), `?e2e=relog`
+(distance 0, observer delete 30.9 s), then `?e2e=items` (all 9 phases): pass. Server 2 (master `6e9985f`, lane D in):
+`?e2e=world` (create, props, music, jump, hyperJump, runLock, trip), `?e2e=mission` (Courier, 67 s), `?e2e=social`
+(all 7 steps), `?e2e=relog` (distance 0, 30.7 s), then `?e2e=items` (all 9 phases, loot window shown): pass.
+
 ## Protocol notes (all from mxo-hd `ad8aa10bd`, read-only)
 
 - **Stacks:** `?additem` and loot use `InventoryHandler.AddItem`: a stackable item joins a same-item stack with room

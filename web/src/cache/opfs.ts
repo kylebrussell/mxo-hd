@@ -10,7 +10,7 @@
  */
 import type { TierParams } from '../world/sector-build';
 
-export const CACHE_VERSION = 3;
+export const CACHE_VERSION = 4; // 4: [world8] shadow decals and bump-env textures in the bundles
 const ROOT = 'mxo-web-derived';
 
 /** FNV-1a over the bytes (sampled for large inputs): a fingerprint of the install, not a security hash. */

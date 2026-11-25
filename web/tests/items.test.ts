@@ -161,6 +161,17 @@ describe('items model', () => {
     const hud = new HudState(client);
     return { client, hud, model: new ItemsModel(client, hud), emitRpc, emitView };
   }
+  it('takes own-view vitals from decoded updates (a Hyper Jump reply: state and attributes)', () => {
+    const { hud } = fake();
+    let changes = 0;
+    hud.on(() => changes++);
+    hud.self.is = 100; hud.self.isMax = 100; hud.self.maxHealth = 1100;
+    hud.onSelfAttrs({ InnerStrengthAvailable: new Uint8Array([80, 0]) });
+    expect(hud.self).toMatchObject({ is: 80, isMax: 100, maxHealth: 1100 });
+    expect(changes).toBe(1);
+    hud.onSelfAttrs({ InnerStrengthAvailable: new Uint8Array([80, 0]), JumpFlags: new Uint8Array([4, 0]) });
+    expect(changes).toBe(1); // nothing changed: no re-render
+  });
   it('follows loot, attribute raises, storage and the own RSI', () => {
     const { hud, model, emitRpc, emitView } = fake();
     emitRpc(new Uint8Array([0x81, 0x1a]));

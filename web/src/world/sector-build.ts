@@ -15,6 +15,7 @@ import { Iprf, parseIprf } from '../formats/iprf';
 import { parseSlod } from '../formats/slod';
 import { DEFAULT_RENDER_STYLE, RenderStyle, parseRsa } from '../formats/rsa';
 import { materialFromRenderStyle, styleFromMaterial } from '../render/material';
+import { parseSidShadows } from '../formats/lighting';
 import type { MxoWasm } from '../wasm';
 import { BundleBatch, LAYOUT_PNT, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc } from './bundle';
 import { Mat34, mul34, prefabMatrix, quarterTurnMatrix, quatMatrix } from './district';
@@ -74,6 +75,14 @@ export function styleFromRenderStyle(rs: RenderStyle): StyleDesc {
 
 export const DEFAULT_STYLE: StyleDesc = styleFromRenderStyle(DEFAULT_RENDER_STYLE);
 export const FLAT_STYLE: StyleDesc = { ...DEFAULT_STYLE, alphaTest: false, alphaRef: 0, cull: 'none', flat: true };
+/**
+ * [world8] Prop shadow decals: alpha-blended (the shadow colour by the texture's alpha), two-sided, depth-tested and
+ * depth-biased, no depth write, unlit (renderer.ts worldShader's decal branch).
+ */
+export const DECAL_STYLE: StyleDesc = {
+  ...DEFAULT_STYLE, blend: 'alphaBlend', src: 0, dst: 0, cull: 'none', depthWrite: false, depthTest: true,
+  alphaTest: false, alphaRef: 0, env: false, fullbright: true, decal: true,
+};
 
 async function styleFor(ctx: BuildContext, rid: number): Promise<StyleDesc> {
   if (!rid) return DEFAULT_STYLE;
@@ -85,12 +94,14 @@ async function styleFor(ctx: BuildContext, rid: number): Promise<StyleDesc> {
   return s;
 }
 
-/** Texture, env texture and style for a material token ('' = untextured default). */
-async function materialLook(ctx: BuildContext, token: string): Promise<{ texture: number; env: number; style: StyleDesc }> {
+/** Texture, env texture, bump texture and style for a material token ('' = untextured default). */
+async function materialLook(ctx: BuildContext, token: string): Promise<{ texture: number; env: number; bump: number; style: StyleDesc }> {
   const m = token ? ctx.materials.get(token) : undefined;
-  if (!m) return { texture: 0, env: 0, style: DEFAULT_STYLE };
+  if (!m) return { texture: 0, env: 0, bump: 0, style: DEFAULT_STYLE };
   const style = await styleFor(ctx, m.renderStyle);
-  return { texture: m.base, env: style.env ? (m.spec || 0) : 0, style };
+  // [world8] bump-env styles sample the material's SPEC (env) and BUMP (du/dv) textures too
+  if (style.bumpEnv) return { texture: m.base, env: m.spec || m.params.SPEC || 0, bump: m.bump || m.params.BUMP || 0, style };
+  return { texture: m.base, env: style.env ? (m.spec || 0) : 0, bump: 0, style };
 }
 
 // ---------------------------------------------------------------- asset caches
@@ -125,18 +136,18 @@ export function pickLod<T extends { distance: number }>(lods: T[], lodDistance: 
 // ---------------------------------------------------------------- grouping and baking
 
 interface Item { mesh: StaticMesh; matrix: Mat34; lightmapUv?: Float32Array | null }
-interface Group { layout: number; texture: number; env: number; lightmap: string; style: StyleDesc; items: Item[] }
+interface Group { layout: number; texture: number; env: number; bump: number; lightmap: string; style: StyleDesc; items: Item[] }
 
-class Groups {
+export class Groups {
   readonly map = new Map<string, Group>();
   private styleIds = new Map<StyleDesc, number>();
-  add(layout: number, texture: number, env: number, lightmap: string, style: StyleDesc, item: Item) {
+  add(layout: number, texture: number, env: number, lightmap: string, style: StyleDesc, item: Item, bump = 0) {
     if (!item.mesh.indices.length) return;
     let sid = this.styleIds.get(style);
     if (sid === undefined) { sid = this.styleIds.size; this.styleIds.set(style, sid); }
-    const key = `${layout}|${texture}|${env}|${lightmap}|${sid}`;
+    const key = `${layout}|${texture}|${env}|${bump}|${lightmap}|${sid}`;
     let g = this.map.get(key);
-    if (!g) { g = { layout, texture, env, lightmap, style, items: [] }; this.map.set(key, g); }
+    if (!g) { g = { layout, texture, env, bump, lightmap, style, items: [] }; this.map.set(key, g); }
     g.items.push(item);
   }
 }
@@ -204,7 +215,7 @@ function assemble(sector: number, layer: Layer, tier: number, groups: Groups, wa
     let si = styleIdx.get(p.g.style);
     if (si === undefined) { si = styles.length; styles.push(p.g.style); styleIdx.set(p.g.style, si); }
     batches.push({
-      layout: L, texture: p.g.texture, env: p.g.env, lightmap: p.g.lightmap, style: si,
+      layout: L, texture: p.g.texture, env: p.g.env, ...(p.g.bump ? { bump: p.g.bump } : {}), lightmap: p.g.lightmap, style: si,
       firstIndex: fill[L * 2 + 1], indexCount: p.i.length, baseVertex: fill[L * 2] / fl, min, max,
     });
     fill[L * 2] += p.v.length; fill[L * 2 + 1] += p.i.length;
@@ -233,6 +244,24 @@ async function addProp(ctx: BuildContext, groups: Groups, pi: PropInstance, pare
   return 1;
 }
 
+/**
+ * [world8] A sector's prop shadow decals (lighting.ts parseSidShadows) as decal batches: nested props' triangles are in
+ * their prefab's frame (prefabMatrices[i]), buffer-6 props' in the sector frame. Unreadable shadow data adds nothing.
+ */
+export function addShadowDecals(groups: Groups, sid: Uint8Array, prefabMatrices: Mat34[], sectorM: Mat34): number {
+  let decals;
+  try { decals = parseSidShadows(sid); } catch { return 0; }
+  let n = 0;
+  for (const d of decals) {
+    if (!d.texture || !d.mesh.indices.length) continue;
+    const m = d.prefabIndex >= 0 ? prefabMatrices[d.prefabIndex] : sectorM;
+    if (!m) continue;
+    groups.add(LAYOUT_PNT, d.texture, 0, '', DECAL_STYLE, { mesh: d.mesh, matrix: m });
+    n++;
+  }
+  return n;
+}
+
 // ---------------------------------------------------------------- layers
 
 /** Exterior prefabs and props of a sector at a detail tier. */
@@ -242,7 +271,8 @@ export async function buildExterior(ctx: BuildContext, s: SectorInfo, tier: numb
   const groups = new Groups();
   let prefabs = 0, props = 0, missing = 0;
   if (ctx.store.has(s.sid)) {
-    const st = parseSid(await ctx.store.read(s.sid));
+    const sidBytes = await ctx.store.read(s.sid);
+    const st = parseSid(sidBytes);
     const c = corner(s);
     const sectorM = quarterTurnMatrix(0, c);
     const doProps = params.propMinSize !== Infinity;
@@ -259,6 +289,8 @@ export async function buildExterior(ctx: BuildContext, s: SectorInfo, tier: numb
       if (doProps) for (const pi of pf.props) { const r = await addProp(ctx, groups, pi, m, params.propMinSize); if (r > 0) props++; else if (r < 0) missing++; }
     }
     if (doProps) for (const pi of st.props) { const r = await addProp(ctx, groups, pi, sectorM, params.propMinSize); if (r > 0) props++; else if (r < 0) missing++; }
+    // [world8] the props' baked shadow decals, with the props of the full-detail tier
+    if (doProps && params.propMinSize === 0) addShadowDecals(groups, sidBytes, st.prefabs.map((pf) => prefabMatrix(pf as PrefabInstance, c)), sectorM);
   } else missing++;
   const a = assemble(s.index, 'ext', tier, groups, ctx.wasm);
   return finish(a, { prefabs, props, interiors: 0, missing }, t0, ctx.store.bytesRead - bytes0);
@@ -292,7 +324,7 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: Inte
         const room = ip.rooms[mesh.room];
         const lit = opts.lightmaps && mesh.lightmapUv && room && room.lightmaps.length;
         const lm = lit ? `${ii.rid >>> 0}:${mesh.room}` : '';
-        groups.add(lit ? LAYOUT_PNTL : LAYOUT_PNT, look.texture, look.env, lm, look.style, { mesh, matrix: m, lightmapUv: mesh.lightmapUv });
+        groups.add(lit ? LAYOUT_PNTL : LAYOUT_PNT, look.texture, look.env, lm, look.style, { mesh, matrix: m, lightmapUv: mesh.lightmapUv }, look.bump);
       }
       if (opts.props) for (const pi of ii.props) { const r = await addProp(ctx, groups, pi, m, 0); if (r > 0) props++; else if (r < 0) missing++; }
     }
@@ -333,6 +365,6 @@ function finish(a: ReturnType<typeof assemble>, counts: { prefabs: number; props
 /** Textures (and lightmaps) a bundle needs. */
 export function bundleTextures(b: SectorBundle): { textures: number[]; lightmaps: string[] } {
   const t = new Set<number>(), l = new Set<string>();
-  for (const x of b.batches) { if (x.texture) t.add(x.texture); if (x.env) t.add(x.env); if (x.lightmap) l.add(x.lightmap); }
+  for (const x of b.batches) { if (x.texture) t.add(x.texture); if (x.env) t.add(x.env); if (x.bump) t.add(x.bump); if (x.lightmap) l.add(x.lightmap); }
   return { textures: [...t], lightmaps: [...l] };
 }
