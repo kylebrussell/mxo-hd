@@ -78,6 +78,9 @@ export class Win {
     this.isOpen = v;
     if (v) {
       this.remove = this.host.hud.addPanel('s8-' + this.id, this.view.el, { rect: this.view.box, frame: false, grip: '.uia-move' });
+      // Layout children may reach past their root's rect (Trading's Clear/Cancel bar): no scrollbars, let them show.
+      const body = this.view.el.parentElement;
+      if (body) { body.style.overflow = 'visible'; body.style.pointerEvents = 'none'; }
       if (document.pointerLockElement) document.exitPointerLock();
     } else { this.remove?.(); this.remove = null; this.onClose?.(); }
   }
@@ -124,6 +127,8 @@ export const S8_CSS = `
 .s8-list { padding: 2px; }
 .s8-head { padding: 3px 3px 1px; opacity: .85; }
 .s8-win .uia-input { pointer-events: auto; }
+.s8-actions { display: flex; gap: 2px; padding: 1px 3px 3px 12px; pointer-events: auto; }
+.s8-actions .uia-artbtn { margin: 0 !important; }
 .s8-emotes { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; }
 .s8-emotes .s8-chip { padding: 1px 5px; border: 1px solid rgba(64, 255, 64, .3); background: rgba(0, 0, 0, .45); cursor: pointer; }
 .s8-emotes .s8-chip:hover { border-color: rgba(64, 255, 64, .8); }

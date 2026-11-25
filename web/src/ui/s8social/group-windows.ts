@@ -92,7 +92,7 @@ export class CrewWindow {
       v.text('Crew_Label_Reputation', 'Rank');
       const list = listIn(this.win, 'Crew_List_Members', 'Crew_Slider_Members');
       const captain = crew.captain === me;
-      list.replaceChildren(...crew.members.map((m) => {
+      list.replaceChildren(...crew.members.flatMap((m) => {
         const role = m.charId === crew.captain ? 'Captain' : m.charId === crew.firstMate ? 'First Mate' : 'Member';
         const r = row(hud, m.handle, { right: role, selected: this.sel === m.charId, color: m.online ? undefined : colorOf(hud, 'Text_Disabled', '#888'), onclick: () => { this.sel = m.charId; this.render(); } });
         if (this.sel === m.charId && captain && m.charId !== me) {
@@ -102,9 +102,9 @@ export class CrewWindow {
             const b = hud.skin?.button(label, f, 64, 18) ?? Object.assign(document.createElement('button'), { textContent: label, onclick: f });
             bar.append(b);
           }
-          r.append(bar);
+          return [r, bar];
         }
-        return r;
+        return [r];
       }));
       v.disabled('Crew_Button_Disband', !captain);
     }

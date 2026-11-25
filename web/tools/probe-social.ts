@@ -81,3 +81,13 @@ if (mode === 'cookbook') {
   console.log(`${COOKBOOK_PATH}: ${bytes.length} bytes, ${book.size} distinct results in ${(performance.now() - t).toFixed(0)} ms`);
   for (const id of (a ? [a, b] : ['2399', '7458']).filter(Boolean).map(Number)) console.log(id, book.get(id));
 }
+
+if (mode === 'emoteclips') {
+  // How many emote commands resolve to a clip in animations.tbl (the rule in src/ui/s8social/emotes.ts).
+  const { parseAnimTable } = await import('../src/formats/animtbl');
+  const { emoteClipCoverage } = await import('../src/ui/s8social/emotes');
+  const t = parseAnimTable(await store.read(0x2400002d));
+  const names = new Map([...t.ids.keys()].map((n) => [n.toLowerCase(), n]));
+  const c = emoteClipCoverage((id) => strings.get(id), names);
+  console.log(`${c.hit} of ${c.total} emote commands resolve to a clip; missing: ${c.missing.join(' ')}`);
+}
