@@ -39,6 +39,7 @@ const CSS = `
   background: rgba(4,14,8,.92); border: 1px solid #2f6b3c; border-radius: 4px; color: #cfe8d0; font: 12px/1.4 Tahoma, Verdana, ui-sans-serif, sans-serif;
   zoom: var(--mxo-ui-scale, 1); box-shadow: 0 0 10px rgba(0,255,80,.08); }
 .mxo-gfx[hidden] { display: none; }
+.mxo-gfx.embedded { position: static; width: auto; max-height: none; zoom: 1; box-shadow: none; border: 0; background: transparent; }
 .mxo-gfx h3 { margin: 0; padding: 4px 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #8fe39b; background: linear-gradient(#123a1c, #0a2411); border-bottom: 1px solid #2f6b3c; display: flex; justify-content: space-between; }
 .mxo-gfx h4 { margin: 8px 0 2px; font-size: 11px; color: #8fe39b; font-weight: normal; border-bottom: 1px solid #1e4a28; }
 .mxo-gfx .b { padding: 4px 8px 8px; }
@@ -95,7 +96,19 @@ const SECTIONS: [string, Field[]][] = [
 
 const PRESET_LABEL: Record<PresetName, string> = { classic: 'Classic', low: 'Low', medium: 'Medium', high: 'High', remastered: 'Remastered' };
 
-export interface PanelOptions { chain?: () => PostChain | undefined; parent?: HTMLElement; hotkey?: string }
+export interface PanelOptions {
+  chain?: () => PostChain | undefined;
+  /** Where the panel goes (default document.body). */
+  parent?: HTMLElement;
+  /** Toggle key (KeyboardEvent.code, default F10); '' for none. */
+  hotkey?: string;
+  /**
+   * Embedded: no floating window, gear button or hotkey; the panel body (presets + every graphics field, HUD scale
+   * included) is appended to `parent` as a plain block, so a game settings window (src/ui) can host it as its
+   * "Graphics" section. Same SettingsStore, so both stay in sync.
+   */
+  embedded?: boolean;
+}
 
 export class SettingsPanel {
   readonly el: HTMLDivElement;
@@ -137,11 +150,15 @@ export class SettingsPanel {
       if (title) { const h = document.createElement('h4'); h.textContent = title; body.append(h); }
       for (const f of fields) body.append(this.field(f));
     }
-    parent.append(this.button, this.el, this.stats);
+    if (o.embedded) {
+      this.el.className = 'mxo-gfx embedded'; this.el.hidden = false;
+      this.el.querySelector('h3')?.remove();
+      parent.append(this.el, this.stats);
+    } else parent.append(this.button, this.el, this.stats);
     this.button.onclick = () => this.toggle();
     // The panel is a UI surface: keep game keys and clicks from leaking through.
     for (const ev of ['keydown', 'keyup', 'pointerdown', 'click', 'wheel'] as const) this.el.addEventListener(ev, (e) => e.stopPropagation());
-    addEventListener('keydown', (e) => { if (e.code === (o.hotkey ?? 'F10')) { e.preventDefault(); this.toggle(); } });
+    if (!o.embedded && o.hotkey !== '') addEventListener('keydown', (e) => { if (e.code === (o.hotkey ?? 'F10')) { e.preventDefault(); this.toggle(); } });
     store.subscribe(() => this.sync());
     this.sync();
     this.timer = window.setInterval(() => this.updateStats(), 250);
@@ -194,7 +211,8 @@ export class SettingsPanel {
     }
     const p = this.store.preset;
     for (const [name, b] of this.presetButtons) b.classList.toggle('on', name === p);
-    (this.el.querySelector('[data-preset]') as HTMLElement).textContent = p === 'custom' ? 'custom' : PRESET_LABEL[p];
+    const label = this.el.querySelector('[data-preset]') as HTMLElement | null;
+    if (label) label.textContent = p === 'custom' ? 'custom' : PRESET_LABEL[p];
     const chain = this.o.chain?.();
     const wantMs = s.aa === 'msaa' ? 4 : 1;
     this.note.textContent = chain && chain.sampleCount !== wantMs ? `MSAA ${wantMs > 1 ? 'on' : 'off'} takes effect after reloading the page.` : '';
