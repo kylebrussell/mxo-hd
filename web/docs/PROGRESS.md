@@ -3,6 +3,41 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Stage 7 input and platform (`fe2979b`), and the flaky indoor leg fix (`46bd9ec`)
+
+- **Works:**
+  - **Action layer (`src/input/*`):**
+    - Named actions use the client's own labels and action numbers, read from the install's key-binding layouts and
+      string table.
+    - All input goes through it: movement, camera, combat (via an `input` option) and the HUD's keys.
+  - **Presets:** two of them. "FPS (web default)" is today's keys and the current default. "MxO Default" is the
+    original scheme: A/D turn, Q/E strafe, double-click to use.
+  - **Key-binding window (F9 or Options):** the client's pages and Primary/Secondary/Gamepad columns, conflict and
+    reset prompts in the client's wording, saved per browser.
+  - **Gamepad:**
+    - Sticks move and look, LB/RB target, X engages, Y fires.
+    - The d-pad covers tactics and withdraw; trigger chords use the ability bar.
+    - A focus ring navigates the HUD.
+    - Dead zone, sensitivity and response curve are in the settings.
+  - **Touch:** virtual stick and buttons. On phones the defaults are the Classic preset and HUD scale 0.5.
+  - **Fallbacks:**
+    - Without WebGPU there is a clear message.
+    - `?bc=0` forces the WASM texture decode, and the world and characters still draw correctly.
+    - The `webkitdirectory` fallback read 119,359 records from the real install.
+  - **Bink:** the five Bink files are only the startup logo reels. They are replaced by a skippable title card over
+    one of the client's own cinematic stills.
+  - **Indoor leg:** the flaky indoor e2e leg is fixed. `exitEdge` was picking a nearly collinear wall piece's line
+    extension. It stopped short in 48 of 48 offline runs before the fix and 0 of 144 after.
+- **Evidence:** `docs/INPUT.md`. `?e2e=pad` passed on a fresh database using a scripted Gamepad API shim, because no
+  physical controller was available: walk, target, fight to a kill, the HUD focus ring and a door, with zero keyboard
+  or mouse input. 313 tests pass. Screenshots are in `input-evidence/`.
+- **Open:**
+  - Pad-only sessions don't unlock WebAudio.
+  - Only the standard gamepad layout is supported.
+  - The client's Jump, Run Lock and extra hotbars aren't bound yet.
+  - The client's default key table is compiled into client.dll and wasn't found.
+  - The Options window needs an `addOptionsSection` hook so the key-binding panel can sit inside it.
+
 ## 2026-11-25: Stage 7 UI polish (`b259d11`)
 
 - **Works:**
