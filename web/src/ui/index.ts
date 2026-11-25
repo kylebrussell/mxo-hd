@@ -94,7 +94,12 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     }
     if (e.code === 'Escape' && core.state.target != null) { core.send.target(null); return; }
     const digit = /^Digit(\d)$/.exec(e.code);
-    if (digit) { const a = core.barAbilities()[(Number(digit[1]) + 9) % 10]; if (a) core.send.cast(a[1].id); return; }
+    if (digit) {
+      const i = (Number(digit[1]) + 9) % 10;
+      const id = (view as { barAbility?: (i: number) => number | undefined }).barAbility?.(i) ?? core.barAbilities()[i]?.[1].id;
+      if (id != null) core.send.cast(id);
+      return;
+    }
     const win: Record<string, WindowName> = { KeyK: 'abilities', KeyI: 'inventory', KeyP: 'team', KeyJ: 'missions', KeyM: 'map', KeyU: 'character' };
     if (win[e.code]) view.toggle(win[e.code]);
   };

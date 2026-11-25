@@ -6,6 +6,7 @@ import type { ProxyClient, ProxyEvent } from '../net/client';
 import { parsePosition, findStateUpdates } from '../net/protocol';
 import { decodeMargin, marginRecords, ATTRIBUTE_NAMES, type MarginCharacter, type InventoryEntry, type AbilityEntry } from '../net/margin';
 import * as G from '../net/game';
+import { parseBuddy, parsePing, BUDDY_STATUS } from './social';
 import { SELF_VIEW_ATTRS, PLAYER_VIEW_ATTRS, NPC_VIEW_ATTRS, findAttributeUpdates, findViewDeletes, attrUint, hexAttrUint, hexAttrText, type AttrValues } from '../net/attrs';
 
 type V3 = [number, number, number];
@@ -47,6 +48,11 @@ export class HudState {
   invites: { inviter: string; team: string; at: number }[] = [];
   crew: { crewId: number; name: string; members: { charId: number; handle: string; online: boolean }[] } | null = null;
   serverPos: { pos: V3; at: number } | null = null;
+  /** Buddy list (80 d7 / 80 de / 80 df / 80 db): handle → online. */
+  buddies = new Map<string, { online: boolean }>();
+  /** Round trips of the 81 4d echo: token → when it was sent; the last measured latency in ms. */
+  pings = new Map<number, number>();
+  latency: { ms: number; at: number } | null = null;
   /** Counters for evidence: what the HUD decoded. */
   stats = { rpcs: 0, decoded: 0, views: 0, selfUpdates: 0, otherUpdates: 0, deletes: 0, unknownOps: new Map<number, number>() };
   version = 0;
@@ -212,6 +218,26 @@ export class HudState {
       case 0x6f: { const h = G.readSized(b, 8); this.sys(`${h?.text ?? 'The player'} declined your invitation.`, at); break; }
       case 0x8086: { const c = G.parseCrew(b); if (c) this.crew = c; break; }
       case 0x8154: { const p = G.parseWhereAmI(b); if (p) this.serverPos = { pos: p, at }; break; }
+      case 0x80d7: case 0x80de: case 0x80df: case 0x80db: {
+        const e = parseBuddy(b);
+        if (!e) { ok = false; break; }
+        if (e.kind === 'status') {
+          if (e.status === BUDDY_STATUS.notFound) this.sys(`${e.handle}: no such player.`, at);
+          else this.buddies.set(e.handle, { online: e.status === BUDDY_STATUS.online || (this.buddies.get(e.handle)?.online ?? false) });
+          if (e.status === BUDDY_STATUS.added) this.sys(`${e.handle} was added to your buddy list.`, at);
+        } else if (e.kind === 'online') { this.buddies.set(e.handle, { online: true }); }
+        else if (e.kind === 'offline') { if (this.buddies.has(e.handle)) this.buddies.set(e.handle, { online: false }); }
+        else this.buddies.delete(e.handle);
+        break;
+      }
+      case 0x814d: {
+        const t = parsePing(b);
+        const sent = t !== null ? this.pings.get(t) : undefined;
+        if (sent === undefined) { ok = false; break; }
+        this.pings.delete(t!);
+        this.latency = { ms: at - sent, at };
+        break;
+      }
       default: ok = false;
     }
     if (ok) this.stats.decoded++;

@@ -1,0 +1,55 @@
+/**
+ * Dev page (hud.html): the HUD without a server, for layout, font, anchoring and scale checks. It mounts the real
+ * HUD (src/ui) over the install (the dev server's /install/ route) with a stand-in for the proxy client and a
+ * little synthetic state (names, vitals, a target, chat lines, buddies). Nothing here talks to a server.
+ *   hud.html?scale=1.5   sets --mxo-ui-scale (the graphics settings' HUD scale) for the page
+ */
+import { HttpRangeFS } from './vfs';
+import { AssetStore } from './assets';
+import { mountHud } from './ui';
+import type { ProxyClient, ProxyEvent } from './net/client';
+import { SettingsStore } from './render/settings';
+import { applyUiScale } from './render/settings-panel';
+
+const params = new URLSearchParams(location.search);
+const hex = (s: string) => [...s, '\0'].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+const le = (v: number, n = 2) => Array.from({ length: n }, (_, i) => ((v >>> (8 * i)) & 255).toString(16).padStart(2, '0')).join('');
+
+const listeners = new Set<(e: ProxyEvent) => void>();
+const creations: Extract<ProxyEvent, { t: 'creation' }>[] = [
+  { t: 'creation', src: 'self', view: 2, goid: 12, spawn: 1, name: 'Preview', attrs: { CharacterName: hex('Preview'), RealFirstName: hex('Thomas'), RealLastName: hex('Anderson'), Level: le(12, 1), Health: le(412), MaxHealth: le(560), InnerStrengthAvailable: le(180), InnerStrengthMax: le(240) } },
+  { t: 'creation', src: 'self', view: 101, goid: 300, spawn: 7, name: 'Crow Bars Braggart', attrs: { Level: le(14, 1), Health: le(300), MaxHealth: le(420), NPCRank: le(2, 1) } },
+  { t: 'creation', src: 'self', view: 102, goid: 12, spawn: 8, name: 'WebRunner', attrs: { Level: le(9, 1) } },
+];
+const client = {
+  open: false, creations, rpcs: [], views: [], problems: [], sent: { rpcs: 0, views: 0 },
+  on(f: (e: ProxyEvent) => void) { listeners.add(f); return () => listeners.delete(f); },
+  rpc() {}, view() {},
+} as unknown as ProxyClient;
+
+const settings = new SettingsStore();
+const scale = Number(params.get('scale'));
+if (scale > 0) document.documentElement.style.setProperty('--mxo-ui-scale', String(scale));
+else applyUiScale(settings.settings);
+settings.subscribe((s) => { if (!(scale > 0)) applyUiScale(s); });
+
+const store = await AssetStore.open(new HttpRangeFS());
+let yaw = 0.6;
+const hud = mountHud(document.getElementById('ui')!, client, { store, position: () => [17620, 0, 3093], yaw: () => yaw, settings });
+setInterval(() => { yaw += 0.01; }, 50);
+
+const s = hud.state;
+s.exp = 3_260_000; s.info = 125_340;
+s.target = 101;
+s.team = { teamId: 1, name: "Preview's Mission Team", leader: 1, members: new Map([[1, 'Preview'], [2, 'WebRunner']]) };
+s.buddies.set('WebRunner', { online: true }); s.buddies.set('Morpheus', { online: false }); s.buddies.set('Ghost', { online: true });
+s.latency = { ms: 48, at: performance.now() };
+const t = performance.now();
+const sys = (text: string, channel = 'system') => s.chat.push({ at: t, line: { kind: 'system', type: 7, channel, charId: 0, from: null, text } });
+const say = (from: string, text: string, channel = 'area') => s.chat.push({ at: t, line: { kind: 'player', type: 0, channel, charId: 0, from, text } });
+sys('You do not have this ability loaded.'); sys('You enter combat.'); sys('Character data for Preview has been written to the database.');
+sys('Crow Bars Braggart successfully hit Preview with a Speed Twin WestTek 49SAs for 13 damage.', 'ability');
+say('WebRunner', 'anyone up for the Courier mission in Richland?'); say('Preview', '?tactic power'); say('Ghost', 'meet at Mara hardline', 'team');
+say('Morpheus', 'The Matrix has you.', 'tell');
+s.changed();
+(window as any).mxoPreview = { hud, settings, state: s };

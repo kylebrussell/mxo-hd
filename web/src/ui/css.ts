@@ -33,6 +33,12 @@ export interface HudSkin {
   sprite(el: HTMLElement, rid: number, src: { x: number; y: number; w: number; h: number }, w: number, h: number): boolean;
   /** The client's FranklinGothic size classes (px) and a CSS font family for them. */
   font: { tiny: number; small: number; medium: number; large: number; family: string };
+  /**
+   * Writes `text` into `el` in the client's bitmap font (.ffa), crisp at the HUD scale, or as plain text when the
+   * fonts are off. `wrap`: wrap to el's parent width (a block); otherwise an inline box sized to the text.
+   * Inline markup {c:RRGGBB}…{/c} and {b}…{/b} is honoured.
+   */
+  text?(el: HTMLElement, text: string, o?: { color?: string; size?: 'tiny' | 'small' | 'medium' | 'large'; wrap?: boolean; shadow?: boolean }): void;
 }
 
 export interface HudView {

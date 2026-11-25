@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseUia, walkUia, findWidget, UIA_RECORD, UIA_BLOCK, UIA_HEADER } from '../src/formats/uia';
+import { parseUia, walkUia, findWidget, UIA_SNAP, UIA_RECORD, UIA_BLOCK, UIA_HEADER } from '../src/formats/uia';
 
 /** SYNTHETIC .uia builder: every byte comes from the layout documented in src/formats/uia.ts. */
 interface SImage { state: number; rid?: number; nmap?: number; src?: [number, number, number, number]; colors?: number[]; keys?: [number, number, number][]; frame?: [number, number] }
-interface SWidget { cls: number; name: string; action?: string; rect: [number, number, number, number]; align?: [number, number]; text?: number; help?: number; font?: number; styles?: string[]; images?: SImage[]; children?: SWidget[] }
+interface SWidget { cls: number; name: string; action?: string; rect: [number, number, number, number]; align?: [number, number]; text?: number; help?: number; font?: number; snap?: [number, number]; styles?: string[]; images?: SImage[]; children?: SWidget[] }
 
 function record(w: SWidget): Uint8Array {
   const imgs = w.images ?? [];
@@ -14,6 +14,7 @@ function record(w: SWidget): Uint8Array {
   const str = (o: number, s: string) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); };
   u(0x00, w.align?.[0] ?? 3); u(0x04, w.align?.[1] ?? 7);
   u(0x40, 19);
+  u(0x4c, w.snap?.[0] ?? 0); u(0x50, w.snap?.[1] ?? 0);
   u(0x58, w.text ? 0x100 : 0);
   w.rect.forEach((x, i) => v.setInt32(0x5c + i * 4, x, true));
   u(0x6c, w.text ?? 0); u(0x70, w.help ?? 0); u(0x78, w.font ?? 0);
@@ -58,14 +59,14 @@ function file(roots: SWidget[], w = 800, h = 600): Uint8Array {
 describe('.uia layouts (synthetic)', () => {
   const layout = file([
     {
-      cls: 9, name: 'Test_Window', rect: [100, 50, 200, 150],
+      cls: 9, name: 'Test_Window', rect: [100, 50, 200, 150], snap: [10, 0],
       images: [
         { state: 0, rid: 0x28000b57, src: [190, 24, 2, 2] },
         { state: 12, rid: 0x28000b57, src: [108, 2, 83, 23] },
         { state: 13, rid: 0x28000b57, src: [190, 2, 1, 23] },
       ],
       children: [
-        { cls: 8, name: 'Test_Title', action: 'Move', rect: [104, 52, 150, 15], align: [1, 7], text: 0x01000057, font: 0 },
+        { cls: 8, name: 'Test_Title', action: 'Move', rect: [104, 52, 150, 15], align: [1, 7], text: 0x01000057, font: 0, snap: [9, 2] },
         {
           cls: 0, name: 'Test_Button_Close', action: 'ICls', rect: [280, 54, 15, 15], text: 0x01000003,
           images: [{ state: 0, rid: 0xc0000006, src: [192, 42, 15, 15] }, { state: 4 }, { state: 6, rid: 0xc0000006, src: [208, 42, 15, 15] }, { state: 8, rid: 0xc0000006, src: [224, 42, 15, 15] }],
@@ -101,6 +102,13 @@ describe('.uia layouts (synthetic)', () => {
     expect(t.styles[0]).toBe('Text_Normal');
     expect(t.styles[1]).toBe('Text_Disabled'); // stale bytes after the NUL are not part of the name
     expect(t.selectColor).toBe(0x6000ff40);
+  });
+
+  it('decodes the SnapTo corners (0x4c top-left, 0x50 bottom-right)', () => {
+    const l = parseUia(layout);
+    expect([l.roots[0].snapTL, l.roots[0].snapBR]).toEqual([10, 0]);
+    const t = findWidget(l, 'Test_Title')!;
+    expect([UIA_SNAP[t.snapTL].name, UIA_SNAP[t.snapBR].h]).toEqual(['TopLeft', 'r']);
   });
 
   it('decodes image blocks: states, texture rids, source rects and flip-book keys', () => {
