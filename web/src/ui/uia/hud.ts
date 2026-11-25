@@ -150,14 +150,18 @@ interface UiaHudView extends HudView {
   openWindows(): string[];
   restoreWindows(ids: string[]): void;
   barAbility(i: number): number | undefined;
+  hotbar: UiaHotbar;
   close(keepArt: boolean): void;
 }
+
+/** [world8 hotbar] The tool bar's panes for the input layer's Bar 1-10 / next / previous / row-2 slot actions. */
+export interface UiaHotbar { readonly pane: number; setPane(n: number): void; step(d: number): void; cast(row: 0 | 1, i: number): void }
 
 /**
  * Mounts the .uia HUD. Switching the bitmap fonts on or off rebuilds it in place (panels from other modules and the
  * open windows survive).
  */
-export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): HudView & { barAbility(i: number): number | undefined } {
+export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar } {
   const prefs = hudPrefs();
   const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
   let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar;
@@ -180,6 +184,7 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     addPanel(id, el, o) { panels.set(id, { el, opts: o }); inner.addPanel(id, el, o); },
     removePanel(id) { panels.delete(id); inner.removePanel(id); },
     barAbility: (i) => inner.barAbility(i),
+    hotbar: { get pane() { return inner.hotbar.pane; }, setPane: (n) => inner.hotbar.setPane(n), step: (d) => inner.hotbar.step(d), cast: (r, i) => inner.hotbar.cast(r, i) },
     destroy() { off(); inner.close(false); },
   };
 }
@@ -1074,6 +1079,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     removePanel,
     focusChat() { if (!isVisible('chat')) minimize(false); input.focus(); },
     barAbility: (i) => barAt(0, i)?.[1].id,
+    hotbar: { get pane() { return pane; }, setPane: (n) => { pane = ((Math.floor(n) % PANES) + PANES) % PANES; renderBar(); }, step, cast: castAt },
     openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag'].includes(p.key)).map((p) => p.key),
     restoreWindows(ids) {
       for (const id of ids) {

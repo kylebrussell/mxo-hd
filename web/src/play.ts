@@ -45,6 +45,9 @@ import { FocusRing } from './input/focus-ring';
 import { TouchControls, isTouchDevice } from './input/touch';
 import { VirtualGamepad } from './input/gamepad-shim';
 import { padE2e } from './input/e2e';
+import { mountMovement } from './input/world-moves';
+import { mountMusic } from './audio/music-host';
+import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
 import { applyMobileDefaults } from './platform/device';
@@ -208,11 +211,11 @@ async function useInstall(fs: InstallFS) {
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
   {
     const mp = (window as any).mxoPlay;
-    if (mp.props) { renderer.drawables.delete(mp.props); mp.props.dispose(); }
+    if (mp.props) { renderer.removeDrawable(mp.props); mp.props.dispose(); }
     const { WorldProps } = await import('./world/props');
     mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
     mp.props.log = log;
-    renderer.drawables.add(mp.props);
+    renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
   }
   // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
@@ -263,6 +266,7 @@ async function login() {
       }
       // World changes, the Loading Area, jack-out, booths and elevators (src/game/session.ts).
       if (r) session.onRpc(r.bytes);
+      if (r) moves.controller.onRpc(r.bytes); // [world8 movement] the jump's 80 c3 clock echo
     }
   });
   net.user = $<HTMLInputElement>('user').value;
@@ -504,6 +508,14 @@ function onOwnCorrection() {
   if (!o || o.at === ownSeen) return;
   ownSeen = o.at;
   const p = o.ev.state?.pos;
+  // [world8 movement] own-view MovementScale (Hyper Speed) and the jump delta; the full-peak Hyper Jump's positional
+  // self view is the takeoff point (AbilityPackets.SendHyperJumpWithOneStep), not a correction.
+  if (o.ev.attrs) moves.controller.onOwnAttrs(o.ev.attrs);
+  // [world8 sky] the own view's sim time (ms) drives the game clock (src/world/game-clock.ts)
+  if (o.ev.state?.time !== undefined && params.get('clock') !== 'wall') defaultGameClock().fromSimTime(o.ev.state.time);
+  const jf = moves.controller.flight ?? moves.controller.pending;
+  if (p && jf && Math.hypot(p[0] - jf.from[0], p[1] - jf.from[1], p[2] - jf.from[2]) < 5) return;
+  if (p && net.inWorld && moves.controller.busy) moves.controller.abort('the server set our position');
   if (p && net.inWorld) {
     log(`server set our position to ${fmt(p)} (own view, flags ${o.ev.state!.flags.toString(16)})`);
     net.feet = [...p]; net.lastSent = [...p];
@@ -841,6 +853,7 @@ async function teardownWorld(why: string) {
   memNote(`before unload (${why})`);
   session.bumpGeneration(); // loads still running for this world drop their results
   net.inWorld = false;
+  moves.controller.abort(`world unload (${why})`);
   combat?.dispose(); combat = undefined;
   if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
   streaming?.dispose(); streaming = undefined;
@@ -1325,6 +1338,12 @@ async function e2e() {
       out.pass = (out.create as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
+    if (params.get('e2e') === 'world') {
+      // [world8] female creation, props, music, jump / Hyper Jump, run lock, Hyper Speed, music after a hardline trip
+      out.world = await runWorld8E2e();
+      out.pass = (out.world as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await enterWorld(ch.charId, ch.handle);
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
@@ -1450,6 +1469,34 @@ bindings.subscribe(syncTouch);
 /** ?gamepad=shim: a scripted virtual pad (src/input/gamepad-shim.ts) in place of a physical one, driven from scripts. */
 const pad = params.get('gamepad') === 'shim' ? new VirtualGamepad().install() : undefined;
 offerKeyBindingsInOptions();
+// [world8 movement] Jump (Space), Hyper Jump (CTRL+Space), Run Lock (CapsLock): src/input/world-moves.ts
+const moves = mountMovement({
+  input, log, nav, serverRegion: (h) => NavWorld.serverRegion(h as NavHit),
+  send: (r) => client?.rpc(r),
+  feet: () => net.feet, inWorld: () => net.inWorld, flyMode: () => fly, inFight: () => !!combat?.inFight,
+  forward: () => { const { f } = cameraBasis(cam); const l = Math.hypot(f[0], f[2]) || 1; return [f[0] / l, f[2] / l]; },
+  moveInput: () => {
+    const mi = input.move(), { f, r } = cameraBasis(cam);
+    const fw = norm([f[0], 0, f[2]]);
+    return { dx: fw[0] * mi.forward + r[0] * mi.strafe, dz: fw[2] * mi.forward + r[2] * mi.strafe, run: mi.run };
+  },
+  innerStrength: () => gameHud?.state.self.is || null,
+  selfClips: () => avatars?.character(SELF_MARKER)?.model.clips ?? null,
+  playSelf: (n, loop) => { void avatars?.character(SELF_MARKER)?.play(n, { loop }); },
+  stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
+});
+Object.assign((window as any).mxoPlay, { get moves() { return moves; } });
+// [world8 music] ambient music by district / neighbourhood, day / night / indoors / combat (src/audio/music-host.ts)
+const music = mountMusic({
+  store: () => store, log, uiRoot: $('ui'),
+  scene: () => session.phase === 'loadingArea' ? 'loadingArea' : net.inWorld ? 'world' : select?.shown ? 'character' : 'none',
+  metr: () => (net.inWorld && net.metr ? net.metr : null),
+  sector: () => (net.feet ? sectorAt(net.feet)?.index ?? null : null),
+  indoors: () => !!net.navHit && NavWorld.indoors(net.navHit),
+  night: () => !!streaming?.sky?.night,
+  combat: () => !!combat?.inFight,
+});
+Object.assign((window as any).mxoPlay, { get music() { return music; } });
 
 /** Input and movement for one step (the frame loop's; scripted runs pump it when rAF is throttled in a hidden tab). */
 let lastInputAt = performance.now();
@@ -1468,12 +1515,21 @@ function move(dt: number) {
   cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + look.pitch));
   const { f, r } = cameraBasis(cam);
   const m = input.move();
-  const v = (m.run ? RUN : WALK) * dt * (fly ? 4 : 1);
+  // [world8 movement] run lock and the server's MovementScale (Hyper Speed) in the ground speed
+  const v = (fly ? (m.run ? RUN : WALK) : moves.controller.speed(m.run, WALK, RUN)) * dt * (fly ? 4 : 1);
   const fw: V3 = fly ? f : norm([f[0], 0, f[2]]);
   let dx = fw[0] * m.forward + r[0] * m.strafe, dy = fw[1] * m.forward, dz = fw[2] * m.forward + r[2] * m.strafe;
   if (fly) dy += m.up;
   if (fly || !net.feet || !net.inWorld) {
     cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
+    return;
+  }
+  // [world8 movement] in a jump the flight places us: no walking, no position updates until we land
+  const flight = moves.step();
+  if (flight.pos) {
+    net.feet = flight.pos; nav.current = null; nav.vy = 0;
+    if (flight.landed) { const hit = nav.locate(flight.pos[0], flight.pos[1], flight.pos[2]); net.navHit = hit; net.grounded = true; ensureNav(flight.pos); sendPosition(true); }
+    placeCamera();
     return;
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
@@ -1504,6 +1560,22 @@ function offerKeyBindingsInOptions() {
   };
   new MutationObserver(() => { for (const el of document.querySelectorAll('.uia-options')) if (el.childElementCount) add(el); })
     .observe($('ui'), { childList: true, subtree: true });
+}
+
+/** ?e2e=world (src/world/world8-e2e.ts). */
+async function runWorld8E2e() {
+  const { world8E2e } = await import('./world/world8-e2e');
+  return world8E2e({
+    log, sleep, createCharacter: (o) => scriptedCreate(o as any), avatarCheck, askSector, navCheck, saveAndCheck,
+    feet: () => net.feet, hud: () => gameHud, moves, music: () => music.ready(), musicGroup: () => music.groupOf(),
+    props: () => (window as any).mxoPlay.props,
+    hold: (a, down) => input.trigger(a, 'script', down), press: (a) => input.trigger(a, 'script', true),
+    pump: async (ms) => { const end = performance.now() + ms; while (performance.now() < end) { await sleep(16); inputStep(performance.now()); } },
+    face: (y) => { cam.yaw = y; }, yaw: () => cam.yaw,
+    hardlineTrip, snap: (n) => (params.has('snap') ? snap(n) : Promise.resolve(false)),
+    setHour: (hr) => { defaultGameClock().fixedHour = hr; streaming?.sky?.update(); },
+    chat: (t) => client!.chat(t),
+  });
 }
 
 /** ?e2e=pad: a whole session on the gamepad (src/input/e2e.ts). */
