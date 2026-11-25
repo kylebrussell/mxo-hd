@@ -12,7 +12,10 @@
     <Nullable>enable</Nullable>
     <RootNamespace>MxoProxy</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <VendorDir>$(MSBuildThisFileDirectory)..\.local\headless\</VendorDir>
+    <!-- The nearest .local\headless above the project (a worktree under .worktrees\ finds the main checkout's). -->
+    <VendorRoot>$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), .local\headless\HeadlessClient.dll))</VendorRoot>
+    <VendorDir Condition="'$(VendorRoot)' != ''">$(VendorRoot)\.local\headless\</VendorDir>
+    <VendorDir Condition="'$(VendorRoot)' == ''">$(MSBuildThisFileDirectory)..\.local\headless\</VendorDir>
   </PropertyGroup>
 
   <ItemGroup>

@@ -4,7 +4,7 @@ import { chatRecord, parseChat, unhex } from './protocol';
 export type ProxyEvent =
   | { t: 'hello'; session: string; dev: boolean; observer: string | null; server: Record<string, unknown> }
   | { t: 'auth'; userId: number; characters: { handle: string; charId: number }[] }
-  | { t: 'margin'; charId: number; sections: number[] }
+  | { t: 'margin'; charId: number; sections: number[]; records?: { type: number; name: string; hex: string }[] }
   | { t: 'udp'; charId: number }
   | { t: 'rpc'; src: Source; n: number; hex: string }
   | { t: 'view'; src: Source; hex: string }
