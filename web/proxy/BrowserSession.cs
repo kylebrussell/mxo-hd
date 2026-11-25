@@ -21,6 +21,12 @@ namespace MxoProxy;
 public sealed class BrowserSession : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    /// <summary>Dev evidence (/dev/rpctrace): each ability-use record (80 b9) the browser sent, with the wall-clock ms when the
+    /// proxy received it and when the UDP send to the server returned. Newest last, at most 200.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<(long Received, long Sent, string Hex)> CastTrace = new();
+    /// <summary>Dev evidence: each cast bar (80 ac) from the server, when the pump picked it up and when its WebSocket send to the
+    /// browser returned (wall-clock ms).</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<(long Received, long Sent, string Hex)> CastBarTrace = new();
     private readonly WebSocket socket;
     private readonly ServerAddress server;
     private readonly Action<string> log;
@@ -175,8 +181,17 @@ public sealed class BrowserSession : IDisposable
                 break;
             }
             case "rpc":
-                (world ?? throw new InvalidOperationException("no world session")).SendRpcs(WireFormat.FromHex(m.GetProperty("hex").GetString()!));
+            {
+                long received = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                byte[] record = WireFormat.FromHex(m.GetProperty("hex").GetString()!);
+                (world ?? throw new InvalidOperationException("no world session")).SendRpcs(record);
+                if (record.Length >= 2 && record[0] == 0x80 && record[1] == 0xb9)
+                {
+                    CastTrace.Enqueue((received, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Convert.ToHexString(record, 0, Math.Min(record.Length, 8))));
+                    while (CastTrace.Count > 200) CastTrace.TryDequeue(out _);
+                }
                 break;
+            }
             case "view":
                 (world ?? throw new InvalidOperationException("no world session")).SendViewList(WireFormat.FromHex(m.GetProperty("hex").GetString()!));
                 break;
@@ -248,7 +263,16 @@ public sealed class BrowserSession : IDisposable
                 seen = version;
                 List<RpcRecord> r = world.RpcSnapshot();
                 for (; rpcs < r.Count; rpcs++)
+                {
+                    long picked = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     await send(new { t = "rpc", src, n = (r[rpcs].ListCounter + r[rpcs].Index) & 0xffff, hex = r[rpcs].Hex });
+                    byte[] b = r[rpcs].Bytes;
+                    if (src == "self" && b.Length >= 4 && b[0] == 0x80 && b[1] == 0xac)
+                    {
+                        CastBarTrace.Enqueue((picked, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Convert.ToHexString(b, 0, 4)));
+                        while (CastBarTrace.Count > 200) CastBarTrace.TryDequeue(out _);
+                    }
+                }
                 List<ViewCreation> c = world.CreationSnapshot();
                 for (; creations < c.Count; creations++)
                 {

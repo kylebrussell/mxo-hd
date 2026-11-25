@@ -181,7 +181,22 @@ batched after the animation would be lost on the retail client too.
 
 ## 9. Look at Deadly Shot's late at-rest record (combat, investigate)
 
-**Status:** partly fixed in mxo-hd PR 1207 (`b96af1017`). The caster's own motion record is now flushed at landing. A
+**Status: closed. The rest was not on the server.** PR 1207 fixed the flush. The remaining first-cast delay was the
+browser's main thread, measured hop by hop in `?e2e=throws` (`run.timing`: the proxy's `/dev/rpctrace` and
+`/dev/castbartrace`, the server's `[ABILITY] <id> (` line polled from `DebugLog.txt`). In the run where 454 was late, all in ms after
+the browser sent the cast:
+- the proxy received the cast and handed it to UDP at 0;
+- the server's cast bar (`80 ac c6 01`) reached the proxy, and the proxy's WebSocket send to the browser returned, at
+  18;
+- the page handled the cast bar only at 1,287, and a debug-log fetch made at the cast resolved only at 1,294;
+- the motion record came at 2,151, on time.
+
+A long-animation-frame entry covered it: 1,224 ms blocking in a single `Response.arrayBuffer().then` continuation
+(`src/vfs.ts`, an install read, then whatever the caller parsed synchronously). It is intermittent: 3 of 4 later runs
+had no long frame and the cast bar at 5–62 ms. mxo-hd PR 1208's headless replay of the same sequence (cast bar 0.078 s,
+landing 2.133 s) agrees. The client follow-up is in `docs/COMBAT.md` (Gaps).
+
+**Earlier status:** partly fixed in mxo-hd PR 1207 (`b96af1017`). The caster's own motion record is now flushed at landing. A
 second Deadly Shot cast on that build was normal: `80 ac` (cast start) 15 ms after the request, landing (`80 bd`) at
 2.10 s, record at 2.17 s. **Still open:** the first Deadly Shot of an `?e2e=throws` run came 7.98 s after the request,
 and here `80 ac` itself came only 22 ms before the landing. So the server started that cast about 6 s late; nothing

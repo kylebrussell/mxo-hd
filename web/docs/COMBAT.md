@@ -388,6 +388,14 @@ record at 2.17 s, target killed.
 
 ## Gaps (client data + mxo-hd can't settle them; documented, not guessed)
 
+- **An intermittent main-thread stall on an install read** (found chasing SERVER-PROPOSALS 9). Once in four
+  `?e2e=throws` runs, a `Response.arrayBuffer().then` continuation in `src/vfs.ts` blocked the page for 1.2 s (earlier
+  runs showed 3 and 6 s), so messages that had already reached the WebSocket were handled late. Every run had the pane
+  hidden. Which file and which synchronous parse wasn't caught: the resource-timing buffer was full, and the run with an
+  `arrayBuffer` hook didn't stall. Likely suspects are a first-time `.pkb` index parse or a texture decode on the main
+  thread. `run.timing` in `?e2e=throws` shows each cast's hops (proxy in and out, server log, cast bar at the proxy and
+  in the page, motion).
+
 - **Camera moves** (CAME) and **time dilation** (DLTM) from the moves: decoded, but play.html has no camera sink yet
   (optional in the brief). Bullet time isn't shown.
 - **Hit timing** is our reading of the clips' markers; the client's own scheduling (625f6580) isn't traced
@@ -426,5 +434,5 @@ Not made; for mxo-hd to consider.
    cast-time animation precedes every ability with a casting time). mxo-web reads past it now (`parseViewList`
    `closings`); if retail's reader stops at a 0 view id, the updates batched after it would be lost there. Suggest
    dropping the trailing `AddUint16(0)` (the queue closes the list itself), after checking what the stock client does.
-6. **Partly done in mxo-hd PR 1207:** the record is flushed at landing, and a second cast lands at 2.1 s. The first cast of a run still starts late (SERVER-PROPOSALS 9). **Deadly Shot's at-rest record came 6.9 s after the cast in one run** (2.9 s in another; the throws land about 2.1 s
+6. **Closed:** PR 1207 flushes the record at landing. The rest of the first-cast delay was our main thread, not the server (SERVER-PROPOSALS 9, and Gaps below). **Deadly Shot's at-rest record came 6.9 s after the cast in one run** (2.9 s in another; the throws land about 2.1 s
    after theirs, CastingTime 2.0). Not investigated server-side; noted in case the rifle path holds the landing.

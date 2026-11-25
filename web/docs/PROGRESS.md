@@ -3,6 +3,17 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: SERVER-PROPOSALS 9 closed: the first-cast delay was the browser
+
+- **Timing evidence:** the proxy records when each cast request (`80 b9`) arrives from the browser and when it leaves
+  over UDP (`/dev/rpctrace`), and when each server cast bar (`80 ac`) is picked up and sent on (`/dev/castbartrace`).
+  `?e2e=throws` reports these per cast as `run.timing`, with the server's `[ABILITY]` log line and the page's own
+  arrival times.
+- **Result:** in the late 454 run, the proxy forwarded the cast at 0 ms and the server's cast bar was on the browser's
+  socket at 18 ms. The page handled it only at 1,287 ms, because one `src/vfs.ts` fetch continuation blocked the main
+  thread for 1,224 ms. It's intermittent (3 of 4 runs had no stall). #9 is closed, and the stall is a client gap in
+  `docs/COMBAT.md`.
+
 ## 2026-11-25: mxo-hd PR 1207 (hds `b96af1017`): proposals 8 and 9
 
 - **Server build:** re-vendored to `b96af1017`, PR 1207's head on `f25fb69f9`, archived without patches. The local

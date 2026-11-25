@@ -82,6 +82,9 @@ public static class ProxyHost
                 });
                 // [throws] The server's debug log (DebugLog.txt in its working folder), filtered: e2e evidence of server-side timings.
                 app.MapGet("/dev/debuglog", (string q, int? n) => Results.Text(string.Join('\n', dev.DebugLogLines(q, n ?? 100))));
+                // Ability-use records (80 b9) as the proxy got and forwarded them (wall-clock ms): where a late cast was held.
+                app.MapGet("/dev/rpctrace", () => Results.Json(BrowserSession.CastTrace.Select(t => new { received = t.Received, sent = t.Sent, hex = t.Hex }).ToArray()));
+                app.MapGet("/dev/castbartrace", () => Results.Json(BrowserSession.CastBarTrace.Select(t => new { received = t.Received, sent = t.Sent, hex = t.Hex }).ToArray()));
                 app.MapGet("/dev/observer", () => observer == null ? Results.NotFound() : Results.Json(observer.Summary()));
                 // Graceful stop (kills the disposable server, drops its database). A hard kill leaves both behind.
                 app.MapPost("/dev/shutdown", (IHostApplicationLifetime life) => { life.StopApplication(); return Results.Ok(); });

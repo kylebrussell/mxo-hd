@@ -120,7 +120,7 @@ export async function throwsE2e(h: ThrowsHost) {
 
       await goHome(h, home);
       let motion: ReturnType<CombatMount['checks']>['motions'][number] | undefined, target = -1, castAt = 0, shotsAtCast = 0, chatAt = 0;
-      const tries: { view: number; name?: string | null; distance: number; motion: boolean; refused: number[] }[] = [];
+      const tries: { view: number; name?: string | null; distance: number; motion: boolean; refused: number[]; timing?: unknown }[] = [];
       const motionsAtStart = c.checks().motions.length;
       // Ours, for this ability, since its first cast: a late record (a throttled background page) still counts.
       const ours = () => c.checks().motions.slice(motionsAtStart).find((m) => m.caster === h.selfId && m.ability === t.ability);
@@ -141,12 +141,15 @@ export async function throwsE2e(h: ThrowsHost) {
         shotsAtCast = c.controller.stats.shots;
         const refusals0 = st.refusals.length;
         chatAt = st.chat.length;
+        const timer = await castTimer(h, t.ability);
         castAt = performance.now();
         h.hud.send.cast(t.ability);
         // Casting time 2 s, then the landing's record.
         motion = await until(ours, 10000, 50);
+        const timing = await timer.finish(castAt, motion?.at);
         const refused = st.refusals.slice(refusals0).map((r) => r.error);
-        tries.push({ view: n.view, name: n.name, distance: r1(flat(h.feet(), now)), motion: !!motion, refused });
+        tries.push({ view: n.view, name: n.name, distance: r1(flat(h.feet(), now)), motion: !!motion, refused, timing });
+        if (motion) run.timing = timing;
         // (A late record may answer an earlier try: its target is the one it names.)
         if (motion) { target = motion.target ?? n.view; used.add(n.view); break; }
         // 21: the last NPC's retaliation (a ranged session) still holds us in combat: let it lapse, same target again.
@@ -208,6 +211,38 @@ export async function throwsE2e(h: ThrowsHost) {
     h.watch.parsed.delete(onWatch);
     offClient();
   }
+}
+
+/**
+ * Where a cast's time went (SERVER-PROPOSALS 9), all in ms after the browser sent it: the proxy receiving it and
+ * handing it to UDP (/dev/rpctrace), the server logging `[ABILITY] <id> (` (DebugLog.txt, written at once; polled back
+ * to back with fetches, which a hidden page doesn't throttle), the cast bar (80 ac) and the motion record arriving.
+ */
+async function castTimer(h: ThrowsHost, ability: number) {
+  const q = `/proxy/dev/debuglog?q=${encodeURIComponent(`[ABILITY] ${ability} (`)}&n=1000`;
+  const count = async () => { try { return (await (await fetch(q)).text()).split(/\r?\n/).filter(Boolean).length; } catch { return -1; } };
+  const base = await count(), sent = Date.now(), rpcs0 = h.client.rpcs.length;
+  let logged: number | null = null, polls = 0;
+  const loop = (async () => { while (Date.now() - sent < 12000) { polls++; if ((await count()) > base) { logged = Date.now(); return; } } })();
+  const hex = `80B9${(ability & 0xff).toString(16).padStart(2, '0')}${(ability >> 8).toString(16).padStart(2, '0')}`.toUpperCase();
+  return {
+    async finish(castAt: number, motionAt?: number) {
+      await loop;
+      let proxy: { received: number; sent: number } | undefined, barAtProxy: { received: number; sent: number } | undefined;
+      try { proxy = ((await (await fetch('/proxy/dev/rpctrace')).json()) as { received: number; sent: number; hex: string }[]).find((x) => x.received >= sent - 50 && x.hex.startsWith(hex)); } catch { /* older proxy */ }
+      try {
+        const want = `80AC${hex.slice(4)}`;
+        barAtProxy = ((await (await fetch('/proxy/dev/castbartrace')).json()) as { received: number; sent: number; hex: string }[]).find((x) => x.received >= sent - 50 && x.hex === want);
+      } catch { /* older proxy */ }
+      const bar = h.client.rpcs.slice(rpcs0).find((r) => r.src === 'self' && r.bytes[0] === 0x80 && r.bytes[1] === 0xac && (r.bytes[2] | (r.bytes[3] << 8)) === ability);
+      return {
+        proxyReceived: proxy ? proxy.received - sent : null, proxySent: proxy ? proxy.sent - sent : null,
+        serverLogged: logged !== null ? logged - sent : null, polls,
+        castBarAtProxy: barAtProxy ? barAtProxy.received - sent : null, castBarSentByProxy: barAtProxy ? barAtProxy.sent - sent : null,
+        castBar: bar ? Math.round(bar.at - castAt) : null, motion: motionAt !== undefined ? Math.round(motionAt - castAt) : null,
+      };
+    },
+  };
 }
 
 /** The caster's contest notice for `ability` in the chat since `from` (it comes with the landing, by the record). */
