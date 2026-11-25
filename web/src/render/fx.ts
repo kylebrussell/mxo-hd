@@ -701,9 +701,12 @@ export class FxRenderer implements Drawable {
   private textures = new Map<number, TexState>();
   /** GPU textures this renderer made (destroyed by dispose). */
   private owned: GPUTexture[] = [];
+  /** After dispose(): texture reads still in flight are dropped, never uploaded (they would outlive the renderer). */
+  private disposed = false;
 
   /** Frees the GPU buffers and textures (combat unmounts with each world: docs/SESSION.md leak checks). */
   dispose(): void {
+    this.disposed = true;
     this.uniform.destroy(); this.instBuf?.destroy();
     for (const t of this.owned) t.destroy();
     this.owned = []; this.textures.clear();
@@ -804,6 +807,7 @@ export class FxRenderer implements Drawable {
     if (!this.store.has(rid)) { this.fail(rid, 'not in rezmap'); return; }
     this.textures.set(rid, { state: 'loading' });
     this.store.read(rid).then((bytes) => {
+      if (this.disposed) return;
       try { this.upload(rid, bytes); } catch (e) { this.fail(rid, (e as Error).message); }
     }, (e) => this.fail(rid, (e as Error).message));
   }

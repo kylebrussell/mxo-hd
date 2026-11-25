@@ -1,5 +1,22 @@
 import { chatRecord, parseChat, unhex } from './protocol';
 
+/**
+ * The proxy's answer to an rpc or view message sent while no world session is open (proxy/BrowserSession.cs), e.g. the
+ * HUD or an e2e sending while a select is still being refused with "already in use". It answers that message, never a
+ * login, select, create or deselect.
+ */
+export const isStrayProxyError = (text: string) => /no world session/i.test(text);
+
+/**
+ * Whether a failed select is worth trying again (docs/SESSION.md): the server holds a character for 30 s after its
+ * last UDP packet ("already in use"); a "no world session" seen after such a refusal is a stray message's answer
+ * during that window, not a reason to give up.
+ */
+export function selectRetryable(message: string, sawInUse: boolean): boolean {
+  if (/already in use/i.test(message)) return true;
+  return sawInUse && isStrayProxyError(message);
+}
+
 /** Messages from the proxy (proxy/BrowserSession.cs). */
 export type ProxyEvent =
   | { t: 'hello'; session: string; dev: boolean; observer: string | null; server: Record<string, unknown> }
@@ -64,13 +81,17 @@ export class ProxyClient {
   get open() { return this.ws.readyState === WebSocket.OPEN; }
   private send(m: object) { this.ws.send(JSON.stringify(m)); }
 
-  /** Resolves with the first event the predicate accepts (or rejects on a proxy error). */
+  /**
+   * Resolves with the first event the predicate accepts (or rejects on a proxy error). Errors that answer a stray rpc
+   * or view message sent while no world session is open (isStrayProxyError) are not the waited-for request's answer
+   * and are skipped: they used to fail a select that was still running on the proxy.
+   */
   next<T extends ProxyEvent>(pred: (e: ProxyEvent) => e is T, timeoutMs = 20000): Promise<T> {
     return new Promise((ok, fail) => {
       const timer = setTimeout(() => { off(); fail(new Error('timed out waiting for the proxy')); }, timeoutMs);
       const off = this.on((e) => {
         if (pred(e)) { clearTimeout(timer); off(); ok(e); }
-        else if (e.t === 'error') { clearTimeout(timer); off(); fail(new Error(e.text)); }
+        else if (e.t === 'error' && !isStrayProxyError(e.text)) { clearTimeout(timer); off(); fail(new Error(e.text)); }
       });
     });
   }

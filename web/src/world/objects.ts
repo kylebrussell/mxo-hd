@@ -493,9 +493,12 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   /** Reads a sector's statics (once). */
   async addSector(s: SectorInfo): Promise<number> {
     if (this.bySector.has(s.index)) return 0;
-    this.bySector.set(s.index, []);
+    const mark: StaticObject[] = [];
+    this.bySector.set(s.index, mark);
     const read = async (rid: number) => (rid && this.store.has(rid) ? this.store.read(rid) : null);
     const list = sectorStatics(s, await read(s.sid), await read(s.sidi));
+    // reset() while reading (a world change): these are the old world's statics, not the next one's.
+    if (this.bySector.get(s.index) !== mark) return 0;
     this.addStatics(s.index, list);
     return list.length;
   }
