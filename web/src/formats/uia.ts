@@ -14,6 +14,8 @@ import { Reader, cString } from './bin';
  *   0x000 u32 text hAlign (1 left, 2 right, 3 centre)   0x004 u32 text vAlign (5 top, 6 bottom, 7 middle)
  *   0x00c..0x03c u32 x 13: per-class parameters (slider range, list sizes, padding ...)
  *   0x040 u32 19 (record version)
+ *   0x04c u32 SnapTo_TopLeft, 0x050 u32 SnapTo_BottomRight (see UIA_SNAP): where the widget's corners stay when its
+ *         parent (the screen, for a root) changes size
  *   0x058 u32 text flags (0x100 = has text)
  *   0x05c i32 x, y, w, h       design-space rect (pixels at the design size), absolute, not parent-relative
  *   0x06c u32 text string id (stringtable_client), 0x070 u32 tooltip/help string id
@@ -51,6 +53,23 @@ export const UIA_FONT: Record<number, { px: number; line: number; ffa: string }>
   2: { px: 12, line: 17, ffa: 'frankgoth_medium' }, 3: { px: 13, line: 18, ffa: 'frankgoth_large' },
 };
 
+/**
+ * SnapTo values (record 0x04c SnapTo_TopLeft, 0x050 SnapTo_BottomRight; property names from client.dll's
+ * cuiwidgetmanager.cpp, the client's saved UI state writes `<SnapTo loc="%i"/>`). Established from where the 7,138
+ * widgets sit in their parents: Player_Window 10 (top right), ToolBar 7 (top centre), Chat 11 (bottom left), Map 12,
+ * Compass 8, message boxes 13; children of the resizable Chat/Map windows pair e.g. 9 (title, top-left) with 2
+ * (stretches to the right edge) or 12 (lists, stretch both ways), and sliders' scroll-down buttons use 4 (bottom).
+ * Each value names the parent point the corner keeps its distance to; 0 is none (the design position, top-left).
+ * 1 and 3 never occur; they are inferred as Left and Top.
+ */
+export const UIA_SNAP: Record<number, { h: 'l' | 'c' | 'r' | ''; v: 't' | 'm' | 'b' | ''; name: string }> = {
+  0: { h: '', v: '', name: 'None' }, 1: { h: 'l', v: '', name: 'Left' }, 2: { h: 'r', v: '', name: 'Right' },
+  3: { h: '', v: 't', name: 'Top' }, 4: { h: '', v: 'b', name: 'Bottom' }, 5: { h: 'l', v: 'm', name: 'Left' },
+  6: { h: 'r', v: 'm', name: 'Right' }, 7: { h: 'c', v: 't', name: 'TopCenter' }, 8: { h: 'c', v: 'b', name: 'BottomCenter' },
+  9: { h: 'l', v: 't', name: 'TopLeft' }, 10: { h: 'r', v: 't', name: 'TopRight' }, 11: { h: 'l', v: 'b', name: 'BottomLeft' },
+  12: { h: 'r', v: 'b', name: 'BottomRight' }, 13: { h: 'c', v: 'm', name: 'Center' },
+};
+
 export interface UiaKey { sx: number; sy: number; ms: number }
 export interface UiaImage {
   state: number;
@@ -77,6 +96,9 @@ export interface UiaWidget {
   textId: number;
   helpId: number;
   textFlags: number;
+  /** SnapTo_TopLeft / SnapTo_BottomRight (UIA_SNAP). */
+  snapTL: number;
+  snapBR: number;
   /** Font class: 1 tiny, 0 small, 2 medium, 3 large (resource/fonts/FranklinGothic/frankgoth_*.ffa). */
   font: number;
   flags: number;
@@ -127,7 +149,7 @@ function readWidget(bytes: Uint8Array, r: Reader, index: number): { w: UiaWidget
     action: String.fromCharCode(...bytes.subarray(offset + 0x2c8, offset + 0x2cc)).replace(/\0.*$/, ''),
     hAlign: u(0x00), vAlign: u(0x04),
     x: i(0x5c), y: i(0x60), w: i(0x64), h: i(0x68),
-    textId: u(0x6c), helpId: u(0x70), textFlags: u(0x58), flags: u(0x74), font: u(0x78),
+    textId: u(0x6c), helpId: u(0x70), textFlags: u(0x58), flags: u(0x74), font: u(0x78), snapTL: u(0x4c), snapBR: u(0x50),
     fxRid: u(0x98), fxScale: v.getFloat32(offset + 0x9c, true),
     tints: [u(0xa0), u(0xa4), u(0xa8), u(0xac)],
     styles, selectColor: u(0x2b4), images: [], children: [], params,
