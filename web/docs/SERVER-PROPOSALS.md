@@ -31,8 +31,9 @@ like the retail client.
 **Status:** fixed for jack-out in mxo-hd PR 1166 (`6ea9f0b0`). On `80 fe 00` the server now releases the character at once:
 a headless relog was accepted 627 ms after close. A plain socket close or a dropped connection still waits for the 30 s
 timeout. Release on margin close was left out on purpose, because world re-entry uses the margin entry. The browser
-client keeps its select retry, which still covers reloads and crashes. Re-check our `?e2e=jackout` release time once a
-server build with the fix is vendored into `.local/`.
+client keeps its select retry, which still covers reloads and crashes. Confirmed on mxo-hd `93bd36ca4`, built from a
+`git archive` copy under `.local/` and vendored: `?e2e=jackout` passes. After the jack-out, character select succeeded
+in 86 ms with 0 retries, against 32,348 ms and 16 retries on the older build.
 
 **What:** when the margin TCP connection of a session closes, or a client sends a logout, release the character at once
 instead of waiting for 30 s of UDP silence.

@@ -3,6 +3,17 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Jack-out release confirmed with mxo-hd `93bd36ca4`
+
+- mxo-hd `93bd36ca4` includes PR 1166 (release on `80 fe 00`). It was built from a `git archive` copy in
+  `.local/src-93bd36ca4`, with no mxo-hd checkout touched, and vendored into `.local/hds` and `.local/headless`. The
+  previous build is kept as `.local/*-pre93bd`.
+- **Result:** `?e2e=jackout` passes. Select after the jack-out succeeds in 86 ms with 0 retries, against 32.3 s and 16
+  retries before. Countdown, select and re-entry Δ 0 are unchanged.
+- The client keeps its select retry for reloads and crashes; plain socket closes still wait the server's 30 s.
+- **Running against this build:** pass `--repo <abs path to .local/src-93bd36ca4>` so the throwaway schema matches the
+  server.
+
 ## 2026-11-25: Final integrated sweep on master (`bd864f9`)
 
 - **Fixes merged:** a world-generation guard (`2c590b4`). The server's late views between `81 07` and `06`, and loads
