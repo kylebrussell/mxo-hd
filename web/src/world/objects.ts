@@ -304,6 +304,8 @@ export class ObjectIndex {
       if (o.door) this.stats.doors++;
     }
     this.stats.sectors++; this.stats.statics = this.statics.length;
+    // Views that came before their sector's statics (a booth's view arrives with the spawn): match them now.
+    for (const v of this.views.values()) if (!v.statik) v.statik = this.matchStatic(v.entity);
   }
 
   /** Forget everything (a world change: the next world's statics come in through addStatics). */
@@ -409,6 +411,26 @@ export class ObjectIndex {
     return [...l].sort((a, b) => score(a) - score(b))[0];
   }
 
+  /** The static a server view stands for: the 08 creation's static id, else the static at the same place. */
+  private matchStatic(e: Entity): StaticObject | null {
+    const pos = e.pos ?? attrPosition(e.attrs.Position);
+    const sid = this.createdStatic.get(e.view);
+    let statik = sid !== undefined ? this.resolve(sid, e) : null;
+    // Without a static id: the static at the same place (x, z within 20; the server's door stands at its CSV
+    // position, 145 above the record's floor-level origin), the same goid first, else another door for a door.
+    if (!statik && pos) {
+      const isDoor = DOOR_CLASSES.has(objectClass(e.goid)?.id ?? -1);
+      let best = Infinity;
+      for (const o of this.statics) {
+        if (Math.abs(o.pos[1] - pos[1]) > 300 || !(o.goid === e.goid || (isDoor && o.door))) continue;
+        // Height counts too: doors of one stairwell stand on top of each other (Slums 0x3930019d / 0x39300162).
+        const d = Math.hypot(o.pos[0] - pos[0], o.pos[2] - pos[2]) + Math.abs(o.pos[1] + DOOR_ABOVE_RECORD - pos[1]) * 0.1 + (o.goid === e.goid ? 0 : 1);
+        if (d < 20 && d < best) { best = d; statik = o; }
+      }
+    }
+    return statik;
+  }
+
   /**
    * The nav gate (NavWorld.gate): a crossing between outdoors and an interior, or between two interior meshes, is
    * shut where a door stands (within 120 units, same floor) unless the server has that door open.
@@ -435,22 +457,7 @@ export class ObjectIndex {
     }
     let v = this.views.get(e.view);
     if (!v) {
-      const pos = e.pos ?? attrPosition(e.attrs.Position);
-      const sid = this.createdStatic.get(e.view);
-      let statik = sid !== undefined ? this.resolve(sid, e) : null;
-      // Without a static id: the static at the same place (x, z within 20; the server's door stands at its CSV
-      // position, 145 above the record's floor-level origin), the same goid first, else another door for a door.
-      if (!statik && pos) {
-        const isDoor = DOOR_CLASSES.has(objectClass(e.goid)?.id ?? -1);
-        let best = Infinity;
-        for (const o of this.statics) {
-          if (Math.abs(o.pos[1] - pos[1]) > 300 || !(o.goid === e.goid || (isDoor && o.door))) continue;
-          // Height counts too: doors of one stairwell stand on top of each other (Slums 0x3930019d / 0x39300162).
-          const d = Math.hypot(o.pos[0] - pos[0], o.pos[2] - pos[2]) + Math.abs(o.pos[1] + DOOR_ABOVE_RECORD - pos[1]) * 0.1 + (o.goid === e.goid ? 0 : 1);
-          if (d < 20 && d < best) { best = d; statik = o; }
-        }
-      }
-      v = { entity: e, statik, state: null, history: [] };
+      v = { entity: e, statik: this.matchStatic(e), state: null, history: [] };
       this.views.set(e.view, v);
       this.stats.views = this.views.size;
     }
@@ -614,6 +621,14 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   clear(): void {
     for (const k of [...this.shown.keys()]) this.hide(k);
     this.views.clear();
+  }
+
+  /** A world change: nothing drawn, no statics, views or elevator data left (model and clip caches stay). */
+  reset(): void {
+    this.clear();
+    this.resetIndex();
+    this.transport.clear();
+    this.renderer.update(0);
   }
 }
 
