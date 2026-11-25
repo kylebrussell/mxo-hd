@@ -23,13 +23,15 @@ captures of the exploration runs (`explore-*.jsonl`).
 | Part | Code | Tests |
 |---|---|---|
 | Protocol records: world change, Loading Area, jack-out, booths, hardline travel, elevators | `src/net/session.ts` | `tests/session-net.test.ts` (7) |
-| The lifecycle state machine | `src/game/session.ts` | `tests/session.test.ts` (6) |
+| The lifecycle state machine | `src/game/session.ts` | `tests/session.test.ts` (8) |
 | `.hdl` hardline networks | `src/formats/hdl.ts` | `tests/session-net.test.ts` (2) |
 | `cooked_cod` elevator floors (CODF TransportSpace) | `src/formats/codf.ts` | `tests/codf.test.ts` (2) |
 | Character select lineup, its looks | `src/game/select.ts` | — |
 | rsivalues row packed into RSIDescription | `src/game/rsi-pack.ts` | `tests/rsi-pack.test.ts` (3) |
 | Session panel: booth menu, hardline picker, prompts, jack-out countdown, floor list | `src/game/session-panel.ts` | — |
 | GPU memory accounting and leak tracing | `src/game/memory.ts` | — |
+| World generation: stale views and loads after an unload | `src/game/session.ts` (`acceptsViews`, `token`) | `tests/session.test.ts` (2) |
+| Select retry while the server holds the character | `src/net/client.ts` (`selectRetryable`) | `tests/client-select.test.ts` (3) |
 | Booths drawn; elevator shafts; usable objects; index reset | `src/world/objects.ts` | `tests/codf.test.ts` |
 | The flaky indoor leg (see below) | `src/world/nav.ts` | `tests/nav.test.ts` |
 
@@ -233,8 +235,98 @@ Final run, five world changes:
 | Character textures and cached looks kept for good | +7.3 MiB, 78 textures per new district | memory snapshots |
 | The sky's layer buffers | 3 per world | the trace |
 | The combat FX renderer's buffers and textures | per combat mount, one per world | the trace |
+| Ghost entities from self views sent between an 81 07 and its 06 | 80 buffers, 25 textures, about one change in five | the leak check, then the run's view log |
+| FX texture reads finishing after `dispose()` | per texture in flight | code reading |
 
 Before these fixes the unloaded level grew by 14 buffers per world change.
+
+### The world-change race (fixed)
+
+**Symptom.** On master ec69162, `?e2e=travel` failed its leak check about once in five world changes. After unload 3
+(International → Slums) the GPU held 113 buffers and 51 textures, against 33 and 26 after the other four: 80 buffers
+and 25 textures too many, gone again after the next unload.
+
+**Cause.** Between an 81 07 and its 06, the server still sends self-view creations under the old transport's view ids.
+Seen live (`?trace`, 18 world changes):
+- one view list came 71 ms after the 81 07 and 53 ms before the 06;
+- it created the observer WebWatcher (view 197) and Agent Wilson (198) at their Slums spots;
+- after our 05, the server created both again as views 222 and 223.
+
+The server never deletes the old ids, because its views were reset with the transport. Before the fix the old ids
+stayed in the entity store as ghost duplicates, each with its avatar model and textures, until the next unload's
+`world.clear()`. Whether the leak check counted them depended on timing:
+- the view list has to arrive while `teardownWorld` waits on `onSubmittedWorkDone`;
+- the avatar has to load before the after-unload snapshot.
+
+In that run the view list came 1 ms after the snapshot, so it passed. In the coordinator's run, three avatars' worth
+(80 buffers, 25 textures) came in before it.
+
+**Fix: a world generation** (`src/game/session.ts`):
+- **`generation`** goes up at the 81 07, at the jack-out's 80 fe 00, and at every unload the host does
+  (`bumpGeneration()` in `teardownWorld`, so also for character select, login and logout).
+- **`acceptsViews()`** is false between an 81 07 and its 06 (`changing`) and after 80 fe 00 (`leaving`). While it is
+  false, `play.ts` drops the self view lists and creation hints and counts them in `session.droppedViews`. The travel
+  e2e reports the count under `leak.droppedViews`, and the log says it once per world change. The new world's
+  creations come only after our 05, which is after the 06.
+- **`token()`** marks work started for one world. Work that finishes after the world is left drops its result, and
+  nothing of the old world is adopted by the next. Code reading found three places that needed it:
+
+  | Place | What could be adopted after an unload |
+  |---|---|
+  | `loadNav` (also run by `ensureNav` while walking) | the old sector's nav, statics and elevator data, added to the next world |
+  | `WorldObjects.addSector` | statics read across a `reset()`. It now checks its own `bySector` entry; door models would otherwise be drawn at old-world spots |
+  | `FxRenderer` | a texture read still in flight at `dispose()`, uploaded into a dead renderer and never freed (a permanent leak). It is now dropped before upload |
+
+**The leak check is stricter now:** after the first unload, buffers must match as well as textures, plus less than
+1 MiB of growth. No settle wait was added.
+
+**Tests** (`tests/session.test.ts`):
+- views are refused between 81 07 and 06 and after 80 fe 00;
+- a load started in the Slums that finishes after the 81 07 and its 06 is destroyed, while loads that finish in their
+  own world are adopted;
+- `bumpGeneration()` makes older tokens stale.
+
+**Live results** after the fix (disposable server, `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`): see "Leak fix
+runs" below.
+
+### Character select during the server's 30 s hold (fixed)
+
+**Symptom.** `?e2e=pad` was started less than 30 s after an earlier run's session ended, and the run aborted with
+`e2e.error: "no world session"`.
+
+**Cause.** The HUD mounts before select and pings every 3 s (`src/ui/uia/hud.ts`). While the server still held the
+character, the proxy refused each select with "already in use". It also answered each ping with "no world session".
+`ProxyClient.next()` failed on any proxy error, so a select still running on the proxy was rejected by the ping's
+error, and the retry loop gave up.
+
+**Fix:**
+- `next()` skips errors that answer a stray rpc or view (`isStrayProxyError`).
+- The select retry in `enterWorld` (every e2e mode and normal play) uses `selectRetryable`: "already in use", and
+  "no world session" after an in-use refusal.
+- Tests in `tests/client-select.test.ts` use a fake WebSocket. A select resolves through two stray errors, and a
+  select's own refusal still rejects.
+- Live: every `?e2e=travel` run below started within 30 s of the previous page. Each select rode out 15 in-use
+  refusals and the pings' errors in between, and was up after about 30 s.
+
+### Leak fix runs (e196f19, one disposable server, `?trace`)
+
+Every page was started less than 30 s after the previous one ended, so each select first waited out the server's hold.
+
+| Run | Result | After-unload GPU, unloads 1–5 | Trips (ms) | Dropped view lists |
+|---|---|---|---|---|
+| `?e2e=travel` 1 | pass (base, 5 trips, respawn, elevator, leak) | 241.09 MiB, 33 buffers, 26 textures each time | 4,084 / 3,611 / 3,239 / 3,375 / 3,370 | 0 |
+| `?e2e=travel` 2 | pass | the same | 3,943 / 3,470 / 3,728 / 3,377 / 3,243 | 0 |
+| `?e2e=travel` 3 | pass | the same | 4,184 / 3,475 / 3,577 / 3,882 / 3,530 | 1 |
+| `?e2e=relog` | pass: indoor 0 legs blocked, 0 retries; relayed 33/33; relog distance 0; observer deleted our view after 30.6 s; select pass | — | — | — |
+| `?e2e=pad` | pass (select rode out 15 refusals over 30.3 s; the run that used to abort) | — | — | — |
+
+- **Run 3:** the server's late view list came 5 ms after the 81 07, while `teardownWorld` was still waiting and 4 ms
+  before the after-unload snapshot: the case the coordinator hit. It was dropped, and the snapshot was clean.
+- **The trace** (`?trace`) listed nothing alive at the last unload in any run.
+- **Evidence** (session notes, `session-evidence/`):
+  - `leakfix-diagnosis.txt`: the log of the late creations before the fix;
+  - `leakfix-travel-run1.json`, `-run2.json` and `-run3.json`, with run 3's drop log;
+  - `leakfix-relog.json`.
 
 ### `?e2e=jackout` (final run, after the merge of master)
 
