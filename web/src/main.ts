@@ -14,6 +14,8 @@ import { AssetStore } from './assets';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
+import { pickInstallFolder } from './platform/filelist-fs';
+import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { World } from './world/world';
 import { PRESET_NAMES, SettingsStore, worldQuality, type PresetName } from './render/settings';
 import { SettingsPanel } from './render/settings-panel';
@@ -359,11 +361,13 @@ function tick(now: number) {
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- wiring
+// [platform] the directory picker, or <input webkitdirectory> where there is none (?picker=input forces it)
 $('pick').addEventListener('click', async () => {
-  if (!('showDirectoryPicker' in window)) { log('this browser has no directory picker; use the dev server route'); return; }
-  const dir = await (window as any).showDirectoryPicker({ mode: 'read' });
-  await useInstall(new DirectoryHandleFS(dir));
+  const f = await pickInstallFolder({ forceInput: new URLSearchParams(location.search).get('picker') === 'input', directoryHandle: (d) => new DirectoryHandleFS(d) }).catch((e) => { log('error: ' + (e as Error).message); return null; });
+  if (f) await useInstall(f);
 });
+// [platform] no WebGPU: a message instead of a blank page
+void checkWebGPU().then((g) => { if (!g.ok) showFatal(webgpuMessage(g)); });
 $('dev').addEventListener('click', () => useInstall(new HttpRangeFS()));
 $('world').addEventListener('change', () => pickWorld());
 $('load').addEventListener('click', () => load());

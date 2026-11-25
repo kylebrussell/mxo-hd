@@ -96,6 +96,8 @@ export interface RendererOptions {
    */
   post?: boolean;
   settings?: SettingsStore;
+  /** [input/platform] false: don't use BC textures even where the GPU has them (tests the WASM decode fallback, ?bc=0). */
+  bc?: boolean;
 }
 
 export interface FrameContext {
@@ -340,7 +342,7 @@ export class Renderer {
     if (!adapter) throw new Error('no WebGPU adapter');
     const r = new Renderer();
     const features: GPUFeatureName[] = [];
-    if (adapter.features.has('texture-compression-bc')) { features.push('texture-compression-bc'); r.bc = true; }
+    if (adapter.features.has('texture-compression-bc') && opts.bc !== false) { features.push('texture-compression-bc'); r.bc = true; }
     if (adapter.features.has('timestamp-query')) features.push('timestamp-query');
     r.device = await adapter.requestDevice({
       requiredFeatures: features,

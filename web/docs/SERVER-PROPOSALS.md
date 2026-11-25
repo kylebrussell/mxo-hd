@@ -122,6 +122,9 @@ dead NPC.
 
 ## 7. Clamp the round's damage fields before writing them (combat, small bug)
 
+**Status:** fixed in mxo-hd PR 1162 (`7a2087bf`): every round damage slot goes out as clamp(damage, 0, 65535) via
+`CombatInterlock.WireDamage`, for NPC fights and PvP. The client keeps its guard for older servers.
+
 **What:** in `CombatHandler.cs` (around line 433) the round result writes `(UInt16)outcome.DamageToPlayer` unclamped,
 while the damage actually applied is `Math.Max(0, outcome.DamageToPlayer)` (line 414). Write the clamped value (and
 the same for the NPC side if it can go negative).
