@@ -52,6 +52,6 @@ export default defineConfig(({ mode }) => ({
     // The game proxy (proxy/, `npm run proxy`) behind the same origin: /proxy/ws and its dev-only /proxy/dev/* evidence routes.
     proxy: { '/proxy': { target: `http://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5175}`, ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
   },
-  build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html') } } },
+  build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html'), chars: resolve(__dirname, 'chars.html') } } },
   test: { include: ['tests/**/*.test.ts'] },
 }) as any);

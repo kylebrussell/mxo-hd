@@ -22,6 +22,7 @@ import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
 import { loadDistrict, loadWorldIndex, nearestSectors } from './world/district';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
+import { mountHud, type Hud } from './ui';
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -48,6 +49,7 @@ let renderer: Renderer | undefined;
 let markers: MarkerRenderer | undefined;
 let wasm: MxoWasm | undefined;
 let client: ProxyClient | undefined;
+let gameHud: Hud | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
 let thirdPerson = params.has('third');
@@ -129,6 +131,8 @@ async function login() {
   world.clear(); watch.clear();
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
+  gameHud?.destroy();
+  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {

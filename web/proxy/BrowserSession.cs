@@ -11,7 +11,7 @@ namespace MxoProxy;
 /// WorldSession), so the browser needs no legacy crypto and a throttled background tab can't get the player dropped.
 ///
 /// Browser to proxy:  {t:"login", user, pass} {t:"select", charId} {t:"rpc", hex} {t:"view", hex} {t:"logout"}
-/// Proxy to browser:  {t:"hello"} {t:"auth", userId, characters} {t:"margin"} {t:"udp"}
+/// Proxy to browser:  {t:"hello"} {t:"auth", userId, characters} {t:"margin", charId, sections, records[{type,name,hex}]} {t:"udp"}
 ///                    {t:"rpc", src, n, hex} {t:"view", src, hex} {t:"creation", src, view, goid, spawn, name, attrs}
 ///                    {t:"problem", src, text} {t:"error", text}
 /// The proxy doesn't interpret game records: the browser decodes RPCs and view lists (src/net/protocol.ts).
@@ -119,7 +119,14 @@ public sealed class BrowserSession : IDisposable
                     throw;
                 }
                 CharId = charId;
-                await SendAsync(new { t = "margin", charId, sections = margin.CharacterData.Keys.OrderBy(k => k).ToArray() });
+                // The character data blocks as the margin sent them (one per data type, the 0x0c UI chunks joined), raw:
+                // the browser decodes them (src/net/margin.ts), as it does RPCs.
+                await SendAsync(new
+                {
+                    t = "margin", charId, sections = margin.CharacterData.Keys.OrderBy(k => k).ToArray(),
+                    records = margin.CharacterData.OrderBy(kv => kv.Key)
+                        .Select(kv => new { type = kv.Key, name = MarginTypeName(kv.Key), hex = WireFormat.ToHex(kv.Value) }).ToArray(),
+                });
                 // Margin must stay open for the whole world session (the server answers the UDP open on it).
                 world = new WorldSession(server.Host, server.WorldPort);
                 pump = Task.Run(() => PumpAsync(world, "self", stop.Token));
@@ -142,6 +149,15 @@ public sealed class BrowserSession : IDisposable
                 throw new InvalidOperationException("unknown message " + type);
         }
     }
+
+    /// <summary>Margin character data types (hds/margin/MarginClient.cs loadCharacter), as a tag for the browser.</summary>
+    public static string MarginTypeName(byte type) => type switch
+    {
+        0x01 => "unknown01", 0x02 => "background", 0x03 => "buddies", 0x04 => "unknown04", 0x05 => "inventory",
+        0x06 => "loadedAbilities", 0x07 => "knownAbilities", 0x08 => "hardlines", 0x09 => "accessNodes",
+        0x0a => "recipes", 0x0b => "contacts", 0x0c => "ui", 0x0d => "motd", 0x0e => "unknown0e", 0x0f => "end",
+        _ => $"type{type:x2}",
+    };
 
     /// <summary>Forwards whatever the world session has received since the last look, in arrival order.</summary>
     public static async Task PumpLoopAsync(WorldSession world, Func<object, Task> send, string src, CancellationToken cancel)
