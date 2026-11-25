@@ -46,9 +46,9 @@ export const RSI_FIELDS = [
 ] as const;
 export type RsiField = (typeof RSI_FIELDS)[number];
 export type RsiValues = { sex: number; body: number } & Record<RsiField, number>;
-/** Which colour field recolours each category (index into the 11 item fields). */
-export const CATEGORY_COLOR: Partial<Record<number, RsiField>> = {
-  2: 'shirtcolor', 3: 'coatcolor', 4: 'pantscolor', 5: 'shoecolor', 7: 'glassescolor', 8: 'haircolor', 10: 'facialdetailcolor',
+/** Which colour field picks each category's colour option (COPT index). */
+export const CATEGORY_COLOR: Record<string, RsiField> = {
+  SHIRT: 'shirtcolor', COAT: 'coatcolor', PANTS: 'pantscolor', SHOES: 'shoecolor', GLASSES: 'glassescolor', HAIR: 'haircolor', FACIAL_HAIR: 'facialdetailcolor',
 };
 
 const u16At = (d: Uint8Array, c: Chunk, o = 0) => d[c.offset + o] | (d[c.offset + o + 1] << 8);

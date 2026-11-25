@@ -184,7 +184,7 @@ export class CharacterLibrary {
       const variant = comp.variants.find((x) => x.condition.trim() && conditionHolds(x.condition, tags))
         ?? comp.variants.find((x) => !x.condition.trim()) ?? comp.variants[0];
       if (!variant) continue;
-      const colorField = CATEGORY_COLOR[cat];
+      const colorField = CATEGORY_COLOR[lib.categories[cat].name];
       const copt = colorField && comp.colors.length ? comp.colors[v[colorField]] : undefined;
       for (const p of variant.parts) {
         const part: MoaPart = copt && p.flags & 2 ? mergeMaterial(p, copt) : p;
@@ -193,7 +193,7 @@ export class CharacterLibrary {
         const catName = lib.categories[cat].name;
         let base = 0;
         if (catName === 'HEAD' && lod.kind === 5) base = await child('head');
-        // Hand-space pieces sit within ~15 units of the origin; left-hand fingers point to +z, right-hand to -z.
+        // Hand-space pieces sit near the origin; left-hand fingers point to +z, right-hand ones to -z.
         else if (inHandSpace(lod)) base = await child(centroid(lod, 2) >= 0 ? 'left' : 'right');
         const piece = await this.piece(part, rig, base, notes, lod);
         if (piece) pieces.push(piece);
@@ -269,10 +269,14 @@ function mergeMaterial(p: MoaPart, c: MoaPart): MoaPart {
   return { ...p, library: keep ? p.library : c.library, material: keep ? p.material : c.material, textures, params: { ...p.params, ...c.params } };
 }
 
+/**
+ * Hand-skeleton space: every vertex within 30 units of the origin (body-space arm and hand meshes are 20-60 units out)
+ * and skinned to finger bones (indices 4-15 of the 18-bone hand skeleton, never a pelvis/leg bone index >= 18).
+ */
 function inHandSpace(l: MgaLod): boolean {
   let m = 0;
   for (let i = 0; i < l.positions.length; i++) m = Math.max(m, Math.abs(l.positions[i]));
-  return m < 18;
+  return m < 30 && l.bones.every((b) => b < 18) && l.bones.some((b) => b >= 4 && b <= 15);
 }
 function centroid(l: MgaLod, axis: number): number {
   let s = 0;
