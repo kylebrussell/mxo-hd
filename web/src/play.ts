@@ -27,6 +27,8 @@ import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
 import { loadWorldIndex, nearestSectors } from './world/district';
 import { World } from './world/world';
+import { SettingsPanel } from './render/settings-panel';
+import { worldQuality } from './render/settings';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav } from './world/nav';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
@@ -131,9 +133,15 @@ watch.on((what, e) => {
 });
 
 // ---------------------------------------------------------------- install
+let gfxPanel: SettingsPanel | undefined;
 async function useInstall(fs: InstallFS) {
   wasm ??= await MxoWasm.load();
   renderer ??= await Renderer.create(canvas);
+  if (!gfxPanel) {
+    // [render] graphics settings (F10): presets drive the post chain and the world's streaming distances
+    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => renderer?.host?.chain });
+    renderer.settings.subscribe((s) => streaming?.setQuality(worldQuality(s)));
+  }
   if (!markers) {
     markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
     renderer.drawables.add(markers);
@@ -232,7 +240,7 @@ async function enterWorld(charId: number, handle: string) {
   const t1 = performance.now();
   // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts).
   streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? 'medium', log });
+  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
   await streaming.ready(spawn);
   const g = { stats: { triangles: streaming.stats().triangles } };
   const t2 = performance.now();
@@ -706,10 +714,7 @@ let lastRenderCpuMs = 0;
 function drawFrame(now: number, dt: number) {
   drawEntities(now, dt);
   if (renderer) {
-    if (canvas.width !== canvas.clientWidth * devicePixelRatio || canvas.height !== canvas.clientHeight * devicePixelRatio) {
-      canvas.width = Math.max(1, canvas.clientWidth * devicePixelRatio);
-      canvas.height = Math.max(1, canvas.clientHeight * devicePixelRatio);
-    }
+    // [render] canvas sizing (device pixels), render scale and the post chain happen in renderer.render
     streaming?.update(cam.pos);
     combat?.frame(now, dt, cam.pos, cameraBasis(cam).f);
     lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;

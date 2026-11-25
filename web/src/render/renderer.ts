@@ -18,6 +18,12 @@
 import { Camera, frustumPlanes, mul4, perspectiveReversedLH, viewLH } from './math';
 import type { DecodedTexture, StyleDesc } from '../world/bundle';
 import { LAYOUT_PNTL } from '../world/bundle';
+// [render] post chain, settings, shadows, colour space (src/render/post/*, settings.ts)
+import { FrameHost } from './post/frame';
+import { FrameFeatures, featuresWgsl } from './post/features';
+import { scene, type MotionContext } from './post/contract';
+import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
+import { SettingsStore } from './settings';
 
 export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
 
@@ -40,7 +46,7 @@ struct Frame {
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var lmSamp: sampler;
-`;
+${featuresWgsl(0, 3)}`;
 const FRAME_BYTES = 64 + 16 * 8 + 64 + 64 + 16;
 
 export interface Lighting {
@@ -83,6 +89,13 @@ export interface RendererOptions {
   anisotropy?: number;
   /** 'gamma' (D3D9-like: textures and lighting maths in gamma space, default) or 'srgb' (textures sampled as sRGB). */
   colorSpace?: 'gamma' | 'srgb';
+  /**
+   * [render] Render through the post chain (src/render/post: HDR targets, TAA/MSAA/FXAA, SSAO, bloom, tonemap,
+   * upscaling, shadows), driven by `settings`. Default on; render(cam, canvas, target) with an explicit target
+   * bypasses it.
+   */
+  post?: boolean;
+  settings?: SettingsStore;
 }
 
 export interface FrameContext {
@@ -110,6 +123,10 @@ export interface Drawable {
   drawBackground?(f: FrameContext): void;
   draw?(f: FrameContext): void;
   drawTransparent?(f: FrameContext): void;
+  /** [render] Sun shadow casting into one cascade (post/shadows.ts). */
+  drawShadow?(ctx: ShadowContext): void;
+  /** [render] Motion vectors for things that move (post/contract.ts); static geometry needs none. */
+  drawMotion?(ctx: MotionContext): void;
 }
 
 export interface FrameStats { drawCalls: number; triangles: number; cpuMs: number }
@@ -149,20 +166,25 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   let toEye = f.eye.xyz - i.wp;
   var n = normalize(i.n);
   if (dot(n, toEye) < 0.0) { n = -n; } // two-sided lighting, whatever the winding
-  ${s.flat ? 'let c = f.flatColor;' : 'let c = textureSample(baseTex, samp, i.uv);'}
+  ${s.flat ? 'let c = vec4f(toScene(f.flatColor.rgb), f.flatColor.a);' : 'let c = textureSampleBias(baseTex, samp, i.uv, mipBias());'}
   ${s.env ? `let r = reflect(-normalize(toEye), n);
   let m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0)) + 1e-4;
-  let e = textureSample(envTex, samp, r.xy / m + vec2f(0.5)).rgb;` : ''}
+  let e = textureSampleBias(envTex, samp, r.xy / m + vec2f(0.5), mipBias()).rgb;` : ''}
   ${lm ? 'let lmc = textureSample(lmTex, lmSamp, i.luv).rgb;' : ''}
   ${s.alphaTest ? `if (c.a < ${Math.max(0.004, s.alphaRef).toFixed(4)}) { discard; }` : ''}
   ${s.fullbright ? 'let light = vec3f(1.0);'
-    : lm ? 'let light = f.interior.rgb + lmc * f.interior.w;'
-    : 'let light = f.ambient.rgb + f.sunColor.rgb * max(dot(n, f.sunDir.xyz), 0.0);'}
+    : lm ? 'let light = lightTerm(f.interior.rgb + lmc * f.interior.w, vec3f(0.0), 1.0);'
+    // [render] sun shadows + the colour-space-aware light curve (features.ts)
+    : `let ndl = max(dot(n, f.sunDir.xyz), 0.0);
+  var sh = 1.0;
+  if (ndl > 0.0) { sh = shadowFactor(i.wp, n); }
+  let light = lightTerm(f.ambient.rgb, f.sunColor.rgb * ndl, sh);`}
   var rgb = c.rgb * light;
+  ${s.fullbright || s.blend === 'additive' ? 'rgb = emissive(rgb);' : ''}
   ${s.env ? 'rgb = rgb + (1.0 - c.a) * e;' : ''}
   let d = length(toEye);
   let t = clamp((d - f.fog.x) / max(f.fog.y - f.fog.x, 1.0), 0.0, 1.0) * f.fog.z * f.fog.w;
-  ${s.blend === 'additive' ? 'rgb = rgb * (1.0 - t);' : s.blend === 'multiply' ? 'rgb = mix(rgb, vec3f(1.0), t);' : 'rgb = mix(rgb, f.fogColor.rgb, t);'}
+  ${s.blend === 'additive' ? 'rgb = rgb * (1.0 - t);' : s.blend === 'multiply' ? 'rgb = mix(rgb, vec3f(1.0), t);' : 'rgb = fogMix(rgb, f.fogColor.rgb, t);'}
   let outc = vec4f(rgb, ${s.blend === 'opaque' || s.blend === 'alphaTest' ? '1.0' : 'c.a'});
   ${mv ? 'return FOut(outc, vec4f(i.cur.xy / i.cur.w - i.prev.xy / i.prev.w, 0.0, 1.0));' : 'return outc;'}
 }`];
@@ -178,7 +200,7 @@ const SRGB: Record<string, GPUTextureFormat> = {
   'rgba8unorm': 'rgba8unorm-srgb', 'bgra8unorm': 'bgra8unorm-srgb',
 };
 
-interface TexEntry { tex: GPUTexture; view: GPUTextureView; bytes: number; refs: number; used: number }
+interface TexEntry { tex: GPUTexture; view: GPUTextureView; srgbView?: GPUTextureView; bytes: number; refs: number; used: number }
 
 /** GPU textures by key (texture rid or lightmap key), with reference counts for eviction. */
 export class TextureCache {
@@ -188,25 +210,36 @@ export class TextureCache {
   version = 0;
   /** Bumped when a texture is destroyed: every cached bind group rebuilds. */
   epoch = 0;
-  /** Upload colour textures as *-srgb formats (RendererOptions.colorSpace 'srgb'); lightmaps stay linear. */
-  srgb = false;
+  /**
+   * [render] Colour textures are uploaded once with an -srgb view format; `srgb` picks which view view() returns
+   * (true: decoded to linear light by the sampler, for the HDR chain; false: the original's gamma-space values).
+   * Lightmaps (string keys) are data and always use the plain view. Toggling bumps `epoch` so bind groups rebuild.
+   */
+  private _srgb = false;
+  get srgb(): boolean { return this._srgb; }
+  set srgb(v: boolean) { if (v !== this._srgb) { this._srgb = v; this.epoch++; } }
   constructor(private device: GPUDevice) {}
 
   has(k: number | string): boolean { return this.m.has(k); }
-  view(k: number | string): GPUTextureView | undefined { const e = this.m.get(k); if (e) e.used = performance.now(); return e?.view; }
+  view(k: number | string): GPUTextureView | undefined {
+    const e = this.m.get(k);
+    if (!e) return undefined;
+    e.used = performance.now();
+    return this._srgb && e.srgbView ? e.srgbView : e.view;
+  }
   get count(): number { return this.m.size; }
 
   add(t: DecodedTexture): void {
     if (this.m.has(t.key)) return;
     const d = this.device;
-    const format = this.srgb && typeof t.key === 'number' ? SRGB[t.format as string] ?? t.format : t.format;
-    const tex = d.createTexture({ size: [t.width, t.height], format, mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const srgbFmt = typeof t.key === 'number' ? SRGB[t.format as string] : undefined;
+    const tex = d.createTexture({ size: [t.width, t.height], format: t.format, viewFormats: srgbFmt ? [srgbFmt] : [], mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     t.mips.forEach((m, level) => {
       d.queue.writeTexture({ texture: tex, mipLevel: level }, m.data, { bytesPerRow: m.bytesPerRow, rowsPerImage: m.rowsPerImage }, [m.width, m.height]);
     });
     const prev = this.pendingRefs.get(t.key) ?? 0;
     this.pendingRefs.delete(t.key);
-    this.m.set(t.key, { tex, view: tex.createView(), bytes: t.bytes, refs: prev, used: performance.now() });
+    this.m.set(t.key, { tex, view: tex.createView(), srgbView: srgbFmt ? tex.createView({ format: srgbFmt }) : undefined, bytes: t.bytes, refs: prev, used: performance.now() });
     this.bytes += t.bytes;
     this.version++;
   }
@@ -263,7 +296,7 @@ export class Renderer {
    * The last frame's depth (depth32float, reversed Z), stored after the pass and bindable as a texture, for
    * nameplate occlusion (src/game/occlusion.ts). With an external RenderTarget this is the caller's depth instead.
    */
-  get depthTexture(): GPUTexture | undefined { return this.depth; }
+  get depthTexture(): GPUTexture | undefined { return this.host?.chain.depthTexture ?? this.depth; }
   /** Colour target 1 for motion vectors, when configured (RendererOptions.motionFormat). */
   motionFormat?: GPUTextureFormat;
   /** Sub-pixel projection jitter in pixels (TAA). Set before render(); [0, 0] = none. */
@@ -276,6 +309,14 @@ export class Renderer {
   private lmSampler!: GPUSampler;
   /** The canvas swapchain format (the default scene target). */
   swapFormat!: GPUTextureFormat;
+  /** [render] Frame host: post chain, shadows, features, canvas sizing (undefined with RendererOptions.post false). */
+  host?: FrameHost;
+  /** [render] Graphics settings (presets, saved per browser); the settings panel edits these. */
+  settings!: SettingsStore;
+  /** [render] scene features shared with characters (post/features.ts) */
+  features!: FrameFeatures;
+  private casters = new Map<string, GPURenderPipeline>();
+  private featuresVersion = -1;
   private pipelines = new Map<string, GPURenderPipeline>();
   private modules = new Map<string, GPUShaderModule>();
   private groups = new Map<string, { g: GPUBindGroup; ver: number; complete: boolean; epoch: number }>();
@@ -306,13 +347,22 @@ export class Renderer {
       requiredLimits: { maxBufferSize: adapter.limits.maxBufferSize, maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize },
     });
     r.device.lost.then((i) => console.error('[mxo] WebGPU device lost:', i.message));
-    r.ctx = canvas.getContext('webgpu')!;
-    r.swapFormat = navigator.gpu.getPreferredCanvasFormat();
-    r.ctx.configure({ device: r.device, format: r.swapFormat, alphaMode: 'opaque' });
-    r.format = opts.colorFormat ?? r.swapFormat;
+    r.settings = opts.settings ?? new SettingsStore(undefined, typeof location !== 'undefined' ? new URLSearchParams(location.search).get('preset') : null);
+    if (opts.post !== false && typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement) {
+      // [render] the post chain owns the canvas context; the scene renders into its HDR targets
+      r.host = new FrameHost(r.device, canvas, r.settings);
+      r.ctx = r.host.ctx;
+      r.swapFormat = r.host.canvasFormat;
+      r.format = scene.format;
+    } else {
+      r.ctx = canvas.getContext('webgpu')! as GPUCanvasContext;
+      r.swapFormat = navigator.gpu.getPreferredCanvasFormat();
+      r.ctx.configure({ device: r.device, format: r.swapFormat, alphaMode: 'opaque' });
+      r.format = opts.colorFormat ?? r.swapFormat;
+    }
     r.motionFormat = opts.motionFormat;
-    r.anisotropy = opts.anisotropy ?? 8;
-    r.colorSpace = opts.colorSpace ?? 'gamma';
+    r.anisotropy = r.host ? r.settings.settings.anisotropy : opts.anisotropy ?? 8;
+    r.colorSpace = r.host ? (r.settings.settings.hdr ? 'srgb' : 'gamma') : opts.colorSpace ?? 'gamma';
     r.init(features.includes('timestamp-query'));
     return r;
   }
@@ -334,7 +384,10 @@ export class Renderer {
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      // [render] features (shadows, colour space, mip bias) at bindings 3-5: FRAME_WGSL declares them
+      ...FrameFeatures.layoutEntries(3),
     ] });
+    this.features = this.host?.features ?? new FrameFeatures(d);
     this.materialLayout = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
@@ -368,9 +421,50 @@ export class Renderer {
     this.anisotropy = Math.max(1, Math.min(16, Math.round(n)));
     this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: this.anisotropy });
     this.lmSampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
-    this.frameGroup = d.createBindGroup({ layout: this.frameLayout, entries: [
+    this.rebuildFrameGroup();
+  }
+  private rebuildFrameGroup(): void {
+    this.frameGroup = this.device.createBindGroup({ layout: this.frameLayout, entries: [
       { binding: 0, resource: { buffer: this.frameBuffer } }, { binding: 1, resource: this.sampler }, { binding: 2, resource: this.lmSampler },
+      ...this.features.groupEntries(3),
     ] });
+    this.featuresVersion = this.features.version;
+  }
+
+  /**
+   * [render] Depth-only caster pipeline for a world vertex layout (post/shadows.ts): layout [casterLayout,
+   * materialLayout]; alpha-tested styles sample the base texture and discard, others have no fragment stage.
+   */
+  casterPipeline(layout: number, s: StyleDesc): GPURenderPipeline {
+    const at = s.alphaTest || s.blend === 'alphaTest';
+    const ref = Math.max(0.004, s.alphaRef || 0.5);
+    const key = layout + '|' + (at ? ref.toFixed(3) : '-');
+    let p = this.casters.get(key);
+    if (p) return p;
+    const lm = layout === LAYOUT_PNTL;
+    const code = /* wgsl */ `
+struct C { lightViewProj: mat4x4f };
+@group(0) @binding(0) var<uniform> c: C;
+@group(0) @binding(1) var samp: sampler;
+@group(1) @binding(0) var baseTex: texture_2d<f32>;
+@group(1) @binding(1) var envTex: texture_2d<f32>;
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VOut {
+  var o: VOut; o.pos = c.lightViewProj * vec4f(p, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs(i: VOut) { if (textureSampleLevel(baseTex, samp, i.uv, 0.0).a < ${ref.toFixed(4)}) { discard; } }`;
+    const module = this.shaderModule(code);
+    p = this.device.createRenderPipeline({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.features.shadows.casterLayout, this.materialLayout] }),
+      vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: lm ? 40 : 32, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' },
+      ] }] },
+      ...(at ? { fragment: { module, entryPoint: 'fs', targets: [] } } : {}),
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: SHADOW_DEPTH_STATE,
+    });
+    this.casters.set(key, p);
+    return p;
   }
   get materialSampler(): GPUSampler { return this.sampler; }
 
@@ -423,6 +517,7 @@ export class Renderer {
       fragment: { module, entryPoint: 'fs', targets: [{ format: this.format, blend: blendState(s) }, ...(this.motionFormat ? [{ format: this.motionFormat }] : [])] },
       // LithTech/D3D9: clockwise front faces; .rsa cull 'back' = D3DCULL_CCW.
       primitive: { topology: 'triangle-list', cullMode: s.cull, frontFace: 'cw' },
+      multisample: { count: this.host ? scene.sampleCount : 1 },
       depthStencil: {
         format: DEPTH_FORMAT,
         // Blended surfaces are sorted back to front and never write depth.
@@ -478,6 +573,7 @@ export class Renderer {
 
   /** Render one frame: into the canvas by default, or into `target` (post-processing chains). Uses `this.jitter`. */
   render(cam: Camera, canvas: HTMLCanvasElement | OffscreenCanvas, target?: RenderTarget): FrameStats {
+    if (this.host && !target) return this.renderPost(cam);
     const t0 = performance.now();
     const d = this.device;
     const w = target?.width ?? canvas.width, h = target?.height ?? canvas.height;
@@ -541,6 +637,59 @@ export class Renderer {
       }).catch(() => { q.busy = false; });
     }
     return { drawCalls: f.stats.drawCalls, triangles: f.stats.triangles, cpuMs: performance.now() - t0 };
+  }
+
+  /**
+   * [render] One frame through the post chain: settings -> sampler / colour space, then FrameHost encodes the shadow
+   * cascades (drawables' drawShadow), the scene pass (the same drawable phases as render()), the motion pass
+   * (drawMotion) and the post chain, and presents.
+   */
+  private renderPost(cam: Camera): FrameStats {
+    const host = this.host!;
+    const s = this.settings.settings;
+    if (s.anisotropy !== this.anisotropy) this.setAnisotropy(s.anisotropy);
+    this.textures.srgb = s.hdr;
+    this.colorSpace = s.hdr ? 'srgb' : 'gamma';
+    const L = this.lighting;
+    const list = [...this.drawables].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const d = this.device;
+    const r = host.frame(cam, {
+      sunDir: L.sunDir, fogColor: L.fogColor, clearColor: L.clearColor, near: this.near,
+      motion: list.filter((x) => x.drawMotion) as { drawMotion(ctx: MotionContext): void }[],
+      drawShadows: (ctx) => { for (const x of list) x.drawShadow?.(ctx); },
+      drawScene: (pass, sf) => {
+        // the shadow map may have been reallocated for this frame's settings
+        if (this.featuresVersion !== this.features.version) this.rebuildFrameGroup();
+        const prev = this.prevVP ?? sf.viewProjStable;
+        const time = (performance.now() - this.t0) / 1000;
+        const u = new Float32Array(FRAME_BYTES / 4);
+        u.set(sf.viewProj, 0);
+        u.set([...cam.pos, time], 16);
+        u.set([...L.sunDir, 0], 20);
+        u.set([...L.sunColor, 1], 24);
+        u.set([...L.ambient, 1], 28);
+        u.set([...L.fogColor, 1], 32);
+        u.set([L.fogNear, L.fogFar, L.fogMax, L.fogEnabled ? 1 : 0], 36);
+        u.set([...L.flatColor, 1], 40);
+        u.set([...L.interiorAmbient, L.lightmapScale], 44);
+        u.set(prev, 48);
+        u.set(sf.viewProjStable, 64);
+        u.set([sf.setup.jitterNdc[0], sf.setup.jitterNdc[1], 0, 0], 80);
+        d.queue.writeBuffer(this.frameBuffer, 0, u);
+        this.prevVP = sf.viewProjStable;
+        const f: FrameContext = {
+          device: d, pass, viewProj: sf.viewProj, viewProjNoJitter: sf.viewProjStable, prevViewProj: prev, eye: sf.eye,
+          planes: sf.planes, frameGroup: this.frameGroup, format: this.format, depthFormat: DEPTH_FORMAT, time, stats: sf.stats,
+        };
+        for (const x of list) x.drawBackground?.(f);
+        for (const x of list) x.draw?.(f);
+        for (const x of list) x.drawTransparent?.(f);
+      },
+    });
+    this.fovY = host.lastFovY;
+    this.lastViewProj = host.lastViewProj;
+    this.lastGpuMs = host.chain.stats.gpuMs;
+    return { drawCalls: r.drawCalls, triangles: r.triangles, cpuMs: r.cpuMs };
   }
 }
 
