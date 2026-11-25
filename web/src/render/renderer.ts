@@ -1,58 +1,226 @@
-import { DistrictGeometry } from '../world/district';
-import { Txa, parseTxa } from '../formats/txa';
-import { MxoWasm } from '../wasm';
-import { Camera, aabbVisible, frustumPlanes, mul4, perspectiveReversedLH, viewLH } from './math';
+/**
+ * WebGPU renderer: one render pass per frame into the canvas, with a hook for anything that wants to draw into it.
+ *
+ *   const r = await Renderer.create(canvas);
+ *   r.addDrawable({ order: 0, draw(f) { ... f.pass.draw(...) }, drawTransparent(f) { ... } });
+ *   r.render(camera, canvas);        // each frame
+ *
+ * Drawables are called in `order` (lower first): drawBackground (sky; no depth writes), then draw (opaque and
+ * alpha-tested), then drawTransparent (blended; sort back to front yourself). Every pipeline used in the pass must
+ * target `r.format` + DEPTH_FORMAT; bind group 0 (`r.frameLayout` / `f.frameGroup`) holds the frame uniform
+ * (FRAME_WGSL) and the samplers, so other modules (characters, markers) can share the camera, lighting and fog.
+ *
+ * World geometry uses the uber-shader below: `r.worldPipeline(layout, style)` gives a pipeline for a vertex layout
+ * (bundle.ts LAYOUT_*) and a .rsa-derived StyleDesc (culling, blending, alpha test, env map, fullbright, lightmap,
+ * flat), compiled once per distinct key. Coordinates are LithTech-native: left-handed, Y up, rendered as-is with a
+ * reversed-Z infinite projection (depth clear 0, compare greater).
+ */
+import { Camera, frustumPlanes, mul4, perspectiveReversedLH, viewLH } from './math';
+import type { DecodedTexture, StyleDesc } from '../world/bundle';
+import { LAYOUT_PNTL } from '../world/bundle';
 
-const SHADER = /* wgsl */ `
-struct U { viewProj: mat4x4f, eye: vec4f, sun: vec4f, fog: vec4f };
-@group(0) @binding(0) var<uniform> u: U;
+export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
+
+/** Frame uniform, group 0 binding 0. Byte size FRAME_BYTES. */
+export const FRAME_WGSL = /* wgsl */ `
+struct Frame {
+  viewProj: mat4x4f,
+  eye: vec4f,        // xyz camera position, w = time (s)
+  sunDir: vec4f,     // xyz towards the sun (normalised)
+  sunColor: vec4f,
+  ambient: vec4f,
+  fogColor: vec4f,
+  fog: vec4f,        // near, far, max amount, enabled (0/1)
+  flatColor: vec4f,  // far-LOD silhouettes
+  interior: vec4f,   // rgb interior ambient, w lightmap scale
+};
+@group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var samp: sampler;
-@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(2) var lmSamp: sampler;
+`;
+const FRAME_BYTES = 64 + 16 * 8;
 
-struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) dist: f32 };
-
-@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VOut {
-  var o: VOut;
-  o.pos = u.viewProj * vec4f(p, 1.0);
-  o.n = n;
-  o.uv = uv;
-  o.dist = distance(p, u.eye.xyz);
-  return o;
+export interface Lighting {
+  sunDir: [number, number, number];
+  sunColor: [number, number, number];
+  ambient: [number, number, number];
+  clearColor: [number, number, number];
+  fogColor: [number, number, number];
+  fogNear: number;
+  fogFar: number;
+  fogMax: number;
+  fogEnabled: boolean;
+  flatColor: [number, number, number];
+  interiorAmbient: [number, number, number];
+  lightmapScale: number;
 }
 
-@fragment fn fs(i: VOut) -> @location(0) vec4f {
-  let c = textureSample(tex, samp, i.uv);
-  if (c.a < 0.5) { discard; }
-  let n = normalize(i.n);
-  let light = 0.55 + 0.45 * max(dot(n, normalize(u.sun.xyz)), 0.0) + 0.1 * n.y;
-  let fogT = clamp((i.dist - u.fog.w * 0.25) / u.fog.w, 0.0, 1.0);
-  return vec4f(mix(c.rgb * light, u.fog.rgb, fogT * fogT), 1.0);
-}`;
+export interface FrameContext {
+  device: GPUDevice;
+  pass: GPURenderPassEncoder;
+  viewProj: Float32Array;
+  eye: [number, number, number];
+  planes: Float32Array[];
+  frameGroup: GPUBindGroup;
+  format: GPUTextureFormat;
+  depthFormat: GPUTextureFormat;
+  time: number;
+  /** Add what you draw, for the HUD. */
+  stats: { drawCalls: number; triangles: number };
+}
 
-export interface FrameStats {
-  fps: number; frameMs: number; cpuMs: number; gpuMs: number | null;
-  drawCalls: number; trianglesDrawn: number; gpuBytes: number; jsHeapBytes: number | null; textures: number;
+export interface Drawable {
+  order?: number;
+  drawBackground?(f: FrameContext): void;
+  draw?(f: FrameContext): void;
+  drawTransparent?(f: FrameContext): void;
+}
+
+export interface FrameStats { drawCalls: number; triangles: number; cpuMs: number }
+
+const D3D_TO_GPU: Record<number, GPUBlendFactor> = {
+  1: 'zero', 2: 'one', 3: 'src', 4: 'one-minus-src', 5: 'src-alpha', 6: 'one-minus-src-alpha',
+  7: 'dst-alpha', 8: 'one-minus-dst-alpha', 9: 'dst', 10: 'one-minus-dst',
+};
+
+function blendState(s: StyleDesc): GPUBlendState | undefined {
+  if (s.blend === 'opaque' || s.blend === 'alphaTest') return undefined;
+  const def: Record<string, [GPUBlendFactor, GPUBlendFactor]> = {
+    alphaBlend: ['src-alpha', 'one-minus-src-alpha'], additive: ['one', 'one'], multiply: ['dst', 'zero'],
+  };
+  const [ds, dd] = def[s.blend] ?? def.alphaBlend;
+  const src = D3D_TO_GPU[s.src] ?? ds, dst = D3D_TO_GPU[s.dst] ?? dd;
+  return { color: { srcFactor: src, dstFactor: dst, operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } };
+}
+
+/** The world uber-shader for one variant. */
+export function worldShader(layout: number, s: StyleDesc): string {
+  const lm = layout === LAYOUT_PNTL;
+  const lines: string[] = [FRAME_WGSL, `
+@group(1) @binding(0) var baseTex: texture_2d<f32>;
+@group(1) @binding(1) var envTex: texture_2d<f32>;
+${lm ? '@group(2) @binding(0) var lmTex: texture_2d<f32>;' : ''}
+struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) wp: vec3f${lm ? ', @location(3) luv: vec2f' : ''} };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f${lm ? ', @location(3) luv: vec2f' : ''}) -> VOut {
+  var o: VOut;
+  o.pos = f.viewProj * vec4f(p, 1.0);
+  o.n = n; o.uv = uv; o.wp = p;${lm ? ' o.luv = luv;' : ''}
+  return o;
+}
+@fragment fn fs(i: VOut) -> @location(0) vec4f {
+  let toEye = f.eye.xyz - i.wp;
+  var n = normalize(i.n);
+  if (dot(n, toEye) < 0.0) { n = -n; } // two-sided lighting, whatever the winding
+  ${s.flat ? 'let c = f.flatColor;' : 'let c = textureSample(baseTex, samp, i.uv);'}
+  ${s.env ? `let r = reflect(-normalize(toEye), n);
+  let m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0)) + 1e-4;
+  let e = textureSample(envTex, samp, r.xy / m + vec2f(0.5)).rgb;` : ''}
+  ${lm ? 'let lmc = textureSample(lmTex, lmSamp, i.luv).rgb;' : ''}
+  ${s.alphaTest ? `if (c.a < ${Math.max(0.004, s.alphaRef).toFixed(4)}) { discard; }` : ''}
+  ${s.fullbright ? 'let light = vec3f(1.0);'
+    : lm ? 'let light = f.interior.rgb + lmc * f.interior.w;'
+    : 'let light = f.ambient.rgb + f.sunColor.rgb * max(dot(n, f.sunDir.xyz), 0.0);'}
+  var rgb = c.rgb * light;
+  ${s.env ? 'rgb = rgb + (1.0 - c.a) * e;' : ''}
+  let d = length(toEye);
+  let t = clamp((d - f.fog.x) / max(f.fog.y - f.fog.x, 1.0), 0.0, 1.0) * f.fog.z * f.fog.w;
+  ${s.blend === 'additive' ? 'rgb = rgb * (1.0 - t);' : s.blend === 'multiply' ? 'rgb = mix(rgb, vec3f(1.0), t);' : 'rgb = mix(rgb, f.fogColor.rgb, t);'}
+  return vec4f(rgb, ${s.blend === 'opaque' || s.blend === 'alphaTest' ? '1.0' : 'c.a'});
+}`];
+  return lines.join('\n');
+}
+
+export function pipelineKey(layout: number, s: StyleDesc): string {
+  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat].join('|');
+}
+
+interface TexEntry { tex: GPUTexture; view: GPUTextureView; bytes: number; refs: number; used: number }
+
+/** GPU textures by key (texture rid or lightmap key), with reference counts for eviction. */
+export class TextureCache {
+  private m = new Map<number | string, TexEntry>();
+  bytes = 0;
+  /** Bumped when a texture is added: incomplete bind groups rebuild. */
+  version = 0;
+  /** Bumped when a texture is destroyed: every cached bind group rebuilds. */
+  epoch = 0;
+  constructor(private device: GPUDevice) {}
+
+  has(k: number | string): boolean { return this.m.has(k); }
+  view(k: number | string): GPUTextureView | undefined { const e = this.m.get(k); if (e) e.used = performance.now(); return e?.view; }
+  get count(): number { return this.m.size; }
+
+  add(t: DecodedTexture): void {
+    if (this.m.has(t.key)) return;
+    const d = this.device;
+    const tex = d.createTexture({ size: [t.width, t.height], format: t.format, mipLevelCount: t.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    t.mips.forEach((m, level) => {
+      d.queue.writeTexture({ texture: tex, mipLevel: level }, m.data, { bytesPerRow: m.bytesPerRow, rowsPerImage: m.rowsPerImage }, [m.width, m.height]);
+    });
+    const prev = this.pendingRefs.get(t.key) ?? 0;
+    this.pendingRefs.delete(t.key);
+    this.m.set(t.key, { tex, view: tex.createView(), bytes: t.bytes, refs: prev, used: performance.now() });
+    this.bytes += t.bytes;
+    this.version++;
+  }
+
+  private pendingRefs = new Map<number | string, number>();
+  retain(keys: Iterable<number | string>): void {
+    for (const k of keys) { const e = this.m.get(k); if (e) e.refs++; else this.pendingRefs.set(k, (this.pendingRefs.get(k) ?? 0) + 1); }
+  }
+  release(keys: Iterable<number | string>): void {
+    for (const k of keys) {
+      const e = this.m.get(k);
+      if (e) e.refs = Math.max(0, e.refs - 1);
+      else { const p = (this.pendingRefs.get(k) ?? 0) - 1; if (p > 0) this.pendingRefs.set(k, p); else this.pendingRefs.delete(k); }
+    }
+  }
+  /** Is anyone (resident geometry) waiting for this key? */
+  wanted(k: number | string): boolean { return (this.pendingRefs.get(k) ?? 0) > 0; }
+
+  /** Destroy unreferenced textures, least recently used first, until under `budget` bytes. */
+  evict(budget: number): number {
+    if (this.bytes <= budget) return 0;
+    const free = [...this.m.entries()].filter(([, e]) => e.refs === 0).sort((a, b) => a[1].used - b[1].used);
+    let n = 0;
+    for (const [k, e] of free) {
+      if (this.bytes <= budget) break;
+      e.tex.destroy(); this.m.delete(k); this.bytes -= e.bytes; n++;
+    }
+    if (n) this.epoch++;
+    return n;
+  }
 }
 
 export class Renderer {
   device!: GPUDevice;
+  format!: GPUTextureFormat;
+  frameLayout!: GPUBindGroupLayout;
+  materialLayout!: GPUBindGroupLayout;
+  lightmapLayout!: GPUBindGroupLayout;
+  textures!: TextureCache;
   private ctx!: GPUCanvasContext;
-  private format!: GPUTextureFormat;
-  private pipeline!: GPURenderPipeline;
-  private uniform!: GPUBuffer;
-  private bg0!: GPUBindGroup;
+  private frameBuffer!: GPUBuffer;
+  private frameGroup!: GPUBindGroup;
   private depth?: GPUTexture;
-  private vbuf?: GPUBuffer;
-  private ibuf?: GPUBuffer;
-  private texGroups = new Map<number, GPUBindGroup>();
-  private fallbackGroup!: GPUBindGroup;
-  private geo?: DistrictGeometry;
   private bc = false;
+  private drawables: Drawable[] = [];
+  private pipelines = new Map<string, GPURenderPipeline>();
+  private modules = new Map<string, GPUShaderModule>();
+  private groups = new Map<string, { g: GPUBindGroup; ver: number; complete: boolean; epoch: number }>();
+  private fallback!: { grey: GPUTextureView; black: GPUTextureView; white: GPUTextureView };
   private query?: { set: GPUQuerySet; resolve: GPUBuffer; read: GPUBuffer; busy: boolean };
-  gpuBytes = 0;
+  private t0 = performance.now();
+  /** Bytes in vertex/index buffers, maintained by whoever creates them (World does). */
+  bufferBytes = 0;
   lastGpuMs: number | null = null;
-  readonly fogColor = [0.06, 0.09, 0.07];
-  viewDistance = 40000;
+  fovY = 1.1;
+  near = 10;
+  lighting: Lighting = {
+    sunDir: norm([0.4, 0.8, 0.3]), sunColor: [0.55, 0.55, 0.5], ambient: [0.55, 0.57, 0.55],
+    clearColor: [0.06, 0.09, 0.07], fogColor: [0.06, 0.09, 0.07], fogNear: 10000, fogFar: 40000, fogMax: 1, fogEnabled: true,
+    flatColor: [0.32, 0.34, 0.33], interiorAmbient: [0.18, 0.18, 0.18], lightmapScale: 1.6,
+  };
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
@@ -66,6 +234,7 @@ export class Renderer {
       requiredFeatures: features,
       requiredLimits: { maxBufferSize: adapter.limits.maxBufferSize, maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize },
     });
+    r.device.lost.then((i) => console.error('[mxo] WebGPU device lost:', i.message));
     r.ctx = canvas.getContext('webgpu')!;
     r.format = navigator.gpu.getPreferredCanvasFormat();
     r.ctx.configure({ device: r.device, format: r.format, alphaMode: 'opaque' });
@@ -74,37 +243,44 @@ export class Renderer {
   }
 
   get supportsBC(): boolean { return this.bc; }
+  get gpuBytes(): number { return this.textures.bytes + this.bufferBytes; }
+  get textureCount(): number { return this.textures.count; }
+
+  addDrawable(d: Drawable): () => void {
+    this.drawables.push(d);
+    this.drawables.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return () => this.removeDrawable(d);
+  }
+  removeDrawable(d: Drawable): void { this.drawables = this.drawables.filter((x) => x !== d); }
 
   private init(timestamps: boolean) {
     const d = this.device;
-    const module = d.createShaderModule({ code: SHADER });
-    const bgl0 = d.createBindGroupLayout({ entries: [
+    this.textures = new TextureCache(d);
+    this.frameLayout = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ] });
-    const bgl1 = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
-    this.pipeline = d.createRenderPipeline({
-      layout: d.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] }),
-      vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 32, attributes: [
-        { shaderLocation: 0, offset: 0, format: 'float32x3' },
-        { shaderLocation: 1, offset: 12, format: 'float32x3' },
-        { shaderLocation: 2, offset: 24, format: 'float32x2' },
-      ] }] },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: this.format }] },
-      // Two-sided for the spike: MxO marks culling per renderstyle (.rsa), which is not decoded yet.
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
-    });
-    this.uniform = d.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.materialLayout = d.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+    ] });
+    this.lightmapLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
+    this.frameBuffer = d.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 });
-    this.bg0 = d.createBindGroup({ layout: bgl0, entries: [{ binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: samp }] });
-    const fb = d.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    d.queue.writeTexture({ texture: fb }, new Uint8Array([150, 150, 150, 255]), { bytesPerRow: 4 }, [1, 1]);
-    this.fallbackGroup = d.createBindGroup({ layout: bgl1, entries: [{ binding: 0, resource: fb.createView() }] });
+    const lmSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    this.frameGroup = d.createBindGroup({ layout: this.frameLayout, entries: [
+      { binding: 0, resource: { buffer: this.frameBuffer } }, { binding: 1, resource: samp }, { binding: 2, resource: lmSamp },
+    ] });
+    const solid = (rgba: number[]) => {
+      const t = d.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      d.queue.writeTexture({ texture: t }, new Uint8Array(rgba), { bytesPerRow: 4 }, [1, 1]);
+      return t.createView();
+    };
+    this.fallback = { grey: solid([150, 150, 150, 255]), black: solid([0, 0, 0, 0]), white: solid([255, 255, 255, 255]) };
     if (timestamps) {
-      const set = d.createQuerySet({ type: 'timestamp', count: 2 });
       this.query = {
-        set,
+        set: d.createQuerySet({ type: 'timestamp', count: 2 }),
         resolve: d.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
         read: d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
         busy: false,
@@ -112,96 +288,118 @@ export class Renderer {
     }
   }
 
-  setGeometry(geo: DistrictGeometry) {
-    const d = this.device;
-    if (this.vbuf && this.ibuf) { this.gpuBytes -= this.vbuf.size + this.ibuf.size; this.vbuf.destroy(); this.ibuf.destroy(); }
-    this.vbuf = d.createBuffer({ size: Math.max(16, geo.vertices.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-    this.ibuf = d.createBuffer({ size: Math.max(16, geo.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    d.queue.writeBuffer(this.vbuf, 0, geo.vertices);
-    d.queue.writeBuffer(this.ibuf, 0, geo.indices);
-    this.gpuBytes += this.vbuf.size + this.ibuf.size;
-    this.geo = geo;
+  /** Shader module cache (by source). */
+  shaderModule(code: string): GPUShaderModule {
+    let m = this.modules.get(code);
+    if (!m) { m = this.device.createShaderModule({ code }); this.modules.set(code, m); }
+    return m;
   }
 
-  /** Upload one .txa. Uses native BC when available, otherwise decodes to RGBA8 in WASM. */
-  addTexture(rid: number, bytes: Uint8Array, wasm: MxoWasm) {
-    if (this.texGroups.has(rid)) return;
-    let t: Txa;
-    try { t = parseTxa(bytes); } catch { return; }
-    const d = this.device;
-    const bcFmt = { bc1: 'bc1-rgba-unorm', bc2: 'bc2-rgba-unorm', bc3: 'bc3-rgba-unorm' }[t.format as 'bc1'] as GPUTextureFormat | undefined;
-    let mips = t.mips;
-    let tex: GPUTexture;
-    if (bcFmt && this.bc && t.width % 4 === 0 && t.height % 4 === 0) {
-      tex = d.createTexture({ size: [t.width, t.height], format: bcFmt, mipLevelCount: mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-      const bb = t.format === 'bc1' ? 8 : 16;
-      mips.forEach((m, level) => {
-        const bw = Math.ceil(m.width / 4), bh = Math.ceil(m.height / 4);
-        d.queue.writeTexture({ texture: tex, mipLevel: level }, t.data.subarray(m.offset, m.offset + m.size),
-          { bytesPerRow: bw * bb, rowsPerImage: bh }, [bw * 4, bh * 4]);
-        this.gpuBytes += m.size;
-      });
-    } else if (bcFmt || t.format === 'bgra8') {
-      const fmt: GPUTextureFormat = t.format === 'bgra8' ? 'bgra8unorm' : 'rgba8unorm';
-      tex = d.createTexture({ size: [t.width, t.height], format: fmt, mipLevelCount: mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-      mips.forEach((m, level) => {
-        const src = t.data.subarray(m.offset, m.offset + m.size);
-        const px = t.format === 'bgra8' ? src : wasm.decodeBC(({ bc1: 1, bc2: 2, bc3: 3 } as const)[t.format as 'bc1'], src, m.width, m.height);
-        d.queue.writeTexture({ texture: tex, mipLevel: level }, px, { bytesPerRow: m.width * 4 }, [m.width, m.height]);
-        this.gpuBytes += m.width * m.height * 4;
-      });
-    } else {
-      return; // raw16 bump maps: not used for diffuse
-    }
-    this.texGroups.set(rid, d.createBindGroup({ layout: this.pipeline.getBindGroupLayout(1), entries: [{ binding: 0, resource: tex.createView() }] }));
+  /** The uber-shader pipeline for a vertex layout and render style (cached). */
+  worldPipeline(layout: number, s: StyleDesc): GPURenderPipeline {
+    const key = pipelineKey(layout, s);
+    let p = this.pipelines.get(key);
+    if (p) return p;
+    const module = this.shaderModule(worldShader(layout, s));
+    const lm = layout === LAYOUT_PNTL;
+    const attrs: GPUVertexAttribute[] = [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x2' },
+    ];
+    if (lm) attrs.push({ shaderLocation: 3, offset: 32, format: 'float32x2' });
+    const blended = s.blend !== 'opaque' && s.blend !== 'alphaTest';
+    p = this.device.createRenderPipeline({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: lm ? [this.frameLayout, this.materialLayout, this.lightmapLayout] : [this.frameLayout, this.materialLayout] }),
+      vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: lm ? 40 : 32, attributes: attrs }] },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: this.format, blend: blendState(s) }] },
+      // LithTech/D3D9: clockwise front faces; .rsa cull 'back' = D3DCULL_CCW.
+      primitive: { topology: 'triangle-list', cullMode: s.cull, frontFace: 'cw' },
+      depthStencil: {
+        format: DEPTH_FORMAT,
+        // Blended surfaces are sorted back to front and never write depth.
+        depthWriteEnabled: s.depthWrite && !blended,
+        depthCompare: !s.depthTest ? 'always' : blended ? 'greater-equal' : 'greater',
+      },
+    });
+    this.pipelines.set(key, p);
+    return p;
   }
 
-  get textureCount(): number { return this.texGroups.size; }
-  hasTexture(rid: number): boolean { return this.texGroups.has(rid); }
+  get pipelineCount(): number { return this.pipelines.size; }
 
-  render(cam: Camera, canvas: HTMLCanvasElement): { drawCalls: number; triangles: number; cpuMs: number } {
+  /** Bind group 1 for a base + env texture; falls back to grey / black until they are resident. */
+  materialGroup(base: number, env: number): { group: GPUBindGroup; complete: boolean } {
+    const key = base + ':' + env;
+    const t = this.textures;
+    const c = this.groups.get(key);
+    if (c && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return { group: c.g, complete: c.complete };
+    const bv = base ? t.view(base) : undefined, ev = env ? t.view(env) : undefined;
+    const complete = (!base || !!bv) && (!env || !!ev);
+    const g = this.device.createBindGroup({ layout: this.materialLayout, entries: [
+      { binding: 0, resource: bv ?? this.fallback.grey }, { binding: 1, resource: ev ?? this.fallback.black },
+    ] });
+    this.groups.set(key, { g, ver: t.version, complete, epoch: t.epoch });
+    return { group: g, complete };
+  }
+
+  /** Bind group 2 (lightmap) for a lightmap key; white until resident. */
+  lightmapGroup(key: string): { group: GPUBindGroup; complete: boolean } {
+    const t = this.textures;
+    const k = 'lm:' + key;
+    const c = this.groups.get(k);
+    if (c && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return { group: c.g, complete: c.complete };
+    const v = t.view(key);
+    const g = this.device.createBindGroup({ layout: this.lightmapLayout, entries: [{ binding: 0, resource: v ?? this.fallback.white }] });
+    this.groups.set(k, { g, ver: t.version, complete: !!v, epoch: t.epoch });
+    return { group: g, complete: !!v };
+  }
+
+  /** Drop cached bind groups that reference destroyed textures (call after textures.evict). */
+  pruneGroups(): void {
+    for (const [k, v] of this.groups) if (v.epoch !== this.textures.epoch) this.groups.delete(k);
+  }
+
+  viewProjection(cam: Camera, aspect: number): Float32Array {
+    return mul4(perspectiveReversedLH(this.fovY, aspect, this.near), viewLH(cam));
+  }
+
+  render(cam: Camera, canvas: HTMLCanvasElement | OffscreenCanvas): FrameStats {
     const t0 = performance.now();
     const d = this.device;
     const w = canvas.width, h = canvas.height;
     if (!this.depth || this.depth.width !== w || this.depth.height !== h) {
       this.depth?.destroy();
-      this.depth = d.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      this.depth = d.createTexture({ size: [w, h], format: DEPTH_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     }
-    const vp = mul4(perspectiveReversedLH(1.1, w / h, 10), viewLH(cam));
-    const u = new Float32Array(28);
+    const vp = this.viewProjection(cam, w / h);
+    const L = this.lighting;
+    const time = (performance.now() - this.t0) / 1000;
+    const u = new Float32Array(FRAME_BYTES / 4);
     u.set(vp, 0);
-    u.set([...cam.pos, 1], 16);
-    u.set([0.4, 0.8, 0.3, 0], 20);
-    u.set([...this.fogColor, this.viewDistance], 24);
-    d.queue.writeBuffer(this.uniform, 0, u);
-    const planes = frustumPlanes(vp);
+    u.set([...cam.pos, time], 16);
+    u.set([...L.sunDir, 0], 20);
+    u.set([...L.sunColor, 1], 24);
+    u.set([...L.ambient, 1], 28);
+    u.set([...L.fogColor, 1], 32);
+    u.set([L.fogNear, L.fogFar, L.fogMax, L.fogEnabled ? 1 : 0], 36);
+    u.set([...L.flatColor, 1], 40);
+    u.set([...L.interiorAmbient, L.lightmapScale], 44);
+    d.queue.writeBuffer(this.frameBuffer, 0, u);
     const enc = d.createCommandEncoder();
     const q = this.query && !this.query.busy ? this.query : undefined;
     const pass = enc.beginRenderPass({
-      colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [...this.fogColor, 1] as [number, number, number, number] }],
+      colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [...L.clearColor, 1] as [number, number, number, number] }],
       depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
       ...(q ? { timestampWrites: { querySet: q.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {}),
     });
-    let draws = 0, tris = 0;
-    if (this.geo && this.vbuf && this.ibuf) {
-      pass.setPipeline(this.pipeline);
-      pass.setBindGroup(0, this.bg0);
-      pass.setVertexBuffer(0, this.vbuf);
-      pass.setIndexBuffer(this.ibuf, 'uint32');
-      const maxD = this.viewDistance * 1.25;
-      let bound: number | undefined;
-      for (const b of this.geo.batches) {
-        // distance cull (box to eye), then frustum cull
-        const dx = Math.max(b.min[0] - cam.pos[0], 0, cam.pos[0] - b.max[0]);
-        const dy = Math.max(b.min[1] - cam.pos[1], 0, cam.pos[1] - b.max[1]);
-        const dz = Math.max(b.min[2] - cam.pos[2], 0, cam.pos[2] - b.max[2]);
-        if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
-        if (!aabbVisible(planes, b.min, b.max)) continue;
-        if (bound !== b.texture) { pass.setBindGroup(1, this.texGroups.get(b.texture) ?? this.fallbackGroup); bound = b.texture; }
-        pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
-        draws++; tris += b.indexCount / 3;
-      }
-    }
+    const f: FrameContext = {
+      device: d, pass, viewProj: vp, eye: [...cam.pos], planes: frustumPlanes(vp), frameGroup: this.frameGroup,
+      format: this.format, depthFormat: DEPTH_FORMAT, time, stats: { drawCalls: 0, triangles: 0 },
+    };
+    for (const x of this.drawables) x.drawBackground?.(f);
+    for (const x of this.drawables) x.draw?.(f);
+    for (const x of this.drawables) x.drawTransparent?.(f);
     pass.end();
     if (q) {
       enc.resolveQuerySet(q.set, 0, 2, q.resolve, 0);
@@ -217,6 +415,11 @@ export class Renderer {
         q.read.unmap(); q.busy = false;
       }).catch(() => { q.busy = false; });
     }
-    return { drawCalls: draws, triangles: tris, cpuMs: performance.now() - t0 };
+    return { drawCalls: f.stats.drawCalls, triangles: f.stats.triangles, cpuMs: performance.now() - t0 };
   }
+}
+
+function norm(v: [number, number, number]): [number, number, number] {
+  const l = Math.hypot(...v) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
 }

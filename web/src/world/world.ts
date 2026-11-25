@@ -1,0 +1,488 @@
+/**
+ * A streaming world: sectors of a .metr load and unload around the camera, built in asset workers and uploaded
+ * GPU-ready. The one API the client needs:
+ *
+ *   const world = await World.create(renderer, fs, metrPath, { env: 'bluesky2', quality: 'medium' });
+ *   await world.ready(spawnPos);           // optional: wait until the neighbourhood is resident
+ *   // each frame:
+ *   world.update(camera.pos);              // streaming decisions + uploads (budgeted)
+ *   renderer.render(camera, canvas);       // the world (and its sky) draw as renderer drawables
+ *   world.dispose();                       // frees GPU memory and workers
+ *
+ * Per sector there are three layers (bundle.ts): exterior at a detail tier, interiors, and the far-LOD silhouette.
+ * Which ones are wanted follows quality.ts. Old content stays visible until its replacement and its textures are
+ * resident, so nothing pops to holes. CPU copies are dropped as soon as the buffers are written.
+ */
+import type { SectorInfo } from '../formats/metr';
+import { parseMetr } from '../formats/metr';
+import { AssetStore } from '../assets';
+import { aabbVisible } from '../render/math';
+import type { Drawable, FrameContext, Renderer } from '../render/renderer';
+import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
+import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
+import type { InstallSource, Job } from '../workers/protocol';
+import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, bundleBytes } from './bundle';
+import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from './quality';
+import { DEFAULT_TIERS, TierParams, bundleTextures } from './sector-build';
+import { Sky } from './sky';
+import { MxoWasm } from '../wasm';
+
+export interface WorldOptions {
+  /** Environment name from RPC 06 (e.g. 'bluesky2'), a tsec rid in hex, or '' for the default sky. */
+  env?: string;
+  quality?: string | Partial<Quality>;
+  /** Local OPFS cache of built sectors (default on). */
+  cache?: boolean;
+  /** Asset workers (default: hardwareConcurrency - 1, 2..6). */
+  workers?: number;
+  /** Disable workers (runs jobs on the main thread). */
+  inThread?: boolean;
+  log?: (s: string) => void;
+}
+
+interface GpuBatch extends BundleBatch {
+  pipeline: GPURenderPipeline;
+  blended: boolean;
+  centre: [number, number, number];
+  mg?: GPUBindGroup; mgOk?: boolean; mgEpoch?: number; mgVer?: number;
+  lg?: GPUBindGroup; lgOk?: boolean; lgEpoch?: number; lgVer?: number;
+}
+
+interface GpuBundle {
+  layer: Layer;
+  tier: number;
+  vbuf?: GPUBuffer; ibuf?: GPUBuffer; lvbuf?: GPUBuffer; libuf?: GPUBuffer;
+  batches: GpuBatch[];
+  bytes: number;
+  keys: (number | string)[];
+  min: number[]; max: number[];
+  triangles: number;
+  /** Uploaded, waiting for its textures before replacing what is shown. */
+  stagedAt?: number;
+}
+
+interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { tier: number; key: string; at: number } }
+
+interface SectorState {
+  info: SectorInfo;
+  d: number;
+  ext: LayerState; int: LayerState; slod: LayerState;
+  extWant: number; intWant: boolean; slodWant: boolean;
+}
+
+export interface WorldStats {
+  sectors: number;
+  resident: { ext: number[]; int: number; slod: number };
+  pending: number; queued: number; running: number;
+  triangles: number; drawCalls: number;
+  gpuBytes: number; bufferBytes: number; textureBytes: number; textures: number;
+  built: number; cached: number; buildMsAvg: number;
+  /** Request -> visible latency of recent loads (ms). */
+  latency: { p50: number; p95: number; max: number; n: number };
+  uploadMsLastFrame: number; updateMs: number;
+  nearMissing: number;
+}
+
+const TEX_BATCH = 12;
+const STAGE_TIMEOUT_MS = 2500;
+
+export class World implements Drawable {
+  readonly order = 0;
+  sectors: SectorState[] = [];
+  sky?: Sky;
+  q: Quality;
+  tiers: TierParams[];
+  private exec!: Executor;
+  private camera: [number, number, number] = [0, 0, 0];
+  private lastPlan: [number, number, number] = [Infinity, 0, 0];
+  private lastPlanAt = 0;
+  private readyBundles: { s: SectorState; b: SectorBundle; at: number }[] = [];
+  private readyTextures: DecodedTexture[] = [];
+  private texRequested = new Set<number | string>();
+  private texWant = new Map<number | string, number>(); // key -> best priority
+  private slodRids = new Map<number, number>();
+  private blendedList: { b: GpuBatch; g: GpuBundle; d: number }[] = [];
+  private latencies: number[] = [];
+  private built = 0; private cachedN = 0; private buildMs = 0;
+  private lastUploadMs = 0; private lastUpdateMs = 0;
+  private drawn = { drawCalls: 0, triangles: 0 };
+  private disposed = false;
+  private log: (s: string) => void;
+
+  private constructor(private r: Renderer, readonly metr: string, private opts: WorldOptions) {
+    this.q = resolveQuality(opts.quality);
+    this.tiers = tierParams(this.q);
+    this.log = opts.log ?? (() => {});
+  }
+
+  /** Open a world: parse the .metr, start the workers, load the sky. Call update() every frame. */
+  static async create(r: Renderer, fs: InstallFS, metrPath: string, opts: WorldOptions = {}): Promise<World> {
+    const w = new World(r, metrPath, opts);
+    const t0 = performance.now();
+    const store = await AssetStore.open(fs);
+    const infos = parseMetr(await store.readPath(metrPath));
+    w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: false, slodWant: false }));
+    w.exec = await createExecutor(fs, r.supportsBC, opts);
+    const [sky, slod] = await Promise.all([
+      Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
+      w.exec.submit('slodIndex', { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, -1),
+    ]);
+    w.sky = sky;
+    if (sky) { sky.fogDistance = w.q.slod; r.addDrawable(sky); }
+    if (slod.type === 'slodIndex') {
+      const byPath = new Map(slod.index);
+      for (const s of infos) { const rid = byPath.get(s.path.toLowerCase()); if (rid !== undefined) w.slodRids.set(s.index, rid); }
+    }
+    r.addDrawable(w);
+    w.log(`world ${metrPath.split('/').pop()}: ${infos.length} sectors, ${w.exec.size} ${w.exec instanceof WorkerPool ? 'workers' : 'in-thread executor'}, ` +
+      `${w.slodRids.size} slods, sky ${sky?.tsecRid.toString(16) ?? 'none'} (${(performance.now() - t0).toFixed(0)} ms)`);
+    return w;
+  }
+
+  setQuality(q: string | Partial<Quality>): void {
+    this.q = resolveQuality(q);
+    this.tiers = tierParams(this.q);
+    if (this.sky) this.sky.fogDistance = this.q.slod;
+    this.lastPlan = [Infinity, 0, 0];
+  }
+
+  /** Resolves when every sector within the near radius of `pos` shows tier 0 (or after timeoutMs). */
+  async ready(pos: ArrayLike<number>, timeoutMs = 20000): Promise<boolean> {
+    const t0 = performance.now();
+    this.update(pos);
+    while (performance.now() - t0 < timeoutMs) {
+      if (this.nearMissing() === 0) return true;
+      await new Promise((r) => setTimeout(r, 30));
+      this.update(pos);
+    }
+    return false;
+  }
+
+  /** Sectors within the near radius not yet showing tier 0 (interiors not counted). */
+  nearMissing(): number {
+    let n = 0;
+    for (const s of this.sectors) if (s.extWant === 0 && s.ext.shown?.tier !== 0) n++;
+    return n;
+  }
+
+  /** Streaming: re-plan when the camera moved (or every 250 ms), upload finished work within the frame budget. */
+  update(pos: ArrayLike<number>): void {
+    if (this.disposed) return;
+    const t0 = performance.now();
+    this.camera = [pos[0], pos[1], pos[2]];
+    const moved = Math.hypot(pos[0] - this.lastPlan[0], pos[2] - this.lastPlan[2]);
+    if (moved > 150 || t0 - this.lastPlanAt > 250) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
+    this.upload();
+    this.sky?.update();
+    if (this.sky) for (const t of this.sky.neededTextures()) this.wantTexture(t, -1);
+    this.flushTextureRequests();
+    this.lastUpdateMs = performance.now() - t0;
+  }
+
+  // ------------------------------------------------------------ planning
+
+  private plan(): void {
+    const q = this.q, c = this.camera;
+    for (const s of this.sectors) {
+      const d = boxDistanceXZ(c, s.info.min, s.info.max);
+      s.d = d;
+      s.extWant = desiredTier(d, q, s.ext.shown?.tier ?? -1);
+      s.intWant = q.interior > 0 && d < (s.int.shown ? q.interior * 1.2 : q.interior);
+      s.slodWant = this.slodRids.has(s.info.index) && d < (s.slod.shown ? q.slod * 1.1 : q.slod);
+      this.planLayer(s, 'ext', s.extWant, d);
+      this.planLayer(s, 'int', s.intWant ? 0 : -1, d + 3000);
+      this.planLayer(s, 'slod', s.slodWant ? 0 : -1, d * 0.3);
+    }
+  }
+
+  private planLayer(s: SectorState, layer: Layer, want: number, priority: number): void {
+    const L = s[layer];
+    if (want < 0) {
+      if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
+      if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
+      if (L.shown) { this.destroy(L.shown); L.shown = undefined; }
+      return;
+    }
+    if (L.shown?.tier === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
+    if (L.staged?.tier === want) return;
+    if (L.pending?.tier === want) { this.exec.reprioritise(L.pending.key, priority); return; }
+    if (L.pending) this.exec.cancel(L.pending.key);
+    const key = `${layer}:${s.info.index}`;
+    const job: Job = layer === 'ext'
+      ? { type: 'ext', sector: s.info, tier: want, params: this.tiers[want], metr: this.metr }
+      : layer === 'int'
+        ? { type: 'int', sector: s.info, lightmaps: this.q.lightmaps, metr: this.metr }
+        : { type: 'slod', sector: s.info, rid: this.slodRids.get(s.info.index) ?? 0, metr: this.metr };
+    const pend = { tier: want, key, at: performance.now() };
+    L.pending = pend;
+    this.exec.submit(key, job, priority).then((res) => {
+      if (L.pending !== pend || this.disposed) return;
+      L.pending = undefined;
+      if (res.type === 'bundle') this.readyBundles.push({ s, b: res.bundle, at: pend.at });
+    }, (e) => {
+      if (L.pending === pend) L.pending = undefined;
+      if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} ${layer}: ${(e as Error).message}`);
+    });
+  }
+
+  // ------------------------------------------------------------ uploads
+
+  private upload(): void {
+    const t0 = performance.now();
+    let budget = this.q.uploadMBPerFrame * 2 ** 20;
+    // Nearest first.
+    if (this.readyBundles.length > 1) this.readyBundles.sort((a, b) => a.s.d - b.s.d);
+    while (this.readyBundles.length && budget > 0) {
+      const { s, b, at } = this.readyBundles.shift()!;
+      const L = s[b.layer];
+      const wantTier = b.layer === 'ext' ? s.extWant : b.layer === 'int' ? (s.intWant ? 0 : -1) : (s.slodWant ? 0 : -1);
+      if (wantTier !== b.tier) continue; // superseded while in flight
+      budget -= bundleBytes(b);
+      this.built++; this.buildMs += b.stats.buildMs; if (b.stats.cached) this.cachedN++;
+      const g = this.createGpu(b);
+      if (L.staged) this.destroy(L.staged);
+      g.stagedAt = performance.now();
+      (g as any).requestedAt = at;
+      L.staged = g;
+    }
+    while (this.readyTextures.length && budget > 0) {
+      const t = this.readyTextures.shift()!;
+      budget -= t.bytes;
+      this.r.textures.add(t);
+    }
+    // Promote staged bundles whose textures are resident (or that waited long enough).
+    const now = performance.now();
+    for (const s of this.sectors) {
+      for (const layer of ['ext', 'int', 'slod'] as Layer[]) {
+        const L = s[layer];
+        const g = L.staged;
+        if (!g) continue;
+        const done = g.keys.every((k) => this.r.textures.has(k));
+        if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
+        if (L.shown) this.destroy(L.shown);
+        L.shown = g; L.staged = undefined; g.stagedAt = undefined;
+        const req = (g as any).requestedAt as number | undefined;
+        if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
+      }
+    }
+    if (this.r.textures.evict(this.q.textureBudgetMB * 2 ** 20)) this.r.pruneGroups();
+    this.lastUploadMs = performance.now() - t0;
+  }
+
+  private createGpu(b: SectorBundle): GpuBundle {
+    const d = this.r.device;
+    const buf = (data: ArrayBufferView, usage: number) => {
+      if (!data.byteLength) return undefined;
+      const x = d.createBuffer({ size: (data.byteLength + 3) & ~3, usage: usage | GPUBufferUsage.COPY_DST });
+      d.queue.writeBuffer(x, 0, data.buffer, data.byteOffset, data.byteLength);
+      return x;
+    };
+    const g: GpuBundle = {
+      layer: b.layer, tier: b.tier,
+      vbuf: buf(b.vertices, GPUBufferUsage.VERTEX), ibuf: buf(b.indices, GPUBufferUsage.INDEX),
+      lvbuf: buf(b.lmVertices, GPUBufferUsage.VERTEX), libuf: buf(b.lmIndices, GPUBufferUsage.INDEX),
+      batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,
+    };
+    this.r.bufferBytes += g.bytes;
+    for (const x of b.batches) {
+      const style = b.styles[x.style];
+      const blended = style.blend !== 'opaque' && style.blend !== 'alphaTest';
+      g.batches.push({
+        ...x, pipeline: this.r.worldPipeline(x.layout, style), blended,
+        centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
+      });
+    }
+    // Blended last within the bundle; opaque grouped by pipeline then texture.
+    g.batches.sort((a, c) => Number(a.blended) - Number(c.blended) || (a.pipeline === c.pipeline ? 0 : pipelineId(a.pipeline) - pipelineId(c.pipeline)) || a.texture - c.texture);
+    const { textures, lightmaps } = bundleTextures(b);
+    g.keys = [...textures, ...lightmaps];
+    this.r.textures.retain(g.keys);
+    const prio = boxDistanceXZ(this.camera, b.min, b.max);
+    for (const k of g.keys) this.wantTexture(k, prio);
+    // Drop the CPU copies now (the bundle object is discarded by the caller).
+    b.vertices = b.lmVertices = new Float32Array(0); b.indices = b.lmIndices = new Uint32Array(0);
+    return g;
+  }
+
+  private destroy(g: GpuBundle): void {
+    for (const x of [g.vbuf, g.ibuf, g.lvbuf, g.libuf]) x?.destroy();
+    this.r.bufferBytes -= g.bytes;
+    this.r.textures.release(g.keys);
+    g.batches = [];
+  }
+
+  private wantTexture(k: number | string, priority: number): void {
+    if (this.r.textures.has(k) || this.texRequested.has(k)) return;
+    const p = this.texWant.get(k);
+    if (p === undefined || priority < p) this.texWant.set(k, priority);
+  }
+
+  private flushTextureRequests(): void {
+    if (!this.texWant.size) return;
+    const all = [...this.texWant.entries()].sort((a, b) => a[1] - b[1]);
+    this.texWant.clear();
+    const rids = all.filter(([k]) => typeof k === 'number');
+    const lms = all.filter(([k]) => typeof k === 'string');
+    const send = (list: [number | string, number][], type: 'textures' | 'lightmaps') => {
+      for (let i = 0; i < list.length; i += TEX_BATCH) {
+        const chunk = list.slice(i, i + TEX_BATCH);
+        const keys = chunk.map(([k]) => k);
+        for (const k of keys) this.texRequested.add(k);
+        const job: Job = type === 'textures' ? { type, rids: keys as number[] } : { type, keys: keys as string[] };
+        this.exec.submit(`${type}:${keys[0]}:${keys.length}:${i}`, job, chunk[0][1] + 500).then((res) => {
+          if (res.type !== 'textures' || this.disposed) return;
+          const got = new Set(res.textures.map((t) => t.key));
+          this.readyTextures.push(...res.textures);
+          // Missing / undecodable: mark as resident-equivalent so staged bundles stop waiting.
+          for (const k of keys) if (!got.has(k)) this.missingTextures.add(k);
+        }, () => { for (const k of keys) this.texRequested.delete(k); });
+      }
+    };
+    send(rids, 'textures');
+    send(lms, 'lightmaps');
+  }
+  private missingTextures = new Set<number | string>();
+
+  // ------------------------------------------------------------ drawing
+
+  /** Opaque and alpha-tested geometry; collects blended batches for drawTransparent. */
+  draw(f: FrameContext): void {
+    const pass = f.pass;
+    const maxD = Math.max(this.q.far, this.q.slod) * this.q.lodBias * 1.2;
+    this.blendedList.length = 0;
+    let draws = 0, tris = 0;
+    let curPipe: GPURenderPipeline | undefined;
+    pass.setBindGroup(0, f.frameGroup);
+    const eye = f.eye;
+    for (const s of this.sectors) {
+      if (s.d > maxD) continue;
+      const ext = s.ext.shown;
+      const list: GpuBundle[] = [];
+      if (ext) list.push(ext);
+      else if (s.slod.shown) list.push(s.slod.shown);
+      if (s.int.shown) list.push(s.int.shown);
+      for (const g of list) {
+        if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
+        const many = g.batches.length > 4;
+        let boundV: number = -1;
+        for (const b of g.batches) {
+          if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+          if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
+          if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+          if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+          this.bindMaterial(pass, b);
+          pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+          draws++; tris += b.indexCount / 3;
+        }
+      }
+    }
+    this.drawn = { drawCalls: draws, triangles: tris };
+    f.stats.drawCalls += draws; f.stats.triangles += tris;
+  }
+
+  drawTransparent(f: FrameContext): void {
+    if (!this.blendedList.length) return;
+    const pass = f.pass;
+    this.blendedList.sort((a, b) => b.d - a.d);
+    let curPipe: GPURenderPipeline | undefined;
+    let curG: GpuBundle | undefined, curL = -1;
+    pass.setBindGroup(0, f.frameGroup);
+    for (const { b, g } of this.blendedList) {
+      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+      if (g !== curG || b.layout !== curL) { this.bindBuffers(pass, g, b.layout); curG = g; curL = b.layout; }
+      this.bindMaterial(pass, b);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      f.stats.drawCalls++; f.stats.triangles += b.indexCount / 3;
+      this.drawn.drawCalls++; this.drawn.triangles += b.indexCount / 3;
+    }
+  }
+
+  private bindBuffers(pass: GPURenderPassEncoder, g: GpuBundle, layout: number) {
+    if (layout === LAYOUT_PNTL) { pass.setVertexBuffer(0, g.lvbuf!); pass.setIndexBuffer(g.libuf!, 'uint32'); }
+    else { pass.setVertexBuffer(0, g.vbuf!); pass.setIndexBuffer(g.ibuf!, 'uint32'); }
+  }
+
+  private bindMaterial(pass: GPURenderPassEncoder, b: GpuBatch) {
+    const t = this.r.textures;
+    if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+      const m = this.r.materialGroup(b.texture, b.env);
+      b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+    }
+    pass.setBindGroup(1, b.mg);
+    if (b.layout === LAYOUT_PNTL) {
+      if (!b.lg || b.lgEpoch !== t.epoch || (!b.lgOk && b.lgVer !== t.version)) {
+        const m = this.r.lightmapGroup(b.lightmap);
+        b.lg = m.group; b.lgOk = m.complete; b.lgEpoch = t.epoch; b.lgVer = t.version;
+      }
+      pass.setBindGroup(2, b.lg);
+    }
+  }
+
+  // ------------------------------------------------------------ stats / teardown
+
+  stats(): WorldStats {
+    const ext = [0, 0, 0];
+    let int = 0, slod = 0, tris = 0, pending = 0;
+    for (const s of this.sectors) {
+      const e = s.ext.shown;
+      if (e) { ext[e.tier]++; tris += e.triangles; }
+      if (s.int.shown) { int++; tris += s.int.shown.triangles; }
+      if (s.slod.shown) { slod++; tris += s.slod.shown.triangles; }
+      for (const L of [s.ext, s.int, s.slod]) if (L.pending) pending++;
+    }
+    const lat = [...this.latencies].sort((a, b) => a - b);
+    const pct = (p: number) => (lat.length ? Math.round(lat[Math.min(lat.length - 1, Math.floor(lat.length * p))]) : 0);
+    return {
+      sectors: this.sectors.length, resident: { ext, int, slod }, pending, queued: this.exec.queued, running: this.exec.running,
+      triangles: tris, drawCalls: this.drawn.drawCalls,
+      gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
+      built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0,
+      latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
+      uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
+      nearMissing: this.nearMissing(),
+    };
+  }
+
+  /** The sector containing a point (XZ), if any. */
+  sectorAt(p: ArrayLike<number>): SectorInfo | undefined {
+    return this.sectors.find((s) => p[0] >= s.info.min[0] && p[0] <= s.info.max[0] && p[2] >= s.info.min[2] && p[2] <= s.info.max[2])?.info;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.r.removeDrawable(this);
+    if (this.sky) this.r.removeDrawable(this.sky);
+    for (const s of this.sectors) for (const L of [s.ext, s.int, s.slod]) {
+      if (L.shown) this.destroy(L.shown);
+      if (L.staged) this.destroy(L.staged);
+    }
+    this.exec.dispose();
+  }
+}
+
+const pipeIds = new WeakMap<GPURenderPipeline, number>();
+let pipeSeq = 0;
+function pipelineId(p: GPURenderPipeline): number { let i = pipeIds.get(p); if (i === undefined) { i = pipeSeq++; pipeIds.set(p, i); } return i; }
+const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+
+function tierParams(q: Quality): TierParams[] {
+  return DEFAULT_TIERS.map((t, i) => (i === 1 ? { ...t, lodDistance: Math.round(q.near * q.lodBias) } : t));
+}
+
+export function installSource(fs: InstallFS): InstallSource | null {
+  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
+  if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
+  return null;
+}
+
+async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOptions): Promise<Executor> {
+  const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
+  if (src) {
+    const n = o.workers ?? Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false }, n); } catch (e) {
+      console.warn('[mxo] workers unavailable, running in-thread:', e);
+    }
+  }
+  const wasm = await MxoWasm.load().catch(() => null);
+  return LocalExecutor.create(fs, supportsBC, wasm);
+}

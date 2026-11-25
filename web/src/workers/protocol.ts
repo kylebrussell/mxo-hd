@@ -1,0 +1,44 @@
+/**
+ * Messages between the main thread and the asset workers. Every job is a request with an id; the reply carries the
+ * same id and transfers its typed arrays (no copies).
+ */
+import type { SectorInfo } from '../formats/metr';
+import type { Tsec } from '../formats/sky';
+import type { StaticMesh } from '../formats/mesh';
+import type { DecodedTexture, SectorBundle } from '../world/bundle';
+import type { TierParams } from '../world/sector-build';
+
+/** How a worker opens the user's install (a FileSystemDirectoryHandle is structured-cloneable). */
+export type InstallSource = { kind: 'http'; base: string } | { kind: 'dir'; handle: FileSystemDirectoryHandle };
+
+export interface InitOptions {
+  source: InstallSource;
+  supportsBC: boolean;
+  /** Use the local OPFS cache of derived data (main decides; workers fall back silently if OPFS is missing). */
+  cache: boolean;
+}
+
+export type Job =
+  | { type: 'ext'; sector: SectorInfo; tier: number; params: TierParams; metr: string }
+  | { type: 'int'; sector: SectorInfo; lightmaps: boolean; metr: string }
+  | { type: 'slod'; sector: SectorInfo; rid: number; metr: string }
+  | { type: 'textures'; rids: number[] }
+  | { type: 'lightmaps'; keys: string[] }
+  /** Sector path (lower case) -> .slod rid, for the given paths, from rezmap.lta. */
+  | { type: 'slodIndex'; paths: string[] }
+  | { type: 'sky'; env: string };
+
+export interface SkyAssets {
+  tsecRid: number;
+  tsec: Tsec | null;
+  meshes: Record<string, StaticMesh | null>;
+}
+
+export type JobResult =
+  | { type: 'bundle'; bundle: SectorBundle }
+  | { type: 'textures'; textures: DecodedTexture[] }
+  | { type: 'slodIndex'; index: [string, number][] }
+  | { type: 'sky'; sky: SkyAssets };
+
+export type ToWorker = { id: number; init: InitOptions } | { id: number; job: Job };
+export type FromWorker = { id: number; ok: true; result?: JobResult } | { id: number; ok: false; error: string };
