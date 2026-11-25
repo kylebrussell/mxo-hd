@@ -144,12 +144,15 @@ and the update then agrees.
 - **Check:** `elevatorCheck` now waits for the ding's own entry (a height change alone can be the teleport) and also
   requires `dy` = the floors' step. `tests/elevator-ride.test.ts` (7) plays both orders, a near-miss server height, a
   correction on the old floor, a ride down, and a ding with no ride.
-- **Live** (`?e2e=travel`, panel 0x2f005bc, sector 47, floor 17 → 18): three runs, `dy` 400 = step 400 and
-  `?sector` floor 7200 each time. Runs 1 and 2 passed whole (5/5 trips, respawn, leak, elevator). Run 3 (an HMR
-  reload that spawned where a manual `?tp` had saved us, not at Mara) passed its travel part (trips, respawn, leak,
-  elevator) but failed the base checks that assume the Mara spawn (indoor route, observer relay distance).
-  The ding came first in all three; the arrival log records the order (`by: 'step' | 'server'`) and the e2e
-  reports it as `serverFirst`.
+- **Live** (`?e2e=travel`, panel 0x2f005bc, sector 47, floor 17 → 18). Each run: `dy` 400 = step 400, `?sector`
+  floor 7200, `endCheck` match.
+  - Three whole passes, two on one server and one on a fresh DB: 5/5 trips, respawn, leak, elevator, base checks.
+  - A fourth run, an HMR reload that spawned where a manual `?tp` had saved us rather than at Mara, passed its travel
+    part. It failed only the base checks that assume the Mara spawn (indoor route, observer relay distance).
+  - The ding came first every time. The arrival log records the order (`by: 'step' | 'server'`), and the e2e
+    reports it as `serverFirst`. The other order is covered by the unit test.
+  - On the same build, `relog` and `fight` passed. `fight`'s post-fight handoff (`flags c`) echoed our own yaw, so
+    it didn't turn us.
 
 ### Teleport heading (follow-up)
 

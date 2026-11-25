@@ -2,20 +2,20 @@
  * `?e2e=items`, ranged phase: upgrade the ranged ability one level, load it, weaken the NPCs (dev ?weaken 1) and kill
  * one with it from range. The waits follow the server's answers instead of a fixed time.
  *
- * Why the final sweep's cast at an NPC 126 units away didn't kill it (mxo-hd aef3bbaca, read-only):
+ * Why the final sweep's cast at an NPC 126 units away didn't kill it (mxo-hd aef3bbaca, read-only; checked live,
+ * docs/STAGE8-ITEMS.md):
  *  - Logic Barrage is a free-cast viral attack. When the cast lands (AbilityTargets.Land → LandOne), the server first
  *    rolls the caster's viral accuracy against the NPC's defence (FreeCastViralContest.Npc). A lost roll is a deflect:
- *    the 81 67 line 0x240000f2 ("… deflects …"), the deflect FX on the NPC, no damage and no refusal (the sweep's
- *    record list had 81 67, and no death followed).
- *  - The NPC has 1 health of its full health (?weaken), so a deflected cast still makes it fight back
- *    (MobAggro.Retaliate). 126 units is inside its close-combat reach, so it closed in; the cast's 12 s window ended
- *    with no second cast.
- *  - Distance doesn't change the roll; it changes what the NPC does after a deflect. From 400–1,300 units (the band of
- *    the passing runs) the NPC has to come to us, and we cast again when the cooldown (80 bd) ends.
+ *    the 81 67 line 0x240000f2, the deflect FX on the NPC, no damage and no refusal.
+ *  - The NPC is at 1 health of its full health (?weaken), so even a deflected cast makes it fight back
+ *    (AbilityTargets.Land → MobAggro.Retaliate). E Pluribus Neo Crusader is a gunman: it opens fire (81 68 lines, the
+ *    sweep's record list had them) and the old phase sent no second cast within its fixed 12 s.
+ *  - Distance doesn't change the roll or the retaliation (the same NPC opened fire from 4.3 m and from 430 units). A
+ *    cast at 64 units killed it on a hit. The 400–1,300 band is kept as the passing runs' setup.
  *
  * So the phase picks an NPC in the 400–1,300 band (or steps back from the nearest one until it is), casts, reads the
  * outcome from the 81 67 contest line (hit / deflect), the NPC's death or a refusal (80 ba), and on a deflect casts
- * again after the cooldown, up to four casts.
+ * again as soon as the cooldown (80 bd) ends, up to four casts.
  */
 import type { ItemsHostOptions } from './mount';
 import type { ItemsWindows } from '.';
