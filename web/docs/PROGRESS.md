@@ -3,6 +3,42 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-24: Rendering quality, Classic and Remastered (`a64ebb5`)
+
+- **Works:**
+  - **Post chain** (`src/render/post/*`): HDR targets, TAAU with jittered projection, motion vectors (world, markers,
+    and skinned characters from the previous bone palette) and history clamping, plus FXAA and MSAA. Also SSAO,
+    bloom, a filmic tonemap, upscaling with CAS sharpening, and DPR-aware sizing with a 50–200% render scale, dynamic
+    resolution and Hor+ FOV.
+  - **Shadows:** cascaded sun shadows for the world, props and characters.
+  - **Textures:** anisotropic filtering and sRGB-correct sampling.
+  - **Presets:** Classic, low, medium, high, ultra and Remastered, with Stage 1's presets folded in. The settings
+    panel saves per browser and can be embedded in the HUD's settings window. HUD scale is `--mxo-ui-scale`,
+    independent of the 3D resolution.
+- **Frame times** (RTX 3080 Ti, GPU timestamps; the card runs at low clocks, so totals vary 2–3× between runs):
+
+  | Preset | 1080p GPU | 4K GPU |
+  |---|---|---|
+  | Classic | 0.6–1.3 ms | 0.6 ms |
+  | Low | 1.3–1.4 ms | 1.5 ms |
+  | Medium | 3.0–3.1 ms | 3.2 ms |
+  | High | 3.9–4.5 ms | 3.6 ms |
+  | Remastered | 5.1–5.8 ms | 5.8 ms |
+
+- **iGPU budget:** an estimate, not measured (no iGPU on this machine). Scaled at 10–15× slower, Classic at 1080p
+  and Low at 50% should hold 60 fps. Medium with dynamic resolution probably misses it, because TAA, bloom and
+  tonemap run at output resolution. Recommend Classic or Low for iGPUs until measured; a cheaper Medium path is
+  proposed in `docs/RENDER.md`.
+- **Evidence:** `docs/RENDER.md`. `?e2e` passes with the post chain on (33/33 relayed moves, 33 avatars).
+  Nameplate occlusion works under MSAA and TAA. 236 tests pass. Classic and Remastered comparisons are in
+  `render-evidence/`.
+- **Open:**
+  - Measure on a real iGPU and build the cheaper Medium path.
+  - SMAA isn't implemented.
+  - Toggling MSAA needs a reload.
+  - Animated props don't write motion vectors.
+  - `chars.html` doesn't use the new rendering yet.
+
 ## 2026-11-24: `.uia` layouts, HUD drawn from the client's own UI (`1ea8118`)
 
 - **Works:**

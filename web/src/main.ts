@@ -4,6 +4,9 @@
  * `mxo.stats()`, `await mxo.clearCache()`.
  *
  * URL: ?auto&world=slums&quality=medium&at=x,y,z&yaw=0&pitch=-0.2&time=12&env=bluesky2&nocache&inthread
+ * [render] `quality` / `preset` name a graphics preset (classic, low, medium, high, remastered; Stage 1's 'ultra' =
+ * remastered) for this load without saving it; F10 opens the graphics settings. `mxo.benchPresets()` measures
+ * frame cost per preset, `mxo.spawnWalkers(n)` drops animated pedestrians in front of the camera.
  */
 import { WORLDS, parseMetr } from './formats/metr';
 import type { SectorInfo } from './formats/metr';
@@ -12,7 +15,11 @@ import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
 import { World } from './world/world';
-import { QUALITY } from './world/quality';
+import { PRESET_NAMES, SettingsStore, worldQuality, type PresetName } from './render/settings';
+import { SettingsPanel } from './render/settings-panel';
+import { CharacterRenderer } from './render/skinned';
+import { CharacterLibrary } from './character/library';
+import type { Character } from './character/character';
 import { clearDerivedCache, storageUsage } from './cache/opfs';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -28,7 +35,16 @@ let world: World | undefined;
 let sectors: SectorInfo[] = [];
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.2 };
 let speed = 1500; // units per second (1 unit ~ 1 cm)
-let pixelRatio = 1;
+// [render] one settings system: graphics presets drive the post chain and the world streaming distances
+const urlPreset = ((q) => (q === 'ultra' ? 'remastered' : q))(params.get('preset') ?? params.get('quality'));
+const settings = new SettingsStore(undefined, urlPreset);
+let panel: SettingsPanel | undefined;
+let lastDrawDistance = settings.settings.drawDistance;
+settings.subscribe((s) => {
+  ($('quality') as HTMLSelectElement).value = settings.preset === 'custom' ? '' : settings.preset;
+  if (world && (s.drawDistance !== lastDrawDistance || settings.preset !== world.q.name)) world.setQuality(worldQuality(s));
+  lastDrawDistance = s.drawDistance;
+});
 
 /** Frame timing: main-thread work per frame, rAF intervals, and long tasks (hitches). */
 const perf = {
@@ -41,13 +57,15 @@ try {
 
 for (const w of Object.keys(WORLDS)) $<HTMLSelectElement>('world').add(new Option(w, w));
 $<HTMLSelectElement>('world').value = params.get('world') ?? 'tutorial';
-for (const q of Object.keys(QUALITY)) $<HTMLSelectElement>('quality').add(new Option(q, q));
-$<HTMLSelectElement>('quality').value = params.get('quality') ?? 'medium';
+for (const q of PRESET_NAMES) $<HTMLSelectElement>('quality').add(new Option(q, q));
+$<HTMLSelectElement>('quality').add(new Option('custom', ''));
+$<HTMLSelectElement>('quality').value = settings.preset === 'custom' ? '' : settings.preset;
 
 async function useInstall(f: InstallFS) {
   try {
     fs = f;
-    renderer ??= await Renderer.create(canvas);
+    renderer ??= await Renderer.create(canvas, { settings });
+    panel ??= new SettingsPanel(settings, { chain: () => renderer?.host?.chain });
     log(`install: ${f.label}; BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
     await pickWorld();
     $<HTMLButtonElement>('load').disabled = false;
@@ -78,11 +96,10 @@ async function load() {
   cam.yaw = Number(params.get('yaw') ?? 0); cam.pitch = Number(params.get('pitch') ?? -0.25);
   const t0 = performance.now();
   world = await World.create(renderer, fs, WORLDS[w], {
-    env: params.get('env') ?? '', quality: $<HTMLSelectElement>('quality').value, log,
+    env: params.get('env') ?? '', quality: worldQuality(settings.settings), log,
     cache: !params.has('nocache'), inThread: params.has('inthread'),
   });
   if (params.has('time') && world.sky) world.sky.clock = { day: 0, fraction: Number(params.get('time')) / 24 };
-  pixelRatio = Math.min(devicePixelRatio, world.q.maxPixelRatio);
   const ok = await world.ready(cam.pos, 60000);
   const s = world.stats();
   log(`${w}: neighbourhood ${ok ? 'ready' : 'still loading'} in ${(performance.now() - t0).toFixed(0)} ms (ready() ${JSON.stringify(world.readyTrace)}); ` +
@@ -166,8 +183,9 @@ function memory() {
   stats: () => world?.stats(),
   goto(x: number, y: number, z: number, yaw = cam.yaw, pitch = cam.pitch) { cam.pos = [x, y, z]; cam.yaw = yaw; cam.pitch = pitch; },
   async ready(timeout = 30000) { return world?.ready(cam.pos, timeout); },
-  async load(w: string, q = 'medium', centre?: number) {
-    $<HTMLSelectElement>('world').value = w; $<HTMLSelectElement>('quality').value = q;
+  async load(w: string, q?: string, centre?: number) {
+    $<HTMLSelectElement>('world').value = w;
+    if (q) (window as any).mxo.setQuality(q);
     await pickWorld();
     if (centre !== undefined) $<HTMLSelectElement>('centre').value = String(centre);
     await load();
@@ -196,8 +214,95 @@ function memory() {
   },
   async clearCache() { const ok = await clearDerivedCache(); log(`local cache ${ok ? 'cleared' : 'not available'}`); return ok; },
   storageUsage,
-  setQuality(q: string) { world?.setQuality(q); pixelRatio = Math.min(devicePixelRatio, world?.q.maxPixelRatio ?? 1); },
+  /** A graphics preset (classic, low, medium, high, remastered; 'ultra' = remastered): post chain + streaming. */
+  setQuality(q: string) {
+    const p = (q === 'ultra' ? 'remastered' : q) as PresetName;
+    if (PRESET_NAMES.includes(p)) settings.usePreset(p);
+  },
+  settings,
+  /**
+   * Frame cost per preset: for each, `frames` frames back to back along an orbit around the camera, each waiting
+   * for the GPU, with dynamic resolution off (fixed render scale) so presets compare. GPU time from timestamp
+   * queries (total and per pass), CPU encode time, wall time per frame. Restores the settings afterwards.
+   */
+  async benchPresets(frames = 240, presets: PresetName[] = PRESET_NAMES, radius = 1500) {
+    if (!renderer) throw new Error('load a world first');
+    const saved = { ...settings.settings };
+    const centre = [...cam.pos], yaw0 = cam.yaw, pitch0 = cam.pitch;
+    const out: Record<string, unknown> = {};
+    const avg = (xs: number[]) => (xs.length ? +(xs.reduce((x, y) => x + y, 0) / xs.length).toFixed(3) : null);
+    const p95 = (xs: number[]) => (xs.length ? +[...xs].sort((x, y) => x - y)[Math.floor(xs.length * 0.95)].toFixed(3) : null);
+    for (const p of presets) {
+      settings.usePreset(p);
+      settings.set({ dynamicResolution: false }, false);
+      const gpu: number[] = [], cpu: number[] = [], wall: number[] = [];
+      const passes: Record<string, number[]> = {};
+      let seen: unknown = null;
+      for (let i = -40; i < frames; i++) {
+        const a = (Math.max(0, i) / frames) * Math.PI * 2;
+        cam.pos = [centre[0] + Math.sin(a) * radius, centre[1], centre[2] + Math.cos(a) * radius - radius];
+        cam.yaw = yaw0 + a * 0.25; cam.pitch = pitch0;
+        const t0 = performance.now();
+        world?.update(cam.pos);
+        const st = renderer.render(cam, canvas);
+        await renderer.device.queue.onSubmittedWorkDone();
+        if (i < 0) continue; // warm-up: pipelines, targets, history, streaming
+        wall.push(performance.now() - t0); cpu.push(st.cpuMs);
+        const last = renderer.host?.chain.timer.last;
+        if (last && last !== seen) { seen = last; gpu.push(last.total); for (const [k, v] of Object.entries(last.passes)) (passes[k] ??= []).push(v); }
+      }
+      const cs = renderer.host!.chain.stats;
+      out[p] = {
+        gpuMs: avg(gpu), gpuP95: p95(gpu), cpuEncodeMs: avg(cpu), wallMs: avg(wall), gpuSamples: gpu.length,
+        render: `${cs.renderWidth}x${cs.renderHeight}`, output: `${cs.outputWidth}x${cs.outputHeight}`, aa: cs.aa + (cs.sampleCount > 1 ? ' x' + cs.sampleCount : ''),
+        passes: Object.fromEntries(Object.entries(passes).map(([k, v]) => [k, avg(v)])),
+      };
+      log(`bench ${p}: ` + JSON.stringify(out[p]));
+    }
+    settings.set(saved);
+    cam.pos = centre as [number, number, number]; cam.yaw = yaw0; cam.pitch = pitch0;
+    return out;
+  },
+  /** One frame with a fixed time step (ms), outside rAF (hidden tabs, scripted captures). */
+  async step(ms = 1000 / 60) { const now = performance.now(); last = now - ms; tick(now); await renderer?.device.queue.onSubmittedWorkDone(); },
+  /**
+   * Animated pedestrians walking in circles in front of the camera at height `y` (default: 165 below the eye), to
+   * check skinned motion vectors (no TAA ghosting), character shadows and character shading.
+   */
+  async spawnWalkers(n = 6, y = cam.pos[1] - 165) {
+    if (!renderer || !fs) throw new Error('open an install first');
+    const lib = new CharacterLibrary(await AssetStore.open(fs));
+    chars ??= new CharacterRenderer(renderer.device, renderer.colorFormat, { cullBackFaces: true });
+    renderer.drawables.add(walkerDrawable);
+    const rids = [0x13000000, 0x13000003, 0x58000989, 0x580002c6];
+    const cx = cam.pos[0] + Math.sin(cam.yaw) * 600, cz = cam.pos[2] + Math.cos(cam.yaw) * 600;
+    for (let i = 0; i < n; i++) {
+      const model = await lib.loadMoa(rids[i % rids.length]);
+      walkers.push({ c: chars.add(model, {}), r: 120 + 70 * (i % 3), a: (i / n) * Math.PI * 2, w: (i % 2 ? 1 : -1) * (0.9 + 0.3 * (i % 3)), cx, cz, y });
+    }
+    log(`spawned ${n} walkers around ${cx.toFixed(0)}, ${y.toFixed(0)}, ${cz.toFixed(0)}`);
+  },
 };
+
+// ---------------------------------------------------------------- [render] test walkers
+let chars: CharacterRenderer | undefined;
+const walkers: { c: Character; r: number; a: number; w: number; cx: number; cz: number; y: number }[] = [];
+const walkerDrawable = {
+  order: 10,
+  draw: (f: import('./render/renderer').FrameContext) => { if (chars) { const r = chars.draw(f.pass, f.viewProj, f.eye); f.stats.drawCalls += r.drawCalls; f.stats.triangles += r.triangles; } },
+  drawMotion: (ctx: import('./render/post/contract').MotionContext) => chars?.drawMotion(ctx),
+  drawShadow: (ctx: import('./render/post/shadows').ShadowContext) => chars?.drawShadow(ctx),
+};
+function moveWalkers(dt: number) {
+  for (const w of walkers) {
+    w.a += w.w * dt;
+    const x = w.cx + Math.sin(w.a) * w.r, z = w.cz + Math.cos(w.a) * w.r;
+    const s = Math.sign(w.w);
+    w.c.setTransform({ position: [x, w.y, z], yaw: Math.atan2(Math.cos(w.a) * s, -Math.sin(w.a) * s) });
+    w.c.setSpeed(Math.abs(w.w) * w.r);
+  }
+  if (chars && walkers.length) chars.update(dt);
+}
 
 // ---------------------------------------------------------------- loop
 let last = performance.now();
@@ -225,9 +330,9 @@ function tick(now: number) {
   last = now;
   const w0 = performance.now();
   if (flight) stepFlight(now); else move(dt);
+  moveWalkers(dt);
   if (renderer) {
-    const cw = Math.round(canvas.clientWidth * pixelRatio), ch = Math.round(canvas.clientHeight * pixelRatio);
-    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    // [render] the canvas is sized to device pixels by the renderer (CanvasSizer); render scale is a setting
     world?.update(cam.pos);
     const s = renderer.render(cam, canvas);
     const work = performance.now() - w0;
@@ -245,7 +350,8 @@ function tick(now: number) {
         `jobs ${ws.running} running ${ws.queued} queued  built ${ws.built} (${ws.cached} cached, ${ws.buildMsAvg} ms avg)\n` +
         `load latency p50 ${ws.latency.p50} p95 ${ws.latency.p95} ms  near missing ${ws.nearMissing}\n` +
         `resident ${(ws.triangles / 1e6).toFixed(2)} M tris  buffers ${(ws.bufferBytes / 2 ** 20).toFixed(0)} MiB  textures ${ws.textures} ${(ws.textureBytes / 2 ** 20).toFixed(0)} MiB\n` : '') +
-      `GPU mem ~${mem.gpuMB} MiB  JS heap ${mem.jsHeapMB ?? 'n/a'} MiB  ${canvas.width}x${canvas.height}  ${world?.q.name ?? ''}\n` +
+      `GPU mem ~${mem.gpuMB} MiB  JS heap ${mem.jsHeapMB ?? 'n/a'} MiB  ${canvas.width}x${canvas.height}` +
+      (renderer.host ? `  render ${renderer.host.chain.stats.renderWidth}x${renderer.host.chain.stats.renderHeight}` : '') + `  [${settings.preset}]\n` +
       `pos ${cam.pos.map((v) => v.toFixed(0)).join(', ')}  yaw ${cam.yaw.toFixed(2)}  speed ${speed.toFixed(0)}` +
       (world?.sky?.state ? `\nsky ${world.sky.tsecRid.toString(16)}  clear ${world.sky.state.clearColor.map((v) => v.toFixed(2)).join(',')}` : '');
   }
@@ -261,7 +367,7 @@ $('pick').addEventListener('click', async () => {
 $('dev').addEventListener('click', () => useInstall(new HttpRangeFS()));
 $('world').addEventListener('change', () => pickWorld());
 $('load').addEventListener('click', () => load());
-$('quality').addEventListener('change', () => (window as any).mxo.setQuality($<HTMLSelectElement>('quality').value));
+$('quality').addEventListener('change', () => { const v = $<HTMLSelectElement>('quality').value; if (v) (window as any).mxo.setQuality(v); });
 $('clear').addEventListener('click', () => (window as any).mxo.clearCache());
 
 // Dev server exposes the install at /install/ when MXO_INSTALL is set (vite.config.ts).
