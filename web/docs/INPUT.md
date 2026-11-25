@@ -354,3 +354,8 @@ view, so the base relay check saw 0 updates. That is test hygiene, not input. Th
   K/I/P/J/M/U/O keys are the UI agent's choices.
 - **iOS Safari:** WebGPU is in Safari 26; not tested here.
 - **The vignettes (FLV) and in-engine cinematics (`.cnb`)** are not played. Their stills are only used on the title card.
+
+## Decision: default key layout (2026-11-25)
+
+The user chose to keep "FPS (web default)" (WASD with strafe) as the default for new players. "MxO Default" (the
+original scheme: A/D turn, Q/E strafe, double-click to use) stays one click away in the key-binding window (F9).
