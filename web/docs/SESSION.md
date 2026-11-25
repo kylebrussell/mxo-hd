@@ -12,8 +12,8 @@ server, without reloading the page:
 - jack-out (30 s), back to character select, enter again;
 - logout.
 
-Every world change tears the old world down and loads the next one. After the first change, GPU memory with no world
-loaded stays flat across changes (numbers below).
+Every world change tears the old world down and loads the next one. With no world loaded, GPU memory is the same
+after every change, to the byte (numbers below).
 
 Evidence is in the session notes folder `session-evidence/`, not in the repo. It holds screenshots and the JSON-lines
 captures of the exploration runs (`explore-*.jsonl`).
@@ -122,8 +122,9 @@ client 81 40 <button u16>
 server 81 42 2a 06 00 22 … <region u16> <sector u16>     the ding
 ```
 
-The server moves its own copy of the position but sends no position. The client moves itself by the height between
-the two panels.
+The server moves its copy of the position (`Elevators.ChooseFloor`). Its next own-view update carries the new position
+(seen live: flags 1f, 11100, 4495, 2490). The client moves itself at the ding, by the height between the two panels,
+and the update then agrees.
 
 ## What the client knows from the install
 
@@ -147,69 +148,93 @@ the two panels.
 
 ## Live results (disposable server, `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_COMMANDS=1`)
 
-### `?e2e=travel`
+### `?e2e=travel` (final run: fresh DB, after the merge of master)
 
-The base e2e runs first, then hardline trips, then a respawn through the Loading Area, then an elevator ride.
+The run starts with the base e2e, which passed:
+- nav: pass;
+- avatars: pass;
+- indoor: 0 legs blocked;
+- select: pass;
+- relayed moves: 34/34.
 
-**Hardline trips.** For each trip the client stands at the source hardline's spot, uses its booth (drawn, matched
-to the server's booth view), sends 81 8e, and checks the arrival with `?sector`.
+Then come hardline trips, a respawn through the Loading Area and an elevator ride. **Pass.**
 
-| Trip | Booth | Time to the new world | Server `?sector` | Spot Δ | Nav = server |
+**Hardline trips.** For each trip the client stands at the source hardline's spot, uses its booth (drawn, matched to
+the server's booth view), sends 81 8e, and checks the arrival with `?sector`.
+
+| Trip | Booth (server view) | Time to the new world | Server `?sector` | Spot Δ | Our nav = server's |
 |---|---|---|---|---|---|
-| Slums 152 → Downtown 7 | 0x393001ea, view 32 | 4,298 ms | `Sector 2/38 dt_313 … Hardline 7` | 0 | yes |
-| Downtown 7 → Slums 152 | 0x26018f9, view 72 | 3,764 ms | `Sector 1/915 slums_476_0 … Hardline 152` | 0 | yes |
-| Slums 152 → Downtown 7 | 0x393001ea, view 101 | 4,146 ms | `Sector 2/38` | 0 | yes |
-| Downtown 7 → Slums 152 | 0x26018f9, view 103 | 3,680 ms | `Sector 1/915` | 0 | yes |
+| Slums 152 → Downtown 7 | 0x393001ea (29) | 3,264 ms | `Sector 2/38 dt_313: South Vauxton … Hardline 7` | 0 | yes |
+| Downtown 7 → International 2 | 0x26018f9 (110) | 2,999 ms | `Sector 3/276 it_23_1_1_2_3: Murasaki … Hardline 2` | 0 | yes |
+| International 2 → Slums 152 | 0x11400349 (120) | 3,206 ms | `Sector 1/915 slums_476_0: Mara … Hardline 152` | 0 | yes |
+| Slums 152 → Downtown 7 | 0x393001ea (146) | 3,090 ms | `Sector 2/38 … Hardline 7` | 0 | yes |
+| Downtown 7 → Slums 152 | 0x26018f9 (148) | 3,052 ms | `Sector 1/915 … Hardline 152` | 0 | yes |
 
-The times include streaming the new district to full detail and its nav. The International leg is in the final run
-below.
+The times include streaming the new district to full detail and its nav.
 
 **Respawn.**
 - `?die`, then the HUD's Respawn sends 81 4c.
-- The Loading Area loaded 3.4 s later: `la.metr`, district 901, 36 triangles.
+- The Loading Area loaded 2.35 s later: `la.metr`, district 901, 36 triangles.
 - The picker showed 54 Slums, 63 Downtown and 23 International hardlines from the server's 6d.
-- 80 ff to Slums 48 put us in the world 3.8 s later at the spot (Δ 0); `?sector` said `Sector 1/261 … Hardline 48`.
+- 80 ff to Slums 152 put us in the world 3.2 s later at the spot (Δ 0). `?sector` said `Sector 1/915`.
 
 **Elevator.**
-- Panel 0x16000b9 in sector 22, a shaft of 6 floors.
-- The server's 81 3f region was 43, the same as ours from the cooked_cod.
-- Floor 5 → 6: the ding came 60 ms after 81 40. We moved up 400.
-- `?sector` at the new floor: region 5, polygon 30, floor 2400, the same as ours.
+- Panel 0x2f005bc in sector 47, a shaft of 18 floors.
+- The server answered the use in 78 ms with region 50, the same as ours from the cooked_cod.
+- Floor 17 → 18: the ding came 62 ms after 81 40. We moved up 400.
+- `?sector` on the terrace: outdoor region 0, polygon 120, floor 7200, the same as ours.
+
+**By hand, through the panels' own buttons** (screenshots in `session-evidence/`):
+- Booth 0x393001ea → Travel → International tab → "International.Jurong (Central) (5)". We arrived at -16300, 95,
+  -19700; `?sector`: `Sector 3/218 it_57_3_3: Jurong … Hardline 5` (`02-…`, `03-…`, `04-…`).
+- `?die`, Respawn, the Loading Area picker, Slums tab → "Richland.Mara (Central) (152)". We arrived at the spot, in
+  `Sector 1/915` (`05-…`).
+- An elevator panel at the top of an 18-floor shaft, Floor 12: down 2,400 into the car. `?sector`: indoor region 55,
+  polygon 5, floor 4400, the same as ours (`06-…`, `06b-…`).
 
 ### Memory across world changes
 
 - **GPU:** every buffer and texture made and not destroyed (`src/game/memory.ts`).
 - **JS:** Chrome's `usedJSHeapSize`. The page can't force a collection, so these are approximate.
 
-The canvas was 3072×2304. The post chain's targets are the ~313 MiB that stay with no world loaded.
+Final run, five world changes:
 
 | After unload # | GPU MiB | Buffers | Textures | JS heap MiB |
 |---|---|---|---|---|
-| 1 (Slums → Downtown) | 313.57 | 87 | 39 | 436 |
-| 2 (Downtown → Slums) | 313.61 | 101 | 39 | 505 |
-| 3 (Slums → Downtown) | 313.65 | 115 | 39 | 1,148 |
-| 4 (Downtown → Slums) | 313.70 | 129 | 39 | 634 |
+| 1 (Slums → Downtown) | 242.23 | 73 | 39 | 383 |
+| 2 (Downtown → International) | 242.23 | 73 | 39 | 798 |
+| 3 (International → Slums) | 242.23 | 73 | 39 | 849 |
+| 4 (Slums → Downtown) | 242.23 | 73 | 39 | 372 |
+| 5 (Downtown → Slums) | 242.23 | 73 | 39 | 1,172 |
 
-In the world, GPU use was 459.26 / 459.32 MiB in the Slums (first and second visit) and 456.68 / 456.77 MiB in
-Downtown. The JS heap rises and falls with collection and shows no trend.
+- **Unloaded:** after every unload the GPU holds exactly the same: 73 buffers, 39 textures, 242.23 MiB. That is the
+  post chain's targets at this canvas size, the markers, the occlusion pass and the renderer's own.
+- **The trace** (`?trace`) lists what was created during the trips and is still alive at the last unload: nothing.
+- **In the world:** 376.9 / 328.8 MiB in the Slums (first and second visit), 364.0 / 374.9 MiB in Downtown. These
+  vary with how far streaming got when measured.
+- **JS heap:** rises and falls with collection and shows no trend.
 
 **What a world change releases:**
-- the streaming world: GPU buffers, workers and sky;
+- the streaming world: GPU buffers, workers, sky (now with its layer buffers);
 - textures no geometry references, through `TextureCache.evict(0)`;
 - nav and interiors;
 - statics, doors, booths and elevator data;
-- every entity and its avatar;
-- combat;
+- every entity and its avatar, our own included;
+- combat, now with its FX renderer's buffers and textures;
 - character textures no model on the GPU uses (`CharacterRenderer.pruneTextures`);
 - cached looks no entity uses (`Avatars.prune`);
 - the renderer's lighting, reset from the sky's to its own.
 
 **Leaks found and fixed:**
-- Material uniform buffers were never destroyed when a character model was released.
-- Character textures and cached looks were kept for good. Before the pruning, unload #3 of a run held 7.3 MiB and
-  78 textures more than unload #2.
 
-**Left:** 14 small buffers (about 10 KB) per change. Their creation sites are traced by `?trace` (results below).
+| Leak | Size | Found by |
+|---|---|---|
+| Material uniform buffers never destroyed when a character model was released | per model | code reading |
+| Character textures and cached looks kept for good | +7.3 MiB, 78 textures per new district | memory snapshots |
+| The sky's layer buffers | 3 per world | the trace |
+| The combat FX renderer's buffers and textures | per combat mount, one per world | the trace |
+
+Before these fixes the unloaded level grew by 14 buffers per world change.
 
 ### `?e2e=jackout` (fresh DB)
 
@@ -256,7 +281,7 @@ Margin 0a and 0c in the throwaway DB:
 | Run | Result |
 |---|---|
 | `?e2e=relog` (fresh DB) | pass: indoor 0 legs blocked, 0 retries; relayed 33/33; relog distance 0; observer deleted our view after 30.3 s; select pass |
-| `?e2e=fight` | pass (after the nav fix; rerun after the merge below) |
+| `?e2e=fight` (fresh DB, after the merge of master) | pass: indoor 0 legs blocked, 0 retries; fight pass; select pass |
 
 ## Character select
 
@@ -330,7 +355,6 @@ After the fix:
   uses the browser's own screenshots.
 - **Loading Area:** drawn from its `.metr` (36 triangles) with a fixed camera; the retail LA effects aren't drawn.
 - **Hardline upload and synchronize** (`80 c8 <booth> 04 / 08`) are wired to the booth menu but not checked by an e2e.
-- **14 small GPU buffers per world change** remain (see the trace).
 
 ## Server proposal
 
