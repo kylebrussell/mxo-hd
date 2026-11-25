@@ -1,11 +1,12 @@
 /**
  * Nameplates: a DOM overlay of labels projected from world positions with the renderer's view-projection
- * (reversed-Z, so clip w is the view depth). Labels behind the camera or beyond `maxDistance` are hidden; there is no
- * occlusion test against the world (a label shows through a wall, as many MMO nameplates do).
+ * (reversed-Z, so clip w is the view depth). Labels behind the camera, beyond `maxDistance` or marked occluded (the
+ * caller's depth test, src/game/occlusion.ts) are hidden.
  */
 export type V3 = [number, number, number];
 
-export interface Plate { text: string; kind: string; pos: V3 }
+/** occluded: hidden behind the world (src/game/occlusion.ts). */
+export interface Plate { text: string; kind: string; pos: V3; occluded?: boolean }
 
 export class Nameplates {
   private els = new Map<number, HTMLDivElement>();
@@ -39,7 +40,7 @@ export class Nameplates {
       if (el.dataset.kind !== p.kind) el.dataset.kind = p.kind;
       const s = project(viewProj, [p.pos[0], p.pos[1] + this.lift, p.pos[2]], width, height);
       const d = Math.hypot(p.pos[0] - eye[0], p.pos[1] - eye[1], p.pos[2] - eye[2]);
-      if (!s || d > this.maxDistance) { el.style.display = 'none'; continue; }
+      if (!s || d > this.maxDistance || p.occluded) { el.style.display = 'none'; continue; }
       el.style.display = '';
       el.style.transform = `translate(${s[0].toFixed(1)}px, ${s[1].toFixed(1)}px) translate(-50%, -100%)`;
       el.style.opacity = String(Math.max(0.35, 1 - d / this.maxDistance));
