@@ -66,8 +66,12 @@ export function buildLevelUp(host: UiaHost, cx: ItemsContext) {
     raise.clear(); sentAt = performance.now(); render();
   });
 
+  /** The list rows are LevelUpAbilityListItem.uia views: destroyed before a list is rebuilt (they own timers). */
+  let rows: { destroy(): void }[] = [];
+  const clearRows = () => { for (const r of rows) r.destroy(); rows = []; };
   function item(title: string, level: string, icon: string | undefined, selected: boolean, plus: () => void, minus: () => void, onclick: () => void, id: string) {
     const r = renderUia(itemLayout!, host.ctx, 'lvl-' + id);
+    rows.push(r);
     r.el.classList.add('uia-listitem');
     if (selected) r.el.classList.add('sel');
     r.text('Label_Title', title);
@@ -82,6 +86,7 @@ export function buildLevelUp(host: UiaHost, cx: ItemsContext) {
 
   function render() {
     if (!host.isVisible('levelup')) return;
+    clearRows();
     view!.checked('Abilities_tab', tab === 'abilities');
     view!.checked('Attributes_tab', tab === 'attributes');
     view!.show('LevelUp_AbilitiesAnchorWindow', tab === 'abilities');

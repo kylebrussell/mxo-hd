@@ -10,7 +10,7 @@ import { SELF_VIEW_ATTRS, findAttributeUpdates, attrUint } from '../../net/attrs
 import { unhex } from '../../net/protocol';
 import {
   parseLootWindow, parseLootAccepted, isLootClosed, parseUpgraded, parseAttributeReply, parseAdvice, parseStorageAdd,
-  parseItemRemoved, isStoredCode, storedCode, parseExclusive, levelForExperience, attributePoints, FAILURE_STATUS, type LootItem,
+  parseItemRemoved, isStoredCode, storedCode, isAbilityDescriptor, abilityId, abilityLevel, parseExclusive, levelForExperience, attributePoints, FAILURE_STATUS, type LootItem,
 } from '../../net/items';
 import type { HudState } from '../state';
 
@@ -35,6 +35,8 @@ export class ItemsModel {
   /** EffectID / EffectCounter changes on the own view (ability execution FX, level-up FX). */
   effects: { at: number; effect: number; counter: number }[] = [];
   equippedItem = 0;
+  /** Abilities that entered the archive this session (code uploads). */
+  archived: { at: number; id: number; slot: number }[] = [];
   private lastLevel = 0;
   private lastCounter = -1;
   private listeners = new Set<() => void>();
@@ -79,6 +81,7 @@ export class ItemsModel {
     if (e.attrs.RSIDescription) this.setRsi(unhex(e.attrs.RSIDescription));
     if (e.attrs.EquippedItemID) this.equippedItem = attrUint(unhex(e.attrs.EquippedItemID)) ?? 0;
     if (e.attrs.EffectCounter) this.lastCounter = unhex(e.attrs.EffectCounter)[0];
+    if (e.attrs.Level) this.lastLevel = unhex(e.attrs.Level)[0];
   }
 
   private setRsi(b: Uint8Array) {
@@ -147,6 +150,12 @@ export class ItemsModel {
         // Central storage: 5e <slot> 00000000 <code value> 00 (bag adds carry a goid at 3).
         const s = parseStorageAdd(b);
         if (s && isStoredCode(s.value)) { this.storage.set(s.slot, { slot: s.slot, ...storedCode(s.value) }); return true; }
+        // An uploaded ability enters the archive (CodeStorageHandler: 5e <archive slot> 00000000 <descriptor | 1> 00).
+        if (s && isAbilityDescriptor(s.value) && !this.hud.known.some((k) => k.slot === s.slot)) {
+          this.hud.known.push({ slot: s.slot, descriptor: s.value, id: abilityId(s.value), level: abilityLevel(s.value) });
+          this.archived.push({ at, id: abilityId(s.value), slot: s.slot });
+          return true;
+        }
         return false;
       }
       case 0x5f: { const r = parseItemRemoved(b); if (r && !r.bag) { this.storage.delete(r.slot); return true; } return false; }

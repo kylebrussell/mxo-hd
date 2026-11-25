@@ -6,6 +6,7 @@ import type { HudCore } from '../core';
 import { GOB_PACK } from '../install/gob';
 import { AbilityFields } from '../install/gob-fields';
 import * as I from '../../net/items';
+import { abilityLoadRecord } from '../../net/game';
 import { ItemsModel } from './model';
 
 export interface ItemsSend {
@@ -24,6 +25,10 @@ export interface ItemsSend {
   upgrade(ability: number, slot: number, levels: number): void;
   raise(raises: { attribute: number; points: number }[]): void;
   dismissBuff(ability: number): void;
+  /** One 80 ae load with several abilities (an ability and the owned prerequisites it needs, as the client batches them). */
+  loadBatch(entries: { slot: number; id: number; level: number }[]): void;
+  /** One 80 ae unload of every row that holds the ability (the archive can hold an ability twice). */
+  unloadBatch(entries: { slot: number; id: number }[]): void;
 }
 
 export interface ItemsContext {
@@ -83,6 +88,8 @@ export function createItemsContext(core: HudCore, rerender: () => void): ItemsCo
     upgrade: (id, slot, n) => rpc(I.upgradeRecord(id, slot, n), `upgrade ${id} +${n}`),
     raise: (r) => { model.pendingRaise = r.map((x) => ({ ...x })); rpc(I.raiseAttributesRecord(r), `raise ${r.map((x) => `${x.attribute.toString(16)}+${x.points}`).join(' ')}`); },
     dismissBuff: (id) => rpc(I.dismissBuffRecord(id), `dismiss buff ${id}`),
+    loadBatch: (e) => rpc(abilityLoadRecord(e), `load ${e.map((x) => x.id).join(' + ')}`),
+    unloadBatch: (e) => rpc(abilityLoadRecord(e.map((x) => ({ ...x, level: 0 })), true), `unload ${e.map((x) => `${x.id}@${x.slot}`).join(' + ')}`),
   };
   return {
     core, model, send, fields, fieldsNow: (id) => { const f = ready.get(id); if (!f) void fields(id); return f; },

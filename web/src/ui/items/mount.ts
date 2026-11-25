@@ -98,8 +98,6 @@ export function mountItems(o: ItemsHostOptions): ItemsMount {
 
 const hexBytes = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16));
 
-/** Hyper-Speed and the other self buffs the server knows (AbilityBuffs.Retail), tried in this order. */
-const SELF_BUFFS = [12, 184, 217, 271, 327, 72, 345, 6];
 
 async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: number; abilities?: number[]; level?: number }, looks: { at: number; rsi: string }[], effects: EffectWatcher) {
   const log = o.log ?? (() => {});
@@ -126,8 +124,8 @@ async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: numbe
     await sleep(500);
     out.levelUp = {
       from: level0, to: st.self.level, exp: [exp0, st.exp], maxHealth: st.self.maxHealth, isMax: st.self.isMax,
-      levelUps: m.levelUps.map((l) => `${l.from}→${l.to}`), advice: m.advice.map((a) => cx.core.data.str(a.stringId) ?? a.stringId.toString(16)),
-      toasts: w.toasts.map((t) => t.text.split('\n')[0]), feedback: st.chat.filter((c) => c.line.stringId === 0x60000089).length,
+      levelUps: m.levelUps.map((l) => `${l.from}→${l.to}`), advice: m.advice.map((a) => a.stringId.toString(16)),
+      toasts: w.toasts.length, feedback: st.chat.filter((c) => c.line.stringId === 0x60000089).length,
       ops: [...new Set(opsSince(mark))],
     };
   } else out.levelUp = { skipped: `already level ${st.self.level}` };
@@ -185,55 +183,50 @@ async function itemsE2e(o: ItemsHostOptions, opts: { coat?: number; pill?: numbe
   pl.pass = st.self.maxHealth === maxBefore + (PILLS[pill]?.amount ?? 0) && (!combat || !!buff) && pl.count[1] === pl.count[0] - 1;
 
   // ---------------------------------------------------------------- load an ability and cast it
+  // Hyper-Sprint (184): a self buff whose only prerequisite is Awakened 1. Not owned yet: buy-free through the dev
+  // commands (?additem <ability code>, ?codeupload), so it arrives in the archive like an uploaded code (5e).
   hud.toggle('abilities', true);
-  const known = st.known.filter((k) => isAbilityDescriptor(k.descriptor));
-  const loadedIds = () => new Set([...st.loaded.values()].map((a) => a.id));
-  const pick = (opts.abilities ?? SELF_BUFFS).find((id) => known.some((k) => k.id === id) && !loadedIds().has(id)) ?? (opts.abilities ?? SELF_BUFFS).find((id) => known.some((k) => k.id === id));
-  const ab: Record<string, unknown> = { ability: pick ?? null };
+  const pick = opts.abilities?.[0] ?? 184;
+  const ab: Record<string, unknown> = { ability: pick };
   out.ability = ab;
-  if (pick != null) {
-    const k = known.find((x) => x.id === pick)!;
+  const owned = () => st.known.some((k) => k.id === pick && isAbilityDescriptor(k.descriptor));
+  const loadedIds = () => new Set([...st.loaded.values()].map((a) => a.id));
+  if (!owned()) {
+    const mk = rpcMark();
+    chat(`?additem ${(0x80000000 + pick * 1024) >>> 0}`);
+    await client.waitFor(() => ([...st.inventory.values()].some((i) => i.goid === 46) ? true : undefined), 'the ability code in the bag', 8000).catch(() => undefined);
+    chat('?codeupload');
+    await client.waitFor(() => (owned() ? true : undefined), 'the ability in the archive', 8000).catch(() => undefined);
+    ab.upload = { owned: owned(), rpc: [...new Set(opsSince(mk))], archived: m.archived.map((x) => x.id) };
+  }
+  if (owned() && loadedIds().has(pick)) {
+    // Already in the loadout (new characters start with it): unload it first, so the load below is a real one.
+    const mk = rpcMark();
+    await w.abilities!.toggleLoad(pick);
+    await client.waitFor(() => (!loadedIds().has(pick) ? true : undefined), 'the unload (80 b3)', 8000).catch(() => undefined);
+    ab.unload = { ok: !loadedIds().has(pick), rpc: [...new Set(opsSince(mk))] };
+  }
+  if (owned()) {
+    const mk = rpcMark(), modal0 = m.modal.length;
+    await w.abilities!.toggleLoad(pick); // the window's Load: one 80 ae with Awakened too when it isn't loaded
+    await client.waitFor(() => (loadedIds().has(pick) || m.modal.length > modal0 ? true : undefined), 'the load answer', 8000).catch(() => undefined);
+    ab.load = { ok: loadedIds().has(pick), rpc: [...new Set(opsSince(mk))], sent: cx.log.slice(-1).map((l) => `${l.text}: ${l.rpc}`), refusal: m.modal.slice(modal0).map((x) => x.text) };
     if (loadedIds().has(pick)) {
-      const slot = [...st.loaded].find(([, a]) => a.id === pick)![0];
-      hud.send.unload(pick, slot);
-      await client.waitFor(() => (!loadedIds().has(pick) ? true : undefined), 'unload first', 5000).catch(() => undefined);
-    }
-    const tryLoad = async () => {
-      const mk = rpcMark(), modal0 = m.modal.length;
-      hud.send.load(pick, k.level, k.slot);
-      await client.waitFor(() => (loadedIds().has(pick) || m.modal.length > modal0 ? true : undefined), 'the load answer', 6000).catch(() => undefined);
-      return { ok: loadedIds().has(pick), rpc: opsSince(mk), refusal: m.modal.slice(modal0).map((x) => x.text) };
-    };
-    let first = await tryLoad();
-    ab.load = first;
-    if (!first.ok && first.refusal.some((t) => /memory/i.test(t))) {
-      // Make room: unload the costliest loaded ability that isn't Awakened, then try again.
-      const costs = await Promise.all([...st.loaded].map(async ([slot, a]) => ({ slot, id: a.id, cost: (await cx.fields(a.id))['Ability/InventoryMemCost'] ?? 0 })));
-      const drop = costs.filter((c) => c.id !== 2).sort((a, b) => b.cost - a.cost)[0];
-      if (drop) {
-        hud.send.unload(drop.id, drop.slot);
-        await client.waitFor(() => (!loadedIds().has(drop.id) ? true : undefined), 'unload for memory', 5000).catch(() => undefined);
-        ab.madeRoom = drop;
-        first = await tryLoad();
-        ab.retry = first;
-      }
-    }
-    if (first.ok) {
       await sleep(600);
-      const mk = rpcMark(), fx0 = m.effects.length, played0 = effects.played.length;
+      const mk2 = rpcMark(), fx0 = m.effects.length, played0 = effects.played.length;
       hud.send.target(null);
       hud.send.cast(pick);
-      await client.waitFor(() => (rpcsSince(mk).some((b) => b[0] === 0x80 && (b[1] === 0xbc || b[1] === 0xbd || b[1] === 0xba)) ? true : undefined), 'the cast answer', 8000).catch(() => undefined);
+      await client.waitFor(() => (rpcsSince(mk2).some((b) => b[0] === 0x80 && (b[1] === 0xbc || b[1] === 0xba)) ? true : undefined), 'the cast answer', 8000).catch(() => undefined);
       await sleep(1500);
-      const recs = rpcsSince(mk);
+      const recs = rpcsSince(mk2);
       ab.cast = {
         rpc: [...new Set(recs.map((b) => opcodeOf(b).toString(16)))], castBar: recs.some((b) => b[0] === 0x80 && b[1] === 0xac),
-        buff: combat?.ui.activeBuffs().filter((b) => b.ability === pick) ?? null, cooldown: st.cooldowns.has(pick),
+        buff: combat?.ui.activeBuffs().filter((b) => b.ability === pick) ?? null, cooldown: st.cooldowns.has(pick) ? +(((st.cooldowns.get(pick)!.until - performance.now()) / 1000).toFixed(1)) : null,
         effects: m.effects.slice(fx0).map((e) => e.effect.toString(16)), fxPlayed: effects.played.length - played0,
-        refusals: recs.filter((b) => b[0] === 0x80 && b[1] === 0xba).map(hex),
+        refusals: recs.filter((b) => b[0] === 0x80 && b[1] === 0xba).map(hex), is: st.self.is,
       };
       const c = ab.cast as any;
-      ab.pass = !c.refusals.length && (c.castBar || c.cooldown || (c.buff && c.buff.length > 0));
+      ab.pass = !c.refusals.length && (c.cooldown != null || (c.buff && c.buff.length > 0));
     }
   }
 

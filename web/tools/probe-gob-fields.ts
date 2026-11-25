@@ -7,7 +7,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { NodeFS } from './nodefs';
 import { Gob, GOB_PACK, GOB_START, abilityKey } from '../src/ui/install/gob';
-import { parseFieldTables, readRecordFields, ABILITY_FIELDS } from '../src/ui/install/gob-fields';
+import { parseFieldTables, readRecordFields, ABILITY_FIELDS, PREREQ_SUFFIXES } from '../src/ui/install/gob-fields';
 
 const root = process.env.MXO_INSTALL ?? 'C:/Users/russe/Developer/mxo-client/MxO';
 const catalogPath = process.argv[2] ?? 'C:/Users/russe/Developer/mxo-web/.local/src-93bd36ca4/data/ability_catalog.json';
@@ -16,7 +16,7 @@ const src = await fs.open(GOB_PACK);
 const gob = await Gob.open(src);
 let t = performance.now();
 const tablesBytes = await src.read(GOB_START + gob.header.attrsAt, gob.header.componentsAt - gob.header.attrsAt);
-const tables = parseFieldTables(tablesBytes, ABILITY_FIELDS);
+const tables = parseFieldTables(tablesBytes, ABILITY_FIELDS, PREREQ_SUFFIXES);
 console.log(`field tables: ${tables.length} in ${(performance.now() - t).toFixed(0)} ms`);
 const types = new Map<string, Map<number, number>>();
 for (const tb of tables) for (const [n, f] of tb) { const m = types.get(n) ?? new Map(); m.set(f.type, (m.get(f.type) ?? 0) + 1); types.set(n, m); }
@@ -33,7 +33,9 @@ if (existsSync(catalogPath)) {
     const rec = await src.read(GOB_START + e.offset, e.size);
     const got = readRecordFields(rec, tables);
     n++;
-    for (const name of ABILITY_FIELDS) {
+    const names = new Set([...ABILITY_FIELDS, ...Object.keys(a.fields).filter((k) => PREREQ_SUFFIXES.some((x) => k.endsWith(x)))]);
+    for (const k of Object.keys(got)) names.add(k as any);
+    for (const name of names) {
       const want = a.fields[name];
       const have = got[name];
       if (want === undefined && have === undefined) continue;

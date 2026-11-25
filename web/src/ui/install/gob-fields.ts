@@ -17,9 +17,13 @@ export const ABILITY_FIELDS = [
   'Ability/InventoryMemCost', 'Ability/AbilityLevelCap', 'Ability/LevelingCost', 'Ability/UpgradeCostMultiplier',
   'Ability/AbilityInnerStrengthCost', 'Ability/RecastTime', 'Ability/AbilityClass', 'Ability/MasteryAbility',
   'Ability/MasteryBaseAbility', 'Ability/DisciplineBelongsTo', 'Ability/AbilityRank', 'Ability/CastWhatHow',
-  'Ability/CastValidTarget', 'Ability/ReqCharLevel', 'AbilityPrerequisite/ReqAbilityID', 'AbilityPrerequisite/ReqAbilityLevel',
-  'AbilityPrerequisite/ReqCharLevel',
+  'Ability/CastValidTarget',
 ] as const;
+/**
+ * Prerequisite fields live in components of type 39 under many names (AbilityPrerequisite, AblReq_Awakened,
+ * AblReq_HyperDodge …, 60+ of them): they are matched by suffix (AbilityPrerequisites.Parse in mxo-hd).
+ */
+export const PREREQ_SUFFIXES = ['/ReqAbilityID', '/ReqAbilityLevel', '/ReqCharLevel'] as const;
 export type AbilityField = (typeof ABILITY_FIELDS)[number];
 
 /** The f32 type (RecastTime, UpgradeCostMultiplier) and the signed integer types. */
@@ -33,9 +37,10 @@ const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] <<
 const u16 = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8);
 
 /** Walks the attribute tables and keeps, per table, the rows whose names are in `names`. */
-export function parseFieldTables(b: Uint8Array, names: readonly string[]): FieldTable[] {
+export function parseFieldTables(b: Uint8Array, names: readonly string[], suffixes: readonly string[] = []): FieldTable[] {
   const want = new Set(names);
   const lengths = new Set(names.map((n) => n.length));
+  const minSuffix = Math.min(...suffixes.map((x) => x.length));
   const n = u32(b, 0);
   const out: FieldTable[] = [];
   const widths = new Map<number, number>();
@@ -48,10 +53,12 @@ export function parseFieldTables(b: Uint8Array, names: readonly string[]): Field
       const len = u32(b, p); p += 4;
       const type = u32(b, p + len), offset = u32(b, p + len + 4);
       all.push({ type, offset });
-      if (lengths.has(len)) {
+      // 'q' / 'D' / 'l' end the suffixes ('…ReqAbilityID', '…ReqCharLevel', '…ReqAbilityLevel'): a cheap pre-filter.
+      const last = b[p + len - 1];
+      if (lengths.has(len) || (suffixes.length && len > minSuffix && (last === 0x44 || last === 0x6c))) {
         let s = '';
         for (let i = 0; i < len; i++) s += String.fromCharCode(b[p + i]);
-        if (want.has(s)) m.set(s, { type, offset, width: 0 });
+        if (want.has(s) || suffixes.some((x) => s.endsWith(x))) m.set(s, { type, offset, width: 0 });
       }
       p += len + 12;
       if (p > b.length) throw new Error('gob: attribute tables overrun');
@@ -97,7 +104,7 @@ export class AbilityFields {
   constructor(private src: ByteSource, private gob: Gob) {}
 
   private load() {
-    return (this.tables ??= this.src.read(GOB_START + this.gob.header.attrsAt, this.gob.header.componentsAt - this.gob.header.attrsAt).then((b) => parseFieldTables(b, ABILITY_FIELDS)));
+    return (this.tables ??= this.src.read(GOB_START + this.gob.header.attrsAt, this.gob.header.componentsAt - this.gob.header.attrsAt).then((b) => parseFieldTables(b, ABILITY_FIELDS, PREREQ_SUFFIXES)));
   }
 
   /** The fields of ability `id` (empty when the GOB has no such template). */
@@ -110,4 +117,22 @@ export class AbilityFields {
     }
     return p;
   }
+}
+
+/**
+ * An ability's prerequisites from its fields: every `<component>/ReqAbilityID` (an ability descriptor) with the
+ * same component's ReqAbilityLevel (the highest per ability), and the character level (`…/ReqCharLevel`).
+ */
+export function prerequisites(f: Record<string, number>): { abilities: Map<number, number>; charLevel: number } {
+  const abilities = new Map<number, number>();
+  let charLevel = 0;
+  for (const [k, v] of Object.entries(f)) {
+    if (k.endsWith('/ReqCharLevel')) charLevel = Math.max(charLevel, v & 0xff);
+    if (!k.endsWith('/ReqAbilityID') || ((v >>> 0) & 0xfc000000) >>> 0 !== 0x80000000) continue;
+    const id = (v >>> 10) & 0xfff;
+    if (!id) continue;
+    const level = f[k.slice(0, -'ReqAbilityID'.length) + 'ReqAbilityLevel'] ?? 0;
+    abilities.set(id, Math.max(abilities.get(id) ?? 0, level));
+  }
+  return { abilities, charLevel };
 }

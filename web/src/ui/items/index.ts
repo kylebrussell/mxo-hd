@@ -14,12 +14,14 @@ import { buildInventory } from './inventory';
 import { buildAbilities } from './abilities';
 import { buildLevelUp } from './levelup';
 import { buildLoot } from './loot';
+import { buildStorage } from './storage';
 import { h } from '../dom';
 
 export const ITEM_LAYOUTS = {
   loot: { rid: 0x0200004b, file: 'Container', root: 'Container_BG' },
   levelup: { rid: 0xb2001642, file: 'LevelUp', root: 'LevelUp_MainFrame' },
   levelupItem: { rid: 0x020000bf, file: 'LevelUpAbilityListItem', root: 'BG' },
+  storage: { rid: 0x280006aa, file: 'LoadingArea_CentralStorage_Items', root: 'Tan' },
 };
 
 export interface ItemsWindows {
@@ -28,6 +30,7 @@ export interface ItemsWindows {
   abilities?: ReturnType<typeof buildAbilities>;
   levelup?: ReturnType<typeof buildLevelUp>;
   loot?: ReturnType<typeof buildLoot>;
+  storage?: ReturnType<typeof buildStorage>;
   toasts: { at: number; text: string }[];
 }
 
@@ -46,13 +49,23 @@ let cssIn = false;
 function build(host: UiaHost) {
   if (!cssIn) { document.head.append(h('style', {}, ITEMS_CSS)); cssIn = true; }
   let queued = false;
-  const rerender = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); }); } };
+  // A timer, not rAF: the windows (and the level-up feedback) must follow the server while the page is in the background too.
+  const rerender = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; render(); }, 16); } };
   const cx = createItemsContext(host.core, rerender);
   const w: ItemsWindows = { cx, toasts: [] };
   w.inventory = buildInventory(host, cx);
   w.levelup = buildLevelUp(host, cx);
   w.abilities = buildAbilities(host, cx, (id) => w.levelup?.open(id));
   w.loot = buildLoot(host, cx);
+  w.storage = buildStorage(host, cx);
+  // The inventory's way to central storage (the Loading Area's Equipment page in retail).
+  const invBase = w.inventory?.view.node('Inventory_Info_BG');
+  if (invBase && w.storage) {
+    const b = host.button('Storage', () => host.toggle('storage'), 44, 16);
+    Object.assign(b.style, { position: 'absolute', right: '2px', top: '-18px' });
+    b.title = 'Central storage (Loading Area)';
+    invBase.el.append(b);
+  }
 
   // The character window's "Upgrade" button (LUOp) opens the Upgrade window.
   const status = host.view('statusCommon');
@@ -68,7 +81,7 @@ function build(host: UiaHost) {
   let seenLevels = cx.model.levelUps.length, seenAdvice = cx.model.advice.length, toastUntil = 0;
   const show = (text: string) => {
     w.toasts.push({ at: performance.now(), text });
-    toast.replaceChildren(host.line(text, '', { color: host.color('Text_Chat_System_Important', '#fd4') }));
+    toast.replaceChildren(...text.split(/\r?\n/).map((t) => h('div', {}, host.txt(t, host.color('Text_Chat_System_Important', '#fd4')))));
     toast.style.opacity = '1';
     toastUntil = performance.now() + 6000;
   };
@@ -81,7 +94,7 @@ function build(host: UiaHost) {
       status?.el.querySelector('[data-name="CUIButton-0"]')?.classList.add('uia-fx-pulse');
     }
     for (; seenAdvice < m.advice.length; seenAdvice++) { const a = m.advice[seenAdvice]; const s = host.core.data.str(a.stringId); if (s) show(s); }
-    w.inventory?.render(); w.abilities?.render(); w.levelup?.render(); w.loot?.render();
+    w.inventory?.render(); w.abilities?.render(); w.levelup?.render(); w.loot?.render(); w.storage?.render();
   }
   currentItems = w;
   (window as any).mxoItems = w;

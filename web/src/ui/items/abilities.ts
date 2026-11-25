@@ -14,6 +14,7 @@
 import type { UiaHost } from '../uia/modules';
 import { isAbilityDescriptor, memoryCapacity, levelForExperience } from '../../net/items';
 import { abilityId } from '../../net/margin';
+import { prerequisites } from '../install/gob-fields';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
 
@@ -58,7 +59,30 @@ export function buildAbilities(host: UiaHost, cx: ItemsContext, openUpgrade: (id
   if (lb) lb.el.title = 'Upgrade this ability (Upgrade window)';
 
   const cost = (id: number) => cx.fieldsNow(id)?.['Ability/InventoryMemCost'];
-  const load = (r: AbilityRow) => { lastAsk = performance.now(); if (r.loaded) send.unload(r.id, r.loadedSlot ?? r.slot); else send.load(r.id, r.level, r.slot); };
+  /**
+   * Load: the ability and every owned prerequisite it needs that isn't loaded, in one 80 ae (the server auto-qualifies
+   * archived parents in the same batch: AbilityLoadQualification). Unload: just that ability.
+   */
+  async function load(r: AbilityRow) {
+    lastAsk = performance.now();
+    if (r.loaded) { cx.send.unloadBatch([...state.loaded].filter(([, a]) => a.id === r.id).map(([slot]) => ({ slot, id: r.id }))); return; }
+    const owned = new Map(archive(state.known, state.loaded).map((x) => [x.id, x]));
+    const batch = new Map<number, { slot: number; id: number; level: number }>([[r.id, { slot: r.slot, id: r.id, level: r.level }]]);
+    const missing: string[] = [];
+    const visit = async (id: number, depth: number) => {
+      if (depth > 8) return;
+      for (const [req, lvl] of prerequisites(await cx.fields(id)).abilities) {
+        const o = owned.get(req);
+        if (o?.loaded || batch.has(req)) continue;
+        if (!o) { missing.push(`${named('ability', req).name} ${lvl}`); continue; }
+        batch.set(req, { slot: o.slot, id: req, level: o.level });
+        await visit(req, depth + 1);
+      }
+    };
+    await visit(r.id, 0);
+    if (missing.length) cx.notice = { text: `Needs ${missing.join(', ')} (not owned).`, until: performance.now() + 8000 };
+    cx.send.loadBatch([...batch.values()]);
+  }
 
   function row(r: AbilityRow) {
     const n = named('ability', r.id);
@@ -121,12 +145,19 @@ export function buildAbilities(host: UiaHost, cx: ItemsContext, openUpgrade: (id
     // The server's last MODAL answer to a load or unload (its refusal text), shown for a while.
     const modal = cx.model.modal[cx.model.modal.length - 1];
     if (modal && lastAsk && modal.at >= lastAsk && performance.now() - modal.at < 15000) d.append(host.line(modal.text, '', { color: host.color('Text_Chat_System_Important', '#fd4') }));
+    if (cx.notice && cx.notice.until > performance.now()) d.append(host.line(cx.notice.text, '', { color: host.color('Text_Chat_System_Important', '#fd4') }));
     if (n?.description) d.append(host.line(n.description));
     if (f) {
       const cap = f['Ability/AbilityLevelCap'], recast = f['Ability/RecastTime'];
-      d.append(host.line(`Level cap ${cap || 50}${recast ? ` · recast ${recast} s` : ''}${f['AbilityPrerequisite/ReqAbilityID'] ? ` · needs ${named('ability', abilityId(f['AbilityPrerequisite/ReqAbilityID'])).name} ${f['AbilityPrerequisite/ReqAbilityLevel']}` : ''}`, '', { color: host.color('Text_Disabled') }));
+      const pre = prerequisites(f);
+      const needs = [...pre.abilities].map(([id, lvl]) => `${named('ability', id).name} ${lvl}`);
+      d.append(host.line(`Level cap ${cap || 50}${recast ? ` · recast ${recast} s` : ''}${pre.charLevel ? ` · character level ${pre.charLevel}` : ''}${needs.length ? ` · needs ${needs.join(', ')}` : ''}`, '', { color: host.color('Text_Disabled') }));
     }
     if (r) d.append(h('div', { class: 'uia-opt-row' }, host.button(r.loaded ? 'Unload' : 'Load', () => load(r), 60, 20), host.button('Use', () => send.cast(r.id), 60, 20), host.button('Upgrade', () => openUpgrade(r.id), 60, 20)));
   }
-  return { render, view, select: (id: number) => { sel = id; render(); } };
+  return {
+    render, view, select: (id: number) => { sel = id; render(); },
+    /** Loads or unloads by id, as the window's button does. */
+    toggleLoad: (id: number) => { const r = archive(state.known, state.loaded).find((x) => x.id === id); return r ? load(r) : Promise.resolve(); },
+  };
 }

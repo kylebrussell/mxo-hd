@@ -1290,6 +1290,15 @@ async function e2e() {
       out.pass = (out.create as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
+    if (params.get('e2e') === 'items') {
+      // [items] a fresh character (trait and attribute rows, as creation saves them), so every rule is the server's own
+      const handle = 'Itm' + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+      await createCharacter({ handle, first: 'Item', last: 'Tester', background: 'Created by the mxo-web items e2e', trait: 304 });
+      if (client!.hello!.observer) await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
+      out.items = await items.e2e();
+      out.pass = (out.items as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await enterWorld(ch.charId, ch.handle);
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
@@ -1333,10 +1342,6 @@ async function e2e() {
       if (!combat) throw new Error('combat did not mount');
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
-    }
-    if (params.get('e2e') === 'items') {
-      out.items = await items.e2e();
-      out.pass = out.pass && (out.items as any).pass;
     }
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
