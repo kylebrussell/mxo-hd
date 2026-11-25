@@ -236,19 +236,19 @@ Final run, five world changes:
 
 Before these fixes the unloaded level grew by 14 buffers per world change.
 
-### `?e2e=jackout` (fresh DB)
+### `?e2e=jackout` (final run, after the merge of master)
 
-The base e2e first; then:
+The base e2e passed first: nav, avatars, indoor with 0 legs blocked, select, relayed moves 34/34. Then:
 
 | Step | Result |
 |---|---|
-| 80 fc 02 → the countdown panel | shown |
-| Server's 80 fd after the request | 29.9 s |
-| Back at character select | 30.2 s, 3 characters drawn as avatars (looks from `/dev/rsi`) |
-| Select again until the server releases the character | 16 tries, 32.4 s |
-| Re-entered at | 18574.0, 495, 3892.4, Δ 0.001 from where we jacked out |
+| 80 fc 02 → the countdown panel | shown (`06-jackout-countdown.jpg`) |
+| Server's 80 fd after the request | 31.6 s (29.9 s in an earlier run) |
+| Back at character select | 31.9 s, the account's characters drawn as avatars (looks from `/dev/rsi`; `07-…`) |
+| Select again until the server releases the character | 15 tries, 30.3 s; 33.3 s after the jack-out ended |
+| Re-entered at | 17600, 495, 2700, Δ 0 from where we jacked out |
 | Avatars after re-entering | pass |
-| GPU at character select (no world, no HUD) | 314.5 MiB: 143 buffers 0.36 MiB, 48 textures 314.1 MiB (post chain) |
+| GPU at character select (no world, no HUD) | 242.24 MiB: 77 buffers 0.15 MiB, 39 textures 242.09 MiB (post chain) |
 
 ### Release after jack-out against closing the socket
 
