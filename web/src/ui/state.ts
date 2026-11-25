@@ -56,6 +56,8 @@ export class HudState {
   /** Counters for evidence: what the HUD decoded. */
   stats = { rpcs: 0, decoded: 0, views: 0, selfUpdates: 0, otherUpdates: 0, deletes: 0, unknownOps: new Map<number, number>() };
   version = 0;
+  /** [s8social] Chat lines pass every filter to be kept (the ignore list: the server leaves ignoring to the client). */
+  chatFilters: ((l: G.ChatLine) => boolean)[] = [];
   private listeners = new Set<() => void>();
   private pendingInfo: { txn: number; index: number; org: number } | null = null;
 
@@ -168,7 +170,7 @@ export class HudState {
     const op = G.opcodeOf(b);
     let ok = true;
     switch (op) {
-      case 0x2e: { const l = G.parseChatLine(b); if (l) this.chat.push({ at, line: l }); else ok = false; break; }
+      case 0x2e: { const l = G.parseChatLine(b); if (l) { if (!this.chatFilters.some((f) => !f(l))) this.chat.push({ at, line: l }); } else ok = false; break; }
       case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: 'That player is not online (tell not delivered).' } }); break; }
       case 0x80e5: { const x = G.parseExp(b); if (x) this.exp = x.exp; break; }
       case 0x80e6: { const x = G.parseExpGain(b); if (x) this.sys(`You gained ${x.gain} experience${x.type === 2 ? ' (mission)' : ''}.`, at); break; }

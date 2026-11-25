@@ -15,7 +15,7 @@
  * The client places the Attributes page 176 px below the Abilities page in the layout and moves it up in code; so
  * does this window.
  */
-import type { UiaHost } from '../uia/modules';
+import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { renderUia } from '../uia/render';
 import { ATTRIBUTES, ATTRIBUTE_CAP, upgradeCost, levelForExperience, isAbilityDescriptor } from '../../net/items';
 import type { ItemsContext } from './context';
@@ -26,10 +26,10 @@ export function upgradeCeiling(level: number, expLevel: number, cap: number) {
   return Math.max(0, Math.min(expLevel, 50, cap > 0 ? cap : 50) - level);
 }
 
-export function buildLevelUp(host: UiaHost, cx: ItemsContext) {
+export function buildLevelUp(host: UiaModuleHost, cx: ItemsContext) {
   const { core, model } = cx;
   const { state, named } = core;
-  const view = host.mount('levelup', ['LevelUp_MainFrame'], false);
+  const view = host.mount('levelup', ['LevelUp_MainFrame']);
   const itemLayout = host.layout('levelupItem');
   if (!view || !itemLayout) return undefined;
   let tab: 'abilities' | 'attributes' = 'abilities';
@@ -37,7 +37,7 @@ export function buildLevelUp(host: UiaHost, cx: ItemsContext) {
   const want = new Map<number, number>(); // ability → levels requested
   const raise = new Map<number, number>(); // attribute → points requested
   let sentAt = 0;
-  host.addWindow('upgrade', ['levelup'], () => render());
+  const win: ModuleWindow = { ids: ['levelup'], render: () => render() };
   view.onClick('CUIButton-0', () => host.toggle('upgrade', false));
   view.onClick('Abilities_tab', () => { tab = 'abilities'; render(); });
   view.onClick('Attributes_tab', () => { tab = 'attributes'; render(); });
@@ -141,7 +141,7 @@ export function buildLevelUp(host: UiaHost, cx: ItemsContext) {
     }
   }
   return {
-    render, view,
+    win, render, view,
     open(id?: number, which: 'abilities' | 'attributes' = 'abilities') { tab = which; if (id != null) sel = id; host.toggle('upgrade', true); },
     request(id: number, levels: number) { want.set(id, levels); sel = id; render(); },
     requestRaise(attribute: number, points: number) { raise.set(attribute, points); render(); },

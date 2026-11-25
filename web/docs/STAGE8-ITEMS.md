@@ -76,6 +76,28 @@ that position to the server. Action 0x29 now reads `anim u32` before the ability
 `tests/views.test.ts`), and `?e2e=items` checks that a ranged cast leaves our position unchanged. This is a small edit
 in a shared file (`readState`, two lines and a field on `AnimBlock`); it was found by this lane's ranged cast.
 
+## One `.uia` module registry (merge with master, 2026-11-25)
+
+Lanes A (items) and B (missions) each wrote a `src/ui/uia/modules.ts`. The merge keeps **one**: lane B's API is the
+canonical one (`registerUiaModule({ id, layouts: [{ key, rid, root, file }], build(host) })`, `UiaModuleHost`,
+`ModuleWindow`, windows returned in the instance's `windows`), extended with what lane A needs:
+
+- `host.mount(key, roots?, { id?, visible?, movable?, follow? })`: mount by layout key (a module layout or a
+  `HUD_LAYOUTS` key such as `inventory` / `abilities`), undefined when the install lacks it; `id` defaults to the key,
+  `visible` to false. The layout-object form `host.mount(layout, roots, { id })` is unchanged.
+- Window names beyond the HUD's `WindowName` (`ModuleWindowName`: `upgrade`, `loot`, `storage`), for
+  `instance.windows` and `host.toggle`.
+- `ModuleWindow.onToggle(open)`: called by the default show/hide before it applies; returning false cancels (loot sends
+  `81 1a` when its window is closed by name).
+
+`src/ui/items/*` now return a `win: ModuleWindow` from each builder; `index.ts` collects them as `windows`
+(`inventory`, `abilities`, `upgrade`, `loot`, `storage`). There is **one Container window**: the items loot window
+shows every `81 19` (it now reads the title string id at offset 2, so a mission container keeps its name); the missions
+module's own `missionLoot` view is used only when the items module is absent. `tests/uia-modules.test.ts` checks both
+modules register and that layout keys are unique and don't shadow HUD layouts.
+
+Known overlap left as is: a level-up shows both lane B's EventMessage icon / dialogue line and lane A's toast.
+
 ## Protocol notes (all from mxo-hd `ad8aa10bd`, read-only)
 
 - **Stacks:** `?additem` and loot use `InventoryHandler.AddItem`: a stackable item joins a same-item stack with room

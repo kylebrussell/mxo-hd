@@ -14,7 +14,7 @@ import {
 } from '../../net/items';
 import type { HudState } from '../state';
 
-export interface LootWindow { info: number; items: LootItem[]; at: number; open: boolean; taken: number[]; infoTaken: number }
+export interface LootWindow { titleId: number; info: number; items: LootItem[]; at: number; open: boolean; taken: number[]; infoTaken: number }
 export interface StorageEntry { slot: number; goid: number; count: number }
 export interface ModalLine { at: number; text: string }
 

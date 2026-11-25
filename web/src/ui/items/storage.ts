@@ -5,18 +5,18 @@
  * The server keeps central storage in the Loading Area only (CentralStorageHandler): elsewhere it refuses with
  * InvalidTransaction and a SYSTEM line, which the window shows. Only code and fragments can be stored.
  */
-import type { UiaHost } from '../uia/modules';
+import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { BAGS, bagSlots, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
 
-export function buildStorage(host: UiaHost, cx: ItemsContext) {
+export function buildStorage(host: UiaModuleHost, cx: ItemsContext) {
   const { core, model } = cx;
   const { state, named } = core;
-  const view = host.mount('storage', ['Tan'], false);
+  const view = host.mount('storage', ['Tan']);
   if (!view) return undefined;
   let bag = 0, sentAt = 0;
-  host.addWindow('storage', ['storage'], () => render());
+  const win: ModuleWindow = { ids: ['storage'], render: () => render() };
   for (let b = 1; b <= BAGS; b++) view.onClick('CS_Option_Inv_Bag' + b, () => { bag = b - 1; render(); });
   const close = host.button('Close', () => host.toggle('storage', false), 80, 22);
   close.style.position = 'absolute'; close.style.right = '24px'; close.style.bottom = '14px';
@@ -58,5 +58,5 @@ export function buildStorage(host: UiaHost, cx: ItemsContext) {
     const last = [...state.chat].reverse().find((c) => c.line.kind === 'system' && !c.mine);
     if (last && sentAt && last.at >= sentAt && performance.now() - last.at < 15000) code.prepend(host.line(last.line.text, '', warn));
   }
-  return { render, view };
+  return { win, render, view };
 }

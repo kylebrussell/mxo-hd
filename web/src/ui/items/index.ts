@@ -8,7 +8,7 @@
  *    character window's Upgrade button (Status_Common `CUIButton-0`, LUOp) which opens the Upgrade window.
  * Everything is driven by server traffic only (./model.ts), and every action is a record from src/net/items.ts.
  */
-import { registerUiaModule, type UiaHost } from '../uia/modules';
+import { registerUiaModule, type ModuleLayout, type ModuleWindow, type UiaModuleHost, type UiaModuleInstance } from '../uia/modules';
 import { createItemsContext, type ItemsContext } from './context';
 import { buildInventory } from './inventory';
 import { buildAbilities } from './abilities';
@@ -17,12 +17,13 @@ import { buildLoot } from './loot';
 import { buildStorage } from './storage';
 import { h } from '../dom';
 
-export const ITEM_LAYOUTS = {
-  loot: { rid: 0x0200004b, file: 'Container', root: 'Container_BG' },
-  levelup: { rid: 0xb2001642, file: 'LevelUp', root: 'LevelUp_MainFrame' },
-  levelupItem: { rid: 0x020000bf, file: 'LevelUpAbilityListItem', root: 'BG' },
-  storage: { rid: 0x280006aa, file: 'LoadingArea_CentralStorage_Items', root: 'Tan' },
-};
+/** Layouts beyond the HUD's own (inventory and abilities are HUD_LAYOUTS keys, mounted by key the same way). */
+export const ITEM_LAYOUTS: ModuleLayout[] = [
+  { key: 'loot', rid: 0x0200004b, file: 'Container', root: 'Container_BG' },
+  { key: 'levelup', rid: 0xb2001642, file: 'LevelUp', root: 'LevelUp_MainFrame' },
+  { key: 'levelupItem', rid: 0x020000bf, file: 'LevelUpAbilityListItem', root: 'BG' },
+  { key: 'storage', rid: 0x280006aa, file: 'LoadingArea_CentralStorage_Items', root: 'Tan' },
+];
 
 export interface ItemsWindows {
   cx: ItemsContext;
@@ -48,7 +49,7 @@ const ITEMS_CSS = `
 `;
 let cssIn = false;
 
-function build(host: UiaHost) {
+function build(host: UiaModuleHost): UiaModuleInstance {
   if (!cssIn) { document.head.append(h('style', {}, ITEMS_CSS)); cssIn = true; }
   let queued = false;
   // A timer, not rAF: the windows (and the level-up feedback) must follow the server while the page is in the background too.
@@ -100,7 +101,15 @@ function build(host: UiaHost) {
   }
   currentItems = w;
   (window as any).mxoItems = w;
+  // The HUD's toggle (keys, compass buttons, host.toggle) shows and hides these by name.
+  const windows: Record<string, ModuleWindow> = {};
+  if (w.inventory) windows.inventory = w.inventory.win;
+  if (w.abilities) windows.abilities = w.abilities.win;
+  if (w.levelup) windows.upgrade = w.levelup.win;
+  if (w.loot) windows.loot = w.loot.win;
+  if (w.storage) windows.storage = w.storage.win;
   return {
+    windows,
     render,
     tick() {
       if (toastUntil && performance.now() > toastUntil) { toast.style.opacity = '0'; toastUntil = 0; }

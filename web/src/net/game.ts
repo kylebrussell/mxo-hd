@@ -53,23 +53,27 @@ export interface ChatLine {
   text: string;
   /** System lines that carry a client string id instead of text (death, level-up, ?save); `text` is then its parameter. */
   stringId?: number;
+  /** Chat-room lines (0x18): the room's name. */
+  room?: string;
 }
 
-const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'chatroom' };
+const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'room' };
 const SYSTEM_CHANNELS: Record<number, string> = { 0x07: 'system', 0x17: 'modal', 0xd7: 'modal', 0xc7: 'broadcast' };
 
 /**
- * Server 2e (SocialPackets.ChatMessage, ChatPackets.SendChatMessage / BuildSystemChatMessage):
- * `2e <channel|type> 00 <charId u32> <handle offset u32> <message offset u32> <21 × 00> [sized handle] <sized text>`.
- * System lines have handle offset 0 and the text at 36. Offsets count from the opcode byte.
+ * Server 2e (SocialPackets.ChatMessage, ChatPackets.SendChatMessage / BuildSystemChatMessage, ChatRoomPackets.RoomLine):
+ * `2e <channel|type> 00 <charId u32> <handle off u16> <room off u16> <message off u16> <23 × 00> [sized handle]
+ * [sized room address] <sized text>`. System lines have handle offset 0 and the text at 36; room lines (0x18) carry
+ * the room's address. Offsets count from the opcode byte.
  */
 export function parseChatLine(rec: Uint8Array): ChatLine | null {
   if (rec[0] !== 0x2e || rec.length < 15) return null;
   const v = dv(rec);
   const type = rec[1];
   const charId = v.getUint32(3, true);
-  const handleOff = v.getUint32(7, true);
-  const msgOff = v.getUint32(11, true);
+  const handleOff = v.getUint16(7, true);
+  const roomOff = v.getUint16(9, true);
+  const msgOff = v.getUint16(11, true);
   const msg = msgOff >= 15 ? readSized(rec, msgOff) : null;
   if (handleOff === 0) {
     if (!msg) {
@@ -84,7 +88,10 @@ export function parseChatLine(rec: Uint8Array): ChatLine | null {
   const handle = readSized(rec, handleOff);
   if (!handle || !msg) return null;
   const from = handle.text.includes('+') ? handle.text.slice(handle.text.lastIndexOf('+') + 1) : handle.text;
-  return { kind: 'player', type, channel: PLAYER_CHANNELS[type] ?? `0x${type.toString(16)}`, charId, from, text: msg.text };
+  const room = roomOff >= 15 ? readSized(rec, roomOff) : null;
+  const line: ChatLine = { kind: 'player', type, channel: (type & 0x0f) === 8 ? 'room' : PLAYER_CHANNELS[type] ?? `0x${type.toString(16)}`, charId, from, text: msg.text };
+  if (room) line.room = room.text.slice(room.text.lastIndexOf('+') + 1);
+  return line;
 }
 
 /** Client 28 (ChatHandler.processChat, SocialRequests): `28 <channel> 00 08 00 00 00 00 <sized text>`. */
@@ -384,7 +391,7 @@ export function parseGroupLeave(rec: Uint8Array): { type: number; charId: number
 /**
  * Server 80 86 crew info (FCPackets.cs 70-114, SocialPackets.cs 301-308): `80 86 <charId u32> <crew id u32> <org u8> 21 00
  * <captain u32> <first mate u32> <money u32> <member list off u16> 14 02 00 00 <total u16> <sized crew name> <count u16>
- * {00 <charId u32> <handle 31> <online u8>} 00 00`. Crew id 0 = no crew.
+ * {00 <charId u32> <handle 32 (AddStringWithFixedSized 31)> <online u8>} 00 00`. Crew id 0 = no crew.
  */
 export function parseCrew(rec: Uint8Array): { crewId: number; name: string; members: { charId: number; handle: string; online: boolean }[] } | null {
   if (rec[0] !== 0x80 || rec[1] !== 0x86 || rec.length < 10) return null;
@@ -397,7 +404,7 @@ export function parseCrew(rec: Uint8Array): { crewId: number; name: string; memb
     let o = name.end;
     const n = o + 2 <= rec.length ? v.getUint16(o, true) : 0;
     o += 2;
-    for (let i = 0; i < n && o + 37 <= rec.length; i++, o += 37) members.push({ charId: v.getUint32(o + 1, true), handle: fixed(rec, o + 5, 31), online: rec[o + 36] === 1 });
+    for (let i = 0; i < n && o + 38 <= rec.length; i++, o += 38) members.push({ charId: v.getUint32(o + 1, true), handle: fixed(rec, o + 5, 32), online: rec[o + 37] === 1 });
   }
   return { crewId, name: name?.text ?? '', members };
 }

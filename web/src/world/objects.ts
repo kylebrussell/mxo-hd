@@ -66,7 +66,11 @@ export function staticUseRecord(mxoId: number, use = 3): Uint8Array {
   return new Uint8Array([0x80, 0xc8, mxoId & 0xff, (mxoId >>> 8) & 0xff, (mxoId >>> 16) & 0xff, (mxoId >>> 24) & 0xff, use, 0x00]);
 }
 
-/** CLIENT_OBJECTINTERACTION_DYNAMIC: 80 c7 <view u16> <spawn u16> <use u8> 00 (hds processObjectDynamic). */
+/**
+ * CLIENT_OBJECTINTERACTION_DYNAMIC: 80 c7 <view u16> <spawn u16> <use u8> 00 (hds processObjectDynamic). The use bytes
+ * (src/net/mission.ts USE): 02 use (a street contact's list), 03 open, 04 hack, 05 take / loot, 08 put, 09 talk,
+ * 0d get, 0e give. Mission NPCs and objects register with the shared use hook in ./interact.ts.
+ */
 export function dynamicUseRecord(view: number, spawn: number, use: number): Uint8Array {
   return new Uint8Array([0x80, 0xc7, view & 0xff, (view >> 8) & 0xff, spawn & 0xff, (spawn >> 8) & 0xff, use, 0x00]);
 }
@@ -328,6 +332,23 @@ export class ObjectIndex {
       if (!kind || seen.has(o.mxoId) || Math.abs(o.pos[1] - feet) > height) continue;
       const d = Math.hypot(o.pos[0] - x, o.pos[2] - z);
       if (d <= radius) { out.push({ o, kind, d }); seen.add(o.mxoId); }
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+
+  /**
+   * [missions] A mission building's elevator doors (goids 417 / 419, MissionSites.ElevatorDoor1/2) near a point, nearest
+   * first; with `feet`, only those on that storey. Using one (80 c8 <door> 03 00) is how a player rides to a generated
+   * mission floor and back down (MissionStaging.OnElevator): the street door goes up, the mission floor's door down.
+   */
+  elevatorDoorsNear(x: number, z: number, radius = 3000, feet?: number): { o: StaticObject; d: number }[] {
+    const out: { o: StaticObject; d: number }[] = [];
+    const seen = new Set<number>();
+    for (const o of this.statics) {
+      if ((o.goid !== 417 && o.goid !== 419) || seen.has(o.mxoId)) continue;
+      if (feet !== undefined && Math.abs(o.pos[1] - feet) > 200) continue;
+      const d = Math.hypot(o.pos[0] - x, o.pos[2] - z);
+      if (d <= radius) { out.push({ o, d }); seen.add(o.mxoId); }
     }
     return out.sort((a, b) => a.d - b.d);
   }

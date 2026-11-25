@@ -138,10 +138,11 @@ export const corpseOpenRecord = (view: number, spawn: number) => cat([0x80, 0xc7
 
 export interface LootItem { goid: number; flags: number; mission: boolean }
 /**
- * Server 81 19 loot window (NpcLoot.BuildLootWindow): `81 19 00000000 1000 <info u32> 00000000 <count u16>` then per
- * item `00 00 00 <flags> <goid u32>` (flags 08 = mission item). The server sends `81 1a` just before it.
+ * Server 81 19 loot window (NpcLoot.BuildLootWindow): `81 19 <title string id u32> 1000 <info u32> 00000000 <count u16>`
+ * then per item `00 00 00 <flags> <goid u32>` (flags 08 = mission item). The server sends `81 1a` just before it. A
+ * corpse's title is 0; a mission container's names it (retail's wardrobe: 0x76000287, src/net/mission.ts parseLoot).
  */
-export function parseLootWindow(rec: Uint8Array): { info: number; items: LootItem[] } | null {
+export function parseLootWindow(rec: Uint8Array): { titleId: number; info: number; items: LootItem[] } | null {
   if (!is2(rec, 0x81, 0x19) || rec.length < 18) return null;
   const v = dv(rec);
   const info = v.getUint32(8, true);
@@ -149,7 +150,7 @@ export function parseLootWindow(rec: Uint8Array): { info: number; items: LootIte
   if (18 + n * 8 > rec.length) return null;
   const items: LootItem[] = [];
   for (let i = 0, o = 18; i < n; i++, o += 8) items.push({ flags: rec[o + 3], goid: v.getUint32(o + 4, true), mission: rec[o + 3] === 0x08 });
-  return { info, items };
+  return { titleId: v.getUint32(2, true), info, items };
 }
 
 /**

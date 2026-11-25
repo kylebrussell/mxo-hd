@@ -51,12 +51,15 @@ describe('corpse loot', () => {
   it('parses the loot window, the accepted list and the close', () => {
     const win = new W().u8(0x81).u8(0x19).u32(0).u16(0x10).u32(250).u32(0).u16(2)
       .raw([0, 0, 0, 0]).u32(7332).raw([0, 0, 0, 8]).u32(9001).bytes();
-    expect(I.parseLootWindow(win)).toEqual({ info: 250, items: [{ flags: 0, goid: 7332, mission: false }, { flags: 8, goid: 9001, mission: true }] });
+    expect(I.parseLootWindow(win)).toEqual({ titleId: 0, info: 250, items: [{ flags: 0, goid: 7332, mission: false }, { flags: 8, goid: 9001, mission: true }] });
     const acc = new W().u8(0x81).u8(0x20).u16(12).u32(0).u32(0).u16(1).raw([0, 0, 0, 0]).u32(7332).bytes();
     expect(I.parseLootAccepted(acc)).toEqual({ status: 0, info: 0, claimed: [7332] });
     expect(I.isLootClosed(new Uint8Array([0x81, 0x1a]))).toBe(true);
     expect(hex(I.lootTakeAllRecord())).toBe('81 1f');
     expect(hex(I.corpseOpenRecord(17, 3))).toBe('80 c7 11 00 03 00 05 00');
+    // a mission container names its title (a client string id)
+    const titled = win.slice(); new DataView(titled.buffer).setUint32(2, 0x76000287, true);
+    expect(I.parseLootWindow(titled)?.titleId).toBe(0x76000287);
     // a truncated window is rejected
     expect(I.parseLootWindow(win.subarray(0, 20))).toBeNull();
   });

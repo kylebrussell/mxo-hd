@@ -37,6 +37,7 @@ import { mountHud, type Hud } from './ui';
 import { mountCombat, type CombatMount } from './combat/mount';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
+import { mountMissions, type MissionMount } from './game/mission-mount';
 import { SettingsStore } from './render/settings';
 import { BindingStore } from './input/bindings';
 import { InputManager } from './input/manager';
@@ -59,6 +60,8 @@ import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
+import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
+import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -100,6 +103,8 @@ let client: ProxyClient | undefined;
 let gameHud: Hud | undefined;
 /** Stage 6 combat (src/combat/mount.ts), mounted once in the world. */
 let combat: CombatMount | undefined;
+/** [missions] Stage 8 lane B (src/game/mission-mount.ts), mounted per proxy connection. */
+let missions: MissionMount | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
 let thirdPerson = params.has('third');
@@ -229,6 +234,16 @@ async function login() {
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
+  // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
+  missions?.dispose();
+  missions = mountMissions({
+    client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
+    moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
+    walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
+    viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: canvas.clientWidth, h: canvas.clientHeight }),
+    snap: params.has('snap') ? snap : undefined, combat: () => combat,
+    frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
+  });
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {
@@ -415,6 +430,7 @@ async function loadInto(w: LoadWorld) {
 
   c.rpc(RPC.loadingComplete);
   await startCombat();
+  startSocial(); // [s8social]
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
   cam.pitch = -0.08;
@@ -558,6 +574,21 @@ async function startCombat() {
     });
   } catch (e) { log(`combat unavailable: ${(e as Error).message}`); }
 }
+
+// ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
+let social: SocialMount | undefined;
+function startSocial() {
+  social?.destroy(); social = undefined;
+  if (!client || !gameHud) return;
+  social = mountSocial({
+    client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
+    statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
+  });
+}
+const runSocialE2e = () => socialE2e({
+  social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
+  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
+});
 
 /** The scripted fight (src/combat/e2e.ts): Awakened + Cheap Shot loaded; ?ability=&slot=&gun=&weaken= override the defaults. */
 function fight() {
@@ -1338,11 +1369,17 @@ async function e2e() {
       out.pad = await runPadE2e();
       out.pass = out.pass && (out.pad as any).pass;
     }
+    if (params.get('e2e') === 'mission') {
+      // [missions] a real server mission to its reward (src/game/mission-e2e.ts)
+      out.mission = await missions!.e2e({ mission: params.get('mission') ?? undefined });
+      out.pass = out.pass && (out.mission as any).pass;
+    }
     if (params.get('e2e') === 'fight') {
       if (!combat) throw new Error('combat did not mount');
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
     }
+    if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
       out.pass = out.pass && (out.travel as any).pass;

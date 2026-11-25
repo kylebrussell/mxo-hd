@@ -11,7 +11,7 @@
  *  - shift-click a stack: split half of it off to the first free slot (68);
  *  - the recycle button (Inventory_Button_Recycle): recycle the selected item (5d) after a second click.
  */
-import type { UiaHost } from '../uia/modules';
+import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { BAGS, bagSlots, EQUIP, PILLS, isWorn, type EquipName } from '../../net/items';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
@@ -22,10 +22,10 @@ export const DOLL: Record<string, EquipName> = {
   Inventory_Pants: 'pants', Inventory_Leggings: 'leggings', Inventory_Shoes: 'shoes', Inventory_Wep_Slot: 'weapon', Inventory_Hack_Slot: 'hack',
 };
 
-export function buildInventory(host: UiaHost, cx: ItemsContext) {
+export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
   const { core } = cx;
   const { state, named } = core;
-  const view = host.mount('inventory', ['Inventory_Base'], false);
+  const view = host.mount('inventory', ['Inventory_Base']);
   if (!view) return undefined;
   let bag = 0, sel: number | null = null, recycleArmed = 0;
   const dragType = 'application/x-mxo-slot';
@@ -63,7 +63,7 @@ export function buildInventory(host: UiaHost, cx: ItemsContext) {
     el.addEventListener('dblclick', () => activate(s));
   }
 
-  host.addWindow('inventory', ['inventory'], () => render());
+  const win: ModuleWindow = { ids: ['inventory'], render: () => render() };
   view.onClick('Inventory_Button_Close', () => host.toggle('inventory', false));
   for (let b = 1; b <= BAGS; b++) view.onClick('Inventory_Option_Bag' + b, () => { bag = b - 1; render(); });
   const recycle = view.node('Inventory_Button_Recycle');
@@ -128,5 +128,5 @@ export function buildInventory(host: UiaHost, cx: ItemsContext) {
     view!.disabled('Inventory_Button_Recycle', sel == null || isWorn(sel));
     view!.textParams('Inventory_Info_Label', state.info.toLocaleString());
   }
-  return { render, view, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); } };
+  return { win, render, view, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); } };
 }

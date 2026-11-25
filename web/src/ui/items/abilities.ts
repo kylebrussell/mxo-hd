@@ -11,7 +11,7 @@
  * Tabs: "Abilities" lists the archive, "Ability Tree" groups it by discipline (Ability/DisciplineBelongsTo). The
  * description pane shows the GOB's text and numbers; its level-up button opens the Upgrade window (LevelUp.uia).
  */
-import type { UiaHost } from '../uia/modules';
+import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { isAbilityDescriptor, memoryCapacity, levelForExperience } from '../../net/items';
 import { abilityId } from '../../net/margin';
 import { prerequisites } from '../install/gob-fields';
@@ -41,13 +41,13 @@ export function memoryUsed(loaded: Map<number, { id: number }>, cost: (id: numbe
   return used;
 }
 
-export function buildAbilities(host: UiaHost, cx: ItemsContext, openUpgrade: (id: number) => void) {
+export function buildAbilities(host: UiaModuleHost, cx: ItemsContext, openUpgrade: (id: number) => void) {
   const { core } = cx;
   const { state, named, send } = core;
-  const view = host.mount('abilities', ['Frame', 'CUIWindow-14', 'Button_Close', 'CUIStaticText-0'], false);
+  const view = host.mount('abilities', ['Frame', 'CUIWindow-14', 'Button_Close', 'CUIStaticText-0']);
   if (!view) return undefined;
   let sel: number | null = null, tree = false, lastAsk = 0;
-  host.addWindow('abilities', ['abilities'], () => render());
+  const win: ModuleWindow = { ids: ['abilities'], render: () => render() };
   for (const n of ['Button_Close', 'close']) view.onClick(n, () => host.toggle('abilities', false));
   view.onClick('CS_Abilities_Option_List', () => { tree = false; render(); });
   view.onClick('CS_Abilities_Option_Tree', () => { tree = true; render(); });
@@ -156,7 +156,7 @@ export function buildAbilities(host: UiaHost, cx: ItemsContext, openUpgrade: (id
     if (r) d.append(h('div', { class: 'uia-opt-row' }, host.button(r.loaded ? 'Unload' : 'Load', () => load(r), 60, 20), host.button('Use', () => send.cast(r.id), 60, 20), host.button('Upgrade', () => openUpgrade(r.id), 60, 20)));
   }
   return {
-    render, view, select: (id: number) => { sel = id; render(); },
+    win, render, view, select: (id: number) => { sel = id; render(); },
     /** Loads or unloads by id, as the window's button does. */
     toggleLoad: (id: number) => { const r = archive(state.known, state.loaded).find((x) => x.id === id); return r ? load(r) : Promise.resolve(); },
   };
