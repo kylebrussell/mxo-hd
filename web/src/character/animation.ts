@@ -199,7 +199,8 @@ export class AnimationPlayer {
       // Only the layer that is fading in or holding fires events (an older, fading-out clip has been replaced).
       if (l.onEvent && l.target > 0 && !l.ended) for (const e of crossedEvents(l.clip.events, from, l.time, l.clip.duration, l.loop)) l.onEvent(e);
       if (!l.loop && l.time >= l.clip.duration) { l.time = l.clip.duration; if (!l.ended) { l.ended = true; l.onEnd?.(); } }
-      const step = dt * l.fadeRate;
+      // A cut (fadeRate Infinity) is immediate; 0 * Infinity would be NaN and poison the weights for good (a zero-dt frame).
+      const step = l.fadeRate === Infinity ? Infinity : dt * l.fadeRate;
       l.weight = l.weight < l.target ? Math.min(l.target, l.weight + step) : Math.max(l.target, l.weight - step);
     }
     this.layers = this.layers.filter((l, i) => l.weight > 0 || l.target > 0 || i === this.layers.length - 1);

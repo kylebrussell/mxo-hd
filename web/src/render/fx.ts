@@ -699,6 +699,15 @@ export class FxRenderer implements Drawable {
   private instBuf: GPUBuffer;
   private capacity = 0;
   private textures = new Map<number, TexState>();
+  /** GPU textures this renderer made (destroyed by dispose). */
+  private owned: GPUTexture[] = [];
+
+  /** Frees the GPU buffers and textures (combat unmounts with each world: docs/SESSION.md leak checks). */
+  dispose(): void {
+    this.uniform.destroy(); this.instBuf?.destroy();
+    for (const t of this.owned) t.destroy();
+    this.owned = []; this.textures.clear();
+  }
   private styles = new Map<number, FxBlend | 'loading' | 'failed'>();
   private quads: FxQuad[] = [];
   private bc: boolean;
@@ -823,6 +832,7 @@ export class FxRenderer implements Drawable {
       });
     } else throw new Error(`unsupported texture format ${t.format}`);
     this.textures.set(rid, { state: 'ready', group: d.createBindGroup({ layout: this.texLayout, entries: [{ binding: 0, resource: tex.createView() }] }) });
+    this.owned.push(tex);
     this.stats.textures++;
   }
 

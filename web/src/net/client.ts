@@ -10,6 +10,8 @@ export type ProxyEvent =
   | { t: 'view'; src: Source; hex: string }
   | { t: 'creation'; src: Source; view: number; goid: number; spawn: number; name: string | null; attrs: Record<string, string> }
   | { t: 'problem'; src: Source; text: string }
+  | { t: 'deselected'; charId: number }
+  | { t: 'created'; charId: number; handle: string }
   | { t: 'error'; text: string };
 export type Source = 'self' | 'observer';
 
@@ -95,6 +97,24 @@ export class ProxyClient {
     this.send({ t: 'select', charId });
     await this.next((e): e is Extract<ProxyEvent, { t: 'margin' }> => e.t === 'margin', 30000);
     return this.next((e): e is Extract<ProxyEvent, { t: 'udp' }> => e.t === 'udp', 30000);
+  }
+
+  /** Back to character select: the proxy closes this character's world and margin sessions; the login stays. */
+  async deselect() {
+    this.send({ t: 'deselect' });
+    return this.next((e): e is Extract<ProxyEvent, { t: 'deselected' }> => e.t === 'deselected', 10000);
+  }
+
+  /**
+   * Margin character creation (proxy: 0a reserve, 0c create, then into the world on the same margin, as select does).
+   * `appearance`: the sixteen u32 appearance fields of the 0c body (omitted: HeadlessClient's male defaults).
+   */
+  async create(c: { handle: string; first: string; last: string; background: string; trait: number; appearance?: number[] }) {
+    this.send({ t: 'create', ...c });
+    const created = await this.next((e): e is Extract<ProxyEvent, { t: 'created' }> => e.t === 'created', 30000);
+    await this.next((e): e is Extract<ProxyEvent, { t: 'margin' }> => e.t === 'margin', 30000);
+    await this.next((e): e is Extract<ProxyEvent, { t: 'udp' }> => e.t === 'udp', 30000);
+    return created;
   }
 
   rpc(bytes: Uint8Array | string) {

@@ -230,6 +230,18 @@ export class Avatars implements Drawable {
 
   clear(): void { for (const id of [...this.items.keys()]) this.remove(id); }
 
+  /**
+   * After a world change: forget the cached models no entity uses (their CPU copies) and destroy the textures no model
+   * on the GPU uses (docs/SESSION.md leak checks). Returns what went.
+   */
+  prune(): { models: number; textures: number } {
+    const used = new Set<string>();
+    for (const it of this.items.values()) if (it.look) used.add(it.look.key);
+    let models = 0;
+    for (const k of [...this.cache.keys()]) if (!used.has(k)) { this.cache.delete(k); models++; }
+    return { models, textures: this.characters.pruneTextures() };
+  }
+
   setHidden(id: number, hide: boolean): void {
     if (hide) this.hidden.add(id); else this.hidden.delete(id);
     if (hide) this.markers.hidden.add(id); else this.markers.hidden.delete(id);

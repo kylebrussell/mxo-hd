@@ -49,6 +49,18 @@ import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
 import { applyMobileDefaults } from './platform/device';
 import { showSplash, splashEnabled } from './platform/splash';
+import { GameSession, type LoadWorld } from './game/session';
+import { SessionPanel, type PickerDistrict } from './game/session-panel';
+import { SelectScreen, rememberLook, selectEntries } from './game/select';
+import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
+import * as SN from './net/session';
+import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
+import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
+import { parseSta, STA } from './ui/install/sta';
+import type { StaticObject } from './world/objects';
+
+// Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
+trackGpuMemory();
 
 type V3 = [number, number, number];
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -112,9 +124,15 @@ const net = {
   sectors: [] as SectorInfo[],
   loaded: null as unknown,
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
+  /** The 06's district id (901 = the Loading Area). */
+  district: null as number | null,
+  /** The account's characters from the last login (character select). */
+  characters: [] as { handle: string; charId: number }[],
+  /** How long the last select waited for the server to release the character (ms), and how many tries. */
+  release: null as null | { ms: number; tries: number },
 };
-const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
+const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -142,7 +160,9 @@ watch.on((what, e) => {
   if (what === 'update' && e.view === net.observerView && e.pos && e.pos !== net.relayed.last) {
     const p = e.pos;
     net.relayed.count++; net.relayed.last = p; net.relayed.at = performance.now();
-    if (net.sentPositions.some((s) => s[0] === p[0] && s[1] === p[1] && s[2] === p[2])) net.relayed.matched++;
+    // What we sent, or where the server itself put us (the spawn: it relays that too, e.g. after a world change).
+    const sp = net.spawn && net.spawn.map(Math.fround);
+    if (net.sentPositions.some((s) => s[0] === p[0] && s[1] === p[1] && s[2] === p[2]) || (sp && sp[0] === p[0] && sp[1] === p[1] && sp[2] === p[2])) net.relayed.matched++;
     else if (net.relayed.unmatched.length < 20) net.relayed.unmatched.push(p);
   }
   if (what === 'remove' && e.view === net.observerView) {
@@ -186,6 +206,8 @@ async function useInstall(fs: InstallFS) {
   nav.gate = objects.gate;
   occlusion ??= new PlateOcclusion(renderer.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
+  select = new SelectScreen(avatars);
+  defaultLighting ??= structuredClone(renderer.lighting);
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
 }
@@ -193,12 +215,13 @@ async function useInstall(fs: InstallFS) {
 // ---------------------------------------------------------------- login → character select → world
 async function login() {
   combat?.dispose(); combat = undefined;
+  if (net.inWorld || streaming) await teardownWorld('login');
+  session.reset();
   client?.close();
   world.clear(); watch.clear();
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
-  gameHud?.destroy();
-  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain });
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
   log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
   const c = client;
   c.on((e) => {
@@ -218,20 +241,79 @@ async function login() {
         if (/^(Sector |No sector)/.test(chat.text)) net.sector = net.serverSays;
         log(`server: ${chat.text}`);
       }
+      // World changes, the Loading Area, jack-out, booths and elevators (src/game/session.ts).
+      if (r) session.onRpc(r.bytes);
     }
   });
   net.user = $<HTMLInputElement>('user').value;
   const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
+  net.characters = [...auth.characters];
+  await showSelect();
+  return auth;
+}
+
+/** A fresh HUD for the current proxy connection (each world session starts with clean HUD state). */
+function remountHud() {
+  gameHud?.destroy();
+  panelRemove = null;
+  if (!client) return;
+  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain });
+  // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
+  panel.hide();
+  panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
+}
+
+/** Character select: the account's characters as avatars in a row, a button each, and the create form. */
+async function showSelect() {
   const box = $('chars');
   box.innerHTML = '';
-  for (const ch of auth.characters) {
+  const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user });
+  if (!net.inWorld) {
+    select?.show(entries);
+    log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
+  }
+  entries.forEach((ch, i) => {
     const b = document.createElement('button');
     b.textContent = `${ch.handle} (${ch.charId})`;
+    b.onmouseenter = () => select?.select(i);
     b.onclick = () => enterWorld(ch.charId, ch.handle).catch((e) => log('error: ' + (e as Error).message));
     box.append(b);
-  }
-  return auth;
+  });
+  const c = document.createElement('button');
+  c.textContent = 'Create…';
+  c.onclick = () => createForm(box);
+  box.append(c);
+}
+
+/** Personality traits as the creation screen orders them (CHARACTER-CREATION-PERSONALITY.md: UI index -> TraitID). */
+const TRAITS = [308, 304, 303, 306, 305, 302, 307, 299, 301, 300];
+function createForm(box: HTMLElement) {
+  if (box.querySelector('.create')) return;
+  const f = document.createElement('div');
+  f.className = 'create';
+  f.innerHTML = `<label>Handle <input name="handle" size="12" /></label><label>First <input name="first" size="8" value="Web" /></label>` +
+    `<label>Last <input name="last" size="8" value="Client" /></label><label>Trait <select name="trait">${TRAITS.map((t, i) => `<option value="${t}">${i + 1} (${t})</option>`).join('')}</select></label>` +
+    `<button name="go">Create and enter</button>`;
+  const get = (n: string) => (f.querySelector(`[name=${n}]`) as HTMLInputElement).value;
+  (f.querySelector('[name=go]') as HTMLButtonElement).onclick = () =>
+    createCharacter({ handle: get('handle'), first: get('first'), last: get('last'), background: 'Made in the browser client', trait: Number(get('trait')) })
+      .catch((e) => log('create: ' + (e as Error).message));
+  box.append(f);
+}
+
+/** Margin character creation, then into the world on the same margin (proxy create). Throwaway DB only. */
+async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number }) {
+  if (!client) throw new Error('log in first');
+  log(`creating ${c.handle} (trait ${c.trait})…`);
+  const mark = client.rpcs.length;
+  remountHud();
+  const created = await client.create(c);
+  log(`created ${created.handle} (${created.charId})`);
+  net.characters.push({ handle: created.handle, charId: created.charId });
+  net.charId = created.charId; net.handle = created.handle;
+  await enterLoaded(mark);
+  return created;
 }
 
 async function enterWorld(charId: number, handle: string) {
@@ -239,32 +321,60 @@ async function enterWorld(charId: number, handle: string) {
   net.charId = charId; net.handle = handle;
   log(`select ${handle}: margin load…`);
   const t0 = performance.now();
-  for (let attempt = 0; ; attempt++) {
+  const mark = client.rpcs.length;
+  remountHud();
+  let tries = 0;
+  for (; ; tries++) {
     try { await client.select(charId); break; } catch (e) {
-      // The server releases a character 30 s after its last UDP packet (no instant logout without the jack-out).
-      if (!/already in use/i.test((e as Error).message) || attempt >= 10) throw e;
-      log(`${handle} is still in use on the server (a previous session); retrying in 5 s…`);
-      await new Promise((r) => setTimeout(r, 5000));
+      // The server releases a character 30 s after its last UDP packet, after a jack-out too (docs/SESSION.md).
+      if (!/already in use/i.test((e as Error).message) || tries >= 40) throw e;
+      if (tries === 0) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
+      await new Promise((r) => setTimeout(r, 2000));
     }
   }
-  log(`world session up (${(performance.now() - t0).toFixed(0)} ms); waiting for the server's world load (RPC 06)`);
-  const w = await client.waitFor(() => {
-    for (const r of client!.rpcs) if (r.src === 'self') { const x = parseLoadWorld(r.bytes); if (x) return x; }
-    return null;
-  }, 'RPC 06 (load world)');
-  net.metr = w.metr; net.env = w.env;
-  log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}`);
-  net.sectors = await loadWorldIndex(store, w.metr);
+  net.release = { ms: Math.round(performance.now() - t0), tries };
+  log(`world session up (${(performance.now() - t0).toFixed(0)} ms${tries ? `, after ${tries} retries while the server still held the character` : ''}); waiting for the server's world load (RPC 06)`);
+  await enterLoaded(mark);
+}
 
-  client.rpc(RPC.spawnReady);
+/** After select or create: the first 06 since `mark`, loaded like every later one; then the session runs. */
+async function enterLoaded(mark: number) {
+  const c = client!;
+  const rec = await c.waitFor(() => c.rpcs.slice(mark).find((r) => r.src === 'self' && parseLoadWorld(r.bytes)), 'RPC 06 (load world)');
+  const w = parseLoadWorld(rec.bytes)!;
+  const district = SN.loadWorldDistrict(rec.bytes);
+  select?.hide();
+  await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA });
+  session.entered();
+  if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
+  $<HTMLButtonElement>('jackout').disabled = false;
+  $<HTMLButtonElement>('logout').disabled = false;
+}
+
+/**
+ * Loads the world a 06 names (the first one after select, and every one after a world change): the sector index,
+ * 05 and the self spawn, the streaming world, nav with interiors, doors, booths and elevators, then 0c 01 and combat.
+ * The Loading Area has no spawn: it shows the hardline picker instead.
+ */
+async function loadInto(w: LoadWorld) {
+  if (!client || !store || !renderer) throw new Error('not connected');
+  const c = client;
+  net.metr = w.metr; net.env = w.env; net.district = w.district;
+  log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}, district ${w.district}`);
+  if (w.loadingArea) return loadLoadingArea(w);
+  net.sectors = await loadWorldIndex(store, w.metr);
+  const cmark = c.creations.length;
+  c.rpc(RPC.spawnReady);
   log('sent 05 CLIENT_SPAWN_READY; waiting for the self spawn');
-  const self = await client.waitFor(() => client!.creations.find((c) => c.src === 'self' && c.view === 2), 'the self-view creation');
+  const self = await c.waitFor(() => c.creations.slice(cmark).find((x) => x.src === 'self' && x.view === 2), 'the self-view creation', 30000);
   const spawn = parsePosition(self.attrs.Position);
   if (!spawn) throw new Error('self creation has no Position');
   net.spawn = spawn; net.feet = [...spawn]; net.inWorld = false; net.lastSent = [...spawn];
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
-  avatars?.set(SELF_MARKER, { kind: 'self', rsi: self.attrs.RSIDescription ? unhex(self.attrs.RSIDescription) : null, name: handle });
+  const rsi = self.attrs.RSIDescription ? unhex(self.attrs.RSIDescription) : null;
+  avatars?.set(SELF_MARKER, { kind: 'self', rsi, name: net.handle });
+  if (rsi) rememberLook($<HTMLInputElement>('url').value, net.charId, rsi);
 
   const here = sectorAt(spawn) ?? net.sectors[0];
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
@@ -276,6 +386,8 @@ async function enterWorld(charId: number, handle: string) {
   await streaming.ready(spawn);
   const g = { stats: { triangles: streaming.stats().triangles } };
   const t2 = performance.now();
+  // Elevators: the world's cooked_cod (TransportSpace per floor), read once per world (src/formats/codf.ts).
+  cooked = await store.readPath(w.metr.replace(/\.metr$/, '.cooked_cod')).then(cookedChunks, () => null);
   const navCount = await loadNav(pick);
   net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
   log(`loaded ${g.stats.triangles.toLocaleString()} tris in ${(t2 - t1).toFixed(0)} ms; nav for ${navCount} sectors in ${(performance.now() - t2).toFixed(0)} ms`);
@@ -284,13 +396,14 @@ async function enterWorld(charId: number, handle: string) {
   net.navHit = hit;
   log(hit ? `spawn on nav: sector ${hit.sector.info.index} region ${hit.region} polygon ${hit.polygon} floor ${hit.floorY.toFixed(1)} (position − 95 = ${(spawn[1] - POSITION_ABOVE_FLOOR).toFixed(1)})` : 'spawn is on no nav polygon');
 
-  client.rpc(RPC.loadingComplete);
+  c.rpc(RPC.loadingComplete);
   await startCombat();
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
   cam.pitch = -0.08;
   $<HTMLButtonElement>('ask').disabled = false;
   $<HTMLButtonElement>('save').disabled = false;
+  memNote(`in ${w.metr.split('/').pop()}`);
   log('in world: walk with WASD on the nav mesh; your position goes to the server at 10 Hz');
 }
 
@@ -304,12 +417,15 @@ async function loadNav(sectors: SectorInfo[]) {
       // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
       nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
       await objects?.addSector(s);
+      if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); }
   }));
   return n;
 }
 
 const inavCache = new Map<number, Promise<NavPolygon[] | null>>();
+/** The current world's cooked_cod chunks (elevators), one per sector index. */
+let cooked: Uint8Array[] | null = null;
 let navLoading = false;
 /** Walking off the loaded area: load the nav of the sectors around the new one. */
 function ensureNav(p: V3) {
@@ -447,8 +563,9 @@ async function navCheck() {
     feetAboveFloor: ours ? +(f[1] - ours.floorY).toFixed(2) : null,
     match: false,
   };
+  // The server prints (int)floorY: 7199.996 here is its 7200 (the elevator's terrace floor), so compare within a unit.
   r.match = !!(r.server && r.client && r.server.region === NavWorld.serverRegion(ours!) && r.server.polygon === r.client.polygon &&
-    r.server.floor === Math.trunc(ours!.floorY) && Math.abs(r.feetAboveFloor! - POSITION_ABOVE_FLOOR) < 0.5);
+    Math.abs(r.server.floor - ours!.floorY) < 1 && Math.abs(r.feetAboveFloor! - POSITION_ABOVE_FLOOR) < 0.5);
   return r;
 }
 
@@ -569,12 +686,24 @@ async function perf(ms = 5000, lod = true) {
     renderCpuMs: { mean: mean(cpu), p95: q(cpu, 0.95) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
 }
 
-/** E: use the nearest door (within 250) through the static interaction RPC; the server's door view drives it open. */
+/**
+ * E (the input agent's binding; action "use"): use the nearest door, hardline booth or elevator panel within 250.
+ * Doors: the static interaction RPC, the server's door view drives it open. Booths: the booth menu (travel, jack out,
+ * exit to the Loading Area, upload). Panels: 80 c8 <panel> 00 00, the server answers with the floor list (81 3f).
+ */
 function useDoor() {
   const f = net.feet;
   if (!client || !objects || !f || !net.inWorld) return null;
-  const d = objects.doorsNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200)[0];
-  if (!d) { log('no door within reach'); return null; }
+  const u = objects.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200)[0];
+  if (!u) { log('nothing to use within reach'); return null; }
+  const d = u.o;
+  if (u.kind === 'booth') { void openBooth(d); return d; }
+  if (u.kind === 'panel') {
+    elevatorAt = d;
+    client.rpc(staticUseRecord(d.mxoId, SN.PANEL_USE));
+    log(`use elevator panel 0x${d.mxoId.toString(16)} (sector ${d.sector})`);
+    return d;
+  }
   client.rpc(staticUseRecord(d.mxoId, 3));
   log(`use door 0x${d.mxoId.toString(16)} (goid ${d.goid}, now ${doorStateName(objects.doorState(d))})`);
   return d;
@@ -608,6 +737,519 @@ async function walkOffline(name: string, at: number[]) {
   log(`offline walk in ${name} at ${fmt(spawn)}: ${objects?.stats.doors ?? 0} doors among ${objects?.stats.statics ?? 0} statics`);
 }
 
+// ---------------------------------------------------------------- session lifecycle (src/game/session.ts, docs/SESSION.md)
+let select: SelectScreen | undefined;
+/** The renderer's lighting before any sky changed it (restored when a world goes). */
+let defaultLighting: Renderer['lighting'] | undefined;
+const panel = new SessionPanel();
+let panelRemove: (() => void) | null = null;
+/** The booth used last (its hardline is the source of 81 8e) and the elevator panel used last. */
+let boothAt: { logical: number; hardline: number; mxoId: number; name: string } | null = null;
+let elevatorAt: StaticObject | null = null;
+/** Elevator rides: the server's 81 3f region against ours, and the floor change applied on the ding. */
+const elevatorLog: unknown[] = [];
+
+const session = new GameSession({
+  send: (b) => client?.rpc(b),
+  log,
+  unloadWorld: (why) => teardownWorld(why),
+  loadWorld: (w) => loadInto(w),
+  leaveWorld: (why) => leaveToSelect(why),
+  exitPrompt: (p) => panel.prompt(p.toLoadingArea ? `Exit to the Loading Area from hardline ${p.hardline}?` : `Jack out at hardline ${p.hardline}?`,
+    () => { panel.hide(); session.confirmExit(); }, () => session.cancelExit()),
+  elevatorPanel: (p) => showFloors(p),
+  elevatorDing: (d) => elevatorArrive(d),
+  phaseChanged: (p) => {
+    if (p === 'jackingOut') panel.countdown(() => session.jackoutLeft());
+    if (p === 'changing') panel.message('Hardline', 'Changing worlds…');
+    if (p === 'world') panel.hide();
+    $<HTMLButtonElement>('jackout').disabled = p !== 'world';
+  },
+});
+
+function memNote(label: string) {
+  const m = memorySnapshot(label);
+  state.memory.push(m);
+  if (state.memory.length > 200) state.memory.splice(0, 50);
+  log(`memory ${label}: GPU ${m.gpu.totalMiB} MiB (${m.gpu.buffers} buffers ${m.gpu.bufferMiB} MiB, ${m.gpu.textures} textures ${m.gpu.textureMiB} MiB), JS heap ${m.jsHeapMiB ?? '?'} MiB`);
+  return m;
+}
+
+/**
+ * 81 07 (or leaving for character select): everything of the old world goes. The streaming world (GPU buffers,
+ * workers, sky), nav and interiors, statics, doors, booths and elevators, the entity store and with it every avatar but
+ * our own, combat, and the textures nothing references any more. The HUD stays (same connection).
+ */
+async function teardownWorld(why: string) {
+  memNote(`before unload (${why})`);
+  net.inWorld = false;
+  combat?.dispose(); combat = undefined;
+  if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
+  streaming?.dispose(); streaming = undefined;
+  nav.clear(); inavCache.clear(); navLoading = false;
+  cooked = null;
+  objects?.reset();
+  world.clear(); world.own = null; ownSeen = 0;
+  // Our own avatar too: a death pose (or any one-shot clip) must not follow us into the next world.
+  if (avatars) { avatars.remove(SELF_MARKER); avatars.set(SELF_MARKER, { kind: 'self' }); }
+  const pruned = avatars?.prune();
+  if (pruned) log(`unload: ${pruned.models} cached looks and ${pruned.textures} character textures released`);
+  boothAt = null; elevatorAt = null;
+  net.feet = null; net.spawn = null; net.navHit = null; net.sectors = []; net.lastSent = null;
+  framePlates = new Map();
+  plates.layout(new Map(), new Float32Array(16), cam.pos, 1, 1);
+  if (renderer) {
+    renderer.textures.evict(0);
+    // The sky set the clear colour, fog and sun for its world: back to the renderer's own (character select, LA).
+    Object.assign(renderer.lighting, structuredClone(defaultLighting ?? renderer.lighting));
+    await renderer.device.queue.onSubmittedWorkDone();
+  }
+  memNote(`after unload (${why})`);
+  if (params.has('trace')) state.trace = leakTrace().slice(0, 12); // what the last unload left alive
+}
+
+/** The jack-out is over (80 fd, 80 fe 00): close the character's sessions and go back to character select. */
+async function leaveToSelect(why: string) {
+  await teardownWorld(why);
+  avatars?.set(SELF_MARKER, { kind: 'self' });
+  const t = performance.now();
+  if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
+  log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // no HUD at character select
+  $<HTMLButtonElement>('ask').disabled = true;
+  $<HTMLButtonElement>('save').disabled = true;
+  $<HTMLButtonElement>('jackout').disabled = true;
+  await showSelect();
+  session.reset(); // idle once the select screen is up
+}
+
+/** Action "jackOut": the 30 s jack-out (80 fc 02), then back to character select. */
+function jackOut() {
+  if (!session.jackOut()) { log(`can't jack out now (${session.phase})`); return false; }
+  log('jacking out: 30 s');
+  return true;
+}
+
+/** Action "logout": jack out (if in a world), then close the connection: back to the login. */
+async function logout() {
+  if (session.phase === 'world') {
+    jackOut();
+    await client!.waitFor(() => (session.phase === 'idle' ? true : null), 'the jack-out', 60000);
+  }
+  select?.hide();
+  if (net.inWorld || streaming) await teardownWorld('logout');
+  client?.close();
+  client = undefined;
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null;
+  $('chars').innerHTML = '';
+  $<HTMLButtonElement>('logout').disabled = true;
+  log('logged out');
+}
+
+// ------------------------------------------------ hardlines: the client's .hdl networks and st_hardlinenames
+let ltaHdl: Promise<Map<string, number>> | null = null;
+let hlNames: Promise<Map<number, string>> | null = null;
+const hdlCache = new Map<number, Promise<Hardline[]>>();
+/** A district's hardlines (the .hdl next to its world; packed, found by path in rezmap.lta). */
+function hardlinesOf(logical: number): Promise<Hardline[]> {
+  let p = hdlCache.get(logical);
+  if (!p) {
+    p = (async () => {
+      const d = SN.districtByLogical(logical);
+      if (!d || !store) return [];
+      ltaHdl ??= store.readPath('rezmap.lta').then((b) => {
+        const m = new Map<string, number>();
+        for (const x of new TextDecoder('latin1').decode(b).matchAll(/^([0-9A-Fa-f]{8}) [0-9A-Fa-f]{8} "([^"]+\.hdl)"/gm)) m.set(x[2].toLowerCase(), parseInt(x[1], 16) >>> 0);
+        return m;
+      });
+      const rid = (await ltaHdl).get(d.hdl);
+      return rid !== undefined && store.has(rid) ? parseHdl(await store.read(rid)).hardlines : [];
+    })();
+    hdlCache.set(logical, p);
+  }
+  return p;
+}
+function hardlineNames(): Promise<Map<number, string>> {
+  hlNames ??= store ? store.read(STA.hardlineNames).then(parseSta).catch(() => new Map()) : Promise.resolve(new Map());
+  return hlNames;
+}
+/** The picker's districts: the server's 6d list when it came, else the .hdl's named hardlines; names from the install. */
+async function pickerDistricts(): Promise<PickerDistrict[]> {
+  const names = await hardlineNames();
+  const out: PickerDistrict[] = [];
+  for (const d of SN.DISTRICTS.slice(0, 3)) {
+    const all = await hardlinesOf(d.logical);
+    const byId = new Map(all.map((h) => [h.id, h]));
+    const ids = session.hardlines.get(d.logical) ?? all.filter((h) => h.nameId).map((h) => h.id);
+    const list = ids.map((id) => ({ id, name: names.get(byId.get(id)?.nameId ?? 0) ?? '' })).sort((a, b) => a.name.localeCompare(b.name));
+    out.push({ logical: d.logical, name: d.name, hardlines: list });
+  }
+  return out;
+}
+/** 6c for the three cities, then wait (briefly) for the 6d answers. */
+async function askHardlines() {
+  for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);
+  const t = performance.now();
+  while (performance.now() - t < 2000 && SN.DISTRICTS.slice(0, 3).some((d) => !session.hardlines.has(d.logical))) await new Promise((r) => setTimeout(r, 50));
+}
+
+/** A booth (E): which hardline it is (the nearest of the district's network, as the server picks it), and its menu. */
+async function openBooth(o: StaticObject) {
+  const d = SN.districtOfMetr(net.metr);
+  if (!d) { log('no hardline network in this world'); return null; }
+  const hl = nearestHardline(await hardlinesOf(d.logical), o.pos[0], o.pos[2]);
+  if (!hl) { log('no hardline for this booth'); return null; }
+  const name = (await hardlineNames()).get(hl.nameId) ?? `hardline ${hl.id}`;
+  boothAt = { logical: d.logical, hardline: hl.id, mxoId: o.mxoId, name };
+  log(`booth 0x${o.mxoId.toString(16)}: hardline ${hl.id} ${name}`);
+  panel.booth(name, {
+    travel: () => void openTravel(),
+    jackOut: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.jackOut)),
+    loadingArea: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.exitToLoadingArea)),
+    upload: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.upload)),
+  });
+  return boothAt;
+}
+
+/** Action "hardline.travel": the destination map of the nearest booth (within 400). */
+async function travelFromNearestBooth() {
+  const f = net.feet;
+  if (!objects || !f || !net.inWorld) return;
+  const b = objects.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 400, 300).find((u) => u.kind === 'booth');
+  if (!b) { log('no hardline booth within reach'); return; }
+  if (await openBooth(b.o)) await openTravel();
+}
+
+/** The hardline map from a booth: pick a destination, 81 8e from the booth's hardline. */
+async function openTravel() {
+  if (!boothAt) return;
+  const from = boothAt;
+  await askHardlines();
+  panel.picker(`Travel from ${from.name}`, await pickerDistricts(), (logical, hardline) => {
+    panel.hide();
+    session.travel({ logical: from.logical, hardline: from.hardline }, { logical, hardline });
+  }, { current: from.logical });
+}
+
+/**
+ * The Loading Area (06 la.metr, after a respawn or "exit to the Loading Area"): no self spawn. Stream it, look at it
+ * from the middle, ask for the hardline lists (6c) with the 05, and show the picker; 80 ff leaves.
+ */
+async function loadLoadingArea(w: LoadWorld) {
+  if (!store || !renderer || !client) return;
+  net.sectors = await loadWorldIndex(store, w.metr);
+  const lo = [0, 1, 2].map((i) => Math.min(...net.sectors.map((s) => s.min[i])));
+  const hi = [0, 1, 2].map((i) => Math.max(...net.sectors.map((s) => s.max[i])));
+  const centre: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  streaming?.dispose();
+  streaming = await World.create(renderer, store.fs, w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
+  await streaming.ready(centre);
+  Object.assign(cam, { pos: [centre[0], centre[1] + 200, hi[2] + 600], yaw: Math.PI, pitch: -0.15 });
+  for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);
+  client.rpc(RPC.spawnReady);
+  memNote('in the Loading Area');
+  log(`Loading Area: ${net.sectors.length} sectors, ${streaming.stats().triangles.toLocaleString()} triangles; pick a hardline`);
+  void (async () => {
+    await askHardlines();
+    if (session.phase !== 'loading' && session.phase !== 'loadingArea') return;
+    panel.picker('Loading Area: choose a hardline', await pickerDistricts(), (logical, hardline) => {
+      panel.hide();
+      session.leaveLoadingArea({ logical, hardline });
+    }, { closable: false, current: session.synced?.logical ?? 1 });
+  })();
+}
+
+/** 81 3f: the floors of the shaft of the panel we used (the cooked_cod's TransportSpaces). */
+function showFloors(p: { sector: number; region: number }) {
+  const at = elevatorAt;
+  if (!at || !objects) return;
+  const shaft = objects.elevatorShaft(at);
+  const here = shaft.find((f) => f.panel.mxoId === at.mxoId);
+  elevatorLog.push({ at: performance.now(), panel: '0x' + at.mxoId.toString(16), serverRegion: p.region, ourRegion: here?.region ?? null, floors: shaft.length, match: here?.region === p.region });
+  log(`elevator: ${shaft.length} floors; the server's region ${p.region}, ours ${here?.region ?? '?'}`);
+  panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`, here: f.panel.mxoId === at.mxoId })),
+    (b) => { session.pickFloor(b); pendingFloor = b; }, () => session.closePanel());
+}
+let pendingFloor: number | null = null;
+
+/** 81 42: the server moved us to the floor picked. The car stays where it is in x and z; y changes by the floors' gap. */
+function elevatorArrive(d: { region: number; sector: number }) {
+  const at = elevatorAt;
+  panel.hide();
+  if (!at || !objects || !net.feet) return;
+  const shaft = objects.elevatorShaft(at);
+  const to = shaft.find((f) => f.region === d.region) ?? shaft.find((f) => f.button === pendingFloor);
+  if (!to) { log(`elevator: no floor with region ${d.region}`); return; }
+  const dy = to.panel.pos[1] - at.pos[1];
+  const f = net.feet;
+  net.feet = [f[0], f[1] + dy, f[2]];
+  nav.current = null; nav.vy = 0;
+  elevatorAt = to.panel;
+  pendingFloor = null;
+  elevatorLog.push({ at: performance.now(), arrived: d.region, button: to.button, dy, feet: net.feet.map((v) => +v.toFixed(1)) });
+  log(`elevator: floor ${to.button} (region ${d.region}), ${dy > 0 ? 'up' : 'down'} ${Math.abs(dy).toFixed(0)}`);
+  sendPosition(true);
+}
+
+// ------------------------------------------------ checks for the e2e
+/** Character select: every character shown, as an avatar where its look is known. */
+async function selectCheck() {
+  if (!select || !avatars) return { pass: false, error: 'no select screen' };
+  await Promise.race([avatars.settled(), new Promise((r) => setTimeout(r, 15000))]);
+  const rows = select.info();
+  if (params.has('snap')) { Object.assign(cam, select.camera()); await snap('01-character-select'); }
+  return { rows: rows.map((r: any) => ({ handle: r.handle, source: r.source, avatar: r.avatar, model: r.model, failed: r.failed })),
+    pass: rows.length > 0 && rows.every((r: any) => r.source === 'none' || r.avatar) };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const snapped = new Set<string>();
+async function waitPhase(want: string[], ms: number) {
+  const t = performance.now();
+  while (!want.includes(session.phase) || (session.phase === 'world' && !net.inWorld)) {
+    if (performance.now() - t > ms) throw new Error(`timed out waiting for ${want.join('/')} (phase ${session.phase})`);
+    await sleep(100);
+  }
+  return Math.round(performance.now() - t);
+}
+
+/** One hardline trip: to the booth of the nearest hardline, its menu, travel to `to`; then where the server put us. */
+async function hardlineTrip(to: { logical: number; hardline: number }) {
+  const d = SN.districtOfMetr(net.metr)!;
+  const list = await hardlinesOf(d.logical);
+  const f = net.feet!;
+  const src = nearestHardline(list, f[0], f[2])!;
+  // Stand at the booth's arrival spot (the server takes any position: STAGE2.md) and use the booth (E).
+  net.feet = [src.spot[0], src.spot[1], src.spot[2]]; nav.current = null;
+  sendPosition(true);
+  await sleep(400);
+  const booth = objects?.usableNear(src.spot[0], src.spot[1] - POSITION_ABOVE_FLOOR, src.spot[2], 400, 300).find((u) => u.kind === 'booth');
+  const used = booth ? await openBooth(booth.o) : null;
+  // The drawn booth (rAF may be throttled in a hidden tab: update the objects layer directly while its model loads).
+  const boothDrawn = () => !!booth && (objects!.byId.get(booth.o.mxoId) ?? []).some((x) => objects!.info(x).drawn);
+  for (let i = 0; i < 30 && booth && !boothDrawn(); i++) { objects!.update(0.1, net.feet); await sleep(100); }
+  const boothSeen = { drawn: boothDrawn(), view: booth ? objects!.viewOf(booth.o)?.entity.view ?? null : null, model: booth ? (objects!.byId.get(booth.o.mxoId) ?? []).map((x) => objects!.info(x).model).find(Boolean) ?? null : null };
+  if (booth && params.has('snap') && !snapped.has('booth')) {
+    snapped.add('booth');
+    const f1 = net.feet!;
+    Object.assign(cam, { pos: [f1[0] + 150, f1[1] + 60, f1[2] + 150], yaw: Math.atan2(booth.o.pos[0] - f1[0] - 150, booth.o.pos[2] - f1[2] - 150), pitch: -0.15 });
+    await snap(`02-booth-0x${booth.o.mxoId.toString(16)}-hardline-${src.id}`);
+  }
+  const dest = (await hardlinesOf(to.logical)).find((h) => h.id === to.hardline)!;
+  const t0 = performance.now();
+  const before = memNote(`before travel to ${to.logical}/${to.hardline}`);
+  if (used) { await openTravel(); panel.hide(); }
+  else boothAt = { logical: d.logical, hardline: src.id, mxoId: 0, name: '' };
+  const loads0 = session.loads.length;
+  if (!session.travel({ logical: d.logical, hardline: used?.hardline ?? src.id }, to)) throw new Error(`travel refused in phase ${session.phase}`);
+  await client!.waitFor(() => (session.loads.length > loads0 ? true : null), 'the new world (06)', 15000);
+  await waitPhase(['world'], 90000);
+  const ms = Math.round(performance.now() - t0);
+  await sleep(1500);
+  const text = await askSector();
+  const m = text && /^Sector (\d+)\/(\d+)/.exec(text);
+  const hlm = text && /Hardline (\d+)/.exec(text);
+  const nc = await navCheck();
+  const after = memNote(`after travel to ${to.logical}/${to.hardline}`);
+  if (params.has('snap') && !snapped.has('arrive' + to.logical)) { snapped.add('arrive' + to.logical); placeCamera(); await snap(`03-arrived-district-${to.logical}-hardline-${to.hardline}`); }
+  const r = {
+    from: { logical: d.logical, hardline: src.id, booth: booth ? '0x' + booth.o.mxoId.toString(16) : null, seen: boothSeen },
+    to, ms, metr: net.metr, spawn: net.spawn?.map((v) => +v.toFixed(1)), spotDelta: +dist(net.spawn!, dest.spot).toFixed(2),
+    sector: text, serverDistrict: m ? +m[1] : null, serverHardline: hlm ? +hlm[1] : null, nav: nc.match,
+    entities: world.entities.size, avatars: avatars?.stats.avatars ?? 0, memory: { before, after },
+    pass: false,
+  };
+  r.pass = !!m && +m[1] === SN.districtByLogical(to.logical)!.map && r.spotDelta < 2 && nc.match;
+  log(`trip to ${to.logical}/${to.hardline}: ${r.pass ? 'pass' : 'FAIL'} in ${ms} ms, ?sector: ${text?.slice(0, 80)}`);
+  return r;
+}
+
+/**
+ * ?e2e=travel: hardline trips Slums -> Downtown -> Slums (twice: memory must come back to the same level), then a
+ * respawn through the Loading Area (?die, 81 4c, the picker, 80 ff) and an elevator ride (?elevator=0 skips it).
+ */
+async function travelE2e() {
+  const out: Record<string, any> = {};
+  const trips: any[] = [];
+  // Start in the Slums (a run cut short may have left the character in Downtown): travel home first.
+  const home = SN.districtOfMetr(net.metr);
+  if (!home) return { pass: false, error: `no hardline network in ${net.metr}` };
+  if (home.logical !== 1) out.home = await hardlineTrip({ logical: 1, hardline: 152 });
+  const rounds = Number(params.get('trips') ?? 2);
+  if (params.has('trace')) startLeakTrace();
+  for (let i = 0; i < rounds; i++) {
+    trips.push(await hardlineTrip({ logical: 2, hardline: 7 }));   // Downtown.South Vauxton (Central)
+    if (i === 0 && params.get('intl') !== '0') trips.push(await hardlineTrip({ logical: 3, hardline: 2 })); // International.Murasaki (Central)
+    trips.push(await hardlineTrip({ logical: 1, hardline: 152 })); // Richland.Mara (Central)
+  }
+  out.trips = trips.map((t) => ({ ...t, memory: undefined }));
+  const slums = trips.filter((t) => t.to.logical === 1).map((t) => t.memory.after);
+  const dt = trips.filter((t) => t.to.logical === 2).map((t) => t.memory.after);
+  out.memory = { slums, downtown: dt };
+  // Leak check: with the old world unloaded, what is left (post-chain targets, avatar and object model caches) must not
+  // grow from one world change to the next. In-world totals vary with how far streaming got when measured.
+  // The first change fills the model caches (the second district's NPC and object looks): compare from the second on.
+  const unloaded = state.memory.filter((m) => m.label.startsWith('after unload'));
+  const steady = unloaded.slice(1);
+  const growth = steady.length > 1 ? +(steady.at(-1)!.gpu.totalMiB - steady[0].gpu.totalMiB).toFixed(2) : 0;
+  out.leak = {
+    gpuSlums: slums.map((m: MemorySnapshot) => m.gpu.totalMiB), gpuDowntown: dt.map((m: MemorySnapshot) => m.gpu.totalMiB),
+    afterUnload: unloaded.map((m) => ({ gpuMiB: m.gpu.totalMiB, buffers: m.gpu.buffers, textures: m.gpu.textures, jsMiB: m.jsHeapMiB })),
+    growthMiB: growth, pass: growth < 1 && steady.every((m) => m.gpu.textures === steady[0].gpu.textures),
+  };
+  if (params.get('respawn') !== '0') out.respawn = await respawnCheck();
+  if (params.get('elevator') !== '0') out.elevator = await elevatorCheck();
+  out.pass = trips.every((t) => t.pass) && out.leak.pass && (!out.respawn || out.respawn.pass) && (!out.elevator || out.elevator.pass);
+  return out;
+}
+
+/** Die (?die), respawn (81 4c through the HUD's send), the Loading Area, then a hardline from its picker. */
+async function respawnCheck() {
+  const t0 = performance.now();
+  client!.chat('?die');
+  await sleep(1500);
+  gameHud?.send.respawn();
+  await waitPhase(['loadingArea'], 30000);
+  const laMs = Math.round(performance.now() - t0);
+  await sleep(1500);
+  if (params.has('snap')) await snap('04-loading-area-picker');
+  const la = { metr: net.metr, district: net.district, picker: panel.showing, hardlines: [...session.hardlines].map(([k, v]) => [k, v.length]), triangles: streaming?.stats().triangles ?? 0 };
+  // Richland.Mara (Central), next to the dev observer, so the next run starts where it can see us.
+  const back = { logical: 1, hardline: 152 };
+  const t1 = performance.now();
+  if (!session.leaveLoadingArea(back)) return { pass: false, error: 'leaving the Loading Area refused', la };
+  await waitPhase(['world'], 60000);
+  const outMs = Math.round(performance.now() - t1);
+  await sleep(1500);
+  const text = await askSector();
+  const dest = (await hardlinesOf(1)).find((h) => h.id === back.hardline)!;
+  const r = { laMs, la, outMs, spawn: net.spawn, spotDelta: +dist(net.spawn!, dest.spot).toFixed(2), sector: text, pass: false };
+  r.pass = la.district === SN.LOADING_AREA && la.picker === 'picker' && /^Sector 1\//.test(text ?? '') && r.spotDelta < 2;
+  return r;
+}
+
+/** An elevator ride: the nearest panel with more than one floor, up one floor (or down), against ?sector. */
+async function elevatorCheck() {
+  if (!objects || !net.feet) return { pass: false, error: 'not in world' };
+  const f0: V3 = [...net.feet];
+  const seen = new Set<number>();
+  let best: { o: StaticObject; d: number; floors: number; stand: V3 } | null = null;
+  for (const o of objects.statics) {
+    if (o.goid !== SN.PANEL_GOID || seen.has(o.mxoId)) continue;
+    seen.add(o.mxoId);
+    const d = Math.hypot(o.pos[0] - f0[0], o.pos[2] - f0[2]);
+    if (best && d >= best.d) continue;
+    const sh = objects.elevatorShaft(o);
+    if (sh.length < 2 || sh[0].region === null) continue;
+    const stand = standNear(o);
+    if (stand) best = { o, d, floors: sh.length, stand };
+  }
+  if (!best) return { pass: false, error: 'no elevator panel with floors near' };
+  const p = best.o;
+  // Stand by the panel (panels sit in the car's wall: the nearest floor within 120 units) and use it.
+  net.feet = best.stand; nav.current = null;
+  sendPosition(true);
+  await sleep(400);
+  const start = await navCheck();
+  elevatorAt = p;
+  const t0 = performance.now();
+  client!.rpc(staticUseRecord(p.mxoId, SN.PANEL_USE));
+  await client!.waitFor(() => (session.panel ? true : null), 'the elevator panel (81 3f)', 8000);
+  const panelMs = Math.round(performance.now() - t0);
+  const shaft = objects.elevatorShaft(p);
+  const here = shaft.find((s) => s.panel.mxoId === p.mxoId)!;
+  const target = shaft.find((s) => s.button === here.button + 1) ?? shaft.find((s) => s.button === here.button - 1)!;
+  const t1 = performance.now();
+  pendingFloor = target.button;
+  session.pickFloor(target.button);
+  const before = net.feet![1];
+  await client!.waitFor(() => (Math.abs(net.feet![1] - before) > 1 ? true : null), 'the elevator ding (81 42)', 8000);
+  const rideMs = Math.round(performance.now() - t1);
+  await sleep(500);
+  const end = await navCheck();
+  if (params.has('snap')) { placeCamera(); await snap(`05-elevator-floor-${target.button}-of-${shaft.length}`); }
+  const r = { panel: '0x' + p.mxoId.toString(16), sector: p.sector, floors: shaft.length, from: here.button, to: target.button, panelMs, rideMs,
+    serverRegion: (elevatorLog.at(-2) as any)?.serverRegion ?? null, ourRegion: here.region, dy: +(net.feet![1] - before).toFixed(1),
+    startCheck: start.match, endCheck: end, log: elevatorLog.slice(-2), pass: false };
+  r.pass = (elevatorLog.at(-2) as any)?.match === true && end.match;
+  net.feet = f0; nav.current = null; sendPosition(true);
+  return r;
+}
+
+/** A walkable spot next to a static on its own storey (within 120 units in x / z, floor within 200 of it). */
+function standNear(o: StaticObject): V3 | null {
+  for (const r of [0, 40, 80, 120]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) {
+    const x = o.pos[0] + dx * r, z = o.pos[2] + dz * r;
+    const h = nav.locateFeet(x, o.pos[1] + 100, z, 200);
+    if (h && NavWorld.indoors(h)) return [x, h.floorY + POSITION_ABOVE_FLOOR, z];
+    if (r === 0) break;
+  }
+  return null;
+}
+
+/**
+ * ?e2e=create: margin character creation in the throwaway DB (0a reserve, 0c create with a trait), straight into the
+ * world on the same margin; then the server's view of the new character: ?sector, its RSI from the self-view creation
+ * against the rsivalues row the creation wrote (packed as the server packs it), and the avatar drawn.
+ */
+async function createE2e() {
+  const handle = 'Web' + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+  const t0 = performance.now();
+  const created = await createCharacter({ handle, first: 'Browser', last: 'Made', background: 'Created by the mxo-web e2e', trait: 304 });
+  const ms = Math.round(performance.now() - t0);
+  const text = await askSector();
+  const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1);
+  const rsi = self?.attrs.RSIDescription ?? null;
+  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: $<HTMLInputElement>('url').value, devBase: devBase(), user: net.user });
+  const packed = rows[0].rsi ? Array.from(rows[0].rsi, (b) => b.toString(16).padStart(2, '0')).join('') : null;
+  await sleep(1500);
+  const av = (await avatarCheck()) as { self?: { ok: boolean } };
+  const r = { handle, charId: created.charId, ms, spawn: net.spawn, sector: text, rsi, packedFromDb: packed, rsiMatches: !!rsi && rsi === packed, selfAvatar: av.self ?? null, pass: false };
+  r.pass = !!net.spawn && /^Sector \d+\//.test(text ?? '') && r.rsiMatches && !!av.self?.ok;
+  return r;
+}
+
+/** ?e2e=jackout: jack out (80 fc 02, 30 s), back to character select, enter again; times the server's release. */
+async function jackoutE2e(ch: { charId: number; handle: string }) {
+  const before: V3 = [...net.feet!];
+  const t0 = performance.now();
+  memNote('before jack-out');
+  if (!jackOut()) return { pass: false, error: `jack-out refused (${session.phase})` };
+  await sleep(1000);
+  const counting = panel.showing;
+  await waitPhase(['idle'], 50000);
+  const jo = session.lastJackout;
+  const selectAt = performance.now();
+  const r: Record<string, any> = {
+    countdownShown: counting === 'jackout', serverFinishMs: jo?.finishedAt ? Math.round(jo.finishedAt - jo.startedAt) : null,
+    backAtSelectMs: Math.round(selectAt - t0), selectShown: !!select?.shown, select: await selectCheck(), memoryAtSelect: memNote('at character select'),
+  };
+  await enterWorld(ch.charId, ch.handle);
+  r.release = { ...net.release, afterJackoutMs: Math.round(performance.now() - selectAt) };
+  r.reenterSpawn = net.spawn;
+  r.reenterDistance = +dist(net.spawn!, before).toFixed(3);
+  await sleep(3000);
+  r.avatars = await avatarCheck();
+  r.memoryAfter = memNote('after re-entering');
+  r.pass = r.countdownShown && r.serverFinishMs >= 29000 && r.selectShown && r.select.pass && r.reenterDistance < 1 && r.avatars.pass;
+  return r;
+}
+
+/**
+ * Evidence: draws a frame and posts the canvas as a JPEG to the dev server's /__evidence/ (vite.config.ts, MXO_EVIDENCE_DIR,
+ * a notes folder outside the repo: screenshots show game textures). Without it the post fails and nothing is kept.
+ */
+async function snap(name: string): Promise<boolean | string> {
+  try {
+    await tick(12); // a few frames first: TAA history and streaming uploads settle
+    drawFrame(performance.now(), 0);
+    const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.88));
+    if (!b) return 'no blob';
+    const r = await fetch(`/__evidence/${encodeURIComponent(name.replace(/[^\w.-]/g, '_'))}.jpg`, { method: 'POST', body: b });
+    return r.ok;
+  } catch (e) { return (e as Error).message; }
+}
+
 // ---------------------------------------------------------------- end-to-end check (?e2e)
 async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
@@ -616,7 +1258,14 @@ async function e2e() {
     const auth = await login();
     const ch = auth.characters.find((c) => c.handle === (params.get('char') ?? 'WebRunner')) ?? auth.characters[0];
     out.characters = auth.characters.map((c) => c.handle);
+    out.select = await selectCheck();
+    if (params.get('e2e') === 'create') {
+      out.create = await createE2e();
+      out.pass = (out.create as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     await enterWorld(ch.charId, ch.handle);
+    memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
     if (client!.hello!.observer) {
       await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
@@ -648,7 +1297,7 @@ async function e2e() {
     const rel = out.observerRelayed as any;
     const relayOk = !client!.hello!.observer || (rel.updates > 0 && rel.matchedSent === rel.updates && rel.distanceFromClient < 1);
     const parseOk = world.stats.errors === 0 && watch.stats.errors === 0;
-    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass && (!out.indoor || (out.indoor as any).pass));
+    out.pass = !!(out.saved && (out.saved as any).distanceFromClient < 1 && relayOk && parseOk && (out.nav as any).pass && (out.avatars as any).pass && (!out.indoor || (out.indoor as any).pass) && (out.select as any).pass);
     if (params.get('e2e') === 'pad') {
       // [input] a session on the (shim) gamepad: walk, target, fight, use a door (src/input/e2e.ts)
       out.pad = await runPadE2e();
@@ -658,6 +1307,14 @@ async function e2e() {
       if (!combat) throw new Error('combat did not mount');
       out.fight = await fight();
       out.pass = out.pass && (out.fight as any).pass;
+    }
+    if (params.get('e2e') === 'travel') {
+      out.travel = await travelE2e();
+      out.pass = out.pass && (out.travel as any).pass;
+    }
+    if (params.get('e2e') === 'jackout') {
+      out.jackout = await jackoutE2e(ch);
+      out.pass = out.pass && (out.jackout as any).pass;
     }
     if (params.get('e2e') === 'relog') {
       // Log out and back in: the server should spawn us where we walked to. It releases a character only after
@@ -692,9 +1349,9 @@ async function e2e() {
       out.pass = out.pass && (out.relogDistance as number) < 1 && (!client!.hello!.observer || (out.observerDelete as any).gone);
     }
   } catch (e) {
-    out.error = (e as Error).message;
-    out.pass = false;
+    if (!(e as any).done) { out.error = (e as Error).message; out.pass = false; }
   }
+  out.memory = state.memory;
   out.finished = new Date().toISOString();
   log('e2e: ' + JSON.stringify(out));
   return out;
@@ -707,6 +1364,10 @@ const input = new InputManager(bindings, { canvas, pointerLock: true });
 input.register('fly.toggle', () => { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
 input.register('camera.mode', () => { thirdPerson = !thirdPerson; });
 input.register('use', () => { useDoor(); });
+// [session] Stage 7 actions (src/game/session.ts): E ('use') also uses hardline booths and elevator panels.
+input.register('hardline.travel', () => { void travelFromNearestBooth(); });
+input.register('session.jackOut', () => { jackOut(); });
+input.register('session.logout', () => { void logout().catch((e) => log('logout: ' + (e as Error).message)); });
 input.register('ui.graphics', () => gfxPanel?.toggle());
 bindHudActions(input, () => gameHud);
 /** The key-binding window (F9), also offered inside the HUD's options window. */
@@ -829,7 +1490,7 @@ function drawEntities(now: number, dt: number) {
     const cp = combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw });
     avatars.place(SELF_MARKER, cp?.pos ?? net.feet, cp?.yaw ?? cam.yaw, now);
   }
-  avatars.setHidden(SELF_MARKER, !thirdPerson);
+  avatars.setHidden(SELF_MARKER, !thirdPerson || !net.feet);
   avatars.update(dt, cam.pos, renderer?.lastViewProj);
   if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, canvas.clientWidth, canvas.clientHeight);
   framePlates = pl;
@@ -888,6 +1549,8 @@ async function tick(n = 1, dt = 1 / 60) {
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  // Character select: the camera looks at the row of characters (no world is loaded).
+  if (select?.shown && !net.inWorld && !streaming) Object.assign(cam, select.camera());
   inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
   drawFrame(now, dt);
   const f = net.feet, h = net.navHit, rel = net.relayed;
@@ -897,6 +1560,7 @@ function frame(now: number) {
   hud.textContent = [
     client ? `proxy ${client.open ? 'open' : 'closed'}  session ${client.hello?.session ?? '?'}  rpcs in ${client.rpcs.length}  views in ${client.views.length}` : 'not connected',
     net.handle ? `character ${net.handle} (${net.charId})` : '',
+    `session        ${session.phase}${session.jackoutLeft() != null ? ` (jack-out in ${session.jackoutLeft()!.toFixed(0)} s)` : ''}${net.release?.tries ? `; last select waited ${(net.release.ms / 1000).toFixed(1)} s for the release` : ''}`,
     net.metr ? `world (RPC 06) ${net.metr.split('/').pop()}` : '',
     net.spawn ? `spawn (server) ${fmt(net.spawn)}` : '',
     f ? `you            ${fmt(f)}  yaw ${yawToByte(cam.yaw)}${fly ? '  [fly: not sent]' : ''}${thirdPerson ? '  [3rd person]' : ''}` : '',
@@ -926,6 +1590,8 @@ $('pick').addEventListener('click', async () => {
 });
 $('login').addEventListener('click', () => login().catch((e) => log('error: ' + (e as Error).message)));
 $('ask').addEventListener('click', () => askServer());
+$('jackout').addEventListener('click', () => jackOut());
+$('logout').addEventListener('click', () => logout().catch((e) => log('logout: ' + (e as Error).message)));
 $('save').addEventListener('click', () => saveAndCheck());
 
 // [platform] no WebGPU: say so instead of a blank page; otherwise the title card (in place of the Bink splash videos)

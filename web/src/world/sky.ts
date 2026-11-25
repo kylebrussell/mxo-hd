@@ -99,6 +99,12 @@ export class Sky implements Drawable {
     }
   }
 
+  /** Frees the layers' GPU buffers (the World disposes its sky with it). */
+  dispose(): void {
+    for (const l of this.layers.values()) { l.vbuf.destroy(); l.ibuf.destroy(); l.ubuf.destroy(); }
+    this.layers.clear();
+  }
+
   /** Texture rids the sky needs now (the World loads them through its texture queue). */
   neededTextures(): number[] { return [...this.wantTextures]; }
 

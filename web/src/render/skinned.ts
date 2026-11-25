@@ -141,8 +141,8 @@ struct C { lightViewProj: mat4x4f };
 
 const STRIDE = 64; // pos 12, normal 12, uv 8, uv2 8, weights 16, joints u16x4 8
 
-interface TexViews { gamma: GPUTextureView; linear: GPUTextureView }
-interface GpuPiece { piece: CharacterPiece; vbuf: GPUBuffer; ibuf: GPUBuffer; count: number; group: GPUBindGroup; linearGroup: GPUBindGroup; blend: boolean; twoSided: boolean }
+interface TexViews { gamma: GPUTextureView; linear: GPUTextureView; tex?: GPUTexture; bytes?: number }
+interface GpuPiece { piece: CharacterPiece; vbuf: GPUBuffer; ibuf: GPUBuffer; mu: GPUBuffer; count: number; group: GPUBindGroup; linearGroup: GPUBindGroup; blend: boolean; twoSided: boolean }
 interface GpuModel { model: CharacterModel; pieces: GpuPiece[]; refs: number }
 interface GpuInstance {
   character: Character; gpu: GpuModel; uniform: GPUBuffer; bones: GPUBuffer; group: GPUBindGroup; matrix: Float32Array;
@@ -292,9 +292,26 @@ export class CharacterRenderer {
     this.instances.delete(c);
     this.characters.splice(this.characters.indexOf(c), 1);
     if (--inst.gpu.refs === 0) {
-      for (const p of inst.gpu.pieces) { p.vbuf.destroy(); p.ibuf.destroy(); this.gpuBytes -= p.vbuf.size + p.ibuf.size; }
+      for (const p of inst.gpu.pieces) { p.vbuf.destroy(); p.ibuf.destroy(); p.mu.destroy(); this.gpuBytes -= p.vbuf.size + p.ibuf.size; }
       this.models.delete(inst.gpu.model);
     }
+  }
+
+  /**
+   * Destroys the textures no model on the GPU uses any more (a world change: the old district's NPC looks). Returns
+   * how many went. Models still drawn keep theirs; a model uploaded again later re-uploads its textures.
+   */
+  pruneTextures(): number {
+    const used = new Set<number>();
+    for (const g of this.models.values()) for (const rid of g.model.textures.keys()) used.add(rid);
+    let n = 0;
+    for (const [rid, v] of this.textures) {
+      if (used.has(rid) || !v.tex) continue;
+      v.tex.destroy();
+      this.textures.delete(rid);
+      n++;
+    }
+    return n;
   }
 
   /** Advance every character's animation by dt seconds and upload palettes. */
@@ -444,7 +461,7 @@ export class CharacterRenderer {
         { binding: 2, resource: ((m.cmap && this.textures.get(m.cmap)) || this.black).gamma },
         { binding: 3, resource: ((m.decal && this.textures.get(m.decal)) || this.clear)[k] },
       ] });
-      return { piece, vbuf, ibuf, count: l.indices.length, group: views('gamma'), linearGroup: views('linear'), blend: tr.alphaBlend, twoSided: tr.twoSided };
+      return { piece, vbuf, ibuf, mu, count: l.indices.length, group: views('gamma'), linearGroup: views('linear'), blend: tr.alphaBlend, twoSided: tr.twoSided };
     });
     g = { model, pieces, refs: 0 };
     this.models.set(model, g);
@@ -479,7 +496,7 @@ export class CharacterRenderer {
         this.gpuBytes += m.width * m.height * 4;
       });
     } else return undefined;
-    const views = { gamma: tex.createView({ format: fmt }), linear: tex.createView({ format: (fmt + '-srgb') as GPUTextureFormat }) };
+    const views: TexViews = { gamma: tex.createView({ format: fmt }), linear: tex.createView({ format: (fmt + '-srgb') as GPUTextureFormat }), tex, bytes: tex.width * tex.height * 4 };
     this.textures.set(rid, views);
     return views;
   }

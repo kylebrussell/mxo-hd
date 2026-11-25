@@ -158,6 +158,9 @@ export class NavWorld {
 
   has(index: number) { return this.byIndex.has(index); }
 
+  /** Drops every sector (a world change: the next world's nav comes in through add). */
+  clear() { this.sectors.length = 0; this.byIndex.clear(); this.current = null; this.vy = 0; }
+
   /**
    * Blocks walking between outdoors and an interior (or between two interior placements) where this returns true:
    * set by the world-objects layer to keep closed doors shut (src/world/objects.ts). World position, feet height.

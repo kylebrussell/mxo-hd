@@ -429,6 +429,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       for (const r of removers) r();
       ui.destroy();
       removeFx();
+      fx.dispose();
       placements.clear();
       void audio.ctx?.close();
     },
