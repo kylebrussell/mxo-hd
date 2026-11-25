@@ -15,7 +15,8 @@ import {
 export type V3 = [number, number, number];
 export type EntityKind = 'player' | 'npc' | 'object';
 
-export interface Snapshot { t: number; pos: V3; yaw?: number }
+/** t: where the snapshot sits on the entity timeline; arrived: when it came in. */
+export interface Snapshot { t: number; pos: V3; yaw?: number; arrived?: number }
 
 export interface Entity {
   view: number;
@@ -33,6 +34,8 @@ export interface Entity {
   snaps: Snapshot[];
   action?: number;
   dead?: boolean;
+  /** The delay this entity is drawn with now: eased towards delayOf(), so a changing rate never jumps the clock. */
+  drawDelay?: { ms: number; at: number };
 }
 
 export type EntityListener = (what: 'add' | 'update' | 'remove', e: Entity) => void;
@@ -117,10 +120,10 @@ export class EntityStore {
           const last = e.snaps[e.snaps.length - 1];
           if (last && Math.hypot(s.pos[0] - last.pos[0], s.pos[2] - last.pos[2]) > TELEPORT) e.snaps.length = 0;
           e.pos = s.pos;
-          e.snaps.push({ t: now, pos: s.pos, yaw: e.yaw ?? undefined });
+          e.snaps.push({ t: this.stamp(e, now), pos: s.pos, yaw: e.yaw ?? undefined, arrived: now });
           if (e.snaps.length > KEEP_SNAPS) e.snaps.splice(0, e.snaps.length - KEEP_SNAPS);
         } else if (s.yaw !== undefined && e.pos) {
-          e.snaps.push({ t: now, pos: e.pos, yaw: s.yaw });
+          e.snaps.push({ t: this.stamp(e, now), pos: e.pos, yaw: s.yaw, arrived: now });
           if (e.snaps.length > KEEP_SNAPS) e.snaps.shift();
         }
       }
@@ -128,20 +131,56 @@ export class EntityStore {
     }
   }
 
+  /**
+   * The time a new snapshot is placed at. Updates are sent at a steady rate but arrive bunched (two in one packet,
+   * then a gap), and interpolating by arrival time turns that into speed jitter. So the timeline advances by the
+   * usual interval and is only pulled 15% of the way towards each arrival time (a low-pass filter), never straying
+   * more than one interval from it.
+   */
+  private stamp(e: Entity, now: number): number {
+    const avg = this.interval(e), last = e.snaps[e.snaps.length - 1];
+    if (!avg || !last || now - (last.arrived ?? last.t) > 3 * avg) return now; // the first update after a pause
+    const expected = last.t + avg;
+    const t = expected + 0.15 * (now - expected);
+    return Math.max(last.t + 0.25 * avg, Math.min(now + avg, Math.max(now - avg, t)));
+  }
+
+  /** The entity's usual update interval: the mean of its last eight arrival gaps, ignoring pauses (maxDelayMs or more). */
+  interval(e: Entity): number | null {
+    const s = e.snaps;
+    let sum = 0, k = 0;
+    for (let i = s.length - 1; i > 0 && k < 8; i--) {
+      const d = (s[i].arrived ?? s[i].t) - (s[i - 1].arrived ?? s[i - 1].t);
+      if (d >= this.maxDelayMs) break;
+      sum += d; k++;
+    }
+    return k >= 2 && sum > 0 ? sum / k : null;
+  }
+
   /** How far behind the newest data this entity is drawn: the base delay, or more for sparsely updated ones. */
   delayOf(e: Entity): number {
-    const n = e.snaps.length;
-    if (n < 3) return this.baseDelayMs;
-    const k = Math.min(4, n - 1);
-    const avg = (e.snaps[n - 1].t - e.snaps[n - 1 - k].t) / k;
-    return Math.max(this.baseDelayMs, Math.min(this.maxDelayMs, avg * 1.2));
+    const avg = this.interval(e);
+    return avg ? Math.max(this.baseDelayMs, Math.min(this.maxDelayMs, avg * 1.2)) : this.baseDelayMs;
+  }
+
+  /**
+   * The delay eased towards its target at 10% of elapsed time: the entity's clock runs between 0.9x and 1.1x
+   * real time while the update rate changes, instead of jumping.
+   */
+  easedDelay(e: Entity, now: number): number {
+    const target = this.delayOf(e), d = e.drawDelay;
+    if (!d || now < d.at) { e.drawDelay = { ms: target, at: now }; return target; }
+    const step = (now - d.at) * 0.1;
+    d.ms = d.ms < target ? Math.min(target, d.ms + step) : Math.max(target, d.ms - step);
+    d.at = now;
+    return d.ms;
   }
 
   /** Where to draw the entity at `now` (interpolated, then bounded extrapolation); yaw in u8 units. */
   sample(e: Entity, now: number): { pos: V3; yaw: number } | null {
     const s = e.snaps;
     if (!s.length) return e.pos ? { pos: e.pos, yaw: e.yaw ?? 0 } : null;
-    const t = now - this.delayOf(e);
+    const t = now - this.easedDelay(e, now);
     if (s.length === 1 || t <= s[0].t) return { pos: s[0].pos, yaw: s[0].yaw ?? e.yaw ?? 0 };
     for (let i = s.length - 1; i > 0; i--) {
       const a = s[i - 1], b = s[i];

@@ -75,7 +75,7 @@ const net = {
   navHit: null as NavHit | null, grounded: true, blockedMoves: 0,
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, walkTo, askServer, saveAndCheck, e2e, navCheck, npcCheck, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, setThirdPerson: (v: boolean) => { thirdPerson = v; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -345,6 +345,48 @@ async function navCheck() {
   return r;
 }
 
+/**
+ * Our floor against the server's at polygons around us, beyond where the scripted walk goes: up to `n` polygon
+ * centres within `radius`, spread over the floor heights found (slopes included). For each we put ourselves there
+ * (the server takes any position: STAGE2.md) at our floor + 95 and ask ?sector; the server locates that position on
+ * its own nav data. Afterwards we go back where we were.
+ */
+async function navSamples(n = 8, radius = 2500) {
+  const f0: V3 = [...net.feet!];
+  const cands: { p: V3; floor: number; sloped: boolean }[] = [];
+  for (const s of nav.sectors) {
+    for (const polys of s.nav.regions) for (const poly of polys) {
+      const cx = poly.edges.reduce((a, e) => a + e.x, 0) / poly.edges.length + s.originX;
+      const cz = poly.edges.reduce((a, e) => a + e.z, 0) / poly.edges.length + s.originZ;
+      if (Math.hypot(cx - f0[0], cz - f0[2]) > radius || Math.min(poly.maxX - poly.minX, poly.maxZ - poly.minZ) < 60) continue;
+      const floor = -(poly.a * (cx - s.originX) + poly.c * (cz - s.originZ) + poly.d) / poly.b;
+      // only points where this polygon is the one the server would pick at floor + 95
+      const at = nav.locate(cx, floor + POSITION_ABOVE_FLOOR, cz);
+      if (!at || at.poly !== poly) continue;
+      cands.push({ p: [cx, floor + POSITION_ABOVE_FLOOR, cz], floor, sloped: poly.a !== 0 || poly.c !== 0 });
+    }
+  }
+  cands.sort((a, b) => a.floor - b.floor);
+  const pick: typeof cands = [];
+  const sloped = cands.filter((c) => c.sloped);
+  for (let i = 0; i < Math.min(2, sloped.length); i++) pick.push(sloped[Math.floor((i + 0.5) * sloped.length / 2)]);
+  for (let i = 0; pick.length < n && i < n; i++) {
+    const c = cands[Math.floor((i + 0.5) * cands.length / n)];
+    if (c && !pick.includes(c)) pick.push(c);
+  }
+  const out: unknown[] = [];
+  for (const c of pick) {
+    net.feet = [...c.p];
+    sendPosition(true);
+    await new Promise((r) => setTimeout(r, 250));
+    out.push({ ...(await navCheck()), sloped: c.sloped });
+  }
+  net.feet = f0;
+  sendPosition(true);
+  await new Promise((r) => setTimeout(r, 250));
+  return { candidates: cands.length, checks: out, pass: out.length > 0 && out.every((c: any) => c.match) };
+}
+
 /** NPCs we see: count, and whether their server positions stand on our nav floor (the server puts NPCs at floor + 95). */
 function npcCheck() {
   const npcs = [...world.entities.values()].filter((e) => e.kind === 'npc' && e.pos);
@@ -381,7 +423,8 @@ async function e2e() {
     await walkTo(sx + 600, sz + 400);
     await new Promise((r) => setTimeout(r, 600));
     navChecks.push(await navCheck());
-    out.nav = { checks: navChecks, pass: navChecks.every((c: any) => c.match), blockedMoves: net.blockedMoves };
+    const samples = await navSamples();
+    out.nav = { checks: navChecks, samples, pass: navChecks.every((c: any) => c.match) && samples.pass, blockedMoves: net.blockedMoves };
     out.final = net.feet; out.movesSent = net.movesSent;
     out.observerRelayed = {
       updates: net.relayed.count, matchedSent: net.relayed.matched, unmatched: net.relayed.unmatched,

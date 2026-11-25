@@ -193,6 +193,23 @@ describe('entities: store and interpolation', () => {
     expect(s.sample(e, 500 + d + 1000)!.pos[0]).toBeCloseTo(225, 5);
   });
 
+  it('smooths bunched arrivals (two in one packet, then a gap) into an even walk', () => {
+    const s = new EntityStore();
+    s.ingest(new Uint8Array(mk(5, GOID_PLAYER, 'WebScout', 0)), 0);
+    // sent every 100 ms, 45 units apart (450 units/s); arrivals jitter as seen through the proxy in a browser
+    const arrivals = [1000, 1062, 1183, 1306, 1352, 1491, 1617, 1679, 1805, 1913, 1913, 2051, 2176, 2222, 2331, 2426];
+    arrivals.forEach((t, i) => s.ingest(new Uint8Array(move(5, (i + 1) * 45)), t));
+    const e = s.entities.get(5)!;
+    let prev: number | null = null, maxStep = 0;
+    for (let t = 1300; t <= 2600; t += 1000 / 60) {
+      const x = s.sample(e, t)!.pos[0];
+      if (prev !== null) maxStep = Math.max(maxStep, Math.abs(x - prev));
+      prev = x;
+    }
+    expect(maxStep).toBeLessThan(11); // 7.5 per frame at 60 fps when perfectly even; raw arrival times give ~16
+    expect(s.sample(e, 5000)!.pos[0]).toBe(16 * 45);
+  });
+
   it('adapts the delay to sparse NPC updates and snaps across teleports', () => {
     const s = new EntityStore();
     s.ingest(new Uint8Array(mk(6, GOID_NPC, 'Agent Lee', 0)), 0);
