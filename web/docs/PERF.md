@@ -615,6 +615,57 @@ while running, with 66 hitches a minute.
   original fog closes in a few blocks away and the bridge fades into it. With them on, the bridge and a skyline of
   silhouettes stand clear to the horizon.
 
+### Step 3: textured far LOD (`farTextures`, World settings; on in Remastered)
+
+- **What it does** (`src/world/far-atlas.ts`):
+  - Every HLOD cluster gets a 256×256 top-down albedo atlas, 64×64 texels per sector.
+  - Each sector is baked on the GPU from its real geometry and textures, with an unlit orthographic pass (alpha test
+    kept, blended and decal batches skipped), then a box-filtered mip chain is rebuilt.
+  - A tile keeps its best source: sectors that stream in bake from the tier they show, and a background loop brings in
+    the far tier of the nearest never-baked sectors, three at a time.
+  - The cluster meshes and the per-sector silhouettes of this district get cluster-relative uvs at upload. They draw
+    with the regular lit world shader (an opaque, two-sided, textured style), sampling the atlas instead of the flat
+    grey.
+  - Tiles not baked yet hold the original flat colour, so an unbaked area looks as it did before.
+    `&fardebug=1` shows them magenta.
+  - Atlases are saved to the local derived-data cache (OPFS, every 10 s when changed) and come back on the next load.
+  - The other districts' silhouettes stay flat: they never stream, so nothing of theirs is baked.
+- **Sampling:** the atlases go into the renderer's texture cache through a new `adopt()`, which gives them the same
+  sRGB view handling as uploaded textures. The bake writes through the sRGB view when the textures are sampled as sRGB,
+  so the stored bytes are the same in both colour spaces.
+- **Measured, uncapped:** one paired round (`F3B` = step 2, `off` / `on` = this build with the toggle off or on, all
+  with the horizon toggles on). A second round was lost when Docker Desktop stopped responding mid-series ("Docker
+  Desktop is unable to start"): the disposable server's database calls failed and every later login timed out.
+
+| | Step 2 | This build, off | This build, on |
+|---|---:|---:|---:|
+| 1x standing, fps p50 / 1% low | 286 / 121 | 323 / 118 | 294 / 135 |
+| 1x running, fps p50 / 1% low | 455 / 89 | 435 / 65 | 476 / 89 |
+| 4x standing, fps p50 / 1% low | (run failed) | 192 / 69 | 182 / 48 |
+| 4x running, fps p50 / 1% low | (run failed) | 313 / 30 | 222 / 27 |
+| GPU memory at 1x / 4x | 225 / – MiB | 225 / 483 MiB | 250 / 509 MiB |
+
+- **At 1x** the cost is within the noise: the textured silhouettes are the same draws with a texture.
+- **At 4x** the build with far textures was slower while running (222 vs 313 fps). That run was still baking:
+  257–295 bakes, because at 4x hundreds of streamed-in sectors queue a bake. Baking is a one-time cost per install
+  (the atlases persist).
+- **Memory:** the atlases are about 26 MiB (72–76 clusters at 0.35 MiB with mips).
+- **Screenshots** (`C:\Users\russe\AppData\Local\Temp\mxo-web-shots\lod-step3-off.jpg` / `lod-step3-on.jpg`, 200 m up
+  over Mara facing north):
+  - Where tiles are baked, the mid-distance silhouettes carry roof and street texture instead of flat grey.
+  - The difference is modest in these shots: only 148–282 of the district's 1,493 sector tiles were baked when they
+    were taken. Background baking was stuck on sectors whose textures never arrive, because the install lacks them;
+    fixed below.
+  - `lod-step3-unbaked-magenta.jpg` shows which silhouettes were still unbaked: the bridge, for example.
+- **Fixed after the measurements, not yet verified live** (Docker was down; unit tests pass):
+  - A bake that waits for a texture the install doesn't have is forced after 4 s (background) or about 60 frames
+    (streamed-in sectors), using the fallback texture for that one material.
+  - A sector with no far-tier geometry is marked done.
+  - Before these fixes the background loop picked the same blocked sector again and again, which is why so few tiles
+    got baked.
+- **Not done:** baking from four sides (top-down only for now; walls take the colour of the roof above them). The
+  cross-fade between the textured far LOD and LOD0 is step 5.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
