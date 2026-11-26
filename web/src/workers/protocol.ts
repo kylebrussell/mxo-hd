@@ -30,6 +30,9 @@ export type Job =
   /** Sector path (lower case) -> .slod rid, for the given paths, from rezmap.lta. */
   | { type: 'slodIndex'; paths: string[] }
   | { type: 'sky'; env: string }
+  /** [lod] Raw get / put in the derived-data cache (far-LOD atlases made on the main thread's GPU). */
+  | { type: 'cacheGet'; key: string }
+  | { type: 'cachePut'; key: string; bytes: Uint8Array }
   /** [lod] One HLOD cluster: these sectors' silhouettes merged (and moved by `place`, another district); cached as `key`. */
   | { type: 'hlod'; metr: string; id: number; key: string; sectors: { info: SectorInfo; rid: number }[]; place?: { x: number; z: number; yaw: number } }
   /** docs/PERF.md: the near ring around a spawn as one cache file (cached bundles and textures), read in one go. */
@@ -48,6 +51,7 @@ export type JobResult =
   | { type: 'textures'; textures: DecodedTexture[] }
   | { type: 'slodIndex'; index: [string, number][] }
   | { type: 'sky'; sky: SkyAssets }
+  | { type: 'blob'; bytes: Uint8Array | null }
   | { type: 'ring'; bundles: SectorBundle[]; textures: DecodedTexture[]; written?: number };
 
 export type ToWorker = { id: number; init: InitOptions } | { id: number; job: Job };

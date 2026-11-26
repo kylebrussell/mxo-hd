@@ -225,6 +225,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('cull')) renderer.settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
     if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
     if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
+    if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
@@ -1562,7 +1563,7 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
         avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null,
-        gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null };
+        gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null };
     },
   };
 }

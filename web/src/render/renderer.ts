@@ -281,6 +281,22 @@ export class TextureCache {
     this.version++;
   }
 
+  /**
+   * [lod] A texture made on the GPU (far-LOD atlases): created rgba8unorm with an 'rgba8unorm-srgb' view format, like
+   * uploaded colour textures, so view() follows `srgb`. The cache owns it from here (eviction, destroy).
+   */
+  adopt(key: number, tex: GPUTexture, bytes: number): void {
+    if (this.m.has(key)) return;
+    const prev = this.pendingRefs.get(key) ?? 0;
+    this.pendingRefs.delete(key);
+    this.m.set(key, { tex, view: tex.createView({ format: 'rgba8unorm' }), srgbView: tex.createView({ format: 'rgba8unorm-srgb' }), bytes, refs: prev, used: performance.now() });
+    this.bytes += bytes;
+    this.version++;
+  }
+
+  /** [lod] Mark a texture's contents changed (bind groups that sample it stay valid; nothing to rebuild). */
+  touch(key: number): void { const e = this.m.get(key); if (e) e.used = performance.now(); }
+
   private pendingRefs = new Map<number | string, number>();
   retain(keys: Iterable<number | string>): void {
     for (const k of keys) { const e = this.m.get(k); if (e) e.refs++; else this.pendingRefs.set(k, (this.pendingRefs.get(k) ?? 0) + 1); }

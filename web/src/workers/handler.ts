@@ -128,6 +128,13 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
         }
         case 'sky':
           return { result: { type: 'sky', sky: await loadSky(store, job.env) }, transfer: [] };
+        case 'cacheGet': {
+          const bytes = cache ? await cache.get(job.key) : null;
+          return { result: { type: 'blob', bytes }, transfer: bytes ? [bytes.buffer as ArrayBuffer] : [] };
+        }
+        case 'cachePut':
+          if (cache) await cache.put(job.key, job.bytes);
+          return { result: { type: 'blob', bytes: null }, transfer: [] };
         case 'ringRead': {
           const bundles: SectorBundle[] = [], textures: DecodedTexture[] = [];
           const pack = cache ? await cache.get('ring-' + job.key) : null;

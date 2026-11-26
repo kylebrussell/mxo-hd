@@ -18,8 +18,10 @@ const q = (a: number[], f: number) => {
   const b = [...a].sort((x, y) => x - y);
   return +b[Math.min(b.length - 1, Math.floor(f * b.length))].toFixed(2);
 };
+/** Max without spreading (long windows have 100k+ frames: a spread overflows the stack). */
+const maxOf = (a: number[]) => { let m = 0; for (const v of a) if (v > m) m = v; return m; };
 const mean = (a: number[]) => +(a.reduce((x, y) => x + y, 0) / Math.max(1, a.length)).toFixed(2);
-export const dist = (a: number[]) => ({ n: a.length, mean: mean(a), p50: q(a, 0.5), p95: q(a, 0.95), p99: q(a, 0.99), max: +Math.max(0, ...a).toFixed(1) });
+export const dist = (a: number[]) => ({ n: a.length, mean: mean(a), p50: q(a, 0.5), p95: q(a, 0.95), p99: q(a, 0.99), max: +maxOf(a).toFixed(1) });
 
 interface LoafScript { sourceURL?: string; sourceFunctionName?: string; invoker?: string; duration: number; forcedStyleAndLayoutDuration?: number }
 interface Loaf { startTime: number; duration: number; blockingDuration?: number; scripts?: LoafScript[] }
@@ -73,7 +75,7 @@ export class FrameWindow {
       // docs/PERF.md: fps at the median frame and the 1 % low (the 99th-percentile frame time); uncapped runs show real costs
       fpsP50: +(1000 / Math.max(0.01, dist(this.intervals).p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, dist(this.intervals).p99)).toFixed(1),
       frameMs: dist(this.intervals), cpuMs: dist(this.cpu), gpuMs: this.gpu.length ? dist(this.gpu) : null,
-      hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +Math.max(0, ...this.intervals).toFixed(1),
+      hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +maxOf(this.intervals).toFixed(1),
       longFrames: loafSummary(this.loafs), slowFrames: this.slow,
     };
   }

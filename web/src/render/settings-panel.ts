@@ -98,6 +98,7 @@ const SECTIONS: [string, Field[]][] = [
     { k: 'gpuCulling', label: 'GPU occlusion culling', type: 'check' },
     { k: 'cityHorizon', label: 'District to the horizon (HLOD)', type: 'check' },
     { k: 'otherDistricts', label: 'Other districts on the horizon (approximate placement)', type: 'check' },
+    { k: 'farTextures', label: 'Textured far LOD', type: 'check' },
   ]],
   ['', [{ k: 'showStats', label: 'Frame-time overlay', type: 'check' }]],
 ];

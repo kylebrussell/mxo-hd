@@ -21,6 +21,8 @@ import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render
 import { GpuCuller } from '../render/cull/gpu-cull';
 import { clusterOf } from './hlod';
 import { otherDistricts } from './districts';
+import { FarAtlas } from './far-atlas';
+import { FLAT_STYLE } from './sector-build';
 import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
@@ -97,6 +99,11 @@ interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorSta
 
 /** [lod] How far the fog ends with the city to the horizon on (world units; ~4 km). */
 export const HORIZON = 400000;
+/** [lod] The far-LOD silhouettes' style: the flat one, but textured (the cluster atlas) and lit. */
+const FAR_STYLE = { ...FLAT_STYLE, flat: false };
+const CLUSTER_SIDE = 4;
+/** Far tiers fetched at once for background bakes. */
+const BG_BAKES = 3;
 /** With the other districts shown: far enough for International (~11 km off in district-offsets.json). */
 export const HORIZON_OTHERS = 1400000;
 
@@ -175,6 +182,12 @@ export class World implements Drawable {
   private horizon = false;
   /** [lod] Scenery from elsewhere (other districts' clusters, src/world/districts.ts): drawn past everything, never streamed. */
   readonly scenery: GpuBundle[] = [];
+  /** [lod] Textured far LOD (settings.farTextures): the per-cluster top-down atlases and what waits to be baked. */
+  far: FarAtlas | null = null;
+  private farOn = false;
+  private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
+  private bgBakes: { s: SectorState; g?: GpuBundle; since: number }[] = [];
+  private bgAt = 0;
   /** Something new is shown: give it culling records before the next pass. */
   private cullScan = true;
   private ringLoading = false;
@@ -342,6 +355,7 @@ export class World implements Drawable {
       for (const g of this.scenery) this.destroy(g);
       this.scenery.length = 0;
     }
+    this.farUpdate();
     const hz = this.horizonOn();
     if (hz !== this.horizon) {
       this.horizon = hz;
@@ -389,6 +403,67 @@ export class World implements Drawable {
   }
 
   private horizonOn(): boolean { return !!this.r.settings?.settings.cityHorizon; }
+
+  /**
+   * [lod] Textured far LOD: switching it reloads the silhouettes (they're made with or without atlas uvs); bakes two
+   * queued sectors a frame, and in the background brings in the far tier of one never-baked sector at a time.
+   */
+  private farUpdate(): void {
+    const on = !!this.r.settings?.settings.farTextures && this.sectors.length > 0;
+    if (on !== this.farOn) {
+      this.farOn = on;
+      if (on && !this.far) {
+        const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
+        const key = this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
+        this.far = new FarAtlas(this.r, this.exec, key, size * CLUSTER_SIDE, this.r.lighting.flatColor);
+      }
+      if (!on && this.far) { this.far.dispose(); this.far = null; }
+      this.bakeQueue.length = 0;
+      for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
+      this.bgBakes.length = 0;
+      for (const s of this.sectors) {
+        if (s.slod.shown) { this.destroy(s.slod.shown); s.slod.shown = undefined; }
+        if (s.slod.staged) { this.destroy(s.slod.staged); s.slod.staged = undefined; }
+        if (s.ext.shown && on) this.bakeQueue.push({ s, g: s.ext.shown, tries: 0 });
+      }
+      for (const cl of this.clusters) { if (cl.g) this.destroy(cl.g); cl.g = undefined; cl.pending = false; cl.active = false; }
+      this.lastPlan = [Infinity, 0, 0];
+    }
+    const far = this.far;
+    if (!far) return;
+    for (let n = 0; n < 2 && this.bakeQueue.length; n++) {
+      const q = this.bakeQueue.shift()!;
+      if (q.s.ext.shown !== q.g) continue; // replaced or gone
+      if (!far.bake(q.g, q.s.info.min, q.s.info.max, q.g.tier, q.tries >= 60)) { q.tries++; this.bakeQueue.push(q); }
+    }
+    // background: the far tier of the nearest sectors never baked, BG_BAKES at a time
+    const now = performance.now();
+    for (const bg of [...this.bgBakes]) {
+      if (!bg.g) continue;
+      if (far.bake(bg.g, bg.s.info.min, bg.s.info.max, 2, now - bg.since > 4000)) { this.destroy(bg.g); this.bgBakes.splice(this.bgBakes.indexOf(bg), 1); }
+    }
+    if (this.bgBakes.length < BG_BAKES && now - this.bgAt > 100 && this.bakeQueue.length < 4 && this.exec.queued < 32) {
+      this.bgAt = now;
+      let best: SectorState | null = null;
+      const busy = new Set(this.bgBakes.map((b) => b.s));
+      for (const s of this.sectors) {
+        if (s.ext.shown || busy.has(s) || !this.slodRids.has(s.info.index) || far.tierOf(s.info.min[0], s.info.min[2], s.info.max[0] - s.info.min[0]) >= 0) continue;
+        if (!best || s.d < best.d) best = s;
+      }
+      if (best) {
+        const s = best;
+        const job: Job = { type: 'ext', sector: s.info, tier: 2, params: this.tiers[2], metr: this.metr };
+        const entry: { s: SectorState; g?: GpuBundle; since: number } = { s, since: now };
+        this.bgBakes.push(entry);
+        const drop = () => { const i = this.bgBakes.indexOf(entry); if (i >= 0) this.bgBakes.splice(i, 1); };
+        this.exec.submit('farbake:' + s.info.index, job, 4e6).then((res) => {
+          if (this.disposed || !this.bgBakes.includes(entry) || res.type !== 'bundle') { drop(); return; }
+          entry.g = this.createGpu(res.bundle, 'bake');
+          entry.since = performance.now();
+        }, drop);
+      }
+    }
+  }
   private othersOn(): boolean { return !!this.r.settings?.settings.otherDistricts; }
   private sceneryState: 'none' | 'loading' | 'loaded' = 'none';
 
@@ -543,6 +618,7 @@ export class World implements Drawable {
         if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
         this.cullScan = true;
+        if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
         const req = (g as any).requestedAt as number | undefined;
         if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
       }
@@ -553,6 +629,16 @@ export class World implements Drawable {
 
   private createGpu(b: SectorBundle, variant: string): GpuBundle {
     const d = this.r.device;
+    // [lod] textured far LOD: this district's silhouettes (per sector and clusters) sample their cluster's atlas
+    if (this.far && b.layer === 'slod' && variant !== 's' && b.batches.length) {
+      // the cluster by the bundle's centre (a silhouette can overhang its sector's edge; a cluster's centre is inside it)
+      const bind = this.far.bindingFor((b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2);
+      const v = b.vertices, F = 8;
+      const cl = (x: number) => Math.min(0.999, Math.max(0.001, x)); // overhang stays in its cluster (the world sampler repeats)
+      for (let k = 0; k < v.length; k += F) { v[k + 6] = cl((v[k] - bind.u0) * bind.scale); v[k + 7] = cl((v[k + 2] - bind.v0) * bind.scale); }
+      b.styles = [FAR_STYLE];
+      b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: bind.rid }));
+    }
     const buf = (data: ArrayBufferView, usage: number) => {
       if (!data.byteLength) return undefined;
       const x = d.createBuffer({ size: (data.byteLength + 3) & ~3, usage: usage | GPUBufferUsage.COPY_DST });
@@ -918,6 +1004,8 @@ export class World implements Drawable {
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
     for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
     for (const g of this.scenery) this.destroy(g);
+    for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
+    this.far?.dispose(); this.far = null;
     this.culler?.dispose(); this.culler = null;
   }
 }
