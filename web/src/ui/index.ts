@@ -24,6 +24,7 @@ import type { GameData } from './data';
 // Stage 8 lane A windows (inventory, abilities, upgrade, loot) register with the .uia HUD on import.
 import './items';
 import { mountLayoutEditor } from './layout-editor';
+import { mountHotbars } from './hotbars';
 
 export type { HudGame } from './core';
 export type { HudSkin, PanelOptions } from './css';
@@ -134,13 +135,14 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     onViewChange(f) { viewListeners.add(f); return () => viewListeners.delete(f); },
     destroy() {
       destroyed = true;
-      layout.destroy(); view.destroy(); core.destroy();
+      offHotbars(); layout.destroy(); view.destroy(); core.destroy();
       root.removeEventListener('hud-layout', showLayout);
       removeEventListener('keydown', keys);
       root.removeEventListener('keydown', stop); root.removeEventListener('keyup', stop);
       root.innerHTML = '';
     },
   };
+  const offHotbars = mountHotbars(hud);
   (window as any).mxoHud = hud;
   return hud;
 }
