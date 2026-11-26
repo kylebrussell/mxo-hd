@@ -10,6 +10,9 @@ import { HUD_CSS } from './style';
 import { h, bar, pane } from './dom';
 import { worldToPage } from './install/atlas';
 import { WINDOWS, type HudCore, type WindowName } from './core';
+import { hudPrefs, onUiScaleChange } from './prefs';
+import { anchorPoint, designPoint, snapForPoint } from './layout-geometry';
+import type { LayoutFrame } from './layout-editor';
 
 /** Placement and look of an extra HUD panel (combat log, buff bar ...) added by another module. */
 export interface PanelOptions {
@@ -53,6 +56,7 @@ export interface HudView {
   readonly kind: 'css' | 'uia';
   toggle(win: WindowName, open?: boolean): void;
   focusChat(): void;
+  layoutFrames?(): LayoutFrame[];
   /** Adds (or replaces) another module's panel; `el` is moved into the HUD. */
   addPanel(id: string, el: HTMLElement, opts: PanelOptions): void;
   removePanel(id: string): void;
@@ -67,6 +71,73 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   root.innerHTML = '';
   root.classList.add('mxo-hud');
   const { state, data, send, named, clientString, nearby, barAbilities, game } = core;
+  const prefs = hudPrefs();
+  const frames = new Map<string, LayoutFrame>();
+  const layouts = new Map<string, () => void>();
+  const openFrames = new Map<string, (open: boolean) => void>();
+
+  function register(id: string, label: string, el: HTMLElement, open = true) {
+    let preview = false;
+    const home = { top: el.style.top, left: el.style.left, right: el.style.right, bottom: el.style.bottom, transform: el.style.transform };
+    const viewport = () => ({ w: root.clientWidth, h: root.clientHeight, ratio: root.getBoundingClientRect().width / (root.clientWidth || 1) || 1 });
+    function present() {
+      const p = prefs.prefs.frames[id];
+      el.classList.toggle('hud-frame-hidden', !preview && (!open || !!p?.hidden));
+      el.style.opacity = String(preview && p?.hidden ? .65 : p?.opacity ?? 1);
+    }
+    function place(x: number, y: number) {
+      const { w, h } = viewport(), k = prefs.prefs.frames[id]?.scale ?? 1;
+      Object.assign(el.style, { left: Math.max(24 - el.offsetWidth * k, Math.min(x, w - 24)) + 'px',
+        top: Math.max(0, Math.min(y, h - 16)) + 'px', right: 'auto', bottom: 'auto', transform: 'none' });
+    }
+    function size(w: number, h: number) {
+      el.style.width = Math.max(200, Math.min(900, w)) + 'px';
+      el.style.height = Math.max(150, Math.min(700, h)) + 'px';
+    }
+    function apply() {
+      const p = prefs.prefs.frames[id], pos = prefs.prefs.windows[id], v = viewport();
+      el.style.transformOrigin = 'top left';
+      el.style.scale = p?.scale ? String(p.scale) : '';
+      if (id === 'chat') {
+        const s = prefs.prefs.chatSize;
+        if (s) size(s.w, s.h);
+        else { el.style.width = ''; el.style.height = ''; }
+      }
+      present();
+      if (pos) {
+        const at = anchorPoint(pos.snap, pos.x, pos.y, v.w, v.h);
+        place(at.x, at.y);
+      } else Object.assign(el.style, home);
+    }
+    frames.set(id, {
+      id, label, el,
+      visible: () => open && !prefs.prefs.frames[id]?.hidden && getComputedStyle(el).display !== 'none',
+      preview(value) {
+        preview = value; el.dataset.layoutPreview = String(value); apply();
+        if (value) windows.get(id as WindowName)?.render();
+      },
+      move(x, y, commit) {
+        const v = viewport(), r = root.getBoundingClientRect();
+        const left = (x - r.left) / v.ratio, top = (y - r.top) / v.ratio;
+        place(left, top);
+        if (commit) {
+          const scale = prefs.prefs.frames[id]?.scale ?? 1;
+          const snap = snapForPoint(left + el.offsetWidth * scale / 2, top + el.offsetHeight * scale / 2, v.w, v.h);
+          prefs.setWindow(id, { snap, ...designPoint(snap, parseFloat(el.style.left), parseFloat(el.style.top), v.w, v.h) });
+        }
+      },
+      resize: id === 'chat' ? {
+        size: () => ({ w: el.offsetWidth, h: el.offsetHeight }),
+        apply(w, h, commit) {
+          size(w, h);
+          if (commit) prefs.set({ chatSize: { w: el.offsetWidth, h: el.offsetHeight } });
+        },
+      } : undefined,
+    });
+    layouts.set(id, apply);
+    openFrames.set(id, (value) => { open = value; apply(); });
+    apply();
+  }
 
   // ---------------------------------------------------------------- panes
   const vitals = pane('vitals', 'Player');
@@ -76,6 +147,12 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   const castbar = h('div', { class: 'castbar' });
   const toolbar = h('div', { class: 'pane toolbar' });
   root.append(vitals.el, target.el, chat.el, abar, castbar, toolbar);
+  register('player', 'Self vitals', vitals.el);
+  register('target', 'Target', target.el);
+  register('chat', 'Chat', chat.el);
+  register('toolbar', 'Hotbar', abar);
+  register('casting', 'Casting', castbar);
+  register('tabs', 'Window buttons', toolbar);
 
   const windows = new Map<WindowName, ReturnType<typeof pane> & { render: () => void }>();
   const renders: Record<WindowName, () => void> = {
@@ -85,16 +162,18 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   WINDOWS.forEach(([name, title, key], i) => {
     const render = renders[name];
     const p = pane('win ' + name, `${title} (${key})`, () => toggle(name, false));
-    p.el.style.right = 120 + i * 18 + 'px'; p.el.style.top = 150 + i * 22 + 'px'; p.el.style.display = 'none';
+    p.el.style.right = 120 + i * 18 + 'px'; p.el.style.top = 150 + i * 22 + 'px';
     windows.set(name, { ...p, render });
     root.append(p.el);
+    register(name, title, p.el, false);
     toolbar.append(h('button', { title: `${title} (${key})`, onclick: () => toggle(name) }, title));
   });
 
   function toggle(name: WindowName, open?: boolean) {
     const w = windows.get(name)!;
-    const show = open ?? w.el.style.display === 'none';
-    w.el.style.display = show ? '' : 'none';
+    const show = open ?? w.el.dataset.open !== 'true';
+    w.el.dataset.open = String(show);
+    openFrames.get(name)?.(show);
     if (show) { root.append(w.el); w.render(); }
   }
 
@@ -197,7 +276,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
 
   function renderAbilities() {
     const w = windows.get('abilities')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     w.body.innerHTML = '';
     const loadedById = new Map([...state.loaded.entries()].map(([slot, a]) => [a.id, slot]));
     // An ability loads into its own archive slot (the slot margin 07 lists it under), as the server's loadout checks.
@@ -222,7 +301,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   let selSlot: number | null = null;
   function renderInventory() {
     const w = windows.get('inventory')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     w.body.innerHTML = '';
     w.body.append(h('div', { class: 'muted' }, `${state.inventory.size} items (margin 05, then 5e/5f/65). Click to select, click an empty slot to move there.`));
     const grid = h('div', { class: 'grid' });
@@ -247,7 +326,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   // ---------------------------------------------------------------- team / crew
   function renderTeam() {
     const w = windows.get('team')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     const b = w.body;
     b.innerHTML = '';
     b.append(h('div', { class: 'section' }, 'Team'));
@@ -270,7 +349,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   // ---------------------------------------------------------------- missions
   function renderMissions() {
     const w = windows.get('missions')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     const b = w.body;
     b.innerHTML = '';
     b.append(h('div', {}, 'Ask a contact for missions: ', ...Object.entries(G.MISSION_ORGS).map(([org, name]) => h('button', { onclick: () => send.missions(Number(org)) }, name))));
@@ -297,7 +376,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   let mapImg: { rid: number; img: HTMLCanvasElement | undefined } | null = null;
   function renderMap() {
     const w = windows.get('map')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     const f = game.position() ?? state.self.pos;
     if (!w.body.contains(mapCanvas)) { w.body.innerHTML = ''; w.body.append(mapCanvas, h('div', { class: 'muted mapinfo' })); w.el.style.width = '420px'; }
     const info = w.body.querySelector('.mapinfo') as HTMLElement;
@@ -329,7 +408,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
   // ---------------------------------------------------------------- character
   function renderCharacter() {
     const w = windows.get('character')!;
-    if (w.el.style.display === 'none') return;
+    if (w.el.dataset.open !== 'true' && w.el.dataset.layoutPreview !== 'true') return;
     const b = w.body, s = state.self, bg = state.margin?.background;
     b.innerHTML = '';
     const kv = h('div', { class: 'kv' });
@@ -361,12 +440,15 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
     for (const w of windows.values()) w.render();
   }
   const off = core.onChange(renderAll);
-  const timer = setInterval(() => { renderTarget(); renderBar(); if (windows.get('map')!.el.style.display !== 'none') renderMap(); }, 250);
+  const timer = setInterval(() => { renderTarget(); renderBar(); if (windows.get('map')!.el.dataset.open === 'true') renderMap(); }, 250);
   renderAll();
   const extra = new Map<string, HTMLElement>();
+  const updateLayouts = () => { for (const apply of layouts.values()) apply(); };
+  const offLayout = prefs.subscribe(updateLayouts), offScale = onUiScaleChange(updateLayouts);
   return {
     kind: 'css',
     toggle,
+    layoutFrames: () => [...frames.values()],
     focusChat() { chat.input.focus(); },
     addPanel(id, el, opts) {
       extra.get(id)?.remove();
@@ -376,8 +458,13 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
       (p.body ?? p.el).append(el);
       root.append(p.el);
       extra.set(id, p.el);
+      register('panel-' + id, opts.title ?? id, p.el);
     },
-    removePanel(id) { extra.get(id)?.remove(); extra.delete(id); },
-    destroy() { off(); clearInterval(timer); for (const e of extra.values()) e.remove(); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
+    removePanel(id) {
+      extra.get(id)?.remove(); extra.delete(id);
+      const key = 'panel-' + id;
+      frames.delete(key); layouts.delete(key); openFrames.delete(key);
+    },
+    destroy() { off(); offLayout(); offScale(); clearInterval(timer); for (const e of extra.values()) e.remove(); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
   };
 }

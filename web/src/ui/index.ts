@@ -23,6 +23,7 @@ import type { HudState } from './state';
 import type { GameData } from './data';
 // Stage 8 lane A windows (inventory, abilities, upgrade, loot) register with the .uia HUD on import.
 import './items';
+import { mountLayoutEditor } from './layout-editor';
 
 export type { HudGame } from './core';
 export type { HudSkin, PanelOptions } from './css';
@@ -49,6 +50,7 @@ export interface Hud {
   onViewChange(f: (mode: 'uia' | 'css') => void): () => void;
   /** [world8 hotbar] The .uia tool bar's panes (Bar 1-10, next / previous, row 2); null on the CSS view. */
   readonly hotbar: import('./uia/hud').UiaHotbar | null;
+  toggleLayout(): void;
   destroy(): void;
 }
 
@@ -57,6 +59,9 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
   const params = new URLSearchParams(location.search);
   const forceCss = params.get('hud') === 'css';
   let view: HudView = mountCssHud(root, core);
+  const layout = mountLayoutEditor(() => view.layoutFrames?.() ?? []);
+  const showLayout = () => layout.toggle(true);
+  root.addEventListener('hud-layout', showLayout);
   let reason = forceCss ? '?hud=css' : 'waiting for the install';
   let destroyed = false;
   let tries = 0;
@@ -88,6 +93,8 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
   root.addEventListener('keydown', stop);
   root.addEventListener('keyup', stop);
   const keys = (e: KeyboardEvent) => {
+    if (e.code === 'F7' && !e.repeat) { e.preventDefault(); layout.toggle(); return; }
+    if (layout.active) return;
     if ((e.target as HTMLElement).matches?.('input, select, textarea')) return;
     if (e.code === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); view.focusChat(); return; }
     if (e.code === 'Tab') {
@@ -116,6 +123,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     get mode() { return view.kind; },
     get fallbackReason() { return reason; },
     get hotbar() { return (view as { hotbar?: import('./uia/hud').UiaHotbar }).hotbar ?? null; },
+    toggleLayout: () => layout.toggle(),
     toggle: (w, open) => view.toggle(w, open),
     addPanel(id, el, opts) {
       panels.set(id, { el, opts });
@@ -126,7 +134,8 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     onViewChange(f) { viewListeners.add(f); return () => viewListeners.delete(f); },
     destroy() {
       destroyed = true;
-      view.destroy(); core.destroy();
+      layout.destroy(); view.destroy(); core.destroy();
+      root.removeEventListener('hud-layout', showLayout);
       removeEventListener('keydown', keys);
       root.removeEventListener('keydown', stop); root.removeEventListener('keyup', stop);
       root.innerHTML = '';

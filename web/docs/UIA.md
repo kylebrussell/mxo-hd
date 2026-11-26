@@ -24,6 +24,29 @@ Coverage, from `npx vite-node tools/probe-uia.ts cover` and `… refs` (read-onl
 | Image references | 11,919 / 12,036 decode. All 117 misses are one rid, `52000010`, which isn't in this install's rezmap |
 | Distinct textures | 85, of which **84 decode**: 51 A8R8G8B8, 18 BC2, 10 BC3, 5 BC1. Source rects fit inside the texture except 3 tiled strips (scanlines, slider track), which wrap |
 
+## HUD Edit Mode
+
+Open **HUD Layout** from the HUD or **Edit HUD Layout** in Options. F7 is
+the default shortcut and can be reassigned in Key Bindings. Drag the named
+frame grips with a mouse or touch. The frame list also reaches closed or
+hidden frames. Resize handles appear on layouts with a resize widget.
+Set scale and opacity, hide a frame, or reset it from the editor. Grid
+and edge snap can be used separately. The in-game gamepad focus ring
+reaches the editor via Menu Navigation, with buttons for switching
+frames and making small position and size changes.
+
+Layout profiles save positions (including the stock SnapTo anchors),
+appearance, sizes, and snapping preferences per browser. Save, load,
+rename, duplicate or delete a profile in the editor. Use **Layout JSON**
+to download a profile or import it from a file or pasted text. Reset to
+client layout restores the active layout while retaining saved profiles.
+Version 2 preferences migrate the positions and chat settings from v1.
+
+For review without an install or server, start Vite on a spare port
+and open `hud.html?hud=css&scale=1`. Remove `hud=css` to review with
+the install's .uia layouts. At phone width, collapse the editor to
+uncover any frame beneath it.
+
 ## The format (`src/formats/uia.ts`)
 
 A `.uia` file is a flat, depth-first dump of fixed-layout C structs. The editor wrote its in-memory widgets out

@@ -150,6 +150,7 @@ export class InputManager {
   // ---------------------------------------------------------------- per-frame reads
   /** Movement intent: strafe/forward in −1..1 (keys give ±1), vertical for fly, run, and the analog tilt (1 for keys). */
   move(): { strafe: number; forward: number; up: number; run: boolean; tilt: number } {
+    if (this.editingHud()) return { strafe: 0, forward: 0, up: 0, run: false, tilt: 0 };
     const h = (a: string) => (this.held(a) ? 1 : 0);
     let strafe = h('move.right') - h('move.left'), forward = h('move.forward') - h('move.back');
     let run = this.held('move.run'), tilt = 1;
@@ -169,6 +170,7 @@ export class InputManager {
 
   /** Camera turn since the last call: mouse look (pointer locked), keyboard turn keys, right stick, touch drag. */
   takeLook(dt: number): { yaw: number; pitch: number } {
+    if (this.editingHud()) { this.mouseDX = this.mouseDY = 0; return { yaw: 0, pitch: 0 }; }
     const s = this.store.settings;
     let yaw = this.mouseDX * s.mouseSensitivity;
     let pitch = -this.mouseDY * s.mouseSensitivity * (s.invertMouseY ? -1 : 1);
@@ -238,9 +240,11 @@ export class InputManager {
   /** The actions a binding means now: context-bound ones (fly) win in their mode; others otherwise. */
   resolve(binding: string): ActionDef[] {
     const all = this.store.actionsFor(binding);
+    if (this.editingHud()) return all.filter((a) => a.id === 'ui.hudEdit' || a.id === 'ui.menu');
     const inMode = all.filter((a) => a.context && a.context === this.mode);
     return inMode.length ? inMode : all.filter((a) => !a.context);
   }
+  private editingHud() { return this.win.document?.body?.classList.contains('hud-layout-open') ?? false; }
 
   private onKey(e: KeyboardEvent, down: boolean) {
     if (this.synthetic.has(e)) return;
@@ -255,6 +259,10 @@ export class InputManager {
     }
     const typing = isTyping(e.target);
     if (typing) { if (!down) this.releaseCode(e.code); return; }
+    if (this.editingHud() && e.code !== 'F7' && this.resolve(keyName(e)).length === 0) {
+      if (!down) this.releaseCode(e.code);
+      return;
+    }
     if (this.claimed.has(e.code)) { e.stopImmediatePropagation(); this.stats.claimed++; }
     if (!down) { this.releaseCode(e.code); return; }
     const full = keyName(e);
@@ -262,7 +270,7 @@ export class InputManager {
     let name = full, acts = this.resolve(full);
     if (!acts.length && full !== e.code) { name = e.code; acts = this.resolve(e.code); }
     if (!acts.length) return;
-    if (e.code === 'Tab' || e.code === 'Enter' || e.code === 'F9' || e.code === 'F10' || e.code === 'Space') e.preventDefault();
+    if (e.code === 'Tab' || e.code === 'Enter' || e.code === 'F7' || e.code === 'F9' || e.code === 'F10' || e.code === 'Space') e.preventDefault();
     if (e.repeat) {
       for (const a of acts) if (a.kind === 'press' && a.repeat) this.fire(a.id, 'down', { action: a.id, source: 'key', binding: name, native: e });
       return;

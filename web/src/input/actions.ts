@@ -99,6 +99,7 @@ export const ACTIONS: ActionDef[] = [
   { id: 'ui.character', label: 'Status', group: 'ui', kind: 'press' },
   { id: 'ui.options', label: 'Options', group: 'ui', kind: 'press' },
   { id: 'ui.graphics', label: 'Graphics Settings', group: 'ui', kind: 'press' },
+  { id: 'ui.hudEdit', label: 'HUD Edit Mode', group: 'ui', kind: 'press' },
   { id: 'ui.keybindings', label: 'Key Bindings', group: 'ui', kind: 'press' },
   { id: 'ui.menu', label: 'Menu Navigation (gamepad)', group: 'ui', kind: 'press', tip: 'Move a focus ring over the ability bar, target and chat' },
 
@@ -166,6 +167,7 @@ const FPS: Record<string, KeyPair> = {
   'ui.character': ['KeyU', null],
   'ui.options': ['KeyO', null],
   'ui.graphics': ['F10', null],
+  'ui.hudEdit': ['F7', null],
   'ui.keybindings': ['F9', null],
   'ui.menu': [null, null],
   'camera.mode': ['KeyV', null],
