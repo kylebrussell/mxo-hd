@@ -50,6 +50,8 @@ export interface FrameInput {
   clearColor?: readonly number[];
   near?: number;
   time?: number;
+  /** [lod] Compute work before the scene pass (GPU culling), with this frame's unjittered view-projection. */
+  beforeScene?(enc: GPUCommandEncoder, f: { viewProjStable: Float32Array; planes: Float32Array[]; eye: number[] }): void;
 }
 
 export interface FrameResult { drawCalls: number; triangles: number; shadowDrawCalls: number; cpuMs: number }
@@ -130,6 +132,7 @@ export class FrameHost {
     const cc = linear ? clear.map((c) => Math.pow(c, 2.2)) : [...clear];
     f.color.clearValue = [cc[0], cc[1], cc[2], 1];
     const tw = f.timed?.pass('scene');
+    input.beforeScene?.(enc, { viewProjStable: vpStable, planes: frustumPlanes(vpStable), eye: [...cam.pos] });
     const pass = enc.beginRenderPass({ colorAttachments: [f.color], depthStencilAttachment: f.depth, ...(tw ? { timestampWrites: tw } : {}) });
     const sf: SceneFrame = {
       viewProj: vp, viewProjStable: vpStable, eye: [...cam.pos], planes: frustumPlanes(vpStable), features: this.features.group,

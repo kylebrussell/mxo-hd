@@ -37,6 +37,8 @@ const proc = spawn(chrome, [
   '--enable-precise-memory-info',
   // --uncapped: no vsync and no frame-rate limit, so frames run as fast as the CPU and GPU allow (real fps; draw-distance costs show)
   ...(args.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
+  // --chromeflag <flag>: one more Chrome switch for an experiment (e.g. a Dawn feature)
+  ...(typeof args.chromeflag === 'string' ? ['--' + args.chromeflag] : []), // --chromeflag name=value (no leading dashes)
   'about:blank',
 ], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,6 +74,13 @@ try {
   const page = targets.find((t) => t.type === 'page');
   const c = await cdp(page.webSocketDebuggerUrl);
   await c.send('Runtime.enable');
+  // console warnings and errors (WebGPU validation messages land here), saved with the result
+  const consoleLines = [];
+  c.on((m) => {
+    if (m.method === 'Runtime.consoleAPICalled' && /warn|error/.test(m.params.type) && consoleLines.length < 50) consoleLines.push(m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 400));
+    if (m.method === 'Log.entryAdded' && /warn|error/.test(m.params.entry.level) && consoleLines.length < 50) consoleLines.push(m.params.entry.text.slice(0, 400));
+  });
+  await c.send('Log.enable').catch(() => null);
   await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
   const traceChunks = [];
   let traceDone = null;
@@ -103,7 +112,7 @@ try {
     await done;
     writeFileSync(join(out, `${label}.trace.json`), JSON.stringify({ traceEvents: traceChunks }));
   }
-  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
+  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
   if (!result) { console.error(`${label}: no result in ${limit / 1000} s`); exitCode = 1; }
   else {
     const p = result.perf ?? {};

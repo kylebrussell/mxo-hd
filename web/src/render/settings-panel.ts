@@ -94,6 +94,8 @@ const SECTIONS: [string, Field[]][] = [
     { k: 'shadowDecals', label: 'Prop shadow decals', type: 'check' },
     { k: 'bumpMaps', label: 'Bump-mapped reflections', type: 'check' },
     { k: 'props', label: 'Object props', type: 'check' },
+    // [lod] draw-distance package (docs/PERF.md); the Remastered preset turns these on
+    { k: 'gpuCulling', label: 'GPU occlusion culling', type: 'check' },
   ]],
   ['', [{ k: 'showStats', label: 'Frame-time overlay', type: 'check' }]],
 ];

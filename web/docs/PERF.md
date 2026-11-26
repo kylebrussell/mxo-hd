@@ -525,6 +525,49 @@ At 4x on this rig the GPU is not the bound (p95 4–5 ms). The cost is main-thre
 hadn't settled after 32 s, and 1,493 silhouettes plus 577 exterior sectors were resident. The 1% lows fall to 16 fps
 while running, with 66 hitches a minute.
 
+### Step 1: GPU frustum and Hi-Z occlusion culling (`gpuCulling`, World settings; on in Remastered)
+
+- **What it does** (`src/render/cull/gpu-cull.ts`):
+  - Before the scene pass, a compute pass builds a min-depth pyramid (reversed Z) from last frame's scene depth.
+  - A second pass tests every world batch's box against this frame's frustum and the pyramid, projected with last
+    frame's view-projection.
+  - It writes `drawIndexedIndirect` arguments, which the sector render bundles replay.
+  - After a camera cut (moved more than 400 units, or turned more than ~10° since the last frame), occlusion is off for
+    that frame, so a teleport or fast turn never shows a hole.
+  - Toggles for comparison: `&cull=0/1`, `&occlusion=0`.
+- **Also in this step:** props' draw radius scales with draw distance only up to 1.5x. At 4x (10,000 units) up to 300
+  sub-pixel props each drew into every shadow cascade.
+- **What it culls** (Mara at 4x, standing): 14,662 batch records live. 4,978 pass the frustum, and 1,707 pass frustum
+  plus occlusion, so 88% are culled. At 1x: 542 of 2,441 drawn.
+- **Paired, uncapped** (`S1B` = step 0, `S1O` = this step with `&cull=1`; screenshots are in the scratch folder and
+  show the same scene, with no holes):
+
+| | Step 0 | Step 1 |
+|---|---:|---:|
+| 1x standing, fps p50 / 1% low | 323–345 / 111–147 | 238–278 / 65–109 |
+| 1x running, fps p50 / 1% low | 455–500 / 79–84 | 400–455 / 59–90 |
+| 4x standing, fps p50 / 1% low | 149–213 / 34–64 | 130–137 / 33–37 |
+| 4x standing, CPU per frame p50 | 3.5–5.0 ms | 5.7–6.5 ms |
+| 4x standing, GPU (scene passes) p95 | 1.5–2.3 ms | 0.9–1.6 ms |
+| 4x running, fps p50 / 1% low | 185–238 / 16–29 | 244–357 / 17–22 |
+| 4x running, longest frame | 0.33–0.55 s | 0.88–1.23 s |
+
+- **Result:** occlusion cuts the scene's GPU work (frustum-only GPU p95 2.3–2.6 ms → 0.8–1.6 ms with occlusion), but
+  on this rig fps at 4x is bound by CPU, not GPU. Standing at 4x the build with culling is slower, by about 1 ms of CPU
+  per frame and one or two fewer frames in 13. Running at 4x it has a higher median but longer worst frames: the
+  slowest frames are streaming uploads, 0.5–1 s.
+- **Where the overhead isn't:** skipping Dawn's validation with `skip_validation` (an experiment only) didn't change
+  it. With occlusion off (frustum only) the culling build still pays most of it, so the cost is the culling machinery
+  rather than the occlusion test.
+- **Where it pays:** GPU-bound machines (integrated GPUs, high resolution). The setting stays off except in Remastered.
+- **What bounds draw distance 4x here:**
+  - streaming 577 exterior sectors and 1,493 silhouettes (uploads of up to 1 s while running);
+  - the per-instance character, prop and door renderers and their shadows (`CharacterRenderer.upload` /
+    `drawShadow`, about 4 s and 1.7 s per 20 s standing);
+  - thousands of sector bundles.
+- **Next:** HLOD clusters (step 2) replace hundreds of far sector draws and silhouettes with a few merged meshes, and
+  attack that CPU and streaming bound directly.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they

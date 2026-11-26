@@ -222,6 +222,7 @@ async function useInstall(fs: InstallFS) {
     // the draw distance (draw-distance measurements at 1x and 4x)
     if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
     if (params.has('dd')) renderer.settings.set({ drawDistance: Number(params.get('dd')) });
+    if (params.has('cull')) renderer.settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
@@ -543,6 +544,7 @@ async function loadInto(w: LoadWorld) {
   streaming = await worldP;
   streaming.useBundles = params.get('rb') !== '0'; // docs/PERF.md: &rb=0 encodes the world's batches each frame (A/B)
   streaming.useRing = params.get('ring') !== '0'; // &ring=0: no near-ring cache file (A/B)
+  streaming.occlusion = params.get('occlusion') !== '0'; // [lod] &occlusion=0: GPU culling by frustum only
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'));
@@ -1550,11 +1552,13 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
     probe: (dx, dz, reach) => moves.probe(dx, dz, reach),
     chat: (t) => client!.chat(t),
     save: () => saveAndCheck(),
+    cullCount: async () => (streaming?.culler ? streaming.culler.visibleCount() : null),
     scene: () => {
       const ents = [...world.entities.values()];
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
-        avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null };
+        avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null,
+        gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null };
     },
   };
 }

@@ -17,7 +17,8 @@ import type { SectorInfo } from '../formats/metr';
 import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
-import type { Drawable, FrameContext, Renderer } from '../render/renderer';
+import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
+import { GpuCuller } from '../render/cull/gpu-cull';
 import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
@@ -85,6 +86,9 @@ interface GpuBundle {
   sb?: (RecordedBundle | undefined)[];
   /** Blended and decal batches: drawn per frame (sorted / after the ground), not in the bundle. */
   special?: GpuBatch[];
+  /** [lod] First GPU-culling record of its batches (one per batch, in batch order), when culling is on. */
+  slot0?: number;
+  cullCount?: number;
 }
 
 interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
@@ -146,6 +150,15 @@ export class World implements Drawable {
   useBundles = true;
   /** docs/PERF.md: read / write the near-ring cache file in ready() (false: the sectors load one by one). */
   useRing = true;
+  /** [lod] GPU frustum + Hi-Z occlusion culling of the batches (settings.gpuCulling); made when first switched on. */
+  culler: GpuCuller | null = null;
+  private culling = false;
+  /** [lod] Hi-Z occlusion on top of the frustum test (false: frustum only; &occlusion=0). */
+  occlusion = true;
+  private lastEye: number[] | null = null;
+  private lastFwd: number[] | null = null;
+  /** Something new is shown: give it culling records before the next pass. */
+  private cullScan = true;
   private ringLoading = false;
   private disposed = false;
   private log: (s: string) => void;
@@ -409,6 +422,7 @@ export class World implements Drawable {
         if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
         if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
+        this.cullScan = true;
         const req = (g as any).requestedAt as number | undefined;
         if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
       }
@@ -462,6 +476,46 @@ export class World implements Drawable {
     this.r.textures.release(g.keys);
     g.batches = [];
     g.rb = undefined; g.sb = undefined; g.special = undefined;
+    if (g.slot0 !== undefined && this.culler) { this.culler.release(g.slot0, g.cullCount ?? 0); g.slot0 = undefined; }
+  }
+
+  /** [lod] Records for a bundle's batches in the culler (their world boxes and draw arguments). */
+  private register(g: GpuBundle) {
+    const cull = this.culler!;
+    g.cullCount = g.batches.length;
+    g.slot0 = cull.allocate(g.cullCount);
+    g.batches.forEach((b, k) => cull.set(g.slot0! + k, b.indexCount, b.firstIndex, b.baseVertex, b.min, b.max));
+  }
+
+  /**
+   * [lod] Before the scene pass: GPU culling when settings.gpuCulling is on. Occlusion is off for a frame after a camera
+   * cut (moved more than 400 units or turned more than ~10 degrees since the last frame), so it never shows a hole.
+   */
+  encodeCompute(enc: GPUCommandEncoder, c: ComputeContext): void {
+    const want = !!this.r.settings?.settings.gpuCulling && this.useBundles;
+    if (want && !this.culler) { this.culler = new GpuCuller(this.r.device); this.cullScan = true; }
+    this.culling = want;
+    if (!want || !this.culler) { this.lastEye = null; return; }
+    const n = c.planes[4];
+    const len = Math.hypot(n[0], n[1], n[2]) || 1;
+    const fwd = [n[0] / len, n[1] / len, n[2] / len];
+    let cut = !this.lastEye || !this.lastFwd;
+    if (!cut) {
+      const moved = Math.hypot(c.eye[0] - this.lastEye![0], c.eye[1] - this.lastEye![1], c.eye[2] - this.lastEye![2]);
+      const turn = fwd[0] * this.lastFwd![0] + fwd[1] * this.lastFwd![1] + fwd[2] * this.lastFwd![2];
+      cut = moved > 400 || turn < 0.985;
+    }
+    if (cut) this.culler.stats.cuts++;
+    if (this.cullScan) {
+      this.cullScan = false;
+      for (const s of this.sectors) for (const g of [s.ext.shown, s.int.shown, s.slod.shown]) {
+        if (!g || g.slot0 !== undefined || !g.batches.length) continue;
+        if (g.compiling) { this.cullScan = true; continue; } // its pipelines first
+        this.register(g);
+      }
+    }
+    this.lastEye = [...c.eye]; this.lastFwd = fwd;
+    this.culler.encode(enc, { viewProj: c.viewProj, prevViewProj: c.prevViewProj, planes: c.planes, depth: c.depth, occlusion: !cut && this.occlusion });
   }
 
   private wantTexture(k: number | string, priority: number): void {
@@ -606,22 +660,27 @@ export class World implements Drawable {
 
   /** Record (or reuse) a bundle's opaque batches for the scene pass. Null while it can't be recorded. */
   private sceneBundle(g: GpuBundle, f: FrameContext): RecordedBundle | null {
-    const t = this.r.textures, key = this.r.sceneBundleKey();
+    // records are made in encodeCompute (before the pass: a buffer growth must not happen mid-frame); a bundle without
+    // them yet draws without GPU culling this frame
+    const cull = this.culling && g.slot0 !== undefined ? this.culler : null;
+    const t = this.r.textures, key = this.r.sceneBundleKey() + (cull ? '|c' + cull.generation : '');
     const c = g.rb;
     if (c && c.key === key && c.group === f.frameGroup && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
     g.special ??= g.batches.filter((b) => b.blended || b.desc.decal);
     const enc = this.r.device.createRenderBundleEncoder(this.r.sceneBundleDescriptor());
     enc.setBindGroup(0, f.frameGroup);
     let pipe: GPURenderPipeline | undefined, boundV = -1, draws = 0, tris = 0, complete = true;
-    for (const b of g.batches) {
-      if (b.blended || b.desc.decal || !b.pipeline) continue;
+    g.batches.forEach((b, k) => {
+      if (b.blended || b.desc.decal || !b.pipeline) return;
       if (b.pipeline !== pipe) { enc.setPipeline(b.pipeline); pipe = b.pipeline; }
       if (boundV !== b.layout) { this.bindBuffers(enc, g, b.layout); boundV = b.layout; }
       this.bindMaterial(enc, b);
       complete &&= !!b.mgOk && (b.layout !== LAYOUT_PNTL || !!b.lgOk);
-      enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      // [lod] with GPU culling the compute pass decides per batch (instanceCount 0 or 1)
+      if (cull) enc.drawIndexedIndirect(cull.args, (g.slot0! + k) * 20);
+      else enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
       draws++; tris += b.indexCount / 3;
-    }
+    });
     g.rb = { bundle: enc.finish(), key, group: f.frameGroup, epoch: t.epoch, ver: t.version, complete, draws, tris };
     return g.rb;
   }
@@ -729,6 +788,7 @@ export class World implements Drawable {
       if (L.staged) this.destroy(L.staged);
     }
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
+    this.culler?.dispose(); this.culler = null;
   }
 }
 

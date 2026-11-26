@@ -24,6 +24,7 @@ export interface PerfHost {
   probe(dx: number, dz: number, reach: number): number;
   scene(): Record<string, unknown>;
   chat(text: string): void;
+  cullCount?(): Promise<{ live: number; visible: number } | null>;
   save(): Promise<unknown>;
   runSpeed: number;
 }
@@ -130,6 +131,8 @@ export async function perfE2e(h: PerfHost) {
   await sleep(1000);
   const stand = Number(p.get('stand') ?? 30);
   out.stand = await windowed(h, 'stand', async () => { await sleep(stand * 1000); return h.scene(); });
+  // [lod] how much the GPU culled at the spot (records live / drawn), when GPU culling is on
+  out.stand.cull = await h.cullCount?.() ?? null;
 
   // ---- 3. the route
   if (p.get('route') === 'explore') {

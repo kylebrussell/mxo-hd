@@ -136,6 +136,18 @@ export interface Drawable {
   drawShadow?(ctx: ShadowContext): void;
   /** [render] Motion vectors for things that move (post/contract.ts); static geometry needs none. */
   drawMotion?(ctx: MotionContext): void;
+  /** [lod] Compute work before the scene pass, e.g. GPU culling (src/render/cull/gpu-cull.ts). */
+  encodeCompute?(enc: GPUCommandEncoder, c: ComputeContext): void;
+}
+
+/** [lod] What encodeCompute gets: this frame's and last frame's unjittered view-projections and last frame's depth. */
+export interface ComputeContext {
+  viewProj: Float32Array;
+  prevViewProj: Float32Array | null;
+  planes: Float32Array[];
+  eye: number[];
+  /** Last frame's single-sample scene depth (reversed Z), when the post chain keeps one. */
+  depth?: GPUTexture;
 }
 
 export interface FrameStats { drawCalls: number; triangles: number; cpuMs: number }
@@ -710,6 +722,10 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     const r = host.frame(cam, {
       sunDir: L.sunDir, fogColor: L.fogColor, clearColor: L.clearColor, near: this.near,
       motion: list.filter((x) => x.drawMotion) as { drawMotion(ctx: MotionContext): void }[],
+      beforeScene: (enc, sf) => {
+        const c: ComputeContext = { viewProj: sf.viewProjStable, prevViewProj: this.prevVP ?? null, planes: sf.planes, eye: sf.eye, depth: this.depthTexture };
+        for (const x of list) x.encodeCompute?.(enc, c);
+      },
       drawShadows: (ctx) => { for (const x of list) if (x.drawShadow) { const t = performance.now(); x.drawShadow(ctx); part(x, 'shadow', t); } },
       drawScene: (pass, sf) => {
         // the shadow map may have been reallocated for this frame's settings

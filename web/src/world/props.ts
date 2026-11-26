@@ -215,8 +215,11 @@ export class WorldProps implements Drawable {
   }
 
   get enabled(): boolean { return this.o.settings?.settings.props !== false; }
-  /** The draw radius now (drawRadius x settings.drawDistance). */
-  get radius(): number { return this.drawRadius * (this.o.settings?.settings.drawDistance ?? 1); }
+  /**
+   * The draw radius now: drawRadius x settings.drawDistance, the distance capped at 1.5x. Props are desk-sized: at 4x
+   * (10,000 units) they were sub-pixel, and up to 300 of them each drew into every shadow cascade (docs/PERF.md, [lod]).
+   */
+  get radius(): number { return this.drawRadius * Math.min(1.5, this.o.settings?.settings.drawDistance ?? 1); }
 
   private look(goid: number): ObjectLook | null | undefined {
     if (this.looks.has(goid)) return this.looks.get(goid);
