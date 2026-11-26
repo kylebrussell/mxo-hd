@@ -89,7 +89,8 @@ const SECTIONS: [string, Field[]][] = [
   ]],
   ['World', [
     { k: 'drawDistance', label: 'Draw distance', type: 'range', min: 0.5, max: 4, step: 0.25, fmt: (v) => v.toFixed(2) + 'x' },
-    { k: 'atmosphere', label: 'Atmosphere', type: 'check' },
+    { k: 'atmosphere', label: 'Atmosphere (haze: height fog, sky scattering, no hard fog end)', type: 'check' },
+    { k: 'hazeTint', label: 'Haze green tint', type: 'range', min: 0, max: 1, step: 0.05, fmt: (v) => v.toFixed(2) },
     // [world8] the original's surface detail (on in every preset, Classic included)
     { k: 'shadowDecals', label: 'Prop shadow decals', type: 'check' },
     { k: 'bumpMaps', label: 'Bump-mapped reflections', type: 'check' },

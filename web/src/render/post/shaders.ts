@@ -20,6 +20,7 @@ struct Post {
   ao: vec4f,            // radius (world units), bias, intensity, AO resolution divisor
   finish: vec4f,        // sharpness, dither amount, bloom threshold, bloom knee
   ldr: vec4f,           // w, h, 1/w, 1/h of the tonemapped (pre-upscale) image
+  haze: vec4f,          // [lod] the environment's fog near, far (world units), max, green tint 0..1
 };
 @group(0) @binding(0) var<uniform> P: Post;
 
@@ -36,7 +37,7 @@ fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn usesP() -> f32 { return P.proj.w * 0.0; }
 fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
 `;
-export const POST_BYTES = 64 * 2 + 16 * 12;
+export const POST_BYTES = 64 * 2 + 16 * 13;
 
 /** MSAA depth -> single-sample depth (nearest sample) for SSAO, motion and fog. */
 export const DEPTH_RESOLVE_WGSL = POST_WGSL + /* wgsl */ `
@@ -304,21 +305,39 @@ fn neutral(c0: vec3f) -> vec3f {
     let ao = textureSampleLevel(aoTex, linSamp, uv, 0.0).r;
     c *= mix(1.0, ao, P.tone.w);
   }
-  if (P.fogColor.w > 0.0 && d > 1e-7) {
-    let z = P.proj.z / d;
+  if (P.fogColor.w > 0.0) {
+    // [lod] atmospheric haze (docs/PERF.md, draw-distance step 4). The world's materials leave out the original's
+    // linear fog while this is on (it ended hard at the fog distance); here, per pixel:
+    //   distance haze   transmittance exp(-(d / far)^1.6 * 2.6): the original's amount at mid range, no hard end;
+    //   height fog      exponential in height, integrated along the ray (eye at P.fog.x, falloff P.fog.z);
+    //   in-scattering   the haze colour, brighter towards the sun (a simple phase term);
+    //   sky             a haze band at the horizon, so far silhouettes melt into the sky without a seam.
+    // The haze colour is the environment's fog colour, tinted green by P.haze.w.
     let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let sky = d <= 1e-7;
+    let z = select(P.proj.z / d, 1.0, sky);
     let v = vec3f(ndc.x * z / P.proj.x, ndc.y * z / P.proj.y, z);
     let w = (P.viewToWorld * vec4f(v, 0.0)).xyz;
-    let dist = min(length(w), P.fog.w);
     let dir = w / max(length(w), 1e-3);
-    // exponential height fog integrated along the ray (eye at P.fog.x, falloff P.fog.z)
-    let k = P.fog.z;
-    let dy = dir.y * dist * k;
-    let line = select((1.0 - exp(-dy)) / dy, 1.0, abs(dy) < 1e-3);
-    let amount = P.fog.y * dist * exp(-k * P.fog.x) * line;
-    let f = clamp(1.0 - exp(-amount), 0.0, 1.0) * P.fogColor.w;
-    let sunAmt = pow(max(dot(dir, P.sun.xyz), 0.0), 6.0) * P.sun.w;
-    c = mix(c, P.fogColor.rgb * (1.0 + sunAmt), f);
+    let tint = mix(vec3f(1.0), vec3f(0.86, 1.14, 0.9), P.haze.w);
+    let mu = max(dot(dir, P.sun.xyz), 0.0);
+    let inscatter = P.fogColor.rgb * tint * (1.0 + (pow(mu, 6.0) * 0.8 + pow(mu, 48.0) * 1.5) * P.sun.w);
+    var f = 0.0;
+    if (sky) {
+      // the horizon band: thick at the horizon, gone a few degrees up
+      f = exp(-max(dir.y, 0.0) * 14.0) * 0.85 * P.haze.z;
+    } else {
+      let dist = length(w);
+      let far = max(P.haze.y, 1000.0);
+      let tau = pow(dist / far, 1.6) * 2.6 * P.haze.z;
+      let k = P.fog.z;
+      let hd = min(dist, P.fog.w);
+      let dy = dir.y * hd * k;
+      let line = select((1.0 - exp(-dy)) / dy, 1.0, abs(dy) < 1e-3);
+      let height = P.fog.y * hd * exp(-k * P.fog.x) * line;
+      f = 1.0 - exp(-(tau + height));
+    }
+    c = mix(c, inscatter, clamp(f, 0.0, 1.0) * P.fogColor.w);
   }
   c += textureSampleLevel(bloomTex, linSamp, uv, 0.0).rgb * P.tone.z;
   c *= P.tone.x;

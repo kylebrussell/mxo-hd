@@ -24,7 +24,7 @@ const base = args.url ?? 'http://127.0.0.1:5181';
 const size = (args.size ?? '1600x900').split('x').map(Number);
 const chrome = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = Number(args.port ?? 9333);
-const query = `e2e=${args.e2e ?? 'perf'}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${args.query ? '&' + args.query : ''}`;
+const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${args.query ? '&' + args.query : ''}`;
 mkdirSync(out, { recursive: true });
 // --delay <s>: wait first (the server holds a character 30 s after its last session's UDP: docs/SESSION.md)
 if (args.delay) await new Promise((r) => setTimeout(r, Number(args.delay) * 1000));

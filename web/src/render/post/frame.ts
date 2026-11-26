@@ -47,6 +47,8 @@ export interface FrameInput {
   sunDir: readonly number[];
   /** sRGB as authored (the original's values). */
   fogColor: readonly number[];
+  /** [lod] The environment's fog: near, far, max, enabled (the haze is scaled to it). */
+  fogRange?: readonly number[];
   clearColor?: readonly number[];
   near?: number;
   time?: number;
@@ -140,7 +142,7 @@ export class FrameHost {
     };
     input.drawScene(pass, sf);
     pass.end();
-    this.chain.end(enc, f, { view, proj, eye: cam.pos, near, sunDir: sun, fogColor: input.fogColor, linear, time }, input.motion ?? [], this.ctx.getCurrentTexture());
+    this.chain.end(enc, f, { view, proj, eye: cam.pos, near, sunDir: sun, fogColor: input.fogColor, fogRange: input.fogRange, linear, time }, input.motion ?? [], this.ctx.getCurrentTexture());
     this.chain.resolveTimestamps(enc, f);
     d.queue.submit([enc.finish()]);
     this.chain.submitted(f);

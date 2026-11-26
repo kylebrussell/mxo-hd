@@ -737,6 +737,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     const tFrame = performance.now();
     const r = host.frame(cam, {
       sunDir: L.sunDir, fogColor: L.fogColor, clearColor: L.clearColor, near: this.near,
+      fogRange: [L.fogNear, L.fogFar, L.fogMax, L.fogEnabled ? 1 : 0],
       motion: list.filter((x) => x.drawMotion) as { drawMotion(ctx: MotionContext): void }[],
       beforeScene: (enc, sf) => {
         const c: ComputeContext = { viewProj: sf.viewProjStable, prevViewProj: this.prevVP ?? null, planes: sf.planes, eye: sf.eye, depth: this.depthTexture };
@@ -755,7 +756,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         u.set([...L.sunColor, 1], 24);
         u.set([...L.ambient, 1], 28);
         u.set([...L.fogColor, 1], 32);
-        u.set([L.fogNear, L.fogFar, L.fogMax, L.fogEnabled ? 1 : 0], 36);
+        // [lod] with the atmosphere on, the post chain's haze does the fogging (no hard end at the fog distance)
+        u.set([L.fogNear, L.fogFar, L.fogMax, L.fogEnabled && !this.settings.settings.atmosphere ? 1 : 0], 36);
         u.set([...L.flatColor, 1], 40);
         u.set([...L.interiorAmbient, L.lightmapScale], 44);
         u.set(prev, 48);

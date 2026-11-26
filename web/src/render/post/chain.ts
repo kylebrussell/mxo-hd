@@ -56,6 +56,8 @@ export interface ChainView {
   sunDir: readonly number[];
   /** Fog / atmosphere colour, sRGB as authored. */
   fogColor: readonly number[];
+  /** [lod] The environment's fog: near, far (world units), max amount, enabled (1/0). */
+  fogRange?: readonly number[];
   /** Scene is linear light (HDR mode) rather than the original's gamma space. */
   linear: boolean;
   time: number;
@@ -344,6 +346,10 @@ export class PostChain {
     P.set([s.sharpness, 1, linear ? 1.0 : 0.85, 0.5], 72);
     const lw = t.ldr.width, lh = t.ldr.height;
     P.set([lw, lh, 1 / lw, 1 / lh], 76);
+    // [lod] haze: the environment's fog range (the haze is scaled to it), its max amount (0 when the environment has
+    // no fog), and the green tint
+    const fr = v.fogRange ?? [10000, 60000, 1, 1];
+    P.set([fr[0], fr[1], fr[3] ? fr[2] : 0, s.hazeTint ?? 0], 80);
     d.queue.writeBuffer(this.post, 0, P);
 
     // ---- MSAA depth resolve
