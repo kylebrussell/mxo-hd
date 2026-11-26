@@ -185,6 +185,7 @@ fn bayer4(p: vec2f) -> f32 {
 }` : ''}
 struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) wp: vec3f${lm ? ', @location(3) luv: vec2f' : ''}${mv ? ', @location(4) cur: vec4f, @location(5) prev: vec4f' : ''} };
 ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' : ''}
+${s.far ? 'fn h21(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }' : ''}
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f${lm ? ', @location(3) luv: vec2f' : ''}) -> VOut {
   var o: VOut;
   o.pos = f.viewProj * vec4f(p, 1.0);
@@ -227,10 +228,29 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   let light = lightTerm(f.ambient.rgb, f.sunColor.rgb * ndl, sh);`}
   var rgb = c.rgb * light;
   ${s.fullbright || s.blend === 'additive' ? 'rgb = emissive(rgb);' : ''}
-  ${s.far ? `// [lod] far silhouettes: the atlas alpha is the window-glow mask (averaged over the coarse mips a silhouette is
-  // seen at: the share of lit window), added unlit in the city's window green, brighter with distance so the glow
-  // carries through the haze to the horizon
-  rgb = rgb + emissive(toScene(vec3f(0.42, 1.0, 0.6))) * c.a * (0.8 + 1.0 * clamp(length(toEye) / 200000.0, 0.0, 1.0));` : ''}
+  ${s.far ? `// [lod] far silhouettes (docs/PERF.md, LOD package 2):
+  //  - variation: a tint per building block and faint storey bands on the walls, so no two blocks are the same grey
+  //    (also where the atlas isn't baked yet);
+  //  - window glow: the atlas alpha says where the façade bake found lit windows; there, walls get a window pattern
+  //    (3 m x one storey cells, about half lit, each its own brightness) in the city's window green, added unlit and
+  //    brighter with distance so it carries through the haze. Past the point where a window is under a pixel the
+  //    pattern is its average (no shimmer). Roofs never glow; the mask is capped, so a face never lights up whole.
+  let an = abs(n);
+  let wall = an.y < 0.6;
+  let blk = floor(i.wp.xz / 2400.0);
+  let tint = 0.8 + 0.4 * h21(blk);
+  let storey = fract(i.wp.y / 350.0);
+  rgb = rgb * tint * select(1.0, 0.86 + 0.14 * smoothstep(0.0, 0.18, storey), wall);` : ''}
+  ${s.farGlow ? `let wu = select(i.wp.x, i.wp.z, an.x > an.z) / 300.0;
+  let wv = i.wp.y / 350.0;
+  let cell = floor(vec2f(wu, wv));
+  let fr = fract(vec2f(wu, wv));
+  let inWin = step(0.22, fr.x) * step(fr.x, 0.78) * step(0.28, fr.y) * step(fr.y, 0.78);
+  let lit = step(0.45, h21(cell + blk * 13.0)) * (0.55 + 0.45 * h21(cell * 1.37 + 5.0));
+  let fw = max(fwidth(wu), fwidth(wv));
+  let pat = mix(inWin * lit, 0.17, smoothstep(0.3, 1.0, fw));
+  let mask = select(0.0, min(c.a * 1.4, 0.75), wall);
+  rgb = rgb + emissive(toScene(vec3f(0.42, 1.0, 0.6))) * mask * pat * (2.4 + 1.0 * clamp(length(toEye) / 200000.0, 0.0, 1.0));` : ''}
   ${s.env ? 'rgb = rgb + (1.0 - c.a) * e;' : ''}
   ${s.bumpEnv ? 'rgb = rgb + be * c.a * f.surface.x;' : ''}
   let d = length(toEye);
@@ -243,7 +263,7 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
 }
 
 export function pipelineKey(layout: number, s: StyleDesc): string {
-  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat, +!!s.decal, +!!s.bumpEnv, +!!s.far].join('|');
+  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat, +!!s.decal, +!!s.bumpEnv, +!!s.far, +!!s.farGlow].join('|');
 }
 
 const SRGB: Record<string, GPUTextureFormat> = {

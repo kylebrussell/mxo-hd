@@ -196,45 +196,68 @@ export class FarAtlas {
       for (let k = 0; k < b.vertices.length; k += F) top(b.vertices, k);
       return { rid: a.rid, vertices: b.vertices, indices: b.indices };
     }
+    // Re-indexed: a vertex is shared by the triangles that give it the same uv (same original vertex, same face, same
+    // sector tile); a roof and a wall meeting at a vertex get a copy each.
     let n = 0;
     for (const x of b.batches) n += x.indexCount;
     const src = b.vertices, idx = b.indices;
+    L = local(src);
     const v = new Float32Array(n * F), out = new Uint32Array(n);
-    let o = 0;
+    const seen = new Map<number, number>();
+    let nv = 0, o = 0;
+    const corner = (orig: number, key: number, uv: (k: number) => void) => {
+      let at = seen.get(key);
+      if (at === undefined) {
+        at = nv++;
+        seen.set(key, at);
+        v.set(src.subarray(orig * F, orig * F + F), at * F);
+        uv(orig * F);
+        v[at * F + 6] = tmp[0]; v[at * F + 7] = tmp[1];
+      }
+      out[o++] = at;
+    };
+    const tmp = [0, 0];
+    const topUv = (k: number) => {
+      tmp[0] = cl((L[k] - u0) / cell, 0.001, 0.999) * this.TOP_W / this.W;
+      tmp[1] = cl((L[k + 2] - v0) / cell, 0.001, 0.999) * this.TOP_W / this.H;
+    };
     for (const x of b.batches) {
-      for (let i = 0; i < x.indexCount; i++, o++) { const s = (idx[x.firstIndex + i] + x.baseVertex) * F; v.set(src.subarray(s, s + F), o * F); out[o] = o; }
-    }
-    L = local(v);
-    for (let t = 0; t + 2 < n; t += 3) {
-      const p = t * F, q = p + F, r = q + F;
-      const ax = L[q] - L[p], ay = L[q + 1] - L[p + 1], az = L[q + 2] - L[p + 2];
-      const bx = L[r] - L[p], by = L[r + 1] - L[p + 1], bz = L[r + 2] - L[p + 2];
-      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-      const len = Math.hypot(nx, ny, nz);
-      const vx = L[p + 3] + L[q + 3] + L[r + 3], vy = L[p + 4] + L[q + 4] + L[r + 4], vz = L[p + 5] + L[q + 5] + L[r + 5];
-      if (len < 1e-6) { nx = vx; ny = vy; nz = vz; } else {
-        nx /= len; ny /= len; nz /= len;
-        // the winding isn't known: the vertex normals say which side is out
-        if (nx * vx + ny * vy + nz * vz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      for (let t = 0; t + 2 < x.indexCount; t += 3) {
+        const i0 = idx[x.firstIndex + t] + x.baseVertex, i1 = idx[x.firstIndex + t + 1] + x.baseVertex, i2 = idx[x.firstIndex + t + 2] + x.baseVertex;
+        const p = i0 * F, q = i1 * F, r = i2 * F;
+        const ax = L[q] - L[p], ay = L[q + 1] - L[p + 1], az = L[q + 2] - L[p + 2];
+        const bx = L[r] - L[p], by = L[r + 1] - L[p + 1], bz = L[r + 2] - L[p + 2];
+        let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        const len = Math.hypot(nx, ny, nz);
+        const vx = L[p + 3] + L[q + 3] + L[r + 3], vy = L[p + 4] + L[q + 4] + L[r + 4], vz = L[p + 5] + L[q + 5] + L[r + 5];
+        if (len < 1e-6) { nx = vx; ny = vy; nz = vz; } else {
+          nx /= len; ny /= len; nz /= len;
+          // the winding isn't known: the vertex normals say which side is out
+          if (nx * vx + ny * vy + nz * vz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        }
+        if (Math.abs(ny) >= 0.6 * Math.hypot(nx, ny, nz)) {
+          for (const g of [i0, i1, i2]) corner(g, g * 80, topUv);
+          continue;
+        }
+        const f = Math.abs(nx) >= Math.abs(nz) ? (nx > 0 ? 0 : 1) : (nz > 0 ? 2 : 3);
+        // the sector the wall belongs to: its centre, a little inside
+        const hl = Math.hypot(nx, nz) || 1;
+        const cx = (L[p] + L[q] + L[r]) / 3 - (nx / hl) * 50, cz = (L[p + 2] + L[q + 2] + L[r + 2]) / 3 - (nz / hl) * 50;
+        const tx = cl(Math.floor((cx - u0) / size), 0, CLUSTER - 1), tz = cl(Math.floor((cz - v0) / size), 0, CLUSTER - 1);
+        const ti = tz * CLUSTER + tx;
+        const [y0, y1] = this.heightsOf(c.id, ti);
+        const sx0 = u0 + tx * size, sz0 = v0 + tz * size;
+        const [rx, ry] = this.sideRect(ti, f);
+        const sideUv = (k: number) => {
+          const h = cl((f < 2 ? L[k + 2] - sz0 : L[k] - sx0) / size, 0.5 / this.TILE, 1 - 0.5 / this.TILE);
+          const y = cl((y1 - L[k + 1]) / (y1 - y0), 0.5 / this.SIDE_H, 1 - 0.5 / this.SIDE_H);
+          tmp[0] = (rx + h * this.TILE) / this.W;
+          tmp[1] = (ry + y * this.SIDE_H) / this.H;
+        };
+        for (const g of [i0, i1, i2]) corner(g, g * 80 + 16 + f * 16 + ti, sideUv);
       }
-      if (Math.abs(ny) >= 0.6 * Math.hypot(nx, ny, nz)) { top(v, p); top(v, q); top(v, r); continue; }
-      const f = Math.abs(nx) >= Math.abs(nz) ? (nx > 0 ? 0 : 1) : (nz > 0 ? 2 : 3);
-      // the sector the wall belongs to: its centre, a little inside
-      const hl = Math.hypot(nx, nz) || 1;
-      const cx = (L[p] + L[q] + L[r]) / 3 - (nx / hl) * 50, cz = (L[p + 2] + L[q + 2] + L[r + 2]) / 3 - (nz / hl) * 50;
-      const tx = cl(Math.floor((cx - u0) / size), 0, CLUSTER - 1), tz = cl(Math.floor((cz - v0) / size), 0, CLUSTER - 1);
-      const ti = tz * CLUSTER + tx;
-      const [y0, y1] = this.heightsOf(c.id, ti);
-      const sx0 = u0 + tx * size, sz0 = v0 + tz * size;
-      const [rx, ry] = this.sideRect(ti, f);
-      for (const k of [p, q, r]) {
-        const h = cl((f < 2 ? L[k + 2] - sz0 : L[k] - sx0) / size, 0.5 / this.TILE, 1 - 0.5 / this.TILE);
-        const y = cl((y1 - L[k + 1]) / (y1 - y0), 0.5 / this.SIDE_H, 1 - 0.5 / this.SIDE_H);
-        v[k + 6] = (rx + h * this.TILE) / this.W;
-        v[k + 7] = (ry + y * this.SIDE_H) / this.H;
-      }
     }
-    return { rid: a.rid, vertices: v, indices: out };
+    return { rid: a.rid, vertices: v.slice(0, nv * F), indices: out };
   }
 
   /** The grid cell (cluster) a world point is in, and the uv of the point in its atlas. */

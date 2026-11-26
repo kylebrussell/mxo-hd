@@ -40,8 +40,10 @@ export interface StyleDesc {
    * draws it lit). Only the far atlas uses it: the alpha becomes the window-glow mask.
    */
   glow?: boolean;
-  /** [lod] The far-LOD silhouette style: atlas albedo lit, plus the atlas alpha (window-glow mask) added unlit. */
+  /** [lod] The far-LOD silhouette style: atlas albedo lit, varied per building block, storey bands on walls. */
   far?: boolean;
+  /** [lod] ... plus a window pattern where the atlas alpha (the window-glow mask) says, added unlit. */
+  farGlow?: boolean;
   /**
    * [world8] A prop shadow decal (lighting.ts parseSidShadows): the shadow colour blended by the texture's alpha onto
    * the ground, depth-biased, no depth write; drawn right after the opaque geometry when settings.shadowDecals.

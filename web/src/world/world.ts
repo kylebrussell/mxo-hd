@@ -19,7 +19,7 @@ import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
 import { GpuCuller } from '../render/cull/gpu-cull';
-import { clusterOf, type Placement } from './hlod';
+import { clusterOf, placeBundle, type Placement } from './hlod';
 import { otherDistricts } from './districts';
 import { FarAtlas } from './far-atlas';
 import { FLAT_STYLE } from './sector-build';
@@ -103,9 +103,9 @@ interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorSta
 /** [lod] How far the fog ends with the city to the horizon on (world units; ~4 km). */
 export const HORIZON = 400000;
 /** [lod] The far-LOD silhouettes' style: the flat one, but textured (the cluster atlas) and lit. */
-const FAR_STYLE = { ...FLAT_STYLE, flat: false };
-/** [lod] ... with the window-glow mask added unlit (settings.farGlow). */
-const FAR_GLOW_STYLE = { ...FAR_STYLE, far: true };
+const FAR_STYLE = { ...FLAT_STYLE, flat: false, far: true };
+/** [lod] ... with the window glow added unlit (settings.farGlow). */
+const FAR_GLOW_STYLE = { ...FAR_STYLE, farGlow: true };
 const CLUSTER_SIDE = 4;
 /** [lod] Cross-fade length (ms). */
 const FADE_MS = 500;
@@ -113,6 +113,8 @@ const FADE_MS = 500;
 const BG_BAKES = 3;
 /** With the other districts shown: far enough for International (~11 km off in district-offsets.json). */
 export const HORIZON_OTHERS = 1400000;
+/** [lod] Skyline stand-ins per other district (settings.skylineMeshes): its sectors with the tallest buildings. */
+const LANDMARKS = 24;
 
 interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
 
@@ -201,6 +203,9 @@ export class World implements Drawable {
   /** [lod] The skyline bake (settings.skylineBake): far atlases for the other districts' silhouettes. */
   private skyOn = false;
   private otherFar: { metr: string; place: Placement; infos: SectorInfo[]; withSlod: Set<number>; far: FarAtlas }[] = [];
+  /** [lod] Real-mesh skyline stand-ins (settings.skylineMeshes): the other districts' tallest sectors, as built. */
+  private meshOn = false;
+  readonly landmarks = { wanted: 0, loaded: 0, triangles: 0, bytes: 0, startedMs: 0, lastMs: 0 };
   private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
   /** Background bakes in flight: a sector of this district (`s`) or of another one (`far` its atlas). */
   private bgBakes: { s?: SectorState; info: SectorInfo; far: FarAtlas; g?: GpuBundle; since: number }[] = [];
@@ -465,6 +470,13 @@ export class World implements Drawable {
     const fac = on && !!this.r.settings?.settings.farFacades;
     const glow = on && !!this.r.settings?.settings.farGlow;
     const sky = on && !!this.r.settings?.settings.skylineBake;
+    const mesh = !!this.r.settings?.settings.skylineMeshes;
+    if (mesh !== this.meshOn) {
+      // the stand-ins replace silhouettes: the other districts reload with or without them
+      this.meshOn = mesh;
+      Object.assign(this.landmarks, { wanted: 0, loaded: 0, triangles: 0, bytes: 0, startedMs: 0, lastMs: 0 });
+      if (this.sceneryState !== 'none') { this.sceneryState = 'none'; for (const g of this.scenery) this.destroy(g); this.scenery.length = 0; }
+    }
     if (on !== this.farOn || fac !== this.facOn || glow !== this.glowOn || sky !== this.skyOn) {
       this.farOn = on;
       this.facOn = fac;
@@ -562,10 +574,14 @@ export class World implements Drawable {
       if (!idx || idx.type !== 'slodIndex' || this.disposed) continue;
       const rids = new Map(idx.index);
       const size = infos[0] ? infos[0].max[0] - infos[0].min[0] : 16000;
+      // [lod] the skyline stand-ins: the LANDMARKS sectors with the tallest buildings draw their real far-tier meshes
+      // (original uvs and textures) instead of silhouettes
+      const tall = this.meshOn ? new Set([...infos].filter((i) => rids.has(i.path.toLowerCase())).sort((a, b) => b.max[1] - a.max[1]).slice(0, LANDMARKS)) : new Set<SectorInfo>();
+      for (const info of tall) this.loadLandmark(o.metr, info, o.place, gen);
       const by = new Map<string, { info: SectorInfo; rid: number }[]>();
       for (const info of infos) {
         const rid = rids.get(info.path.toLowerCase());
-        if (rid === undefined) continue;
+        if (rid === undefined || tall.has(info)) continue;
         const id = clusterOf(info.min, size);
         (by.get(id) ?? by.set(id, []).get(id)!).push({ info, rid });
       }
@@ -591,6 +607,24 @@ export class World implements Drawable {
       }
     }
     if (gen === this.sceneryGen) this.sceneryState = 'loaded';
+  }
+
+  /** [lod] One skyline stand-in: the sector's far tier built in the workers, moved into this frame, drawn as scenery. */
+  private loadLandmark(metr: string, info: SectorInfo, place: Placement, gen: number): void {
+    const L = this.landmarks;
+    if (!L.wanted) L.startedMs = performance.now();
+    L.wanted++;
+    const job: Job = { type: 'ext', sector: info, tier: 2, params: this.tiers[2], metr };
+    this.exec.submit('landmark:' + metr + ':' + info.index, job, 1.5e6).then((res) => {
+      if (this.disposed || this.sceneryState === 'none' || gen !== this.sceneryGen || res.type !== 'bundle' || !res.bundle.batches.length) return;
+      const b = placeBundle(res.bundle, place);
+      L.triangles += b.indices.length / 3 + b.lmIndices.length / 3;
+      const g = this.createGpu(b, 'lm');
+      L.bytes += (g.vbuf?.size ?? 0) + (g.ibuf?.size ?? 0) + (g.lvbuf?.size ?? 0) + (g.libuf?.size ?? 0);
+      L.loaded++; L.lastMs = performance.now();
+      this.scenery.push(g);
+      this.cullScan = true;
+    }, () => {});
   }
 
   /** [lod] Clusters made once, their meshes asked for at low priority; a cluster is active past the silhouette radius. */

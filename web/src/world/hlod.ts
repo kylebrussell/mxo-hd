@@ -9,7 +9,7 @@
  * Other districts (settings.otherDistricts) are placed by `offset` (district-offsets.json): silhouettes only, scenery
  * that never streams, collides or loads LOD0.
  */
-import { LAYOUT_FLOATS, LAYOUT_PNT, type SectorBundle } from './bundle';
+import { LAYOUT_FLOATS, LAYOUT_PNT, LAYOUT_PNTL, type SectorBundle } from './bundle';
 
 /** Sectors per cluster side. */
 export const CLUSTER = 4;
@@ -20,6 +20,32 @@ export interface Placement { x: number; z: number; yaw: number }
 export function clusterOf(min: ArrayLike<number>, sectorSize: number): string {
   const c = sectorSize * CLUSTER;
   return `${Math.floor(min[0] / c)}_${Math.floor(min[2] / c)}`;
+}
+
+/**
+ * [lod] A whole bundle (any layout) moved by a placement, in place: yaw about +Y, then the offset, for positions and
+ * normals; the bundle's and its batches' boxes become the moved boxes' bounds. For another district's real meshes
+ * (the skyline stand-ins).
+ */
+export function placeBundle(b: SectorBundle, place: Placement): SectorBundle {
+  const cos = Math.cos(place.yaw), sin = Math.sin(place.yaw);
+  const move = (v: Float32Array, F: number) => {
+    for (let k = 0; k < v.length; k += F) {
+      const x = v[k], z = v[k + 2], nx = v[k + 3], nz = v[k + 5];
+      v[k] = x * cos - z * sin + place.x; v[k + 2] = x * sin + z * cos + place.z;
+      v[k + 3] = nx * cos - nz * sin; v[k + 5] = nx * sin + nz * cos;
+    }
+  };
+  move(b.vertices, LAYOUT_FLOATS[LAYOUT_PNT]);
+  if (b.lmVertices.length) move(b.lmVertices, LAYOUT_FLOATS[LAYOUT_PNTL]);
+  const box = (min: number[], max: number[]) => {
+    const xs: number[] = [], zs: number[] = [];
+    for (const x of [min[0], max[0]]) for (const z of [min[2], max[2]]) { xs.push(x * cos - z * sin + place.x); zs.push(x * sin + z * cos + place.z); }
+    min[0] = Math.min(...xs); max[0] = Math.max(...xs); min[2] = Math.min(...zs); max[2] = Math.max(...zs);
+  };
+  box(b.min, b.max);
+  for (const x of b.batches) box(x.min, x.max);
+  return b;
 }
 
 /** Merges silhouette bundles (layout PNT, one flat style) into one bundle, optionally moved by a placement. */
