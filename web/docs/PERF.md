@@ -782,6 +782,56 @@ while running, with 66 hitches a minute.
     shared per (original vertex, face, sector tile). Not yet re-measured.
   - +106-130 MiB: the other districts' atlases and their re-mapped silhouettes.
 
+### LOD package 2, round 2 and step 4 (2026-11-26)
+
+- **Round 2** (`fc045a9`):
+  - **Real-mesh skyline stand-ins** (`skylineMeshes`): in each other district the 24 sectors with the tallest
+    buildings draw their real far-tier meshes (original uvs, mip-mapped install textures). They are moved into this
+    frame by the district placement and drawn as culled scenery; those sectors leave the merged silhouettes.
+    - 48 wanted, 46 built (two have no far-tier geometry): 89k triangles and 7.1 MB of vertex and index buffers.
+    - All loaded in about 1.1 s from the derived cache.
+  - **Window glow** is a window pattern on the walls where the bake found windows, instead of full-height bands:
+    - cells 3 m wide and one storey high, about half lit, each its own brightness;
+    - its average once a window is under a pixel;
+    - the mask capped, roofs never.
+  - **Variation:** every far silhouette gets a per-block tint and faint storey bands.
+  - **Re-indexed façade silhouettes:** one vertex per (original vertex, face, sector tile), instead of one per
+    triangle corner.
+- **Round 2, measured** (this district, full package on, stand-ins off or on; two rounds; the client lock interrupted
+  the series three times, so the fps are noisy and not reported):
+  - **GPU memory** at 1x is 424-448 MiB without the stand-ins, against 566-591 MiB for the step-3 build: the
+    re-indexing saved about 140 MiB.
+  - The stand-ins, textures included, add 3-20 MiB at 1x and 15-19 MiB at 4x.
+  - Time to controllable did not get slower (1.9-2.3 s with, 2.2-2.8 s without).
+- **Step 4, the mid band** (`midBand`, `6092226`, on in Remastered):
+  - The far exterior tier reaches 1.75 times as far before the silhouettes and HLOD clusters take over: about 520 m
+    to 910 m at the Remastered draw distance. That tier is real meshes with their uvs and textures, no small props.
+  - The 500 m - 1 km band, the blockiest part of the near skyline, becomes real buildings with lit windows.
+  - Screenshots: `lod2-step4-midband-*`.
+- **Step 4, measured** (paired, uncapped, two rounds, no interruptions; full package and stand-ins on; values are
+  fps p50 / 1% low and frame ms p50 / p99):
+
+| | 1x, off | 1x, on | Remastered draw (2x), off | 2x, on |
+|---|---:|---:|---:|---:|
+| Standing, fps | 417 / 165 | 385 / 170 | 387 / 174 | 339 / 116 |
+| Standing, frame ms | 2.4 / 6.1 | 2.6 / 5.9 | 2.6 / 5.8 | 3.0 / 8.7 |
+| Running, fps | 691 / 125 | 628 / 116 | 516 / 86 | 344 / 47 |
+| Running, frame ms | 1.4 / 8.0 | 1.6 / 8.6 | 2.0 / 11.9 | 3.0 / 22.5 |
+| GPU memory, MiB | 444 | 463 | 567-569 | 609-610 |
+
+- **Budget:**
+  - At 1x the mid band costs 0.2 ms of median frame and 19 MiB: within the +1 ms budget.
+  - At the Remastered draw distance it costs 0.4 ms of median frame standing, and while running 1 ms of median and
+    about 10 ms of p99 (1% low 86 -> 47 fps). That is streaming: the far tier now covers about three times the area,
+    so running brings in about three times the sectors.
+  - It stays on in Remastered for the look. If the running p99 matters more, the first lever is a smaller MID_BAND
+    (1.4 would cover about 730 m); the second is the far tier's streaming budget.
+- **Not done:**
+  - Octahedral impostors (not needed: the stand-ins' mesh memory is small).
+  - The other districts beyond the 48 stand-ins are still baked silhouettes. From the Slums the Downtown skyline is
+    about 3 km away and around 80 px tall at 1600 x 900, so the gain there is modest.
+  - The sky's hard colour seam looking south (`bluesky2`; in the sky dome, not from this package).
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
