@@ -100,6 +100,7 @@ const SECTIONS: [string, Field[]][] = [
     { k: 'cityHorizon', label: 'District to the horizon (HLOD)', type: 'check' },
     { k: 'otherDistricts', label: 'Other districts on the horizon (approximate placement)', type: 'check' },
     { k: 'farTextures', label: 'Textured far LOD', type: 'check' },
+    { k: 'farFacades', label: 'Far LOD façades (side bake)', type: 'check' },
     { k: 'lodFade', label: 'Dithered LOD cross-fades', type: 'check' },
     { k: 'impostors', label: 'Distant character impostors', type: 'check' },
   ]],

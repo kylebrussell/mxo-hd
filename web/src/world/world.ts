@@ -192,6 +192,8 @@ export class World implements Drawable {
   /** [lod] Textured far LOD (settings.farTextures): the per-cluster top-down atlases and what waits to be baked. */
   far: FarAtlas | null = null;
   private farOn = false;
+  /** [lod] Façades on the silhouettes' walls (settings.farFacades): the silhouettes are made with it. */
+  private facOn = false;
   private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
   private bgBakes: { s: SectorState; g?: GpuBundle; since: number }[] = [];
   private bgAt = 0;
@@ -452,12 +454,15 @@ export class World implements Drawable {
    */
   private farUpdate(): void {
     const on = !!this.r.settings?.settings.farTextures && this.sectors.length > 0;
-    if (on !== this.farOn) {
+    const fac = on && !!this.r.settings?.settings.farFacades;
+    if (on !== this.farOn || fac !== this.facOn) {
       this.farOn = on;
+      this.facOn = fac;
       if (on && !this.far) {
         const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
         const key = this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
         this.far = new FarAtlas(this.r, this.exec, key, size * CLUSTER_SIDE, this.r.lighting.flatColor);
+        for (const s of this.sectors) this.far.addSector(s.info.min, s.info.max);
       }
       if (!on && this.far) { this.far.dispose(); this.far = null; }
       this.bakeQueue.length = 0;
@@ -684,12 +689,15 @@ export class World implements Drawable {
     // [lod] textured far LOD: this district's silhouettes (per sector and clusters) sample their cluster's atlas
     if (this.far && b.layer === 'slod' && variant !== 's' && b.batches.length) {
       // the cluster by the bundle's centre (a silhouette can overhang its sector's edge; a cluster's centre is inside it)
-      const bind = this.far.bindingFor((b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2);
-      const v = b.vertices, F = 8;
-      const cl = (x: number) => Math.min(0.999, Math.max(0.001, x)); // overhang stays in its cluster (the world sampler repeats)
-      for (let k = 0; k < v.length; k += F) { v[k + 6] = cl((v[k] - bind.u0) * bind.scale); v[k + 7] = cl((v[k + 2] - bind.v0) * bind.scale); }
+      // [lod] with façades (settings.farFacades) walls take their sector's side view (de-indexed: renumber the batches)
+      const m = this.far.mapSilhouette(b, this.facOn);
+      if (m.indices !== b.indices) {
+        let first = 0;
+        b.batches = b.batches.map((x) => { const y = { ...x, firstIndex: first, baseVertex: 0 }; first += x.indexCount; return y; });
+      }
+      b.vertices = m.vertices; b.indices = m.indices;
       b.styles = [FAR_STYLE];
-      b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: bind.rid }));
+      b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: m.rid }));
     }
     const buf = (data: ArrayBufferView, usage: number) => {
       if (!data.byteLength) return undefined;

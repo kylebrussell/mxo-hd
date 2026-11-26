@@ -72,6 +72,8 @@ export interface RenderSettings {
    * textures (src/world/far-atlas.ts, cached locally) in place of the flat grey.
    */
   farTextures: boolean;
+  /** [lod] The far atlas also baked from the four sides: silhouette walls carry their sector's façades. */
+  farFacades: boolean;
   /** [lod] A subtle green in the atmospheric haze (0 none, 1 strongest); used while `atmosphere` is on. */
   hazeTint: number;
   /** [lod] Distant characters (past 35 m, IMPOSTOR_NEAR) as cheap instanced impostors (src/render/impostors.ts). */
@@ -92,7 +94,7 @@ const BASE: RenderSettings = {
   renderScale: 1, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
   aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
-  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, hazeTint: 0, impostors: false, lodFade: false,
+  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, hazeTint: 0, impostors: false, lodFade: false,
   fovDeg: 63, uiScale: 0, showStats: false,
 };
 
@@ -100,7 +102,7 @@ const BASE: RenderSettings = {
 export const PRESET_FIELDS = [
   'renderScale', 'dynamicResolution', 'minRenderScale', 'sharpness', 'aa', 'anisotropy', 'hdr', 'tonemap', 'exposure',
   'bloom', 'bloomIntensity', 'ssao', 'ssaoFull', 'shadows', 'drawDistance', 'atmosphere', 'enhancedCharacters',
-  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts', 'farTextures', 'hazeTint', 'impostors', 'lodFade',
+  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts', 'farTextures', 'farFacades', 'hazeTint', 'impostors', 'lodFade',
 ] as const satisfies readonly (keyof RenderSettings)[];
 
 type PresetValues = Pick<RenderSettings, (typeof PRESET_FIELDS)[number]>;
@@ -120,7 +122,7 @@ export const PRESETS: Record<PresetName, PresetValues> = {
   remastered: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.67, sharpness: 0.3, aa: 'taa', anisotropy: 16,
     hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.55, ssao: true, ssaoFull: true, shadows: 'high', drawDistance: 2,
-    atmosphere: true, enhancedCharacters: true, gpuCulling: true, cityHorizon: true, otherDistricts: true, farTextures: true, hazeTint: 0.35, impostors: true, lodFade: true,
+    atmosphere: true, enhancedCharacters: true, gpuCulling: true, cityHorizon: true, otherDistricts: true, farTextures: true, farFacades: true, hazeTint: 0.35, impostors: true, lodFade: true,
   }),
 };
 
@@ -178,6 +180,7 @@ export function sanitize(x: unknown, base: RenderSettings = defaultSettings()): 
     cityHorizon: bool(o.cityHorizon, base.cityHorizon),
     otherDistricts: bool(o.otherDistricts, base.otherDistricts),
     farTextures: bool(o.farTextures, base.farTextures),
+    farFacades: bool(o.farFacades, base.farFacades),
     hazeTint: num(o.hazeTint, 0, 1, base.hazeTint),
     impostors: bool(o.impostors, base.impostors),
     lodFade: bool(o.lodFade, base.lodFade),

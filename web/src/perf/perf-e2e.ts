@@ -155,6 +155,8 @@ export async function perfE2e(h: PerfHost) {
   await h.save();
   // [lod] &view=horizon: raise the camera 40 m and face north (Downtown in district-offsets.json) for the screenshot
   if (p.get('view') === 'horizon' && h.overlook) {
+    // &clean=1: only the 3D view (HUD, panels and logs hidden) for comparison screenshots
+    if (p.get('clean') === '1') for (const el of Array.from(document.body.children) as HTMLElement[]) if (el.id !== 'c') el.style.visibility = 'hidden';
     h.overlook(Number(p.get('yaw') ?? 0), Number(p.get('pitch') ?? -0.04), Number(p.get('up') ?? 4000));
     await sleep(Number(p.get('settle') ?? 8000));
     out.horizonScene = h.scene();

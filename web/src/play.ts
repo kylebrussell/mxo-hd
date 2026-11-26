@@ -163,7 +163,9 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[] };
-(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; } };
+(window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
+  /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
+  setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
@@ -226,6 +228,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
     if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
     if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
+    if (params.has('facades')) renderer.settings.set({ farFacades: params.get('facades') === '1' }); // [lod] far façades
     if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
     if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
     if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
@@ -1012,6 +1015,16 @@ async function walkOffline(name: string, at: number[]) {
   net.spawn = spawn; net.feet = [...spawn]; net.inWorld = true;
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`offline walk in ${name} at ${fmt(spawn)}: ${objects?.stats.doors ?? 0} doors among ${objects?.stats.statics ?? 0} statics`);
+  // [lod] &shotview=x,y,z,yaw,pitch: a fixed view for comparison screenshots without a server (tools/perf-run.mjs
+  // --e2e none --shot); &clean=1 hides everything but the 3D view; finishes after &settle ms (default 30 s)
+  const sv = (params.get('shotview') ?? '').split(',').map(Number);
+  if (sv.length === 5 && sv.every(Number.isFinite)) {
+    if (params.get('clean') === '1') for (const el of Array.from(document.body.children) as HTMLElement[]) if (el.id !== 'c') el.style.visibility = 'hidden';
+    fly = true; cam.pos = [sv[0], sv[1], sv[2]]; cam.yaw = sv[3]; cam.pitch = sv[4];
+    await new Promise((r) => setTimeout(r, Number(params.get('settle') ?? 30000)));
+    const s = streaming?.stats();
+    state.e2e = { finished: true, pass: true, shot: { view: sv, triangles: s?.triangles, drawCalls: s?.drawCalls, gpuMs: renderer?.lastGpuMs ?? null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null } };
+  }
 }
 
 // ---------------------------------------------------------------- session lifecycle (src/game/session.ts, docs/SESSION.md)
