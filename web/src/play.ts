@@ -230,6 +230,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
     if (params.has('facades')) renderer.settings.set({ farFacades: params.get('facades') === '1' }); // [lod] far façades
     if (params.has('glow')) renderer.settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
+    if (params.has('skyline')) renderer.settings.set({ skylineBake: params.get('skyline') === '1' }); // [lod] skyline bake
     if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
     if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
     if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
@@ -1024,7 +1025,7 @@ async function walkOffline(name: string, at: number[]) {
     fly = true; cam.pos = [sv[0], sv[1], sv[2]]; cam.yaw = sv[3]; cam.pitch = sv[4];
     await new Promise((r) => setTimeout(r, Number(params.get('settle') ?? 30000)));
     const s = streaming?.stats();
-    state.e2e = { finished: true, pass: true, shot: { view: sv, triangles: s?.triangles, drawCalls: s?.drawCalls, gpuMs: renderer?.lastGpuMs ?? null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null } };
+    state.e2e = { finished: true, pass: true, shot: { view: sv, triangles: s?.triangles, drawCalls: s?.drawCalls, gpuMs: renderer?.lastGpuMs ?? null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null, farOthers: streaming?.farOthers } };
   }
 }
 

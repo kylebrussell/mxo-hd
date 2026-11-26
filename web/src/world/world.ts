@@ -19,7 +19,7 @@ import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
 import { GpuCuller } from '../render/cull/gpu-cull';
-import { clusterOf } from './hlod';
+import { clusterOf, type Placement } from './hlod';
 import { otherDistricts } from './districts';
 import { FarAtlas } from './far-atlas';
 import { FLAT_STYLE } from './sector-build';
@@ -198,8 +198,12 @@ export class World implements Drawable {
   private facOn = false;
   /** [lod] Window glow on the silhouettes (settings.farGlow). */
   private glowOn = false;
+  /** [lod] The skyline bake (settings.skylineBake): far atlases for the other districts' silhouettes. */
+  private skyOn = false;
+  private otherFar: { metr: string; place: Placement; infos: SectorInfo[]; withSlod: Set<number>; far: FarAtlas }[] = [];
   private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
-  private bgBakes: { s: SectorState; g?: GpuBundle; since: number }[] = [];
+  /** Background bakes in flight: a sector of this district (`s`) or of another one (`far` its atlas). */
+  private bgBakes: { s?: SectorState; info: SectorInfo; far: FarAtlas; g?: GpuBundle; since: number }[] = [];
   private bgAt = 0;
   /** Something new is shown: give it culling records before the next pass. */
   private cullScan = true;
@@ -460,10 +464,16 @@ export class World implements Drawable {
     const on = !!this.r.settings?.settings.farTextures && this.sectors.length > 0;
     const fac = on && !!this.r.settings?.settings.farFacades;
     const glow = on && !!this.r.settings?.settings.farGlow;
-    if (on !== this.farOn || fac !== this.facOn || glow !== this.glowOn) {
+    const sky = on && !!this.r.settings?.settings.skylineBake;
+    if (on !== this.farOn || fac !== this.facOn || glow !== this.glowOn || sky !== this.skyOn) {
       this.farOn = on;
       this.facOn = fac;
       this.glowOn = glow;
+      this.skyOn = sky;
+      // the other districts' silhouettes are made with or without their atlases: reload them
+      for (const o of this.otherFar) o.far.dispose();
+      this.otherFar = [];
+      if (this.sceneryState !== 'none') { this.sceneryState = 'none'; for (const g of this.scenery) this.destroy(g); this.scenery.length = 0; }
       if (on && !this.far) {
         const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
         const key = this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
@@ -493,23 +503,36 @@ export class World implements Drawable {
     const now = performance.now();
     for (const bg of [...this.bgBakes]) {
       if (!bg.g) continue;
-      if (far.bake(bg.g, bg.s.info.min, bg.s.info.max, 2, now - bg.since > 4000)) { this.destroy(bg.g); this.bgBakes.splice(this.bgBakes.indexOf(bg), 1); }
+      if (bg.far.bake(bg.g, bg.info.min, bg.info.max, 2, now - bg.since > 4000)) { this.destroy(bg.g); this.bgBakes.splice(this.bgBakes.indexOf(bg), 1); }
     }
     if (this.bgBakes.length < BG_BAKES && now - this.bgAt > 100 && this.bakeQueue.length < 4 && this.exec.queued < 32) {
       this.bgAt = now;
-      let best: SectorState | null = null;
-      const busy = new Set(this.bgBakes.map((b) => b.s));
+      // the nearest never-baked sector: of this district, or (the skyline bake) of another one, where it is placed
+      let best: { s?: SectorState; info: SectorInfo; far: FarAtlas; metr: string; d: number } | null = null;
+      const busy = new Set(this.bgBakes.map((b) => b.info));
       for (const s of this.sectors) {
-        if (s.ext.shown || busy.has(s) || !this.slodRids.has(s.info.index) || far.tierOf(s.info.min[0], s.info.min[2], s.info.max[0] - s.info.min[0]) >= 0) continue;
-        if (!best || s.d < best.d) best = s;
+        if (s.ext.shown || busy.has(s.info) || !this.slodRids.has(s.info.index) || far.tierOf(s.info.min[0], s.info.min[2], s.info.max[0] - s.info.min[0]) >= 0) continue;
+        if (!best || s.d < best.d) best = { s, info: s.info, far, metr: this.metr, d: s.d };
+      }
+      const c = this.camera;
+      for (const o of this.otherFar) {
+        const cos = Math.cos(o.place.yaw), sin = Math.sin(o.place.yaw);
+        for (const info of o.infos) {
+          if (!o.withSlod.has(info.index) || busy.has(info)) continue;
+          const x = (info.min[0] + info.max[0]) / 2, z = (info.min[2] + info.max[2]) / 2;
+          const d = Math.hypot(x * cos - z * sin + o.place.x - c[0], x * sin + z * cos + o.place.z - c[2]);
+          if (best && d >= best.d) continue;
+          if (o.far.tierOf(info.min[0], info.min[2], info.max[0] - info.min[0]) >= 0) continue;
+          best = { info, far: o.far, metr: o.metr, d };
+        }
       }
       if (best) {
-        const s = best;
-        const job: Job = { type: 'ext', sector: s.info, tier: 2, params: this.tiers[2], metr: this.metr };
-        const entry: { s: SectorState; g?: GpuBundle; since: number } = { s, since: now };
+        const { s, info, metr } = best;
+        const job: Job = { type: 'ext', sector: info, tier: 2, params: this.tiers[2], metr };
+        const entry: World['bgBakes'][number] = { s, info, far: best.far, since: now };
         this.bgBakes.push(entry);
         const drop = () => { const i = this.bgBakes.indexOf(entry); if (i >= 0) this.bgBakes.splice(i, 1); };
-        this.exec.submit('farbake:' + s.info.index, job, 4e6).then((res) => {
+        this.exec.submit('farbake:' + metr + ':' + info.index, job, 4e6).then((res) => {
           if (this.disposed || !this.bgBakes.includes(entry) || res.type !== 'bundle') { drop(); return; }
           entry.g = this.createGpu(res.bundle, 'bake');
           entry.since = performance.now();
@@ -519,6 +542,8 @@ export class World implements Drawable {
   }
   private othersOn(): boolean { return !!this.r.settings?.settings.otherDistricts; }
   private sceneryState: 'none' | 'loading' | 'loaded' = 'none';
+  /** Bumped by every scenery load: results of an earlier one (made with other far settings) are dropped. */
+  private sceneryGen = 0;
 
   /**
    * [lod] The other districts' silhouettes as scenery (src/world/districts.ts): their sector lists and silhouette rids
@@ -526,10 +551,11 @@ export class World implements Drawable {
    */
   private async loadScenery(): Promise<void> {
     this.sceneryState = 'loading';
+    const gen = ++this.sceneryGen;
     const store = this.opts.store;
     if (!store) return;
     for (const o of otherDistricts(this.metr)) {
-      if (this.disposed || this.sceneryState !== 'loading') return;
+      if (this.disposed || this.sceneryState !== 'loading' || gen !== this.sceneryGen) return;
       let infos: SectorInfo[];
       try { infos = parseMetr(await store.readPath(o.metr)); } catch { continue; }
       const idx = await this.exec.submit('slodIndex:' + o.key, { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, 2e6).catch(() => null);
@@ -545,16 +571,26 @@ export class World implements Drawable {
       }
       const p = o.place;
       const tag = `${Math.round(p.x)}_${Math.round(p.z)}_${Math.round((p.yaw * 180) / Math.PI)}`;
+      // [lod] the skyline bake: this district's own far atlas (smaller tiles: it is always a kilometre or more away)
+      let of: World['otherFar'][number] | undefined;
+      if (this.skyOn) {
+        const key = o.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
+        const far = new FarAtlas(this.r, this.exec, key, size * CLUSTER_SIDE, this.r.lighting.flatColor, { tile: 32 });
+        for (const info of infos) far.addSector(info.min, info.max);
+        of = { metr: o.metr, place: p, infos, withSlod: new Set(infos.filter((i) => rids.has(i.path.toLowerCase())).map((i) => i.index)), far };
+        this.otherFar.push(of);
+      }
       for (const [id, sectors] of by) {
         const key = `hlod-${o.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${id}-at${tag}-v1`;
         this.exec.submit('scenery:' + o.key + id, { type: 'hlod', metr: o.metr, id: -2, key, sectors, place: p }, 2e6).then((res) => {
-          if (this.disposed || this.sceneryState === 'none' || res.type !== 'bundle' || !res.bundle.batches.length) return;
+          if (this.disposed || this.sceneryState === 'none' || gen !== this.sceneryGen || res.type !== 'bundle' || !res.bundle.batches.length) return;
+          if (of && this.otherFar.includes(of)) this.applyFar(res.bundle, of.far, p);
           this.scenery.push(this.createGpu(res.bundle, 's'));
           this.cullScan = true;
         }, () => {});
       }
     }
-    this.sceneryState = 'loaded';
+    if (gen === this.sceneryGen) this.sceneryState = 'loaded';
   }
 
   /** [lod] Clusters made once, their meshes asked for at low priority; a cluster is active past the silhouette radius. */
@@ -690,21 +726,31 @@ export class World implements Drawable {
     this.lastUploadMs = performance.now() - t0;
   }
 
+  /**
+   * [lod] Silhouettes onto a far atlas: with façades (settings.farFacades) walls take their sector's side view (the
+   * mesh is de-indexed: the batches are renumbered); the far style, with the window glow when settings.farGlow.
+   * `place`: another district's silhouettes, moved into this frame by it.
+   */
+  private applyFar(b: SectorBundle, far: FarAtlas, place?: Placement): void {
+    const m = far.mapSilhouette(b, this.facOn, place);
+    if (m.indices !== b.indices) {
+      let first = 0;
+      b.batches = b.batches.map((x) => { const y = { ...x, firstIndex: first, baseVertex: 0 }; first += x.indexCount; return y; });
+    }
+    b.vertices = m.vertices; b.indices = m.indices;
+    b.styles = [this.glowOn ? FAR_GLOW_STYLE : FAR_STYLE];
+    b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: m.rid }));
+  }
+
+  /** [lod] The other districts' far atlases: baked tiles and bakes, for the harness. */
+  get farOthers(): { metr: string; tiles: number; bakes: number; atlases: number; sectors: number }[] {
+    return this.otherFar.map((o) => ({ metr: o.metr, tiles: o.far.bakedTiles, bakes: o.far.stats.bakes, atlases: o.far.stats.atlases, sectors: o.withSlod.size }));
+  }
+
   private createGpu(b: SectorBundle, variant: string): GpuBundle {
     const d = this.r.device;
     // [lod] textured far LOD: this district's silhouettes (per sector and clusters) sample their cluster's atlas
-    if (this.far && b.layer === 'slod' && variant !== 's' && b.batches.length) {
-      // the cluster by the bundle's centre (a silhouette can overhang its sector's edge; a cluster's centre is inside it)
-      // [lod] with façades (settings.farFacades) walls take their sector's side view (de-indexed: renumber the batches)
-      const m = this.far.mapSilhouette(b, this.facOn);
-      if (m.indices !== b.indices) {
-        let first = 0;
-        b.batches = b.batches.map((x) => { const y = { ...x, firstIndex: first, baseVertex: 0 }; first += x.indexCount; return y; });
-      }
-      b.vertices = m.vertices; b.indices = m.indices;
-      b.styles = [this.glowOn ? FAR_GLOW_STYLE : FAR_STYLE];
-      b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: m.rid }));
-    }
+    if (this.far && b.layer === 'slod' && variant !== 's' && b.batches.length) this.applyFar(b, this.far);
     const buf = (data: ArrayBufferView, usage: number) => {
       if (!data.byteLength) return undefined;
       const x = d.createBuffer({ size: (data.byteLength + 3) & ~3, usage: usage | GPUBufferUsage.COPY_DST });
@@ -1103,6 +1149,8 @@ export class World implements Drawable {
     for (const g of this.scenery) this.destroy(g);
     for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
     this.far?.dispose(); this.far = null;
+    for (const o of this.otherFar) o.far.dispose();
+    this.otherFar = [];
     for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
     this.culler?.dispose(); this.culler = null;
   }

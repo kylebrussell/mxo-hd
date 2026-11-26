@@ -27,22 +27,12 @@
  */
 import type { Renderer } from '../render/renderer';
 import type { Executor } from '../workers/pool';
-import { CLUSTER } from './hlod';
+import { CLUSTER, type Placement } from './hlod';
 
 export const TILE = 64;
-const SIDE_H = 32;
-const TOP_W = TILE * CLUSTER;
-const W = TOP_W * 2, H = TOP_W + 4 * SIDE_H;
-const MIPS = Math.floor(Math.log2(Math.max(W, H))) + 1;
 const VERSION = 5;
 /** Uniform slots (one per view: top, +x, -x, +z, -z), 256-byte aligned. */
 const SLOT = 256;
-
-/** A side tile's texel rect: sector tile `ti` (0..15), face `f` (0 +x, 1 -x, 2 +z, 3 -z). */
-export function sideRect(ti: number, f: number): [number, number] {
-  const k = ti * 4 + f;
-  return k < 32 ? [TOP_W + (k % 4) * TILE, (k >> 2) * SIDE_H] : [((k - 32) % 8) * TILE, TOP_W + ((k - 32) >> 3) * SIDE_H];
-}
 
 /** Column-major view-projection from three rows (clip x, y, z as a x + b y + c z + d). */
 function rows(r0: number[], r1: number[], r2: number[]): Float32Array {
@@ -105,6 +95,13 @@ export interface BakeSource {
 interface Atlas { tex: GPUTexture; rid: number; ix: number; iz: number; tiers: Int8Array; dirty: boolean; loaded: boolean }
 
 export class FarAtlas {
+  /** Layout (see the file comment): the tile size sets the rest. */
+  readonly TILE: number;
+  private readonly SIDE_H: number;
+  private readonly TOP_W: number;
+  private readonly W: number;
+  private readonly H: number;
+  private readonly MIPS: number;
   private atlases = new Map<string, Atlas>();
   private bakePipes = new Map<string, GPURenderPipeline>();
   private mipPipe: GPURenderPipeline | null = null;
@@ -123,14 +120,16 @@ export class FarAtlas {
   private readonly born = performance.now();
   private flatBytes: Uint8Array;
 
-  constructor(private r: Renderer, private exec: Executor, private worldKey: string, readonly cell: number, flatColor: readonly number[]) {
+  constructor(private r: Renderer, private exec: Executor, private worldKey: string, readonly cell: number, flatColor: readonly number[], o: { tile?: number } = {}) {
+    this.TILE = o.tile ?? TILE; this.SIDE_H = this.TILE / 2; this.TOP_W = this.TILE * CLUSTER;
+    this.W = this.TOP_W * 2; this.H = this.TOP_W + 4 * this.SIDE_H; this.MIPS = Math.floor(Math.log2(Math.max(this.W, this.H))) + 1;
     const d = r.device;
     this.bakeLayout = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ] });
     this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
-    this.depth = d.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    this.depth = d.createTexture({ size: [this.W, this.H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
     this.uniform = d.createBuffer({ size: SLOT * 5, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     for (let i = 0; i < 5; i++) {
       this.groups.push(d.createBindGroup({ layout: this.bakeLayout, entries: [{ binding: 0, resource: { buffer: this.uniform, offset: i * SLOT, size: 80 } }, { binding: 1, resource: this.sampler }] }));
@@ -144,6 +143,12 @@ export class FarAtlas {
 
   /** Tiles baked so far (all atlases). */
   get bakedTiles(): number { let n = 0; for (const a of this.atlases.values()) for (const t of a.tiers) if (t >= 0) n++; return n; }
+
+  /** A side tile's texel rect: sector tile `ti` (0..15), face `f` (0 +x, 1 -x, 2 +z, 3 -z). */
+  sideRect(ti: number, f: number): [number, number] {
+    const k = ti * 4 + f, T = this.TILE, S = this.SIDE_H, TW = this.TOP_W;
+    return k < 32 ? [TW + (k % 4) * T, (k >> 2) * S] : [((k - 32) % 8) * T, TW + ((k - 32) >> 3) * S];
+  }
 
   /** A sector's height range for its side tiles (call for every sector before its silhouettes upload). */
   addSector(min: ArrayLike<number>, max: ArrayLike<number>): void {
@@ -159,18 +164,35 @@ export class FarAtlas {
    * cluster's centre is inside it). Without `facades` every vertex takes the top-down uv of where it is (the vertices
    * are changed in place); with it the mesh is de-indexed, roofs take the top-down tile and walls the side tile of their
    * sector facing their way. Returns the atlas id and the arrays to upload (the caller renumbers the batches: in order,
-   * firstIndex the running sum, baseVertex 0, when `indices` is new).
+   * firstIndex the running sum, baseVertex 0, when `indices` is new). `place`: the silhouettes were moved into another
+   * district's frame by it (hlod.ts mergeSilhouettes); the atlas is in their own district's coordinates.
    */
-  mapSilhouette(b: { vertices: Float32Array; indices: Uint32Array; batches: readonly { firstIndex: number; indexCount: number; baseVertex: number }[]; min: ArrayLike<number>; max: ArrayLike<number> }, facades: boolean): { rid: number; vertices: Float32Array; indices: Uint32Array } {
-    const c = this.cellOf((b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2);
+  mapSilhouette(b: { vertices: Float32Array; indices: Uint32Array; batches: readonly { firstIndex: number; indexCount: number; baseVertex: number }[]; min: ArrayLike<number>; max: ArrayLike<number> }, facades: boolean, place?: Placement): { rid: number; vertices: Float32Array; indices: Uint32Array } {
+    const F = 8;
+    // positions and normals back in the district's own frame (the inverse of: yaw about +Y, then the offset)
+    const cos = Math.cos(place?.yaw ?? 0), sin = Math.sin(place?.yaw ?? 0), dx = place?.x ?? 0, dz = place?.z ?? 0;
+    const local = (v: Float32Array): Float32Array => {
+      if (!place) return v;
+      const l = new Float32Array(v.length);
+      for (let k = 0; k < v.length; k += F) {
+        const x = v[k] - dx, z = v[k + 2] - dz, nx = v[k + 3], nz = v[k + 5];
+        l[k] = x * cos + z * sin; l[k + 1] = v[k + 1]; l[k + 2] = -x * sin + z * cos;
+        l[k + 3] = nx * cos + nz * sin; l[k + 4] = v[k + 4]; l[k + 5] = -nx * sin + nz * cos;
+      }
+      return l;
+    };
+    const mx = (b.min[0] + b.max[0]) / 2 - dx, mz = (b.min[2] + b.max[2]) / 2 - dz;
+    const c = this.cellOf(mx * cos + mz * sin, -mx * sin + mz * cos);
     const a = this.atlas(c.id, c.ix, c.iz);
-    const cell = this.cell, size = cell / CLUSTER, u0 = c.ix * cell, v0 = c.iz * cell, F = 8;
+    const cell = this.cell, size = cell / CLUSTER, u0 = c.ix * cell, v0 = c.iz * cell;
     const cl = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+    let L: Float32Array;
     const top = (v: Float32Array, k: number) => {
-      v[k + 6] = cl((v[k] - u0) / cell, 0.001, 0.999) * TOP_W / W;
-      v[k + 7] = cl((v[k + 2] - v0) / cell, 0.001, 0.999) * TOP_W / H;
+      v[k + 6] = cl((L[k] - u0) / cell, 0.001, 0.999) * this.TOP_W / this.W;
+      v[k + 7] = cl((L[k + 2] - v0) / cell, 0.001, 0.999) * this.TOP_W / this.H;
     };
     if (!facades) {
+      L = local(b.vertices);
       for (let k = 0; k < b.vertices.length; k += F) top(b.vertices, k);
       return { rid: a.rid, vertices: b.vertices, indices: b.indices };
     }
@@ -182,13 +204,14 @@ export class FarAtlas {
     for (const x of b.batches) {
       for (let i = 0; i < x.indexCount; i++, o++) { const s = (idx[x.firstIndex + i] + x.baseVertex) * F; v.set(src.subarray(s, s + F), o * F); out[o] = o; }
     }
+    L = local(v);
     for (let t = 0; t + 2 < n; t += 3) {
       const p = t * F, q = p + F, r = q + F;
-      const ax = v[q] - v[p], ay = v[q + 1] - v[p + 1], az = v[q + 2] - v[p + 2];
-      const bx = v[r] - v[p], by = v[r + 1] - v[p + 1], bz = v[r + 2] - v[p + 2];
+      const ax = L[q] - L[p], ay = L[q + 1] - L[p + 1], az = L[q + 2] - L[p + 2];
+      const bx = L[r] - L[p], by = L[r + 1] - L[p + 1], bz = L[r + 2] - L[p + 2];
       let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
       const len = Math.hypot(nx, ny, nz);
-      const vx = v[p + 3] + v[q + 3] + v[r + 3], vy = v[p + 4] + v[q + 4] + v[r + 4], vz = v[p + 5] + v[q + 5] + v[r + 5];
+      const vx = L[p + 3] + L[q + 3] + L[r + 3], vy = L[p + 4] + L[q + 4] + L[r + 4], vz = L[p + 5] + L[q + 5] + L[r + 5];
       if (len < 1e-6) { nx = vx; ny = vy; nz = vz; } else {
         nx /= len; ny /= len; nz /= len;
         // the winding isn't known: the vertex normals say which side is out
@@ -198,17 +221,17 @@ export class FarAtlas {
       const f = Math.abs(nx) >= Math.abs(nz) ? (nx > 0 ? 0 : 1) : (nz > 0 ? 2 : 3);
       // the sector the wall belongs to: its centre, a little inside
       const hl = Math.hypot(nx, nz) || 1;
-      const cx = (v[p] + v[q] + v[r]) / 3 - (nx / hl) * 50, cz = (v[p + 2] + v[q + 2] + v[r + 2]) / 3 - (nz / hl) * 50;
+      const cx = (L[p] + L[q] + L[r]) / 3 - (nx / hl) * 50, cz = (L[p + 2] + L[q + 2] + L[r + 2]) / 3 - (nz / hl) * 50;
       const tx = cl(Math.floor((cx - u0) / size), 0, CLUSTER - 1), tz = cl(Math.floor((cz - v0) / size), 0, CLUSTER - 1);
       const ti = tz * CLUSTER + tx;
       const [y0, y1] = this.heightsOf(c.id, ti);
       const sx0 = u0 + tx * size, sz0 = v0 + tz * size;
-      const [rx, ry] = sideRect(ti, f);
+      const [rx, ry] = this.sideRect(ti, f);
       for (const k of [p, q, r]) {
-        const h = cl((f < 2 ? v[k + 2] - sz0 : v[k] - sx0) / size, 0.5 / TILE, 1 - 0.5 / TILE);
-        const y = cl((y1 - v[k + 1]) / (y1 - y0), 0.5 / SIDE_H, 1 - 0.5 / SIDE_H);
-        v[k + 6] = (rx + h * TILE) / W;
-        v[k + 7] = (ry + y * SIDE_H) / H;
+        const h = cl((f < 2 ? L[k + 2] - sz0 : L[k] - sx0) / size, 0.5 / this.TILE, 1 - 0.5 / this.TILE);
+        const y = cl((y1 - L[k + 1]) / (y1 - y0), 0.5 / this.SIDE_H, 1 - 0.5 / this.SIDE_H);
+        v[k + 6] = (rx + h * this.TILE) / this.W;
+        v[k + 7] = (ry + y * this.SIDE_H) / this.H;
       }
     }
     return { rid: a.rid, vertices: v, indices: out };
@@ -225,15 +248,15 @@ export class FarAtlas {
     let a = this.atlases.get(id);
     if (a) return a;
     const d = this.r.device;
-    const tex = d.createTexture({ size: [W, H], format: 'rgba8unorm', viewFormats: ['rgba8unorm-srgb'], mipLevelCount: MIPS, label: 'far atlas ' + id,
+    const tex = d.createTexture({ size: [this.W, this.H], format: 'rgba8unorm', viewFormats: ['rgba8unorm-srgb'], mipLevelCount: this.MIPS, label: 'far atlas ' + id,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST });
-    const fill = new Uint8Array(W * H * 4);
+    const fill = new Uint8Array(this.W * this.H * 4);
     for (let i = 0; i < fill.length; i += 4) fill.set(this.flatBytes, i);
-    let w = W, h = H;
-    for (let m = 0; m < MIPS; m++) { d.queue.writeTexture({ texture: tex, mipLevel: m }, fill, { bytesPerRow: w * 4 }, [w, h]); w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); }
+    let w = this.W, h = this.H;
+    for (let m = 0; m < this.MIPS; m++) { d.queue.writeTexture({ texture: tex, mipLevel: m }, fill, { bytesPerRow: w * 4 }, [w, h]); w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); }
     a = { tex, rid: RID_BASE + this.next++, ix, iz, tiers: new Int8Array(CLUSTER * CLUSTER).fill(-1), dirty: false, loaded: false };
     this.atlases.set(id, a);
-    this.r.textures.adopt(a.rid, tex, Math.round(W * H * 4 * 1.34));
+    this.r.textures.adopt(a.rid, tex, Math.round(this.W * this.H * 4 * 1.34));
     this.stats.atlases++;
     void this.load(id, a);
     return a;
@@ -313,7 +336,7 @@ export class FarAtlas {
     pass.setIndexBuffer(src.ibuf, 'uint32');
     // one pass: every view has its own region of the colour and depth targets
     for (let i = 0; i < 5; i++) {
-      const [x, y, w, h] = i === 0 ? [tx * TILE, tz * TILE, TILE, TILE] : [...sideRect(ti, i - 1), TILE, SIDE_H];
+      const [x, y, w, h] = i === 0 ? [tx * this.TILE, tz * this.TILE, this.TILE, this.TILE] : [...this.sideRect(ti, i - 1), this.TILE, this.SIDE_H];
       pass.setViewport(x, y, w, h, 0, 1);
       pass.setScissorRect(x, y, w, h);
       pass.setBindGroup(0, this.groups[i]);
@@ -359,7 +382,7 @@ export class FarAtlas {
       pipe = d.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: fmt }] }, primitive: { topology: 'triangle-list' } });
       if (srgb) this.mipPipeSrgb = pipe; else this.mipPipe = pipe;
     }
-    for (let m = 1; m < MIPS; m++) {
+    for (let m = 1; m < this.MIPS; m++) {
       const src = a.tex.createView({ format: fmt, baseMipLevel: m - 1, mipLevelCount: 1 });
       const dst = a.tex.createView({ format: fmt, baseMipLevel: m, mipLevelCount: 1 });
       const g = d.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: src }, { binding: 1, resource: this.sampler }] });
@@ -368,18 +391,18 @@ export class FarAtlas {
     }
   }
 
-  private key(id: string) { return `far-${this.worldKey}-${id}-v${VERSION}`; }
+  private key(id: string) { return `far-${this.worldKey}-${id}${this.TILE !== TILE ? '-t' + this.TILE : ''}-v${VERSION}`; }
 
   /** A saved atlas: [u32 version][16 x i8 tiers][W*H*4 rgba of level 0]. */
   private async load(id: string, a: Atlas) {
     try {
       const res = await this.exec.submit('far:' + id, { type: 'cacheGet', key: this.key(id) }, 5e5);
-      if (res.type !== 'blob' || !res.bytes || res.bytes.length !== 4 + 16 + W * H * 4) return;
+      if (res.type !== 'blob' || !res.bytes || res.bytes.length !== 4 + 16 + this.W * this.H * 4) return;
       if (new DataView(res.bytes.buffer, res.bytes.byteOffset).getUint32(0, true) !== VERSION) return;
       const tiers = new Int8Array(res.bytes.buffer, res.bytes.byteOffset + 4, 16);
       // a tile baked since the load started is newer than the saved one: keep it
       const d = this.r.device;
-      d.queue.writeTexture({ texture: a.tex }, res.bytes.subarray(20), { bytesPerRow: W * 4 }, [W, H]);
+      d.queue.writeTexture({ texture: a.tex }, res.bytes.subarray(20), { bytesPerRow: this.W * 4 }, [this.W, this.H]);
       for (let i = 0; i < 16; i++) if (a.tiers[i] < 0 || (tiers[i] >= 0 && tiers[i] < a.tiers[i])) a.tiers[i] = tiers[i];
       const enc = d.createCommandEncoder();
       this.mips(enc, a, false);
@@ -394,13 +417,13 @@ export class FarAtlas {
       if (!a.dirty) continue;
       a.dirty = false;
       const d = this.r.device;
-      const buf = d.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const buf = d.createBuffer({ size: this.W * this.H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const enc = d.createCommandEncoder();
-      enc.copyTextureToBuffer({ texture: a.tex }, { buffer: buf, bytesPerRow: W * 4 }, [W, H]);
+      enc.copyTextureToBuffer({ texture: a.tex }, { buffer: buf, bytesPerRow: this.W * 4 }, [this.W, this.H]);
       d.queue.submit([enc.finish()]);
       try {
         await buf.mapAsync(GPUMapMode.READ);
-        const out = new Uint8Array(4 + 16 + W * H * 4);
+        const out = new Uint8Array(4 + 16 + this.W * this.H * 4);
         new DataView(out.buffer).setUint32(0, VERSION, true);
         out.set(new Uint8Array(a.tiers.buffer), 4);
         out.set(new Uint8Array(buf.getMappedRange()), 20);
