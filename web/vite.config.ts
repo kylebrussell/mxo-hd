@@ -79,6 +79,8 @@ export default defineConfig(({ mode }) => ({
     headers: { 'Document-Policy': 'js-profiling' },
     proxy: { '/proxy': { target: `http://127.0.0.1:${process.env.MXO_PROXY_PORT ?? 5175}`, ws: true, rewrite: (p: string) => p.replace(/^\/proxy/, '') } },
   },
-  build: { rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html'), chars: resolve(__dirname, 'chars.html') } } },
+  // docs/PERF.md: ES2022 keeps native class fields; the default es2020 lowered every field to a defineProperty helper
+  // call (__publicField), a top self time in the parsers. Every WebGPU browser runs ES2022.
+  build: { target: 'es2022', rollupOptions: { input: { main: resolve(__dirname, 'index.html'), play: resolve(__dirname, 'play.html'), chars: resolve(__dirname, 'chars.html') } } },
   test: { include: ['tests/**/*.test.ts'] },
 }) as any);

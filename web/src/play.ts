@@ -232,6 +232,8 @@ async function useInstall(fs: InstallFS) {
   // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
   if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
   pool = openExecutor(fs, renderer.supportsBC, params.has('workers') ? { workers: Number(params.get('workers')) } : {});
+  // the spawn's sectors (priority = distance, < 1500) and their textures (d / 4 + 100) first, alone (src/workers/pool.ts)
+  { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
   if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });

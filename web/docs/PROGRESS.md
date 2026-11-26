@@ -3,6 +3,24 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-25: Performance, round 2 (docs/PERF.md, paired runs)
+
+- **Method:** the machine was under load from other agents, so the baseline and the optimised build alternate run by
+  run (`tools/perf-run.mjs --url`, one preview per build).
+- **Results, paired medians:**
+  - login → controllable: cold 14.6 s → 5.2 s, warm 8.5 s → 2.6 s;
+  - select → controllable, warm: 7.8 s → 1.26 s (6.2x);
+  - running: hitches over 50 ms 52–92 → 0–1.9 per minute, frame p99 67 → 17–25 ms.
+- **Changes:**
+  - the HUD's decoded layouts and art are kept per install;
+  - build target ES2022 (no class-field helper calls);
+  - HUD flip-books write only on a frame change;
+  - an urgent lane in the worker queue for the spawn's sectors and textures;
+  - one buffer per character model, so shadow and motion passes draw a character in one call.
+- **Reverted:** a worker-side interlock parse. Cloning the result cost as much as the parse.
+- **Checks:** `?e2e=fight` passes; screenshots of the merged character buffers look right (kept outside the repo).
+  tsc and the 529 unit tests are clean.
+
 ## 2026-11-25: Performance, round 1 (docs/PERF.md)
 
 - **Harness:** `?e2e=perf` times login → first controllable frame by phase, then 30 s standing at Mara and a fixed

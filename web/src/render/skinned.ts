@@ -143,8 +143,13 @@ struct C { lightViewProj: mat4x4f };
 const STRIDE = 64; // pos 12, normal 12, uv 8, uv2 8, weights 16, joints u16x4 8
 
 interface TexViews { gamma: GPUTextureView; linear: GPUTextureView; tex?: GPUTexture; bytes?: number }
-interface GpuPiece { piece: CharacterPiece; vbuf: GPUBuffer; ibuf: GPUBuffer; mu: GPUBuffer; count: number; group: GPUBindGroup; linearGroup: GPUBindGroup; blend: boolean; twoSided: boolean }
-interface GpuModel { model: CharacterModel; pieces: GpuPiece[]; refs: number }
+/** A piece's indices are `count` from `first` in its model's shared index buffer (uint32, model-wide vertex numbers). */
+interface GpuPiece { piece: CharacterPiece; first: number; mu: GPUBuffer; count: number; group: GPUBindGroup; linearGroup: GPUBindGroup; blend: boolean; twoSided: boolean }
+/**
+ * docs/PERF.md: one vertex and one index buffer per model, the opaque pieces first: the shadow and motion passes draw
+ * them in one call (`solid` indices from 0), the main pass per piece for its material, without rebinding buffers.
+ */
+interface GpuModel { model: CharacterModel; pieces: GpuPiece[]; refs: number; vbuf: GPUBuffer; ibuf: GPUBuffer; solid: number }
 interface GpuInstance {
   character: Character; gpu: GpuModel; uniform: GPUBuffer; bones: GPUBuffer; group: GPUBindGroup; matrix: Float32Array;
   /** previous frame's model matrix and palette (motion vectors) */
@@ -297,7 +302,8 @@ export class CharacterRenderer {
     this.instances.delete(c);
     this.characters.splice(this.characters.indexOf(c), 1);
     if (--inst.gpu.refs === 0) {
-      for (const p of inst.gpu.pieces) { p.vbuf.destroy(); p.ibuf.destroy(); p.mu.destroy(); this.gpuBytes -= p.vbuf.size + p.ibuf.size; }
+      for (const p of inst.gpu.pieces) p.mu.destroy();
+      inst.gpu.vbuf.destroy(); inst.gpu.ibuf.destroy(); this.gpuBytes -= inst.gpu.vbuf.size + inst.gpu.ibuf.size;
       this.models.delete(inst.gpu.model);
     }
   }
@@ -371,13 +377,11 @@ export class CharacterRenderer {
       }
       inst.uploaded = false;
       if (!inst.character.visible || inst.culled) continue;
+      if (!inst.gpu.solid) continue;
       pass.setBindGroup(1, inst.group);
-      for (const p of inst.gpu.pieces) {
-        if (p.blend) continue;
-        pass.setVertexBuffer(0, p.vbuf);
-        pass.setIndexBuffer(p.ibuf, 'uint16');
-        pass.drawIndexed(p.count);
-      }
+      pass.setVertexBuffer(0, inst.gpu.vbuf);
+      pass.setIndexBuffer(inst.gpu.ibuf, 'uint32');
+      pass.drawIndexed(inst.gpu.solid);
     }
   }
 
@@ -391,14 +395,12 @@ export class CharacterRenderer {
       if (!inst.character.visible) continue;
       const p0 = inst.character.position;
       if (!ctx.visible([p0[0] - 150, p0[1] - 50, p0[2] - 150], [p0[0] + 150, p0[1] + 250, p0[2] + 150])) continue;
+      if (!inst.gpu.solid) continue;
       pass.setBindGroup(1, inst.group);
-      for (const p of inst.gpu.pieces) {
-        if (p.blend) continue;
-        pass.setVertexBuffer(0, p.vbuf);
-        pass.setIndexBuffer(p.ibuf, 'uint16');
-        pass.drawIndexed(p.count);
-        ctx.stats.drawCalls++; ctx.stats.triangles += p.count / 3;
-      }
+      pass.setVertexBuffer(0, inst.gpu.vbuf);
+      pass.setIndexBuffer(inst.gpu.ibuf, 'uint32');
+      pass.drawIndexed(inst.gpu.solid);
+      ctx.stats.drawCalls++; ctx.stats.triangles += inst.gpu.solid / 3;
     }
   }
 
@@ -428,14 +430,14 @@ export class CharacterRenderer {
       for (const inst of this.instances.values()) {
         if (!inst.character.visible || inst.culled) continue;
         pass.setBindGroup(1, inst.group);
+        let buffers = false;
         for (const p of inst.gpu.pieces) {
           if ((phase === 'blend') !== p.blend) continue;
           const pipe = p.blend ? this.pipes.blend : p.twoSided ? this.pipes.opaque2 : this.pipes.opaque;
           if (pipe !== bound) { pass.setPipeline(pipe); bound = pipe; }
           pass.setBindGroup(2, linear ? p.linearGroup : p.group);
-          pass.setVertexBuffer(0, p.vbuf);
-          pass.setIndexBuffer(p.ibuf, 'uint16');
-          pass.drawIndexed(p.count);
+          if (!buffers) { pass.setVertexBuffer(0, inst.gpu.vbuf); pass.setIndexBuffer(inst.gpu.ibuf, 'uint32'); buffers = true; }
+          pass.drawIndexed(p.count, 1, p.first);
           draws++; tris += p.count / 3;
         }
       }
@@ -448,26 +450,29 @@ export class CharacterRenderer {
     if (g) return g;
     const d = this.device;
     for (const [rid, bytes] of model.textures) this.texture(rid, bytes);
-    const pieces: GpuPiece[] = model.pieces.map((piece) => {
+    // Opaque pieces first, so their indices are one range from 0 (the shadow and motion passes' single draw).
+    const order = [...model.pieces].sort((a, b) => Number(a.material.traits.alphaBlend) - Number(b.material.traits.alphaBlend));
+    let vertices = 0, indexCount = 0;
+    for (const p of order) { vertices += p.lod.vertexCount; indexCount += p.lod.indices.length; }
+    const buf = new ArrayBuffer(Math.max(STRIDE, vertices * STRIDE));
+    const f = new Float32Array(buf), u = new Uint16Array(buf);
+    const all = new Uint32Array(Math.max(1, indexCount));
+    let base = 0, first = 0, solid = 0;
+    const pieces: GpuPiece[] = order.map((piece) => {
       const l = piece.lod;
-      const buf = new ArrayBuffer(l.vertexCount * STRIDE);
-      const f = new Float32Array(buf), u = new Uint16Array(buf);
       for (let v = 0; v < l.vertexCount; v++) {
-        const o = (v * STRIDE) / 4;
+        const o = ((base + v) * STRIDE) / 4;
         f.set(l.positions.subarray(v * 3, v * 3 + 3), o);
         f.set(l.normals.subarray(v * 3, v * 3 + 3), o + 3);
         f.set(l.uvs.subarray(v * 2, v * 2 + 2), o + 6);
         f.set(l.uvs2.subarray(v * 2, v * 2 + 2), o + 8);
         f.set(l.weights.subarray(v * 4, v * 4 + 4), o + 10);
-        u.set(piece.joints.subarray(v * 4, v * 4 + 4), (v * STRIDE + 56) / 2);
+        u.set(piece.joints.subarray(v * 4, v * 4 + 4), ((base + v) * STRIDE + 56) / 2);
       }
-      const vbuf = d.createBuffer({ size: buf.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-      d.queue.writeBuffer(vbuf, 0, buf);
-      const idx = new Uint16Array((l.indices.length + 1) & ~1);
-      idx.set(l.indices);
-      const ibuf = d.createBuffer({ size: Math.max(4, idx.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-      d.queue.writeBuffer(ibuf, 0, idx);
-      this.gpuBytes += vbuf.size + ibuf.size;
+      const start = first;
+      for (let i = 0; i < l.indices.length; i++) all[first + i] = l.indices[i] + base;
+      first += l.indices.length; base += l.vertexCount;
+      if (!piece.material.traits.alphaBlend) solid = first;
       const m = piece.material;
       const tr = m.traits;
       const mu = d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -482,9 +487,14 @@ export class CharacterRenderer {
         { binding: 2, resource: ((m.cmap && this.textures.get(m.cmap)) || this.black).gamma },
         { binding: 3, resource: ((m.decal && this.textures.get(m.decal)) || this.clear)[k] },
       ] });
-      return { piece, vbuf, ibuf, mu, count: l.indices.length, group: views('gamma'), linearGroup: views('linear'), blend: tr.alphaBlend, twoSided: tr.twoSided };
+      return { piece, first: start, mu, count: l.indices.length, group: views('gamma'), linearGroup: views('linear'), blend: tr.alphaBlend, twoSided: tr.twoSided };
     });
-    g = { model, pieces, refs: 0 };
+    const vbuf = d.createBuffer({ size: buf.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(vbuf, 0, buf);
+    const ibuf = d.createBuffer({ size: all.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(ibuf, 0, all);
+    this.gpuBytes += vbuf.size + ibuf.size;
+    g = { model, pieces, refs: 0, vbuf, ibuf, solid };
     this.models.set(model, g);
     return g;
   }

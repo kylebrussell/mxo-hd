@@ -88,6 +88,11 @@ try {
     const r = await c.send('Runtime.evaluate', { expression: 'window.mxoPlay?.state?.e2e?.finished ? JSON.stringify(window.mxoPlay.state.e2e) : null', returnByValue: true }).catch(() => null);
     if (r?.result?.value) { result = JSON.parse(r.result.value); break; }
   }
+  // --shot: a screenshot of the page as the run ended (game textures: it goes to --out, never the repo)
+  if (args.shot) {
+    const shot = await c.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 }).catch(() => null);
+    if (shot?.data) writeFileSync(join(out, `${label}.jpg`), Buffer.from(shot.data, 'base64'));
+  }
   const lines = await c.send('Runtime.evaluate', { expression: 'JSON.stringify(window.mxoPlay?.state?.lines ?? [])', returnByValue: true }).catch(() => null);
   if (args.trace) {
     const done = new Promise((r) => traceDone = r);

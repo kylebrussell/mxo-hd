@@ -66,10 +66,29 @@ export interface HudLayouts {
   colors: Map<string, ColorEntry>;
   strings: Map<number, string>;
   timings: Record<string, number>;
+  /** Cached for the install (loadHudLayouts): closing a HUD keeps the art. */
+  shared?: boolean;
 }
 
+/**
+ * docs/PERF.md: the decoded layouts, art (with its tinted copies) and fonts, once per install. Every world session
+ * remounts the HUD; decoding and tinting again cost ~0.2 s of main thread while the world loaded. Shared, so the HUD
+ * leaves the art's object URLs alone when it closes.
+ */
+const hudLayoutCache = new WeakMap<AssetStore, Promise<HudLayouts>>();
+
 /** Reads, decodes and checks the HUD's layouts, preloads their art and the bitmap fonts. Throws if a required layout is unusable. */
-export async function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
+export function loadHudLayouts(store: AssetStore): Promise<HudLayouts> {
+  let p = hudLayoutCache.get(store);
+  if (!p) {
+    p = readHudLayouts(store).then((l) => ({ ...l, shared: true }));
+    p.catch(() => hudLayoutCache.delete(store));
+    hudLayoutCache.set(store, p);
+  }
+  return p;
+}
+
+async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const t0 = performance.now();
   const errors: string[] = [];
   const layouts: HudLayouts['layouts'] = {};
@@ -1037,7 +1056,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       for (const m of mods) try { m.close?.(); } catch { /* a module that failed to close must not keep the HUD up */ }
       gfx?.dispose();
       for (const p of placed.values()) p.view.destroy();
-      if (!keepArt) L.art.destroy();
+      if (!keepArt && !L.shared) L.art.destroy();
       root.innerHTML = ''; root.classList.remove('mxo-hud', 'mxo-hud-uia');
     },
     destroy() { this.close(false); },

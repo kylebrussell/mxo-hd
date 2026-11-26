@@ -229,6 +229,118 @@ passed on the rerun; on the baseline build it passes. tsc and the 529 unit tests
 | **s-cold (median of 2)** | 628 | 484 | 193 | 233 |
 | **s-warm (median of 3)** | 840 | 485 | 192 | 233 |
 
+## Round 2: paired runs under machine load
+
+Later in the day other agents kept the machine at about 60% CPU, and every function got about 2x slower in both builds.
+Numbers from different hours don't compare, so from here the baseline (`EB-*`, port 5182) and optimised (`EO-*`, port
+5181) builds alternate run by run against the same server. Each build has its own profile and OPFS origin.
+
+| Change | Where |
+|---|---|
+| The HUD's decoded layouts, art (with its tinted copies) and fonts are kept per install; a world change remounts without decoding again | ui/uia/hud.ts `loadHudLayouts` |
+| Build target ES2022: native class fields, not a `__publicField` defineProperty call per field (that helper was a top self time in the parsers) | vite.config.ts |
+| HUD flip-book animations write styles only when their frame changes (every element every 50 ms was the HUD's top self time) | ui/uia/render.ts |
+| Urgent lane in the job queue: while a job with priority < 1600 (the spawn's sectors, near textures) is queued or running, nothing else starts | workers/pool.ts `urgentBelow`, play.ts (`&urgent=0` turns it off) |
+| One vertex and one index buffer per character model, opaque pieces first: the shadow and motion passes draw a character in one call (was about 12) | render/skinned.ts |
+
+Tried and reverted: parsing the combat interlock (ILDB) in a worker. Its result is a large object graph, and
+deserialising it on the main thread (`HandlePostMessage`) cost the same ~300 ms as the parse. It also landed in the
+world load instead of at character select.
+
+**Before → after, paired (medians):**
+
+| Metric | Baseline | Now | Factor |
+|---|---:|---:|---:|
+| Login → controllable, cold | 14,643 ms | 5,211 ms | 2.8x |
+| Login → controllable, warm | 8,530 ms | 2,554 ms | 3.3x |
+| Select → controllable, cold | 13,176 ms | 3,913 ms | 3.4x |
+| Select → controllable, warm | 7,781 ms | 1,257 ms | 6.2x |
+| Running: hitches over 50 ms per minute (cold / warm) | 92.4 / 52.4 | 0 / 1.9 | 28x+ |
+| Running: frame p99 (cold / warm) | 66.8 / 66.7 ms | 25.1 / 17.0 ms | 2.7x / 3.9x |
+| Running: longest frame (cold / warm) | 116.7 / 150 ms | 33.6 / 50.1 ms | 3x+ |
+| Running: CPU per frame p95 (cold / warm) | 18.9 / 16.7 ms | 9.3 / 11.6 ms | 2x / 1.4x |
+| Standing: CPU per frame p95 (cold / warm) | 14.2 / 14.7 ms | 8.2 / 9.4 ms | 1.7x / 1.6x |
+| Standing: frame p99 | 33.2–33.3 ms | 16.9 ms (vsync) | 2x |
+
+**Load** (ms after the login click; phases in ms)
+
+| run | controllable | settled | select→controllable | spawn→world created | world ready | nav (from cooked) | ready→first frame | long frames total | blocking | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| EB-cold1 | 15,587 | 20,978 | 14,096 | 2,597 | 7,752 | 2,326 | 3,393 | 5,073 | 1,265 | 727 |
+| EB-cold2 | 13,699 | 18,896 | 12,256 | 1,237 | 5,916 | 2,656 | 4,004 | 4,288 | 1,007 | 670 |
+| EB-warm1 | 9,419 | 9,476 | 8,327 | 1,506 | 2,665 | 2,662 | 3,768 | 3,838 | 1,095 | 593 |
+| EB-warm2 | 7,842 | 7,877 | 6,923 | 1,355 | 2,181 | 2,199 | 3,072 | 3,112 | 933 | 495 |
+| EB-warm3 | 8,530 | 8,571 | 7,781 | 1,346 | 2,720 | 2,411 | 3,363 | 3,790 | 1,271 | 639 |
+| EO-cold1 | 4,843 | 18,159 | 3,767 | 14 | 3,002 | 198 | 21 | 1,253 | 144 | 257 |
+| EO-cold2 | 5,578 | 18,325 | 4,058 | 119 | 3,556 | 449 | 24 | 2,344 | 1,241 | 515 |
+| EO-warm1 | 2,554 | 4,493 | 1,257 | 27 | 902 | 360 | 42 | 1,307 | 630 | 388 |
+| EO-warm2 | 3,560 | 6,130 | 1,705 | 34 | 1,202 | 414 | 54 | 2,181 | 918 | 513 |
+| EO-warm3 | 2,515 | 5,184 | 1,183 | 7 | 779 | 683 | 44 | 1,614 | 632 | 371 |
+| **EB-cold (median of 2)** | 14,643 | 19,937 | 13,176 | 1,917 | 6,834 | 2,491 | 3,699 | 4,681 | 1,136 | 698 |
+| **EB-warm (median of 3)** | 8,530 | 8,571 | 7,781 | 1,355 | 2,665 | 2,411 | 3,363 | 3,790 | 1,095 | 593 |
+| **EO-cold (median of 2)** | 5,211 | 18,242 | 3,913 | 67 | 3,279 | 324 | 23 | 1,799 | 693 | 386 |
+| **EO-warm (median of 3)** | 2,554 | 5,184 | 1,257 | 27 | 902 | 414 | 44 | 1,614 | 632 | 388 |
+
+**Standing at Mara** (ms per frame)
+
+| run | CPU p50 | CPU p95 | CPU p99 | GPU p95 | frame p99 | hitches >50 ms / min | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| EB-cold1 | 8.9 | 14.3 | 16.8 | 4.6 | 33.2 | 0.0 | 33.5 |
+| EB-cold2 | 9.6 | 14.1 | 17.4 | 4.6 | 33.2 | 0.0 | 33.6 |
+| EB-warm1 | 9.8 | 14.7 | 17.4 | 4.7 | 33.3 | 0.0 | 33.5 |
+| EB-warm2 | 13.2 | 16.9 | 19.2 | 4.8 | 33.4 | 0.0 | 50.0 |
+| EB-warm3 | 9.9 | 13.9 | 16.9 | 4.8 | 33.3 | 2.0 | 66.9 |
+| EO-cold1 | 3.5 | 5.7 | 9.6 | 5.1 | 16.8 | 0.0 | 33.3 |
+| EO-cold2 | 6.9 | 10.7 | 12.5 | 4.5 | 16.9 | 0.0 | 18.3 |
+| EO-warm1 | 5.0 | 8.0 | 9.8 | 5.0 | 16.9 | 0.0 | 17.7 |
+| EO-warm2 | 5.8 | 9.6 | 11.6 | 4.9 | 16.9 | 0.0 | 33.5 |
+| EO-warm3 | 5.7 | 9.4 | 11.7 | 4.9 | 16.9 | 0.0 | 17.2 |
+| **EB-cold (median of 2)** | 9.3 | 14.2 | 17.1 | 4.6 | 33.2 | 0.0 | 33.5 |
+| **EB-warm (median of 3)** | 9.9 | 14.7 | 17.4 | 4.8 | 33.3 | 0.0 | 50.0 |
+| **EO-cold (median of 2)** | 5.2 | 8.2 | 11.1 | 4.8 | 16.9 | 0.0 | 25.8 |
+| **EO-warm (median of 3)** | 5.7 | 9.4 | 11.6 | 4.9 | 16.9 | 0.0 | 17.7 |
+
+**Running the route** (ms per frame)
+
+| run | CPU p50 | CPU p95 | CPU p99 | GPU p95 | frame p99 | hitches >50 ms / min | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| EB-cold1 | 14.4 | 19.9 | 23.9 | 7.2 | 66.8 | 113.8 | 100.1 |
+| EB-cold2 | 12.6 | 17.8 | 20.6 | 5.7 | 66.7 | 71.0 | 133.3 |
+| EB-warm1 | 11.6 | 16.7 | 19.6 | 4.8 | 66.6 | 52.0 | 100.3 |
+| EB-warm2 | 10.8 | 16.4 | 20.1 | 5.2 | 66.7 | 52.4 | 150.0 |
+| EB-warm3 | 12.6 | 17.5 | 20.9 | 5.7 | 66.7 | 64.0 | 150.1 |
+| EO-cold1 | 3.9 | 7.5 | 10.7 | 4.9 | 16.9 | 0.0 | 17.3 |
+| EO-cold2 | 6.6 | 11.0 | 14.5 | 4.5 | 33.2 | 0.0 | 50.0 |
+| EO-warm1 | 7.0 | 11.8 | 14.7 | 4.5 | 17.0 | 0.0 | 33.5 |
+| EO-warm2 | 5.7 | 11.4 | 14.3 | 4.9 | 16.9 | 1.9 | 133.3 |
+| EO-warm3 | 6.4 | 11.6 | 14.8 | 4.5 | 33.3 | 5.7 | 50.1 |
+| **EB-cold (median of 2)** | 13.5 | 18.9 | 22.3 | 6.5 | 66.8 | 92.4 | 116.7 |
+| **EB-warm (median of 3)** | 11.6 | 16.7 | 20.1 | 5.2 | 66.7 | 52.4 | 150.0 |
+| **EO-cold (median of 2)** | 5.3 | 9.3 | 12.6 | 4.7 | 25.1 | 0.0 | 33.6 |
+| **EO-warm (median of 3)** | 6.4 | 11.6 | 14.7 | 4.5 | 17.0 | 1.9 | 50.1 |
+
+**Memory** (MiB)
+
+| run | JS heap loaded | JS heap after run | GPU loaded | GPU after run |
+|---|---:|---:|---:|---:|
+| EB-cold1 | 509 | 401 | 192 | 231 |
+| EB-cold2 | 578 | 564 | 192 | 231 |
+| EB-warm1 | 398 | 385 | 190 | 231 |
+| EB-warm2 | 450 | 410 | 190 | 231 |
+| EB-warm3 | 609 | 430 | 190 | 231 |
+| EO-cold1 | 641 | 378 | 192 | 232 |
+| EO-cold2 | 520 | 376 | 192 | 231 |
+| EO-warm1 | 410 | 411 | 192 | 232 |
+| EO-warm2 | 462 | 443 | 191 | 232 |
+| EO-warm3 | 666 | 592 | 192 | 231 |
+| **EB-cold (median of 2)** | 543 | 482 | 192 | 231 |
+| **EB-warm (median of 3)** | 450 | 410 | 190 | 231 |
+| **EO-cold (median of 2)** | 580 | 377 | 192 | 232 |
+| **EO-warm (median of 3)** | 462 | 443 | 192 | 232 |
+
+A traced warm load on this build (`tools/perf-run.mjs --trace`, main-thread tasks over 150 ms) still has one, the
+HUD build (`mountUiaHud`, 0.2 s, mostly `tinted`: a PNG encode per tinted sprite on the first mount after install).
+
 ## What bounds the metrics that didn't reach 10x
 
 - **Load, warm (2.1 s; 10x would be about 0.6 s).** About 1.0 s of it is the dev harness's character select: it
@@ -253,8 +365,9 @@ passed on the rerun; on the baseline build it passes. tsc and the 529 unit tests
 
 ## Next
 
-1. Move the combat interlock parse (`parseIldb`, 0.3 s at character select) into a worker, and cache the HUD's tinted
-   skin art across mounts (`mountUiaHud`, 0.18 s while the world loads).
+1. The first HUD mount's tints (0.2 s): CSS multiply with an alpha mask instead of a PNG encode per sprite, or cache
+   them in OPFS like the UI art. The interlock parse needs a smaller result (moves indexed lazily) before a worker
+   helps, because cloning the parsed result costs as much as parsing it.
 2. GPU render bundles for the world's main and shadow passes: `World.draw` and `drawShadow` plus the culling are still
    the largest per-frame cost, about 1–1.5 ms.
 3. OPFS: one file per sector neighbourhood (or per world) for the near ring, so a warm load is one read. Also try

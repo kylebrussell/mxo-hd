@@ -16,6 +16,8 @@ export interface Executor {
   readonly queued: number;
   readonly running: number;
   readonly size: number;
+  /** Priorities below this are urgent: nothing else starts while one is queued or running (QueueExecutor). */
+  urgentBelow: number;
   /** Reject every queued job (running ones finish): a world leaving a shared pool. */
   cancelQueued(): void;
   dispose(): void;
@@ -29,6 +31,13 @@ abstract class QueueExecutor implements Executor {
   protected queue = new Map<string, Pending>();
   protected seq = 0;
   running = 0;
+  /**
+   * docs/PERF.md: jobs with a priority below this are urgent (the sectors and textures the player waits for). While one
+   * is queued or running no other job starts, so they don't share the disk and the 6 dev-route connections with far
+   * work. Infinity (the default) turns it off.
+   */
+  urgentBelow = Infinity;
+  private urgentRunning = 0;
   abstract readonly size: number;
   protected abstract slotsFree(): boolean;
   protected abstract start(p: Pending): void;
@@ -58,7 +67,16 @@ abstract class QueueExecutor implements Executor {
     while (this.queue.size && this.slotsFree()) {
       let best: Pending | undefined;
       for (const p of this.queue.values()) if (!best || p.priority < best.priority || (p.priority === best.priority && p.seq < best.seq)) best = p;
+      const urgent = best!.priority < this.urgentBelow;
+      if (!urgent && this.urgentRunning > 0) return;
       this.queue.delete(best!.key);
+      if (urgent) {
+        this.urgentRunning++;
+        const done = () => { this.urgentRunning--; };
+        const { resolve, reject } = best!;
+        best!.resolve = (r) => { done(); resolve(r); };
+        best!.reject = (e) => { done(); reject(e); };
+      }
       this.start(best!);
     }
   }

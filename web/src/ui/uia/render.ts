@@ -110,7 +110,7 @@ export class UiaView {
   /** Design-space bounds of the rendered roots. */
   readonly box: Rect;
   private byName = new Map<string, UiaNode[]>();
-  private anims: { el: HTMLElement; img: UiaImage; w: number; h: number; t0: number; total: number }[] = [];
+  private anims: { el: HTMLElement; img: UiaImage; w: number; h: number; t0: number; total: number; shown?: unknown }[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(readonly layout: UiaLayout, readonly ctx: UiaCtx, roots: UiaWidget[], readonly id: string) {
@@ -448,16 +448,21 @@ export class UiaView {
   }
 
   private tick() {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const now = performance.now();
     for (const a of this.anims) {
       if (!a.el.isConnected) continue;
       let t = (now - a.t0) % a.total;
       let k = a.img.keys[0];
       for (const key of a.img.keys) { k = key; t -= Math.max(1, key.ms); if (t < 0) break; }
+      // docs/PERF.md: only when the frame changed (every 50 ms for every flip-book was the HUD's top self time)
+      if (a.shown === k) continue;
       const tex = this.ctx.art.get(a.img.rid);
       if (!tex) continue;
-      a.el.style.backgroundPosition = spriteStyle(tex, { x: k.sx, y: k.sy, w: a.img.src.w, h: a.img.src.h }, a.w, a.h).position;
-      a.el.style.backgroundSize = spriteStyle(tex, { x: k.sx, y: k.sy, w: a.img.src.w, h: a.img.src.h }, a.w, a.h).size;
+      a.shown = k;
+      const st = spriteStyle(tex, { x: k.sx, y: k.sy, w: a.img.src.w, h: a.img.src.h }, a.w, a.h);
+      a.el.style.backgroundPosition = st.position;
+      a.el.style.backgroundSize = st.size;
     }
   }
 
