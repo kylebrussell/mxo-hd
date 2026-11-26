@@ -90,6 +90,9 @@ interface GpuBundle {
   sb?: (RecordedBundle | undefined)[];
   /** Blended and decal batches: drawn per frame (sorted / after the ground), not in the bundle. */
   special?: GpuBatch[];
+  /** [lod] Cross-fade: when it started fading in (ms), and its fade uniform. */
+  fadeIn?: number;
+  fadeBuf?: GPUBuffer; fadeGroup?: GPUBindGroup;
   /** [lod] First GPU-culling record of its batches (one per batch, in batch order), when culling is on. */
   slot0?: number;
   cullCount?: number;
@@ -102,6 +105,8 @@ export const HORIZON = 400000;
 /** [lod] The far-LOD silhouettes' style: the flat one, but textured (the cluster atlas) and lit. */
 const FAR_STYLE = { ...FLAT_STYLE, flat: false };
 const CLUSTER_SIDE = 4;
+/** [lod] Cross-fade length (ms). */
+const FADE_MS = 500;
 /** Far tiers fetched at once for background bakes. */
 const BG_BAKES = 3;
 /** With the other districts shown: far enough for International (~11 km off in district-offsets.json). */
@@ -116,6 +121,8 @@ interface SectorState {
   d: number;
   ext: LayerState; int: LayerState; slod: LayerState;
   extWant: number; intWant: string | null; slodWant: boolean;
+  /** [lod] Bundles fading out (cross-fade); `keep`: still the sector's (a silhouette under an exterior), not destroyed. */
+  outs?: { g: GpuBundle; start: number; keep: boolean }[];
 }
 
 export interface WorldStats {
@@ -404,6 +411,41 @@ export class World implements Drawable {
 
   private horizonOn(): boolean { return !!this.r.settings?.settings.cityHorizon; }
 
+  private fadeOn(): boolean { return !!this.r.settings?.settings.lodFade; }
+
+  /** [lod] A bundle leaving: drawn fading out for FADE_MS (`keep`: it stays the sector's, just not drawn after). */
+  private fadeOut(s: SectorState, g: GpuBundle, keep: boolean): void {
+    (s.outs ??= []).push({ g, start: performance.now(), keep });
+  }
+
+  /** [lod] Draws a bundle dithered (fading in or out at `t`); false when its dithered pipelines aren't ready. */
+  private drawFading(pass: GPURenderPassEncoder, g: GpuBundle, t: number, incoming: boolean, f: FrameContext): boolean {
+    const d = this.r.device;
+    if (!g.fadeBuf) {
+      g.fadeBuf = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      g.fadeGroup = d.createBindGroup({ layout: this.r.fadeLayout, entries: [{ binding: 0, resource: { buffer: g.fadeBuf } }] });
+    }
+    const pipes: GPURenderPipeline[] = [];
+    for (const b of g.batches) {
+      if (b.blended || b.desc.decal) { pipes.push(undefined as never); continue; }
+      const p = this.r.worldPipelineAsync(b.layout, b.desc, true);
+      if (p instanceof Promise) return false;
+      pipes.push(p);
+    }
+    d.queue.writeBuffer(g.fadeBuf, 0, new Float32Array([t, incoming ? 1 : 0, 0, 0]));
+    pass.setBindGroup(0, f.frameGroup);
+    let boundV = -1;
+    g.batches.forEach((b, k) => {
+      if (b.blended || b.desc.decal) return;
+      pass.setPipeline(pipes[k]);
+      if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+      this.bindMaterial(pass, b);
+      pass.setBindGroup(b.layout === LAYOUT_PNTL ? 3 : 2, g.fadeGroup!);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+    });
+    return true;
+  }
+
   /**
    * [lod] Textured far LOD: switching it reloads the silhouettes (they're made with or without atlas uvs); bakes two
    * queued sectors a frame, and in the background brings in the far tier of one never-baked sector at a time.
@@ -546,7 +588,12 @@ export class World implements Drawable {
     if (want === null) {
       if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
       if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
-      if (L.shown) { this.destroy(L.shown); L.shown = undefined; }
+      if (L.shown) {
+        // [lod] the exterior leaving: it fades out while the silhouette under it fades in
+        if (layer === 'ext' && this.fadeOn()) { this.fadeOut(s, L.shown, false); if (s.slod.shown) s.slod.shown.fadeIn = performance.now(); }
+        else this.destroy(L.shown);
+        L.shown = undefined;
+      }
       return;
     }
     if (L.shown?.variant === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
@@ -615,7 +662,12 @@ export class World implements Drawable {
         const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
         if (g.compiling) continue;
         if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
-        if (L.shown) this.destroy(L.shown);
+        // [lod] cross-fade: the old tier (or the silhouette the exterior replaces) fades out as this one fades in
+        if (this.fadeOn() && layer !== 'int') {
+          if (L.shown) this.fadeOut(s, L.shown, false);
+          else if (layer === 'ext' && s.slod.shown) this.fadeOut(s, s.slod.shown, true);
+          if (L.shown || layer === 'ext' || !s.ext.shown) g.fadeIn = now;
+        } else if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
         this.cullScan = true;
         if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
@@ -682,6 +734,7 @@ export class World implements Drawable {
     this.r.textures.release(g.keys);
     g.batches = [];
     g.rb = undefined; g.sb = undefined; g.special = undefined;
+    g.fadeBuf?.destroy(); g.fadeBuf = undefined; g.fadeGroup = undefined;
     if (g.slot0 !== undefined && this.culler) { this.culler.release(g.slot0, g.cullCount ?? 0); g.slot0 = undefined; }
   }
 
@@ -775,12 +828,27 @@ export class World implements Drawable {
     const eye = f.eye;
     const recorded: GPURenderBundle[] = [];
     const lists: GpuBundle[][] = [];
+    const now = performance.now();
+    const fading: { g: GpuBundle; t: number; incoming: boolean }[] = [];
     for (const s of this.sectors) {
+      // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
+      if (s.outs?.length) {
+        s.outs = s.outs.filter((o) => {
+          const t = (now - o.start) / FADE_MS;
+          if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
+          if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
+          return true;
+        });
+      }
       if (s.d > maxD && !this.horizon) continue;
       const ext = s.ext.shown;
       const list: GpuBundle[] = [];
-      if (ext) list.push(ext);
-      else if (s.slod.shown) list.push(s.slod.shown);
+      const vis = ext ?? s.slod.shown;
+      if (vis) {
+        const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
+        if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
+        else list.push(vis);
+      }
       if (s.int.shown) list.push(s.int.shown);
       lists.push(list);
     }
@@ -815,6 +883,21 @@ export class World implements Drawable {
         }
       }
     }
+    // [lod] the cross-fading bundles, dithered (a fade whose pipelines are still compiling: incoming drawn plainly)
+    for (const fd of fading) {
+      if (this.drawFading(pass, fd.g, fd.t, fd.incoming, f)) { draws += fd.g.batches.length; continue; }
+      if (fd.incoming) {
+        let boundV = -1;
+        for (const b of fd.g.batches) {
+          if (b.blended || b.desc.decal || !b.pipeline) continue;
+          pass.setPipeline(b.pipeline);
+          if (boundV !== b.layout) { this.bindBuffers(pass, fd.g, b.layout); boundV = b.layout; }
+          this.bindMaterial(pass, b);
+          pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+        }
+      }
+    }
+    if (fading.length) { pass.setBindGroup(0, f.frameGroup); curPipe = undefined; }
     if (recorded.length) {
       pass.executeBundles(recorded);
       // executeBundles leaves the pass state unset: what follows (decals, other drawables) binds group 0 again
@@ -1006,6 +1089,7 @@ export class World implements Drawable {
     for (const g of this.scenery) this.destroy(g);
     for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
     this.far?.dispose(); this.far = null;
+    for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
     this.culler?.dispose(); this.culler = null;
   }
 }

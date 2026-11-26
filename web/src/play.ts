@@ -244,7 +244,8 @@ async function useInstall(fs: InstallFS) {
   { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
   if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
-  avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  const rs = renderer.settings;
+  avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
   avatars.log = log;
   renderer.drawables.add(avatars);
   // [s8social] your 3D character in the Status and Inventory windows (src/game/character-preview.ts)

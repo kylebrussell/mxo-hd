@@ -168,7 +168,7 @@ function blendState(s: StyleDesc): GPUBlendState | undefined {
 }
 
 /** The world uber-shader for one variant. */
-export function worldShader(layout: number, s: StyleDesc, motion = false): string {
+export function worldShader(layout: number, s: StyleDesc, motion = false, dither = false): string {
   const lm = layout === LAYOUT_PNTL;
   const mv = motion;
   const lines: string[] = [FRAME_WGSL, `
@@ -176,6 +176,13 @@ export function worldShader(layout: number, s: StyleDesc, motion = false): strin
 @group(1) @binding(1) var envTex: texture_2d<f32>;
 @group(1) @binding(2) var bumpTex: texture_2d<f32>;
 ${lm ? '@group(2) @binding(0) var lmTex: texture_2d<f32>;' : ''}
+${dither ? `// [lod] screen-door cross-fade (x progress 0..1, y 1 = fading in, 0 = fading out)
+@group(${lm ? 3 : 2}) @binding(0) var<uniform> fade: vec4f;
+fn bayer4(p: vec2f) -> f32 {
+  let m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  let q = vec2u(p) % vec2u(4u);
+  return (m[q.y * 4u + q.x] + 0.5) / 16.0;
+}` : ''}
 struct VOut { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) uv: vec2f, @location(2) wp: vec3f${lm ? ', @location(3) luv: vec2f' : ''}${mv ? ', @location(4) cur: vec4f, @location(5) prev: vec4f' : ''} };
 ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' : ''}
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f${lm ? ', @location(3) luv: vec2f' : ''}) -> VOut {
@@ -184,7 +191,10 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   o.n = n; o.uv = uv; o.wp = p;${lm ? ' o.luv = luv;' : ''}${mv ? ' o.cur = f.viewProjNoJitter * vec4f(p, 1.0); o.prev = f.prevViewProj * vec4f(p, 1.0);' : ''}
   return o;
 }
-@fragment fn fs(i: VOut) -> ${mv ? 'FOut' : '@location(0) vec4f'} {
+@fragment fn fs(i: VOut) -> ${mv ? 'FOut' : '@location(0) vec4f'} {${dither ? `
+  // the incoming and the outgoing LOD use complementary thresholds: each pixel shows exactly one of them
+  let th = bayer4(i.pos.xy);
+  if (fade.y > 0.5) { if (th >= fade.x) { discard; } } else { if (th < fade.x) { discard; } }` : ''}
   let toEye = f.eye.xyz - i.wp;${s.decal ? `
   // [world8] prop shadow decal: the shadow colour by the texture's alpha, faded out with the fog
   let dc = textureSampleBias(baseTex, samp, i.uv, mipBias());
@@ -450,6 +460,7 @@ export class Renderer {
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     ] });
     this.lightmapLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] });
+    this.fadeLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] });
     this.frameBuffer = d.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.textures.srgb = this.colorSpace === 'srgb';
     this.setAnisotropy(this.anisotropy);
@@ -552,14 +563,16 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
   sceneBundleKey(): string { return `${this.format}|${this.motionFormat ?? ''}|${this.host ? scene.sampleCount : 1}`; }
 
   private pending = new Map<string, Promise<GPURenderPipeline>>();
+  /** [lod] Bind group layout of the cross-fade uniform (one vec4) of dithered world pipelines. */
+  fadeLayout!: GPUBindGroupLayout;
   /** Same, compiled off the frame (createRenderPipelineAsync): no hitch when a new render style streams in. */
-  worldPipelineAsync(layout: number, s: StyleDesc): GPURenderPipeline | Promise<GPURenderPipeline> {
-    const key = pipelineKey(layout, s);
+  worldPipelineAsync(layout: number, s: StyleDesc, dither = false): GPURenderPipeline | Promise<GPURenderPipeline> {
+    const key = pipelineKey(layout, s) + (dither ? '|dither' : '');
     const have = this.pipelines.get(key);
     if (have) return have;
     let p = this.pending.get(key);
     if (!p) {
-      p = this.device.createRenderPipelineAsync(this.worldPipelineDesc(layout, s)).then((x) => {
+      p = this.device.createRenderPipelineAsync(this.worldPipelineDesc(layout, s, dither)).then((x) => {
         this.pipelines.set(key, x); this.pending.delete(key); return x;
       });
       this.pending.set(key, p);
@@ -567,8 +580,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     return p;
   }
 
-  private worldPipelineDesc(layout: number, s: StyleDesc): GPURenderPipelineDescriptor {
-    const module = this.shaderModule(worldShader(layout, s, !!this.motionFormat));
+  private worldPipelineDesc(layout: number, s: StyleDesc, dither = false): GPURenderPipelineDescriptor {
+    const module = this.shaderModule(worldShader(layout, s, !!this.motionFormat, dither));
     const lm = layout === LAYOUT_PNTL;
     const attrs: GPUVertexAttribute[] = [
       { shaderLocation: 0, offset: 0, format: 'float32x3' },
@@ -578,7 +591,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     if (lm) attrs.push({ shaderLocation: 3, offset: 32, format: 'float32x2' });
     const blended = s.blend !== 'opaque' && s.blend !== 'alphaTest';
     return {
-      layout: this.device.createPipelineLayout({ bindGroupLayouts: lm ? [this.frameLayout, this.materialLayout, this.lightmapLayout] : [this.frameLayout, this.materialLayout] }),
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.materialLayout, ...(lm ? [this.lightmapLayout] : []), ...(dither ? [this.fadeLayout] : [])] }),
       vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: lm ? 40 : 32, attributes: attrs }] },
       fragment: { module, entryPoint: 'fs', targets: [{ format: this.format, blend: blendState(s) }, ...(this.motionFormat ? [{ format: this.motionFormat }] : [])] },
       // LithTech/D3D9: clockwise front faces; .rsa cull 'back' = D3DCULL_CCW.

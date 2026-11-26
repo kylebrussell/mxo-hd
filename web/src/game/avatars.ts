@@ -29,6 +29,7 @@ import type { Drawable, FrameContext } from '../render/renderer';
 import { CharacterRenderer } from '../render/skinned';
 import type { MotionContext } from '../render/post/contract';
 import type { ShadowContext } from '../render/post/shadows';
+import { IMPOSTOR_FAR, IMPOSTOR_NEAR, ImpostorRenderer, impostorTone } from '../render/impostors';
 
 export type V3 = [number, number, number];
 
@@ -155,9 +156,12 @@ export class Avatars implements Drawable {
   /** Animation and draw distance LOD on (off: every avatar animates every frame and is always drawn). */
   lod = true;
   log: (s: string) => void = () => {};
+  /** [lod] Distant characters as impostors (settings.impostors): made when first used. */
+  private impostors: ImpostorRenderer | null = null;
+  private impostorList: { feet: number[]; height: number; tone: readonly number[]; rate: number }[] = [];
 
-  constructor(device: GPUDevice, format: GPUTextureFormat, store: AssetStore, private markers: MarkerRenderer,
-    o: { decodeBC?: (f: 1 | 2 | 3, d: Uint8Array, w: number, h: number) => Uint8Array } = {}) {
+  constructor(private device: GPUDevice, private format: GPUTextureFormat, store: AssetStore, private markers: MarkerRenderer,
+    private o: { decodeBC?: (f: 1 | 2 | 3, d: Uint8Array, w: number, h: number) => Uint8Array; impostors?: () => boolean } = {}) {
     this.lib = new CharacterLibrary(store);
     this.characters = new CharacterRenderer(device, format, { depthFormat: 'depth32float', depthCompare: 'greater', decodeBC: o.decodeBC, cullBackFaces: true });
   }
@@ -293,6 +297,8 @@ export class Avatars implements Drawable {
   update(dt: number, eye: readonly number[], viewProj?: Float32Array | null): void {
     const t0 = performance.now();
     let drawn = 0, before = 0;
+    const imp = this.lod && !!this.o.impostors?.();
+    this.impostorList.length = 0;
     for (const it of this.items.values()) {
       const c = it.character;
       if (!it.pos) continue;
@@ -300,6 +306,13 @@ export class Avatars implements Drawable {
       if (!c) continue;
       c.setSpeed(speed);
       const d = Math.hypot(it.pos[0] - eye[0], it.pos[1] - eye[1], it.pos[2] - eye[2]);
+      // [lod] past IMPOSTOR_NEAR a character is an impostor (no animation, no skinned draw) out to IMPOSTOR_FAR
+      if (imp && !it.marker && !this.hidden.has(it.id) && d >= IMPOSTOR_NEAR) {
+        c.visible = false; c.interval = Infinity;
+        if (d < IMPOSTOR_FAR) this.impostorList.push({ feet: [it.pos[0], it.pos[1] - 95, it.pos[2]], height: 185, tone: impostorTone(it.id), rate: speed > 20 ? speed / 40 : 0 });
+        before += c.poseUpdates;
+        continue;
+      }
       const show = !it.marker && !this.hidden.has(it.id) && (!this.lod || d < ANIM_LOD.hideBeyond);
       c.visible = show;
       c.interval = !show ? Infinity : !this.lod ? 0
@@ -323,6 +336,11 @@ export class Avatars implements Drawable {
   drawShadow(ctx: ShadowContext): void { this.characters.drawShadow(ctx); }
 
   draw(f: FrameContext): void {
+    if (this.impostorList.length || this.impostors) {
+      this.impostors ??= new ImpostorRenderer(this.device, this.format);
+      this.impostors.set(this.impostorList);
+      this.impostors.draw(f);
+    }
     const r = this.characters.draw(f.pass, f.viewProj, f.eye);
     this.last.drawCalls = r.drawCalls; this.last.triangles = r.triangles;
     f.stats.drawCalls += r.drawCalls; f.stats.triangles += r.triangles;

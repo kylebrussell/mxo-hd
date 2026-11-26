@@ -213,3 +213,29 @@ another. The throws (279, 280) and Hindering Shot (130) land about 2.1 s after t
 **Evidence:** `docs/COMBAT.md` (Server proposal 6); `?e2e=throws` runs on mxo-hd `2dbcea49b` + PR 1203.
 
 **Scope:** investigation.
+
+## 10. A far view tier for characters, 50 m to 250 m (world, feature; for distant crowds)
+
+**Status: proposed.** The client draws distant characters as cheap impostors (`settings.impostors`,
+`src/render/impostors.ts`). The server sends views only within `ViewRange = 5000` (50 m; `ViewVisibleThread.cs`,
+one `SpatialGrid` for players, mobs, statics and subways). So no character farther than 50 m ever reaches the client,
+and the street empties at the edge of that circle. The client does not fake server entities (purely cosmetic,
+client-side pedestrians would be labelled as such and off by default).
+
+**Proposal:** a second, far tier for players and mobs only.
+
+- **Near tier (as now, 0–50 m):** creation, attributes, combat, animation state.
+- **Far tier (50–250 m):** creation with position, heading and appearance (RSI, or the NPC's .moa) only. After that,
+  position and heading at 1 Hz while moving and nothing while still, and deletion past ~270 m (hysteresis). No
+  attributes, buffs or combat: the client uses these only for impostors and can't target them. Entering 50 m upgrades
+  to the full near-tier view.
+- **Packet budget:** at Mara with `MXO_MOBS=world` about 24 NPCs are within 50 m. The far ring has 24x that area, so
+  about 600 characters at the same density.
+  - Creations: up to 600 × ~60 bytes = 36 KB when you arrive, spread over a few seconds. Mobs are mostly idle, so after
+    that the moving ones (say a third) cost 200 × ~20 bytes × 1 Hz = 4 KB/s.
+  - Hard limits for busy places: the nearest 200 far-tier characters, at most 40 creations a second.
+- **Server cost:** one more grid query per player per visibility tick at 5x the radius. The far tier skips the
+  per-entity attribute serialisation.
+- **What the client does:** impostors from `IMPOSTOR_NEAR` (now 3500, so they cover 35-50 m; it would move out to 6000 with the far tier) out to
+  `IMPOSTOR_FAR` (25000). A far-tier view would be marked so the HUD's target list and nameplates skip it.
+
