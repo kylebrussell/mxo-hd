@@ -666,6 +666,67 @@ while running, with 66 hitches a minute.
 - **Not done:** baking from four sides (top-down only for now; walls take the colour of the roof above them). The
   cross-fade between the textured far LOD and LOD0 is step 5.
 
+### Steps 3-5 measured together (2026-11-26)
+
+- **Method:** uncapped harness, paired, two rounds, horizon and other-district toggles on. This build (`027bd18`) ran
+  on 5181 and step 2 (`89c24e5`) on 5182. Step 2 got a harness-only `&atmos=` switch in its scratch copy, so the old
+  atmosphere could be measured too.
+  - This build is flipped per run with `&far=` / `&atmos=` / `&fade=` / `&imp=`.
+  - `B`: step 2. `Batm`: step 2 with its atmosphere on. `H2`: this build with every step 3-5 toggle off.
+  - `H3`: + textured far LOD. `H4`: + haze. `H5`: + dithered fades and impostors (the whole Remastered set).
+  - The series was interrupted twice: the QA client took the client lock, and my disposable server was shut down
+    until the lock cleared. The runs spread over three server instances, so noise is higher than in earlier rounds.
+    `H2` against `B` shows the noise level: no code difference that matters, yet up to 20% apart.
+- **Results** (mean of the two rounds; fps p50 / 1% low, frame time p50 / p99 in ms; GPU time p95 was under 2 ms in
+  every configuration, so this machine is CPU bound throughout):
+
+| | B (step 2) | Batm | H2 | H3 (+far) | H4 (+haze) | H5 (+fades, impostors) |
+|---|---:|---:|---:|---:|---:|---:|
+| 1x standing, fps | 385 / 150 | 403 / 167 | 364 / 133 | 374 / 127 | 333 / 137 | 334 / 155 |
+| 1x standing, frame ms | 2.6 / 6.7 | 2.5 / 6.0 | 2.8 / 7.6 | 2.8 / 8.7 | 3.2 / 7.8 | 3.0 / 6.5 |
+| 1x running, fps | 635 / 98 | 557 / 84 | 502 / 80 | 575 / 86 | 584 / 85 | 526 / 86 |
+| 1x running, frame ms | 1.6 / 10.2 | 2.0 / 12.7 | 2.1 / 12.8 | 1.9 / 11.8 | 1.8 / 11.8 | 2.1 / 12.4 |
+| 4x standing, fps | 225 / 78 | 228 / 79 | 216 / 75 | 234 / 79 | 205 / 67 | 235 / 80 |
+| 4x standing, frame ms | 4.5 / 13.1 | 4.4 / 12.8 | 4.8 / 14.0 | 4.3 / 12.8 | 4.9 / 15.1 | 4.3 / 12.5 |
+| 4x running, fps | 365 / 41 | 430 / 45 | 379 / 38 | 410 / 44 | 427 / 42 | 455 / 44 |
+| 4x running, frame ms | 2.8 / 28.1 | 2.4 / 22.5 | 2.8 / 28.3 | 2.5 / 23.0 | 2.4 / 24.1 | 2.2 / 22.9 |
+| GPU memory, 1x / 4x MiB | 277 / 538 | 277 / 538 | 277 / 538 | 314 / 573 | 313 / 573 | 314 / 574 |
+
+- **Reading it:**
+  - None of steps 3-5 has a cost that stands out from the noise.
+  - **Full Remastered set (`H5`) against step 2:**
+    - 1x: the median frame is 0.4-0.5 ms slower (334 vs 385 fps standing), while the 1% lows hold (155 vs 150).
+    - 4x: as fast or faster (235 vs 225 standing, 455 vs 365 running), and the running p99 is 5 ms better.
+  - **Far atlases:** +36 MiB of GPU memory.
+- **Step 3, the bake re-measure** (fresh profile, 1x, standing 420 s, first bakes against time since load):
+  - 851 of the 1,493 tiles are done in 420 s (57%; 148-282 before the fix).
+    - 624 are real bakes.
+    - The other 227 are sectors with no far-tier geometry, now marked done instead of retried.
+  - First bakes reached 100 at 51 s, 200 at 67 s, 300 at 90 s, 400 at 130 s, 500 at 202 s and 600 at 321 s.
+    - It slows down because the background loop works outward.
+    - While baking: 130 fps p50 (53 1% low), one 219 ms frame.
+  - A later 4x run added 238 more tiles (200 in its first 12 s), and every later run loaded the 105 atlases from the
+    cache.
+- **Step 4, haze**, from single elevated runs:
+  - Haze on or off: 256 vs 250 fps, GPU p95 1.16 vs 0.86 ms.
+  - Step 2's old atmosphere in the same view: 204 fps, GPU p95 2.81 ms. So the haze costs about 0.3 ms of GPU,
+    less than the old atmosphere did.
+- **Step 5:** 7-8 characters drawn as impostors at 1x. The server only sends characters within 50 m (see
+  SERVER-PROPOSALS #10), so impostors cover 35-50 m today. Fades happen only while a sector changes tier, so their
+  cost is in the `H5` numbers whenever streaming moves.
+- **Screenshots** (`C:\Users\russe\AppData\Local\Temp\mxo-web-shots\`):
+  - `lod-step3-baked-on.jpg` / `-off.jpg` / `-fardebug.jpg`: 200 m up over Mara facing north, after the bake
+    re-measure. The `fardebug` shot shows no magenta, so every silhouette in this view has a baked tile. Even so, the
+    difference from `off` is small at this height and angle: the HUD covers most of the far skyline, where it would
+    show most.
+  - `lod-step4-haze-on.jpg` / `-off.jpg` / `lod-step4-step2-old-atmosphere.jpg`: the same view.
+    - Haze tints the whole scene with the environment's violet fog colour and blends the skyline into the sky with
+      no hard end.
+    - The green tint at 0.35 barely shows against this environment's violet fog.
+  - `lod-step5-impostors-on.jpg` / `-off.jpg`: street level. With impostors on, 7 characters past 35 m are drawn as
+    impostors instead of skinned models (25 skinned with them off, 18 on). They are small and dark at this distance.
+    The NPCs move between runs, so the pair doesn't show the same figures.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
