@@ -38,7 +38,7 @@ export const COMBAT_CSS = `
 .mxo-cp .buff.debuff { border-color: #a04040; }
 .mxo-cp .buff span { position: absolute; right: 1px; bottom: 0; color: #fff; text-shadow: 0 0 2px #000; }
 .mxo-cp .buff i { position: absolute; left: 1px; top: 0; font-style: normal; color: #cfe; font-size: 8px; line-height: 9px; }
-.mxo-combat .dmg { position: absolute; left: 0; top: 0; font: bold 20px/1 Tahoma, sans-serif; color: #ffd040; text-shadow: 0 0 3px #000, 0 0 6px #000; will-change: transform, opacity; white-space: nowrap; }
+.mxo-combat .dmg { position: absolute; left: 0; top: 0; font: bold 20px/1 Tahoma, sans-serif; color: #ffd040; text-shadow: 0 0 3px #000, 0 0 6px #000; will-change: transform, opacity; transform-origin: center bottom; white-space: nowrap; }
 .mxo-combat .dmg.incoming { color: #ff7070; }
 .mxo-combat .dmg.miss { color: #c0c0c0; }
 .mxo-combat .dmg.heal { color: #85efa7; }
@@ -62,7 +62,12 @@ export interface CombatHudOptions {
   };
 }
 
-interface Floater { el: HTMLElement; entity: EntityId; at: number; dx: number; kind: CombatTextKind }
+interface Floater { el: HTMLElement; entity: EntityId; at: number; kind: CombatTextKind }
+
+export function stackCombatText(anchorY: number, scaledHeight: number, availableY = Infinity) {
+  const bottom = Math.min(anchorY, availableY);
+  return { bottom, nextBottom: bottom - scaledHeight - 6 };
+}
 interface Buff { record: number; ability: number; kind: number; stat: number; value: number; until: number | null; el: HTMLElement }
 
 /** `80 bc` kinds shown in the buff bar: stat buffs, states, linked records (tactic/style). Passives (0x45 ...) are counted only. */
@@ -243,7 +248,7 @@ export class CombatHud {
     const el = h('div', { class: 'dmg ' + kind }, text);
     el.style.opacity = '0';
     this.root.append(el);
-    this.floaters.push({ el, entity, kind, at: performance.now(), dx: (Math.random() - 0.5) * 40 });
+    this.floaters.push({ el, entity, kind, at: performance.now() });
   }
 
   private modifier(e: Extract<HudEvent, { type: 'modifier' }>) {
@@ -277,21 +282,33 @@ export class CombatHud {
     const { combat, textScale, safePalette } = this.reading.prefs;
     if (this.root.hasAttribute('data-safe-palette') !== safePalette) this.root.toggleAttribute('data-safe-palette', safePalette);
     this.floaters = this.floaters.filter((f) => {
-      const t = (now - f.at) / 1400;
-      if (t >= 1 || !showCombatText(combat, f.kind)) { f.el.remove(); return false; }
-      f.el.style.fontSize = combat.size * textScale * (f.kind === 'miss' ? 0.75 : 1) + 'px';
+      if (now - f.at < 1400 && showCombatText(combat, f.kind)) return true;
+      f.el.remove();
+      return false;
+    });
+    // Start with the newest line under each target. Older lines rise above it
+    // with room for the largest font and the initial pop animation.
+    const available = new Map<EntityId, number>();
+    for (let i = this.floaters.length - 1; i >= 0; i--) {
+      const f = this.floaters[i];
       const p = this.o.anchor(f.entity);
-      if (!p || !viewProj) { f.el.style.opacity = '0'; return true; }
+      if (!p || !viewProj) { f.el.style.opacity = '0'; continue; }
       const m = viewProj;
       const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
       const y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
       const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
-      if (w <= 1) { f.el.style.opacity = '0'; return true; }
-      const sx = (x / w * 0.5 + 0.5) * width + f.dx, sy = (0.5 - y / w * 0.5) * height - t * 60;
-      f.el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%) scale(${(1 + 0.3 * Math.max(0, 0.2 - t) * 5).toFixed(2)})`;
+      if (w <= 1) { f.el.style.opacity = '0'; continue; }
+      const t = (now - f.at) / 1400;
+      const pop = 1 + 1.5 * Math.max(0, 0.2 - t);
+      const fontSize = combat.size * textScale * (f.kind === 'miss' ? 0.75 : 1);
+      const sx = (x / w * 0.5 + 0.5) * width;
+      const sy = (0.5 - y / w * 0.5) * height - t * 60;
+      const { bottom, nextBottom } = stackCombatText(sy, fontSize * pop, available.get(f.entity));
+      available.set(f.entity, nextBottom);
+      f.el.style.fontSize = fontSize + 'px';
+      f.el.style.transform = `translate(${sx}px, ${bottom}px) translate(-50%, -100%) scale(${pop})`;
       f.el.style.opacity = String(t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
-      return true;
-    });
+    }
     for (const b of this.buffs.values()) {
       if (b.until === null) continue;
       const s = Math.max(0, (b.until - now) / 1000);
