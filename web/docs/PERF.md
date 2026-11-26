@@ -727,6 +727,61 @@ while running, with 66 hitches a minute.
     impostors instead of skinned models (25 skinned with them off, 18 on). They are small and dark at this distance.
     The NPCs move between runs, so the pair doesn't show the same figures.
 
+## LOD package 2: past greybox (façades, window glow, skyline)
+
+- **Why the far city was grey boxes:**
+  - The far atlas was a top-down bake. Silhouette walls sampled the roof edge, so each wall was one column of roof
+    colour smeared down.
+  - The `.slod` shapes are low-poly blocks.
+  - The other districts' skyline (Downtown and International seen from the Slums) was never baked at all: those
+    districts never stream.
+  - The earlier screenshots also used the harness's Medium preset. There real exteriors stop at 260 m; Remastered
+    (draw distance 2) keeps them to about 520 m.
+- **Step 1, façade bake** (`farFacades`, `f67582a`):
+  - Each sector is also baked from its four sides into side tiles of the same atlas. The atlas is now 512 x 384:
+    the 4 x 4 top-down tiles, plus 64 side tiles of 64 x 32.
+  - Silhouette walls take the side view facing their way; roofs keep the top-down tile.
+- **Step 2, window glow** (`farGlow`, `b5324aa`):
+  - The city's green windows are glass: an env map added where the base texture's alpha is low. The bake didn't
+    sample it, so far walls came out dark.
+  - The bake now reconstructs it, and on the façade views texels that are clearly bright green become a glow mask
+    (atlas alpha).
+  - Far silhouettes add it unlit in the window green, brighter with distance so it carries through the haze.
+- **Step 3, skyline bake** (`skylineBake`, `5be53bf`):
+  - Downtown and International get their own far atlases, with 32-px tiles: they are always a kilometre or more away.
+  - Their silhouettes are mapped in their own district's frame.
+  - The background baker takes the nearest unbaked sector of any district. In the first 10 minutes it baked 383 of
+    Downtown's 792 tiles and 151 of International's 391. It keeps going in later sessions, cached in OPFS like the
+    rest.
+- **Measured** (paired, uncapped, two rounds, 2026-11-26):
+  - `B` is the build before the package (`c264970`). `T0`-`T3` are the step-3 build with the package's toggles off,
+    then façades, then + glow, then + skyline bake.
+  - Every run has the package-1 Remastered set on (horizon, other districts, far textures, haze, fades, impostors).
+  - Values are the means of the two rounds: fps p50 / 1% low, frame ms p50 / p99.
+
+| | B | T0 (all off) | T1 (+façades) | T2 (+glow) | T3 (+skyline bake) |
+|---|---:|---:|---:|---:|---:|
+| 1x standing, fps | 427 / 165 | 385 / 155 | 423 / 162 | 406 / 167 | 426 / 168 |
+| 1x standing, frame ms | 2.4 / 6.0 | 2.6 / 6.5 | 2.4 / 6.2 | 2.5 / 6.0 | 2.3 / 6.0 |
+| 1x running, fps | 646 / 93 | 625 / 95 | 667 / 102 | 646 / 104 | 646 / 101 |
+| 4x standing, fps | 233 / 81 | 218 / 82 | 235 / 82 | 201 / 68 | 188 / 57 |
+| 4x standing, frame ms | 4.3 / 12.4 | 4.6 / 12.2 | 4.3 / 12.3 | 5.1 / 14.9 | 5.6 / 20.0 |
+| 4x running, fps | 392 / 42 | 445 / 40 | 435 / 45 | 325 / 36 | 319 / 32 |
+| GPU memory, 1x / 4x MiB | 314 / 574 | 385 / 644 | 460 / 752 | 460 / 752 | 566-591 / 858-872 |
+
+- **Budget:** at 1x the whole package is within noise of the build before it (median frame 2.3 vs 2.4 ms). The
+  +1 ms budget holds.
+- **At 4x** glow plus skyline bake cost about 1.3 ms of median frame and 5-8 ms of p99 standing.
+  - The skyline bake's background work (other districts' far tiers built and baked while the runs play) is the
+    likely cost: T3 round b was the worst run, and the bake had more to do then.
+  - Glow is one more term in the far shader, and GPU p95 stayed at 1.4-1.7 ms, so this machine is still CPU bound.
+- **GPU memory** grew by about 250 MiB at 1x:
+  - +70 MiB: the bigger atlases (512 x 384 instead of 256 x 256, 105 clusters, with mips). This shows even with the
+    toggles off (T0).
+  - +76 MiB: façades de-indexed the silhouettes, one vertex per corner. Fixed after these runs: vertices are now
+    shared per (original vertex, face, sector tile). Not yet re-measured.
+  - +106-130 MiB: the other districts' atlases and their re-mapped silhouettes.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
