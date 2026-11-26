@@ -32,7 +32,8 @@ import {
   GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatStance,
   encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
-import { parseItemAdd } from '../net/game';
+import { parseExpGain, parseItemAdd } from '../net/game';
+import { attrUint } from '../net/attrs';
 import type { Hud } from '../ui';
 import { CombatHud } from '../ui/combat';
 import { CombatAudio } from '../audio/combat-audio';
@@ -285,6 +286,11 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     anchor: (e) => { const p = posOf(e); if (!p) return undefined; const top = avatars.headTop(e); return [p[0], (top ?? p[1] + 85) + 20, p[2]]; },
     actions: { engage: () => { act.engage(); }, tactic: (t) => act.tactic(t), withdraw: () => act.withdraw(), fire: () => { act.fire(); }, standDown: () => act.standDown() },
   });
+  ui.seedHealth(o.selfId, hud?.state.self.health);
+  for (const e of world.entities.values()) ui.seedHealth(e.view, attrUint(e.attrs.Health));
+  const offHealth = world.on((what, e) => {
+    if (what !== 'update') ui.seedHealth(e.view, what === 'add' ? attrUint(e.attrs.Health) : undefined);
+  });
   const sink: HudSink = {
     emit(e: HudEvent) {
       switch (e.type) {
@@ -393,6 +399,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     const r = client.rpcs[client.rpcs.length - 1];
     if (!r) return;
     controller.rpcRecord(r.bytes);
+    const xp = parseExpGain(r.bytes);
+    if (xp) ui.gainExperience(xp.gain);
     // Retail picks a newly arrived gun as the Free Fire weapon when none is chosen (ranged notes: 5e → 3f <slot>).
     const add = parseItemAdd(r.bytes);
     if (add && freeFireSlot === 0x6b && hud) {
@@ -495,7 +503,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     dispose() {
       controller.dispose();
       world.parsed.delete(onParsed);
-      offClient();
+      offClient(); offHealth();
       for (const f of inputOffs) f();
       for (const r of removers) r();
       ui.destroy();

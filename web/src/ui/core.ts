@@ -24,6 +24,8 @@ export interface HudGame {
   position(): V3 | null;
   /** Camera yaw in radians (0 = +Z, increasing towards +X). */
   yaw(): number;
+  /** The opponent in an observed two-person interlock, when the server has supplied both fighters. */
+  opponent?(view: number): number | undefined;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */

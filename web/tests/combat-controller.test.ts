@@ -104,6 +104,7 @@ describe('combat controller', () => {
     c.view([init()]);
     // An init without an entry waits for one: it could be an at-rest opener (src/combat/opener.ts), not a fight.
     expect(hud).toEqual([]);
+    expect(c.opponent(2)).toBeUndefined();
     // RPC 45 then the round entry, as the server sends them in one packet.
     const rr = N.encodeRoundResult({ round: 1, nextRound: 2, won: 1, pad0: 0, player: N.move({ tactic: N.Tactic.Speed, attackRoll: 80 }), opponentPad: 0,
       opponent: N.move({ tactic: N.Tactic.Power, attackRoll: 40 }), pad1: new Uint8Array(5), target: N.handleOf(11, 9), target2: N.handleOf(11, 9),
@@ -113,6 +114,9 @@ describe('combat controller', () => {
     const rec: N.RoundRecord = { centre, counter: 2, changeMask: 0, removedSlots: [], fighters: [], entries: [entry({ seq: 1, main: 1002 })] };
     c.view([{ type: 'combatView', view: 12, record: rec }]);
     expect(hud.find((x) => x.e.type === 'combatStart')!.e).toMatchObject({ type: 'combatStart', combatView: 12, fighters: [{ slot: 1, entity: 2 }, { slot: 2, entity: 11 }] });
+    expect(c.opponent(2)).toBe(11);
+    expect(c.opponent(11)).toBe(2);
+    expect(c.opponent(98)).toBeUndefined();
     c.view([{ type: 'combatView', view: 12, record: rec }]); // same sequence again: ignored
     expect(played).toEqual([]);
     clock.advance(200);

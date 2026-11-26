@@ -10,7 +10,7 @@ export interface FocusTarget { el: HTMLElement; group: string }
 
 /** Where the HUD's navigable elements are, per view: .uia data-name widgets and the CSS fallback's classes. */
 export const HUD_FOCUS_SELECTORS: { group: string; selector: string }[] = [
-  { group: 'abilities', selector: '[data-name^="Button_Item"]:not([data-name$="_alt"]), .abar .slot' },
+  { group: 'abilities', selector: '[data-name^="Button_Item"]:not([data-name$="_alt"]), .abar .slot, [data-local-hotbar-slot]:not(:disabled)' },
   { group: 'abilities2', selector: '[data-name^="Button_Item"][data-name$="_alt"]' },
   { group: 'target', selector: '.uia-nearby .uia-row, .nearby > *' },
   { group: 'chat', selector: '[data-name="Chat_Text_Input"] input, form input[maxlength="250"]' },

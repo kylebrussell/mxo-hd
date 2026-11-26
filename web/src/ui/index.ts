@@ -24,6 +24,8 @@ import type { GameData } from './data';
 // Stage 8 lane A windows (inventory, abilities, upgrade, loot) register with the .uia HUD on import.
 import './items';
 import { mountLayoutEditor } from './layout-editor';
+import { mountHotbars } from './hotbars';
+import { mountReadability } from './readability';
 
 export type { HudGame } from './core';
 export type { HudSkin, PanelOptions } from './css';
@@ -95,7 +97,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
   const keys = (e: KeyboardEvent) => {
     if (e.code === 'F7' && !e.repeat) { e.preventDefault(); layout.toggle(); return; }
     if (layout.active) return;
-    if ((e.target as HTMLElement).matches?.('input, select, textarea')) return;
+    if ((e.target as HTMLElement).closest?.('input, select, textarea, [data-mxo-keys="ui"]')) return;
     if (e.code === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); view.focusChat(); return; }
     if (e.code === 'Tab') {
       e.preventDefault();
@@ -134,13 +136,15 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     onViewChange(f) { viewListeners.add(f); return () => viewListeners.delete(f); },
     destroy() {
       destroyed = true;
-      layout.destroy(); view.destroy(); core.destroy();
+      offReadability(); offHotbars(); layout.destroy(); view.destroy(); core.destroy();
       root.removeEventListener('hud-layout', showLayout);
       removeEventListener('keydown', keys);
       root.removeEventListener('keydown', stop); root.removeEventListener('keyup', stop);
       root.innerHTML = '';
     },
   };
+  const offHotbars = mountHotbars(hud);
+  const offReadability = mountReadability(root);
   (window as any).mxoHud = hud;
   return hud;
 }

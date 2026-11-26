@@ -131,6 +131,9 @@ describe('HUD preferences (localStorage)', () => {
     expect(store.prefs.windows.chat).toEqual({ snap: 11, x: 15, y: 390 });
     expect(store.prefs.snapGrid).toBe(true);
     expect(store.prefs.chatSize).toEqual({ w: 360, h: 240 });
+    const current = JSON.parse(store.exportLayout());
+    expect(current).toMatchObject({ version: 2, name: 'Current layout' });
+    expect(current.layout).toEqual(JSON.parse(store.exportLayout('Combat')).layout);
     const portable = store.exportLayout('Combat');
     const elsewhere = new HudPrefsStore(ls);
     expect(() => elsewhere.importLayout(portable)).toThrow('already exists');
