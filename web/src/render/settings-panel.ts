@@ -104,6 +104,7 @@ const SECTIONS: [string, Field[]][] = [
     { k: 'farGlow', label: 'Far window glow', type: 'check' },
     { k: 'skylineBake', label: 'Skyline bake (other districts)', type: 'check' },
     { k: 'skylineMeshes', label: 'Skyline landmarks as real meshes', type: 'check' },
+    { k: 'midBand', label: 'Mid band: real meshes farther out', type: 'check' },
     { k: 'lodFade', label: 'Dithered LOD cross-fades', type: 'check' },
     { k: 'impostors', label: 'Distant character impostors', type: 'check' },
   ]],

@@ -233,6 +233,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('glow')) renderer.settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
     if (params.has('skyline')) renderer.settings.set({ skylineBake: params.get('skyline') === '1' }); // [lod] skyline bake
     if (params.has('meshes')) renderer.settings.set({ skylineMeshes: params.get('meshes') === '1' }); // [lod] skyline stand-ins
+    if (params.has('mid')) renderer.settings.set({ midBand: params.get('mid') === '1' }); // [lod] mid band
     if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
     if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
     if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
@@ -1013,7 +1014,8 @@ async function walkOffline(name: string, at: number[]) {
   net.sectors = await loadWorldIndex(store, metr);
   const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
   streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, metr, await shared({ env: params.get('env') ?? '', quality: params.get('quality') ?? 'medium', log }));
+  // the fixed-view shots (&shotview) follow the settings' draw distances, like play does; plain offline walks stay medium
+  streaming = await World.create(renderer, store.fs, metr, await shared({ env: params.get('env') ?? '', quality: params.get('quality') ?? (params.has('shotview') ? worldQuality(renderer.settings.settings) : 'medium'), log }));
   await streaming.ready(spawn);
   const here = sectorAt(spawn) ?? net.sectors[0];
   await loadNav(nearestSectors(net.sectors, here, 25));
