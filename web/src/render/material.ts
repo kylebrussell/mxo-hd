@@ -119,5 +119,7 @@ export function styleFromMaterial(m: MaterialDesc): StyleDesc {
     fullbright: !m.lit || m.selectBase,
     // [world8] the bump-perturbed env reflection (drawn by the world uber-shader when settings.bumpMaps)
     ...(m.bumpEnv ? { bumpEnv: true } : {}),
+    // [lod] the far atlas's window-glow mask
+    ...(m.glow ? { glow: true } : {}),
   };
 }

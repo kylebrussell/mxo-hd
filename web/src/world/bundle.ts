@@ -36,6 +36,13 @@ export interface StyleDesc {
   /** Untextured flat colour (slod silhouettes). */
   flat?: boolean;
   /**
+   * [lod] A glow-stage material (material.ts `glow`: the texture shows unlit where its alpha says so; the world shader
+   * draws it lit). Only the far atlas uses it: the alpha becomes the window-glow mask.
+   */
+  glow?: boolean;
+  /** [lod] The far-LOD silhouette style: atlas albedo lit, plus the atlas alpha (window-glow mask) added unlit. */
+  far?: boolean;
+  /**
    * [world8] A prop shadow decal (lighting.ts parseSidShadows): the shadow colour blended by the texture's alpha onto
    * the ground, depth-biased, no depth write; drawn right after the opaque geometry when settings.shadowDecals.
    */

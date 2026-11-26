@@ -19,7 +19,11 @@
  *
  * Layout (W x H texels; TILE = 64): the top-down tiles in the top-left TOP_W square (4 x 4 of TILE x TILE); the 64
  * side tiles (16 sectors x 4 faces) of TILE x SIDE_H in the rest: 32 to the right of the top tiles (4 x 8), 32 below
- * (8 x 4). Alpha is kept 0 (reserved for the emissive window mask).
+ * (8 x 4).
+ *
+ * Window glow (package 2, step 2; settings.farGlow): the alpha channel is the glow mask, baked with the colour. Glow-
+ * stage materials write their texture's alpha (the unlit part), fullbright ones 1; on the façade views the city's
+ * lit windows, ordinary lit textures in a distinct bright green, are found by colour; roofs never glow. The far style adds the masked albedo unlit, so the windows glow at any distance.
  */
 import type { Renderer } from '../render/renderer';
 import type { Executor } from '../workers/pool';
@@ -30,7 +34,7 @@ const SIDE_H = 32;
 const TOP_W = TILE * CLUSTER;
 const W = TOP_W * 2, H = TOP_W + 4 * SIDE_H;
 const MIPS = Math.floor(Math.log2(Math.max(W, H))) + 1;
-const VERSION = 2;
+const VERSION = 5;
 /** Uniform slots (one per view: top, +x, -x, +z, -z), 256-byte aligned. */
 const SLOT = 256;
 
@@ -48,7 +52,7 @@ function rows(r0: number[], r1: number[], r2: number[]): Float32Array {
 const RID_BASE = 0xf1000000;
 
 const BAKE_WGSL = /* wgsl */ `
-struct U { vp: mat4x4f };
+struct U { vp: mat4x4f, view: vec4f };  // view.x: 1 for the side (façade) views
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
 @group(1) @binding(0) var baseTex: texture_2d<f32>;
@@ -58,10 +62,28 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> VOut {
   var o: VOut; o.pos = u.vp * vec4f(p, 1.0); o.uv = uv; return o;
 }
+// MODE 0: lit; 1: alpha-tested, lit; 2: glow stage (the texture's alpha is the unlit part: the mask); 3: fullbright;
+// 4: env-mapped (glass: the env texture added where the base alpha is low, as the world shader does; the city's green
+// windows are this, so the mask comes from the env colour there)
+override MODE: u32 = 0u;
+// The city's lit windows are ordinary lit textures in a distinct bright green: on the façade views, texels that are
+// clearly green and bright are the glow mask (roofs never glow).
+fn windowMask(c: vec3f) -> f32 {
+  return smoothstep(0.08, 0.22, c.g - max(c.r, c.b)) * smoothstep(0.3, 0.55, c.g);
+}
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
   let c = textureSample(baseTex, samp, i.uv);
-  if (c.a < 0.5) { discard; }
-  return vec4f(c.rgb, 0.0);
+  if (MODE == 1u && c.a < 0.5) { discard; }
+  var rgb = c.rgb;
+  if (MODE == 4u) {
+    // the env texture's average (its smallest mip): a reflection seen from far away
+    let e = textureSampleLevel(envTex, samp, vec2f(0.5), 16.0).rgb;
+    rgb = c.rgb + (1.0 - c.a) * e;
+  }
+  var g = select(0.0, windowMask(rgb), u.view.x > 0.5);
+  if (MODE == 2u) { g = max(g, c.a); }
+  if (MODE == 3u) { g = 1.0; }
+  return vec4f(rgb, g);
 }`;
 
 const MIP_WGSL = /* wgsl */ `
@@ -77,15 +99,14 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 /** What a bake needs of a sector's shown geometry (a GpuBundle's buffers and opaque batches). */
 export interface BakeSource {
   vbuf?: GPUBuffer; ibuf?: GPUBuffer;
-  batches: { layout: number; texture: number; env: number; bump?: number; firstIndex: number; indexCount: number; baseVertex: number; blended: boolean; desc: { decal?: boolean; flat?: boolean } }[];
+  batches: { layout: number; texture: number; env: number; bump?: number; firstIndex: number; indexCount: number; baseVertex: number; blended: boolean; desc: { decal?: boolean; flat?: boolean; alphaTest?: boolean; fullbright?: boolean; glow?: boolean; env?: boolean } }[];
 }
 
 interface Atlas { tex: GPUTexture; rid: number; ix: number; iz: number; tiers: Int8Array; dirty: boolean; loaded: boolean }
 
 export class FarAtlas {
   private atlases = new Map<string, Atlas>();
-  private bakePipe: GPURenderPipeline | null = null;
-  private bakePipeSrgb: GPURenderPipeline | null = null;
+  private bakePipes = new Map<string, GPURenderPipeline>();
   private mipPipe: GPURenderPipeline | null = null;
   private mipPipeSrgb: GPURenderPipeline | null = null;
   private bakeLayout: GPUBindGroupLayout;
@@ -98,21 +119,21 @@ export class FarAtlas {
   private next = 0;
   private saveTimer: ReturnType<typeof setInterval>;
   /** `firstBakes`: tiles baked for the first time this load; `timeline`: [first bakes, ms since load] every 100. */
-  readonly stats = { atlases: 0, bakes: 0, loaded: 0, saved: 0, firstBakes: 0, timeline: [] as [number, number][] };
+  readonly stats = { atlases: 0, bakes: 0, loaded: 0, saved: 0, firstBakes: 0, timeline: [] as [number, number][], modes: [0, 0, 0, 0, 0] };
   private readonly born = performance.now();
   private flatBytes: Uint8Array;
 
   constructor(private r: Renderer, private exec: Executor, private worldKey: string, readonly cell: number, flatColor: readonly number[]) {
     const d = r.device;
     this.bakeLayout = d.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} },
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ] });
     this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     this.depth = d.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
     this.uniform = d.createBuffer({ size: SLOT * 5, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     for (let i = 0; i < 5; i++) {
-      this.groups.push(d.createBindGroup({ layout: this.bakeLayout, entries: [{ binding: 0, resource: { buffer: this.uniform, offset: i * SLOT, size: 64 } }, { binding: 1, resource: this.sampler }] }));
+      this.groups.push(d.createBindGroup({ layout: this.bakeLayout, entries: [{ binding: 0, resource: { buffer: this.uniform, offset: i * SLOT, size: 80 } }, { binding: 1, resource: this.sampler }] }));
     }
     const to8 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
     this.flatBytes = new Uint8Array([to8(flatColor[0] ?? 0.4), to8(flatColor[1] ?? 0.4), to8(flatColor[2] ?? 0.42), 0]);
@@ -255,17 +276,17 @@ export class FarAtlas {
       return false;
     }
     const t = this.r.textures;
-    const draws: { b: BakeSource['batches'][number]; g: GPUBindGroup }[] = [];
+    const draws: { b: BakeSource['batches'][number]; g: GPUBindGroup; mode: number }[] = [];
     for (const b of src.batches) {
       if (b.blended || b.desc.decal || b.desc.flat || b.layout !== 0) continue;
       const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
       // `force`: bake with the fallback for what never arrived (a texture the install lacks would block it for ever)
       if (!m.complete && !force) return false;
-      draws.push({ b, g: m.group });
+      draws.push({ b, g: m.group, mode: b.desc.fullbright ? 3 : b.desc.glow ? 2 : b.desc.env && b.env ? 4 : b.desc.alphaTest ? 1 : 0 });
+      this.stats.modes[draws[draws.length - 1].mode]++;
     }
     const d = this.r.device;
     const srgb = t.srgb;
-    const pipe = this.pipeline(srgb);
     if (!this.heights.has(`${c.id}:${ti}`)) this.addSector(min, max);
     const [y0, y1] = this.heightsOf(c.id, ti);
     // orthographic, looking down: x -> u, z -> v (texture rows go +z), highest y nearest
@@ -280,7 +301,7 @@ export class FarAtlas {
       rows([s2, 0, 0, -1 - min[0] * s2], [0, hy, 0, -1 - y0 * hy], [0, 0, -1 / (Z1 - Z0), Z1 / (Z1 - Z0)]),
       rows([s2, 0, 0, -1 - min[0] * s2], [0, hy, 0, -1 - y0 * hy], [0, 0, 1 / (Z1 - Z0), -Z0 / (Z1 - Z0)]),
     ];
-    views.forEach((m, i) => d.queue.writeBuffer(this.uniform, i * SLOT, m));
+    views.forEach((m, i) => { d.queue.writeBuffer(this.uniform, i * SLOT, m); d.queue.writeBuffer(this.uniform, i * SLOT + 64, new Float32Array([i > 0 ? 1 : 0, 0, 0, 0])); });
     const enc = d.createCommandEncoder();
     const view = a.tex.createView({ format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm', baseMipLevel: 0, mipLevelCount: 1 });
     const pass = enc.beginRenderPass({
@@ -288,7 +309,6 @@ export class FarAtlas {
       depthStencilAttachment: { view: this.depth.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard' },
     });
     const tx = ti % CLUSTER, tz = Math.floor(ti / CLUSTER);
-    pass.setPipeline(pipe);
     pass.setVertexBuffer(0, src.vbuf);
     pass.setIndexBuffer(src.ibuf, 'uint32');
     // one pass: every view has its own region of the colour and depth targets
@@ -297,7 +317,7 @@ export class FarAtlas {
       pass.setViewport(x, y, w, h, 0, 1);
       pass.setScissorRect(x, y, w, h);
       pass.setBindGroup(0, this.groups[i]);
-      for (const { b, g } of draws) { pass.setBindGroup(1, g); pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex); }
+      for (const { b, g, mode } of draws) { pass.setPipeline(this.pipeline(srgb, mode)); pass.setBindGroup(1, g); pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex); }
     }
     pass.end();
     this.mips(enc, a, srgb);
@@ -310,8 +330,9 @@ export class FarAtlas {
     return true;
   }
 
-  private pipeline(srgb: boolean): GPURenderPipeline {
-    const have = srgb ? this.bakePipeSrgb : this.bakePipe;
+  private pipeline(srgb: boolean, mode: number): GPURenderPipeline {
+    const key = `${+srgb}${mode}`;
+    const have = this.bakePipes.get(key);
     if (have) return have;
     const d = this.r.device;
     const module = d.createShaderModule({ code: BAKE_WGSL });
@@ -320,11 +341,11 @@ export class FarAtlas {
       vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 32, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' },
       ] }] },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm' }] },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm' }], constants: { MODE: mode } },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
-    if (srgb) this.bakePipeSrgb = p; else this.bakePipe = p;
+    this.bakePipes.set(key, p);
     return p;
   }
 

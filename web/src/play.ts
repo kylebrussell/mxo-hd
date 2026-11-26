@@ -229,6 +229,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
     if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
     if (params.has('facades')) renderer.settings.set({ farFacades: params.get('facades') === '1' }); // [lod] far façades
+    if (params.has('glow')) renderer.settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
     if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
     if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
     if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors

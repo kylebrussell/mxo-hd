@@ -227,6 +227,10 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
   let light = lightTerm(f.ambient.rgb, f.sunColor.rgb * ndl, sh);`}
   var rgb = c.rgb * light;
   ${s.fullbright || s.blend === 'additive' ? 'rgb = emissive(rgb);' : ''}
+  ${s.far ? `// [lod] far silhouettes: the atlas alpha is the window-glow mask (averaged over the coarse mips a silhouette is
+  // seen at: the share of lit window), added unlit in the city's window green, brighter with distance so the glow
+  // carries through the haze to the horizon
+  rgb = rgb + emissive(toScene(vec3f(0.42, 1.0, 0.6))) * c.a * (0.8 + 1.0 * clamp(length(toEye) / 200000.0, 0.0, 1.0));` : ''}
   ${s.env ? 'rgb = rgb + (1.0 - c.a) * e;' : ''}
   ${s.bumpEnv ? 'rgb = rgb + be * c.a * f.surface.x;' : ''}
   let d = length(toEye);
@@ -239,7 +243,7 @@ ${mv ? 'struct FOut { @location(0) color: vec4f, @location(1) motion: vec4f };' 
 }
 
 export function pipelineKey(layout: number, s: StyleDesc): string {
-  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat, +!!s.decal, +!!s.bumpEnv].join('|');
+  return [layout, s.blend, s.src, s.dst, s.cull, +s.depthWrite, +s.depthTest, +s.alphaTest, s.alphaRef.toFixed(3), +s.env, +s.fullbright, +!!s.flat, +!!s.decal, +!!s.bumpEnv, +!!s.far].join('|');
 }
 
 const SRGB: Record<string, GPUTextureFormat> = {

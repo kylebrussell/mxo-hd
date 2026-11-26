@@ -104,6 +104,8 @@ interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorSta
 export const HORIZON = 400000;
 /** [lod] The far-LOD silhouettes' style: the flat one, but textured (the cluster atlas) and lit. */
 const FAR_STYLE = { ...FLAT_STYLE, flat: false };
+/** [lod] ... with the window-glow mask added unlit (settings.farGlow). */
+const FAR_GLOW_STYLE = { ...FAR_STYLE, far: true };
 const CLUSTER_SIDE = 4;
 /** [lod] Cross-fade length (ms). */
 const FADE_MS = 500;
@@ -194,6 +196,8 @@ export class World implements Drawable {
   private farOn = false;
   /** [lod] Façades on the silhouettes' walls (settings.farFacades): the silhouettes are made with it. */
   private facOn = false;
+  /** [lod] Window glow on the silhouettes (settings.farGlow). */
+  private glowOn = false;
   private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
   private bgBakes: { s: SectorState; g?: GpuBundle; since: number }[] = [];
   private bgAt = 0;
@@ -455,9 +459,11 @@ export class World implements Drawable {
   private farUpdate(): void {
     const on = !!this.r.settings?.settings.farTextures && this.sectors.length > 0;
     const fac = on && !!this.r.settings?.settings.farFacades;
-    if (on !== this.farOn || fac !== this.facOn) {
+    const glow = on && !!this.r.settings?.settings.farGlow;
+    if (on !== this.farOn || fac !== this.facOn || glow !== this.glowOn) {
       this.farOn = on;
       this.facOn = fac;
+      this.glowOn = glow;
       if (on && !this.far) {
         const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
         const key = this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
@@ -696,7 +702,7 @@ export class World implements Drawable {
         b.batches = b.batches.map((x) => { const y = { ...x, firstIndex: first, baseVertex: 0 }; first += x.indexCount; return y; });
       }
       b.vertices = m.vertices; b.indices = m.indices;
-      b.styles = [FAR_STYLE];
+      b.styles = [this.glowOn ? FAR_GLOW_STYLE : FAR_STYLE];
       b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: m.rid }));
     }
     const buf = (data: ArrayBufferView, usage: number) => {
