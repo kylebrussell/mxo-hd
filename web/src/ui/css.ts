@@ -13,6 +13,8 @@ import { WINDOWS, type HudCore, type WindowName } from './core';
 import { hudPrefs, onUiScaleChange } from './prefs';
 import { anchorPoint, designPoint, snapForPoint } from './layout-geometry';
 import type { LayoutFrame } from './layout-editor';
+import { chatTools } from './readability';
+import { activeChatTab, chatStream, chatTimestamp, readabilityPrefs } from './readability-prefs';
 
 /** Placement and look of an extra HUD panel (combat log, buff bar ...) added by another module. */
 export interface PanelOptions {
@@ -188,7 +190,9 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
     const input = h('input', { placeholder: 'Enter: chat · ?command · /t Name text · /team · /crew', maxLength: 250 }) as HTMLInputElement;
     const chanSel = h('select', {}, ...['area', 'team', 'crew', 'faction'].map((c) => h('option', { value: c }, c))) as HTMLSelectElement;
     const form = h('form', {}, chanSel, input, h('button', {}, 'Send'));
-    p.body.replaceWith(h('div', { style: { display: 'contents' } }, tabs, lines, form));
+    const reading = readabilityPrefs();
+    const tools = chatTools(() => [...lines.children].map((el) => el.textContent ?? '').join('\n'));
+    p.body.replaceWith(h('div', { style: { display: 'contents' } }, tabs, tools.el, lines, form));
     for (const t of ['all', 'area', 'team', 'crew', 'tell', 'system'] as Tab[]) {
       tabs.append(h('button', { class: t === tab ? 'on' : '', onclick: (e: Event) => { tab = t; for (const b of tabs.children) b.classList.remove('on'); (e.target as HTMLElement).classList.add('on'); lines.innerHTML = ''; shown = 0; render(); } }, t));
     }
@@ -199,19 +203,36 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
       core.submitChat(text, chanSel.value);
       input.blur();
     });
-    const match = (c: string) => tab === 'all' || (tab === 'system' ? ['system', 'broadcast', 'modal', 'self'].includes(c) : c === tab);
+    const match = (c: string) => {
+      const custom = activeChatTab(reading.prefs.chat);
+      if (custom) return custom.streams.includes(chatStream(c));
+      return tab === 'all' || (tab === 'system' ? ['system', 'broadcast', 'modal', 'self'].includes(c) : c === tab);
+    };
     function render() {
       for (; shown < state.chat.length; shown++) {
-        const { line, mine, at } = state.chat[shown];
+        const { line, at } = state.chat[shown];
         if (!match(line.channel)) continue;
-        const time = new Date(Date.now() - (performance.now() - at)).toTimeString().slice(0, 5);
+        const time = chatTimestamp(at, reading.prefs.chat.timestamps);
         const text = line.stringId ? clientString(line.stringId, line.text) : line.text;
         const who = G.chatPrefix(line); // [s8social] emotes: "Name text"
-        lines.append(h('div', { class: `ch-${mine && line.kind === 'player' ? line.channel : line.channel}` }, h('span', { class: 'muted' }, time + ' '), who + text));
+        lines.append(h('div', { class: `ch-${line.channel}` }, time ? h('span', { class: 'muted' }, time) : null, who + text));
       }
       lines.scrollTop = lines.scrollHeight;
     }
-    return { el: p.el, render, input };
+    let lastChat: typeof reading.prefs.chat | undefined;
+    const apply = () => {
+      const p = reading.prefs;
+      lines.style.fontSize = p.chat.size * p.textScale + 'px';
+      const changed = !lastChat || JSON.stringify(lastChat) !== JSON.stringify(p.chat);
+      if (!changed) return;
+      lastChat = p.chat;
+      tools.render();
+      tabs.hidden = !!p.chat.active;
+      lines.replaceChildren(); shown = 0; render();
+    };
+    const off = reading.subscribe(apply);
+    apply();
+    return { el: p.el, render, input, off };
   }
 
   // ---------------------------------------------------------------- vitals, target
@@ -234,10 +255,13 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
     const f = game.position();
     if (en) {
       const d = f && en.pos ? Math.hypot(en.pos[0] - f[0], en.pos[2] - f[2]) / 100 : null;
+      const opponent = readabilityPrefs().prefs.plates.targetOfTarget ? game.opponent?.(en.view) : undefined;
+      const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
       b.append(
         h('div', { class: 'name' }, h('span', { class: 'kind-' + en.kind }, en.name), h('span', { class: 'muted' }, en.level != null ? `Level ${en.level}` : en.kind)),
         en.maxHealth ? bar('hp', en.health ?? 0, en.maxHealth, `Health ${en.health} / ${en.maxHealth}${en.isDead ? ' (dead)' : ''}`) : h('div', { class: 'muted' }, 'no health'),
         h('div', { class: 'muted' }, `${en.kind} · view ${en.view} · goid ${en.goid}${d != null ? ` · ${d.toFixed(1)} m` : ''}`),
+        opponentName ? h('div', { class: 'mxo-target-of-target' }, 'Targeting ' + opponentName) : h('span', { hidden: true }),
       );
     } else if (state.staticTarget) b.append(h('div', { class: 'name' }, h('span', { class: 'kind-npc' }, state.staticTarget.name), h('span', { class: 'muted' }, 'vendor · E to use'))); // [s8social]
     else b.append(h('div', { class: 'muted' }, 'No target. Click a name below, or Tab.'));
@@ -465,6 +489,6 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
       const key = 'panel-' + id;
       frames.delete(key); layouts.delete(key); openFrames.delete(key);
     },
-    destroy() { off(); offLayout(); offScale(); clearInterval(timer); for (const e of extra.values()) e.remove(); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
+    destroy() { chat.off(); off(); offLayout(); offScale(); clearInterval(timer); for (const e of extra.values()) e.remove(); root.innerHTML = ''; root.classList.remove('mxo-hud'); },
   };
 }

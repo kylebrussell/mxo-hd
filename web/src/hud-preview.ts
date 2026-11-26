@@ -35,7 +35,10 @@ settings.subscribe((s) => { if (!(scale > 0)) applyUiScale(s); });
 
 const store = params.get('hud') === 'css' ? undefined : await AssetStore.open(new HttpRangeFS()).catch(() => undefined);
 let yaw = 0.6;
-const hud = mountHud(document.getElementById('ui')!, client, { store, position: () => [17620, 0, 3093], yaw: () => yaw, settings });
+const root = document.getElementById('ui')!;
+const readabilityDemo = params.get('e2e') === 'readability';
+const hud = mountHud(root, client, { store, position: () => [17620, 0, 3093], yaw: () => yaw, settings,
+  opponent: readabilityDemo ? (view) => view === 101 ? 2 : undefined : undefined });
 setInterval(() => { yaw += 0.01; }, 50);
 
 const s = hud.state;
@@ -68,3 +71,47 @@ const server = (h: string) => {
 /** Stage 8: the mission windows over synthetic records (src/game/mission-demo.ts), stage by stage. */
 const missionDemo = async (stage: string) => { const { missionDemo: demo } = await import('./game/mission-demo'); for (const r of demo(0x200)[stage] ?? []) server(r); };
 (window as any).mxoPreview = { hud, settings, state: s, server, missionDemo };
+
+if (readabilityDemo) {
+  const [{ CombatHud }, { Nameplates }, { h }, { parseExpGain }] = await Promise.all([
+    import('./ui/combat'), import('./game/nameplates'), import('./ui/dom'), import('./net/game'),
+  ]);
+  const info = document.getElementById('info')!;
+  info.style.opacity = '1';
+  info.style.top = '60%';
+  const plane = h('div', { 'aria-label': 'Nameplate preview' });
+  document.body.insertBefore(plane, root);
+  const plates = new Nameplates(plane);
+  plates.lift = 0;
+  const labels = new Map<number, import('./game/nameplates').Plate>([
+    [101, { text: 'Crow Bars Braggart', kind: 'npc', relation: 'hostile', pos: [-0.5, 0.1, 1800], health: 300, maxHealth: 420, levelDifference: 2 }],
+    [102, { text: 'WebRunner', kind: 'player', relation: 'friendly', pos: [0.5, 0.1, 3600], health: 75, maxHealth: 100 }],
+  ]);
+  const ui = new CombatHud(root, {
+    self: 2, name: (view) => view === 2 ? 'Preview' : s.entities.get(view ?? 0)?.name ?? 'Unknown',
+    anchor: (view) => view === 2 ? [0, 0.25, 0] : labels.get(view)?.pos,
+  });
+  for (const p of ui.panels()) p.el.hidden = true;
+  const button = h('button', { type: 'button', onclick: () => {
+    ui.seedHealth(2, 400);
+    ui.emit({ type: 'damage', entity: 101, amount: 38, absorbed: 0 });
+    ui.emit({ type: 'damage', entity: 2, amount: 12, absorbed: 0 });
+    ui.emit({ type: 'health', entity: 2, health: 420 });
+    ui.emit({ type: 'shot', shooter: 2, target: 102, hit: false });
+    server('80 e6 64 00 00 00 01 00 00 00');
+  } }, 'Play sample events');
+  client.on((e) => {
+    const packet = e.t === 'rpc' && client.rpcs.at(-1);
+    const gain = packet && parseExpGain(packet.bytes);
+    if (gain) ui.gainExperience(gain.gain);
+  });
+  info.replaceChildren(h('p', {}, 'Change Readability options, then play the sample events.'), button);
+  const matrix = new Float32Array(16);
+  matrix[0] = matrix[5] = matrix[15] = 2;
+  const frame = () => {
+    plates.layout(labels, matrix, [0, 0, 0], innerWidth, innerHeight);
+    ui.frame(matrix, innerWidth, innerHeight);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}

@@ -17,13 +17,6 @@
     #hud .ok { color: #7f7; } #hud .warn { color: #fc6; }
     #log { margin-top: 6px; color: #9b9; white-space: pre-wrap; max-height: 260px; overflow: auto; }
     .hint { color: #8a8; margin-top: 6px; }
-    #plates .plate { position: absolute; left: 0; top: 0; padding: 1px 6px; border-radius: 3px; white-space: nowrap; font: 12px/1.3 ui-sans-serif, system-ui, sans-serif;
-      background: rgba(0,0,0,.55); color: #bfe8ff; text-shadow: 0 1px 1px #000; will-change: transform; }
-    #plates .plate[data-kind="npc"] { color: #ffc690; }
-    #plates .plate[data-kind="object"] { color: #e6e6a0; }
-    /* [s8social] vendor NPCs: the GOB's "Name <Item Vendor>" nameplate; the targeted one outlined */
-    #plates .plate[data-kind="vendor"], #plates .plate[data-kind="vendor-target"] { color: #9ff; }
-    #plates .plate[data-kind="vendor-target"] { outline: 1px solid #9ff; }
     /* [render] HUD scale (graphics settings, F10): the DOM HUD scales on its own, crisp at any DPR and render scale */
     .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
   </style>

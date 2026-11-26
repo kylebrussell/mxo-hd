@@ -9,8 +9,9 @@
  *   ui.frame(viewProj, width, height);  // each frame: positions the floating numbers
  */
 import type { EntityId, HudEvent, Vec3 } from '../combat/types';
-import { Tactic } from '../net/combat';
+import { RoundResult, Tactic } from '../net/combat';
 import { h } from './dom';
+import { healAmount, readabilityPrefs, showCombatText, type CombatTextKind } from './readability-prefs';
 
 export const COMBAT_CSS = `
 .mxo-combat { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
@@ -38,7 +39,13 @@ export const COMBAT_CSS = `
 .mxo-cp .buff span { position: absolute; right: 1px; bottom: 0; color: #fff; text-shadow: 0 0 2px #000; }
 .mxo-cp .buff i { position: absolute; left: 1px; top: 0; font-style: normal; color: #cfe; font-size: 8px; line-height: 9px; }
 .mxo-combat .dmg { position: absolute; left: 0; top: 0; font: bold 20px/1 Tahoma, sans-serif; color: #ffd040; text-shadow: 0 0 3px #000, 0 0 6px #000; will-change: transform, opacity; white-space: nowrap; }
-.mxo-combat .dmg.self { color: #ff4040; } .mxo-combat .dmg.miss { color: #c0c0c0; font-size: 15px; }
+.mxo-combat .dmg.incoming { color: #ff7070; }
+.mxo-combat .dmg.miss { color: #c0c0c0; }
+.mxo-combat .dmg.heal { color: #85efa7; }
+.mxo-combat .dmg.xp { color: #a3ccff; }
+.mxo-combat[data-safe-palette] .dmg.incoming { color: #e69f00; }
+.mxo-combat[data-safe-palette] .dmg.outgoing { color: #f0e442; }
+.mxo-combat[data-safe-palette] :is(.dmg.heal, .dmg.xp) { color: #56b4e9; }
 `;
 
 export interface CombatHudOptions {
@@ -55,7 +62,7 @@ export interface CombatHudOptions {
   };
 }
 
-interface Floater { el: HTMLElement; entity: EntityId; at: number; dx: number }
+interface Floater { el: HTMLElement; entity: EntityId; at: number; dx: number; kind: CombatTextKind }
 interface Buff { record: number; ability: number; kind: number; stat: number; value: number; until: number | null; el: HTMLElement }
 
 /** `80 bc` kinds shown in the buff bar: stat buffs, states, linked records (tactic/style). Passives (0x45 ...) are counted only. */
@@ -71,6 +78,8 @@ export class CombatHud {
   private buffsEl: HTMLElement;
   private floaters: Floater[] = [];
   private buffs = new Map<number, Buff>();
+  private health = new Map<EntityId, number>();
+  private reading = readabilityPrefs();
   private tacticButtons = new Map<Tactic, HTMLButtonElement>();
   /** Everything shown, for checks: damage numbers by entity, log lines, buffs, rounds. */
   readonly shown = { damage: [] as { entity: EntityId; amount: number; at: number }[], log: [] as string[], rounds: 0, passives: 0, buffsOn: 0, buffsOff: 0 };
@@ -169,6 +178,9 @@ export class CombatHud {
         this.shown.rounds++;
         const pt = TACTIC_NAMES[e.playerTactic] ?? e.playerTactic, ot = TACTIC_NAMES[e.opponentTactic] ?? e.opponentTactic;
         const what = e.resultNames.filter((x) => x !== 'oneHit').join(', ');
+        if (e.target !== undefined && (e.result & RoundResult.NO_HIT) && !(e.result & RoundResult.WITHDRAW)) {
+          this.floater(e.target, 'miss', 'miss');
+        }
         this.roundEl.style.display = '';
         this.roundEl.innerHTML = '';
         this.roundEl.append(h('b', {}, `Round ${e.round + 1}`), ` · you ${pt} (${e.playerRoll}) vs ${ot} (${e.opponentRoll}) · `,
@@ -182,7 +194,8 @@ export class CombatHud {
         if (e.withdrawing) this.log('Withdrawing…');
         break;
       case 'damage': this.damage(e.entity, e.amount, e.absorbed); break;
-      case 'death': this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'have' : 'has'} been defeated.`, e.entity === this.o.self ? 'got' : 'hit'); break;
+      case 'health': this.updateHealth(e.entity, e.health); break;
+      case 'death': this.seedHealth(e.entity, 0); this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'have' : 'has'} been defeated.`, e.entity === this.o.self ? 'got' : 'hit'); break;
       case 'revive': this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'are' : 'is'} back on their feet.`); break;
       case 'targetLock': if (e.locked) this.log(`Locked on ${n(e.target)}`); break;
       case 'refused': this.ability(e.ability).then((a) => this.log(`${a} refused (error ${e.error})`, 'miss')); break;
@@ -206,15 +219,31 @@ export class CombatHud {
 
   private damage(entity: EntityId, amount: number, absorbed: number) {
     this.shown.damage.push({ entity, amount, at: performance.now() });
-    this.floater(entity, String(amount), entity === this.o.self ? 'self' : '');
+    this.floater(entity, String(amount), entity === this.o.self ? 'incoming' : 'outgoing');
     this.log(`${this.o.name(entity)} ${entity === this.o.self ? 'take' : 'takes'} ${amount} damage${absorbed ? ` (${Math.abs(absorbed)} absorbed)` : ''}`, entity === this.o.self ? 'got' : 'hit');
   }
 
-  private floater(entity: EntityId, text: string, cls: string) {
-    const el = h('div', { class: 'dmg ' + cls }, text);
+  seedHealth(entity: EntityId, health: number | undefined) {
+    if (health === undefined) this.health.delete(entity);
+    else this.health.set(entity, health);
+  }
+
+  gainExperience(amount: number) {
+    if (amount > 0) this.floater(this.o.self, `+${amount} XP`, 'xp');
+  }
+
+  private updateHealth(entity: EntityId, health: number) {
+    const amount = healAmount(this.health.get(entity), health);
+    this.seedHealth(entity, health);
+    if (amount) this.floater(entity, `+${amount} HP`, 'heal');
+  }
+
+  private floater(entity: EntityId, text: string, kind: CombatTextKind) {
+    if (!showCombatText(this.reading.prefs.combat, kind)) return;
+    const el = h('div', { class: 'dmg ' + kind }, text);
     el.style.opacity = '0';
     this.root.append(el);
-    this.floaters.push({ el, entity, at: performance.now(), dx: (Math.random() - 0.5) * 40 });
+    this.floaters.push({ el, entity, kind, at: performance.now(), dx: (Math.random() - 0.5) * 40 });
   }
 
   private modifier(e: Extract<HudEvent, { type: 'modifier' }>) {
@@ -245,9 +274,12 @@ export class CombatHud {
   /** Each frame: floating numbers rise and fade over 1.4 s above their entity; buff timers count down. */
   frame(viewProj: Float32Array | null | undefined, width: number, height: number) {
     const now = performance.now();
+    const { combat, textScale, safePalette } = this.reading.prefs;
+    if (this.root.hasAttribute('data-safe-palette') !== safePalette) this.root.toggleAttribute('data-safe-palette', safePalette);
     this.floaters = this.floaters.filter((f) => {
       const t = (now - f.at) / 1400;
-      if (t >= 1) { f.el.remove(); return false; }
+      if (t >= 1 || !showCombatText(combat, f.kind)) { f.el.remove(); return false; }
+      f.el.style.fontSize = combat.size * textScale * (f.kind === 'miss' ? 0.75 : 1) + 'px';
       const p = this.o.anchor(f.entity);
       if (!p || !viewProj) { f.el.style.opacity = '0'; return true; }
       const m = viewProj;

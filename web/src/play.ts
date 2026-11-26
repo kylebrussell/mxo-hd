@@ -16,6 +16,7 @@ import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient, selectRetryable } from './net/client';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
+import { attrUint } from './net/attrs';
 import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
 import { CharacterPreview } from './game/character-preview';
@@ -362,7 +363,8 @@ function remountHud() {
   gameHud?.destroy();
   panelRemove = null;
   if (!client) return;
-  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain });
+  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain,
+    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -1916,6 +1918,8 @@ function drawnPose(id: number): { pos: V3; yaw: number } | null {
 function drawEntities(now: number, dt: number) {
   if (!avatars) return;
   const pl = new Map<number, Plate>();
+  const hudState = gameHud?.state;
+  const opponent = combat?.controller.opponent(SELF_MARKER);
   for (const e of world.entities.values()) {
     const s = world.sample(e, now);
     if (!s) continue;
@@ -1926,7 +1930,18 @@ function drawEntities(now: number, dt: number) {
     // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
     const top = avatars.headTop(e.view);
     const at: V3 = top !== null ? [pos[0], top + PLATE_GAP - plates.lift, pos[2]] : pos;
-    if (e.kind !== 'object' || e.name) pl.set(e.view, { text: label(e), kind: e.kind, pos: at, occluded: occludePlates && !!occlusion?.occluded(e.view) });
+    if (e.kind !== 'object' || e.name) {
+      const teamId = hudState?.self.teamId || hudState?.team?.teamId;
+      const factionId = hudState?.self.factionId;
+      const mate = e.kind === 'player' && (!!teamId && teamId === attrUint(e.attrs.MissionTeamID)
+        || !!factionId && factionId === attrUint(e.attrs.FactionID));
+      const relation = opponent === e.view || !!attrUint(e.attrs.IsEnemy) ? 'hostile'
+        : mate || !!attrUint(e.attrs.IsFriendly) ? 'friendly' : 'neutral';
+      const level = attrUint(e.attrs.Level);
+      pl.set(e.view, { text: label(e), kind: e.kind, pos: at, relation,
+        levelDifference: level !== undefined && hudState?.self.level ? level - hudState.self.level : undefined,
+        health: attrUint(e.attrs.Health), maxHealth: attrUint(e.attrs.MaxHealth), occluded: occludePlates && !!occlusion?.occluded(e.view) });
+    }
   }
   // [s8social] vendor NPCs (statics, no server view): their GOB nameplate above the seated model.
   for (const v of social?.vendorPlates(cam.pos) ?? []) {

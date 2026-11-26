@@ -23,6 +23,8 @@ import { parseSta, STA } from '../install/sta';
 import type { HudCore, WindowName } from '../core';
 import type { HudView, HudSkin, PanelOptions } from '../css';
 import { hudPrefs, uiScale, onUiScaleChange, CHAT_STREAMS, type WindowPos } from '../prefs';
+import { chatTools } from '../readability';
+import { activeChatTab, chatStream, chatTimestamp, readabilityPrefs } from '../readability-prefs';
 import { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import type { LayoutFrame } from '../layout-editor';
 export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
@@ -228,6 +230,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   const placed = new Map<string, Placed>();
   const frames = new Map<string, LayoutFrame>();
   const cleanups: (() => void)[] = [];
+  const reading = readabilityPrefs();
 
   // ================================================================ text helpers (bitmap font, else system font)
   /** An inline text in the client's font (auto width). */
@@ -472,7 +475,8 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   const CHEVRONS = ['chevron01_weakling', 'chevron02_tough', 'chevron03_boss'];
   const target = mount('target', ['Target_Window', ...CHEVRONS])!;
   const nearbyEl = h('div', { class: 'uia-nearby' });
-  target.node('Target_Window')!.el.append(nearbyEl);
+  const opposingEl = h('div', { class: 'mxo-target-of-target', hidden: true });
+  target.node('Target_Window')!.el.append(nearbyEl, opposingEl);
   let nearbyKey = '';
   /**
    * docs/PERF.md: the nearby rows by view, kept and updated in place. Rebuilding all 12 rows on every distance change
@@ -483,6 +487,10 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     const en = state.target != null ? state.entities.get(state.target) : undefined;
     const f = game.position();
     const stat = !en ? state.staticTarget : null; // [s8social] a vendor NPC (a static, no server view)
+    const opponent = en && reading.prefs.plates.targetOfTarget ? game.opponent?.(en.view) : undefined;
+    const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
+    opposingEl.hidden = !opponentName;
+    if (opponentName && opposingEl.textContent !== 'Targeting ' + opponentName) opposingEl.textContent = 'Targeting ' + opponentName;
     target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
     target.text('Target_Label_Level', en?.level != null ? String(en.level) : '');
     target.progress('Target_Progress_Health', en?.maxHealth ? (en.health ?? 0) / en.maxHealth : 0);
@@ -580,8 +588,11 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     area: 'Text_Chat_Area', team: 'Text_Chat_Team', crew: 'Text_Chat_Crew', faction: 'Text_Chat_Faction', tell: 'Text_Chat_Directed_Matrix',
     emote: 'Text_Chat_Area', system: 'Text_Chat_System', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self', ability: 'Text_Chat_System_Ability',
   };
-  /** Chat stream of a line's channel (Chat_Streams.uia rows). */
-  const streamOf = (ch: string) => (ch === 'emote' ? 'area' : ch === 'modal' ? 'broadcast' : ch === 'self' ? 'system' : CHAT_STREAMS.some((s) => s.id === ch) ? ch : 'system');
+  const chatText = (l: G.ChatLine) => G.chatPrefix(l) + (l.stringId ? core.clientString(l.stringId, l.text) : l.text);
+  const visibleChat = (channel: string) => {
+    const stream = chatStream(channel), tab = activeChatTab(reading.prefs.chat);
+    return tab ? tab.streams.includes(stream) : prefs.prefs.chatStreams[stream]?.on !== false;
+  };
   let sendChannel = 'area';
   const sysList = chat.content('Chat_SystemList_Anchor', 'uia-chatlines')!;
   const textList = chat.content('Chat_List_Anchor', 'uia-chatlines')!;
@@ -590,6 +601,12 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   chat.bindScroll('Chat_Slider_Text', textList);
   let shown = 0;
   const MAX_LINES = 150;
+  let seenPopup = 0;
+  const tools = chatTools(() => [...sysList.children, ...textList.children]
+    .map((row) => Number((row as HTMLElement).dataset.chatIndex)).sort((a, b) => a - b)
+    .map((index) => state.chat[index])
+    .map(({ line, at }) => chatTimestamp(at, reading.prefs.chat.timestamps) + chatText(line)).join('\n'));
+  chat.node('Chat_Window_Main')!.el.append(tools.el);
   const minimize = (v: boolean) => { setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
   chat.onClick('Chat_Button_Minimize', () => minimize(true));
   chat.onClick('Chat_Text_Button_Chat', () => minimize(true));
@@ -648,24 +665,32 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   function renderChat() {
     renderChatTitle();
     const streams = prefs.prefs.chatStreams;
+    const p = reading.prefs, chatSize = p.chat.size * p.textScale;
     const stickS = sysList.scrollTop + sysList.clientHeight >= sysList.scrollHeight - 4;
     const stickT = textList.scrollTop + textList.clientHeight >= textList.scrollHeight - 4;
     let fresh = 0;
     for (; shown < state.chat.length; shown++) {
       const { line: l, at } = state.chat[shown];
-      const st = streams[streamOf(l.channel)] ?? { on: true, panel: 'system' as const };
-      if (!st.on) continue;
-      const time = new Date(Date.now() - (performance.now() - at)).toTimeString().slice(0, 5);
-      const text = l.stringId ? core.clientString(l.stringId, l.text) : l.text;
-      const who = G.chatPrefix(l); // [s8social] emotes: "Name text"
+      const st = streams[chatStream(l.channel)] ?? { on: true, panel: 'system' as const };
+      if (shown >= seenPopup && (l.channel === 'broadcast' || l.channel === 'modal')) {
+        chat.text('Chat_Popup_Text', l.stringId ? core.clientString(l.stringId, l.text) : l.text);
+        popupUntil = performance.now() + 6000;
+      }
+      if (!visibleChat(l.channel)) continue;
+      const time = chatTimestamp(at, p.chat.timestamps);
+      const text = chatText(l);
       const c = color(CH_STYLE[l.channel] ?? 'Text_Chat_System');
       const list = st.panel === 'system' ? sysList : textList;
       const dis = hex6(color('Text_Disabled', '#888'));
-      list.append(line(`{c:${dis}}${time}{/c} ${who}${text}`, '', { color: c }));
+      const row = chatSize === 11 && p.textScale === 1
+        ? line((time ? `{c:${dis}}${time}{/c}` : '') + text, '', { color: c })
+        : h('div', { class: 'uia-line', style: { color: c, fontSize: chatSize + 'px' } }, ...richText(time + text));
+      row.dataset.chatIndex = String(shown);
+      list.append(row);
       while (list.childElementCount > MAX_LINES) list.firstElementChild!.remove();
       fresh++;
-      if (l.channel === 'broadcast' || l.channel === 'modal') { chat.text('Chat_Popup_Text', text); popupUntil = performance.now() + 6000; }
     }
+    seenPopup = shown;
     if (stickS) sysList.scrollTop = sysList.scrollHeight;
     if (stickT) textList.scrollTop = textList.scrollHeight;
     // The minimised chat's FX widget pulses while lines arrive unseen.
@@ -673,6 +698,14 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     renderPopup();
   }
   const rebuildChat = () => { sysList.innerHTML = ''; textList.innerHTML = ''; shown = 0; renderChat(); };
+  let chatKey = '';
+  const refreshReadingChat = () => {
+    const p = reading.prefs, key = JSON.stringify([p.chat, p.textScale]);
+    if (key === chatKey) return;
+    chatKey = key; tools.render(); rebuildChat();
+  };
+  cleanups.push(reading.subscribe(refreshReadingChat));
+  refreshReadingChat();
 
   // Resizing (Chat_Window_Main is "Resz"; CUIButton-0 is its RzBR grip): children follow their SnapTo corners.
   function sizeChat(w: number, hh: number, save: boolean) {

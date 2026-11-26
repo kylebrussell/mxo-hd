@@ -293,6 +293,17 @@ export class CombatController {
     this.entries(f, rec.entries);
   }
 
+  /** An observed two-fighter interlock has an unambiguous opponent for either participant. */
+  opponent(entity: EntityId): EntityId | undefined {
+    for (const fight of this.fights.values()) {
+      if (fight.kind !== 'fight' || fight.slots.size !== 2) continue;
+      const [a, b] = this.fighterList(fight);
+      if (a.entity === entity) return b.entity;
+      if (b.entity === entity) return a.entity;
+    }
+    return undefined;
+  }
+
   private fighterList(f: Fight) {
     return [...f.slots].map(([slot, handle]) => ({ slot, handle, entity: this.o.entities.entityOfHandle(handle) }));
   }
