@@ -199,7 +199,10 @@ export class HudPrefsStore {
     return next;
   }
   deleteLayout(name: string) { this.set({ profiles: this.p.profiles.filter((p) => p.name !== name) }); }
-  exportLayout(name: string): string { return JSON.stringify({ version: 2, ...this.findProfile(name) }, null, 2); }
+  exportLayout(name = ''): string {
+    const entry = name ? this.findProfile(name) : { name: 'Current layout', layout: sanitizeLayout(this.p) };
+    return JSON.stringify({ version: 2, ...entry }, null, 2);
+  }
   importLayout(json: string): string { const entry = importLayout(json); this.putProfile(entry); return entry.name; }
   private findProfile(name: string): LayoutProfile {
     const entry = this.p.profiles.find((p) => p.name === name);
