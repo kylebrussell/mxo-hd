@@ -28,6 +28,7 @@ function row(r) {
     pool: d('spawn', 'worldCreated'), ready: d('worldCreated', 'worldReady'), nav: d('cooked', 'nav'),
     tail: d('worldReady', 'firstFrame'),
     loadLongMs: L.longFrames?.totalMs, loadBlockingMs: L.longFrames?.blockingMs, loadLongest: L.longFrames?.longest,
+    standFps50: p.stand?.fpsP50, standFps1: p.stand?.fpsP1, runFps50: p.run?.fpsP50, runFps1: p.run?.fpsP1,
     standCpu50: p.stand?.cpuMs?.p50, standCpu95: p.stand?.cpuMs?.p95, standCpu99: p.stand?.cpuMs?.p99, standGpu95: p.stand?.gpuMs?.p95,
     standFrame99: p.stand?.frameMs?.p99, standHitch: p.stand?.hitchesPerMin, standLongest: p.stand?.longestFrameMs,
     runCpu50: p.run?.cpuMs?.p50, runCpu95: p.run?.cpuMs?.p95, runCpu99: p.run?.cpuMs?.p99, runGpu95: p.run?.gpuMs?.p95,
@@ -57,11 +58,13 @@ table('Load (ms after the login click; phases in ms)', [
   ['spawn→world created', 'pool'], ['world ready', 'ready'], ['nav (from cooked)', 'nav'], ['ready→first frame', 'tail'],
   ['long frames total', 'loadLongMs'], ['blocking', 'loadBlockingMs'], ['longest frame', 'loadLongest'],
 ]);
-table('Standing at Mara (ms per frame)', [
+table('Standing at Mara (ms per frame; fps uncapped when the run was)', [
+  ['fps p50', 'standFps50', r1], ['fps 1% low', 'standFps1', r1],
   ['CPU p50', 'standCpu50', r1], ['CPU p95', 'standCpu95', r1], ['CPU p99', 'standCpu99', r1], ['GPU p95', 'standGpu95', r1],
   ['frame p99', 'standFrame99', r1], ['hitches >50 ms / min', 'standHitch', r1], ['longest frame', 'standLongest', r1],
 ]);
-table('Running the route (ms per frame)', [
+table('Running the route (ms per frame; fps uncapped when the run was)', [
+  ['fps p50', 'runFps50', r1], ['fps 1% low', 'runFps1', r1],
   ['CPU p50', 'runCpu50', r1], ['CPU p95', 'runCpu95', r1], ['CPU p99', 'runCpu99', r1], ['GPU p95', 'runGpu95', r1],
   ['frame p99', 'runFrame99', r1], ['hitches >50 ms / min', 'runHitch', r1], ['longest frame', 'runLongest', r1],
 ]);

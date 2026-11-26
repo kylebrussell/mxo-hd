@@ -70,6 +70,8 @@ export class FrameWindow {
     const hitches = this.intervals.filter((d) => d > 50);
     return {
       seconds: +secs.toFixed(1), frames: this.intervals.length + 1, fps: +(this.intervals.length / secs).toFixed(1),
+      // docs/PERF.md: fps at the median frame and the 1 % low (the 99th-percentile frame time); uncapped runs show real costs
+      fpsP50: +(1000 / Math.max(0.01, dist(this.intervals).p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, dist(this.intervals).p99)).toFixed(1),
       frameMs: dist(this.intervals), cpuMs: dist(this.cpu), gpuMs: this.gpu.length ? dist(this.gpu) : null,
       hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +Math.max(0, ...this.intervals).toFixed(1),
       longFrames: loafSummary(this.loafs), slowFrames: this.slow,

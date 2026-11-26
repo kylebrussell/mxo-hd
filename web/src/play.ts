@@ -218,6 +218,10 @@ async function useInstall(fs: InstallFS) {
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
     renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
     log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+    // docs/PERF.md: &uncapped=1 (tools/perf-run.mjs --uncapped) holds the render scale, so real fps shows costs; &dd= sets
+    // the draw distance (draw-distance measurements at 1x and 4x)
+    if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
+    if (params.has('dd')) renderer.settings.set({ drawDistance: Number(params.get('dd')) });
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances

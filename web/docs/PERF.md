@@ -501,6 +501,30 @@ The method is unchanged (paired, alternating runs under machine load). `GB-*` is
   a "guessed" one, which may happen when the creation and the update arrive in a different order. That would make this
   a timing exposure rather than these changes; it's open (a follow-up, not fixed here).
 
+## Draw-distance package
+
+Approved 2026-11-26. One local commit per step, each with paired before/after numbers. Screenshot pairs stay in the
+session's scratch folder; they show game textures. Every feature has its own toggle in the graphics settings (World
+section), and the Remastered preset turns them on. Remastered is the top preset; `?quality=ultra` maps to it.
+
+### Step 0: uncapped frame rate in the harness
+
+- `tools/perf-run.mjs --uncapped` starts Chrome with `--disable-gpu-vsync --disable-frame-rate-limit` and adds
+  `&uncapped=1`, which holds the render scale (no dynamic resolution). Frames then run as fast as the CPU and GPU allow.
+- Every window reports `fpsP50` and `fpsP1` (the 1% low, from the 99th-percentile frame time) next to the vsync
+  numbers. `&dd=` sets the draw distance for a run.
+- Starting point, this build at medium, 1600x900, warm (`L0-*`):
+
+| Run | fps p50 / 1% low standing | fps p50 / 1% low running | hitches / min running | CPU p95 standing / running | GPU p95 | triangles / draws at Mara | GPU MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| vsync, draw distance 1x | 59.9 / 30 | 59.9 / 58.5 | 1.9 | 10.6 / 11.6 ms | 4.9 ms | 889 k / 1,354 | 192 |
+| uncapped, 1x | 129.9 / 38.0 | 178.6 / 35.7 | 22 | 8.6 / 8.7 ms | 3.2 ms | 889 k / 1,354 | 192 |
+| uncapped, 4x | 107.5 / 28.9 | 131.6 / 16.4 | 65.9 | 21.6 / 16.0 ms | 4.0 ms | 3.69 M / 5,447 | 430 |
+
+At 4x on this rig the GPU is not the bound (p95 4–5 ms). The cost is main-thread CPU and streaming: at 4x the world
+hadn't settled after 32 s, and 1,493 silhouettes plus 577 exterior sectors were resident. The 1% lows fall to 16 fps
+while running, with 66 hitches a minute.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they

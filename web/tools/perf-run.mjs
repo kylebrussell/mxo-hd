@@ -24,7 +24,7 @@ const base = args.url ?? 'http://127.0.0.1:5181';
 const size = (args.size ?? '1600x900').split('x').map(Number);
 const chrome = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = Number(args.port ?? 9333);
-const query = `e2e=${args.e2e ?? 'perf'}&preset=${args.preset ?? 'medium'}&splash=0${args.query ? '&' + args.query : ''}`;
+const query = `e2e=${args.e2e ?? 'perf'}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${args.query ? '&' + args.query : ''}`;
 mkdirSync(out, { recursive: true });
 // --delay <s>: wait first (the server holds a character 30 s after its last session's UDP: docs/SESSION.md)
 if (args.delay) await new Promise((r) => setTimeout(r, Number(args.delay) * 1000));
@@ -34,7 +34,10 @@ const proc = spawn(chrome, [
   '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${size[0]},${size[1]}`,
   '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist',
-  '--enable-precise-memory-info', 'about:blank',
+  '--enable-precise-memory-info',
+  // --uncapped: no vsync and no frame-rate limit, so frames run as fast as the CPU and GPU allow (real fps; draw-distance costs show)
+  ...(args.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
+  'about:blank',
 ], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -105,7 +108,7 @@ try {
   else {
     const p = result.perf ?? {};
     const L = p.load ?? {};
-    const f = (w) => w ? `frame p50/p95/p99 ${w.frameMs.p50}/${w.frameMs.p95}/${w.frameMs.p99} ms, cpu p95 ${w.cpuMs.p95}, gpu p95 ${w.gpuMs?.p95 ?? '?'}, hitches ${w.hitchesPerMin}/min, longest ${w.longestFrameMs} ms` : '-';
+    const f = (w) => w ? `fps p50/p1 ${w.fpsP50}/${w.fpsP1}, frame p50/p95/p99 ${w.frameMs.p50}/${w.frameMs.p95}/${w.frameMs.p99} ms, cpu p95 ${w.cpuMs.p95}, gpu p95 ${w.gpuMs?.p95 ?? '?'}, hitches ${w.hitchesPerMin}/min, longest ${w.longestFrameMs} ms` : '-';
     console.log(`${label}: pass ${result.pass} ${result.error ?? ''}\n  load: controllable ${L.toControllableMs} ms, settled ${L.toSettledMs} ms\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}`);
   }
   await c.send('Browser.close').catch(() => null);
