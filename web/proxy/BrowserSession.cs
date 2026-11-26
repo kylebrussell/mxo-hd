@@ -165,6 +165,7 @@ public sealed class BrowserSession : IDisposable
                     throw;
                 }
                 created.Add(charId);
+                DevServer.RsiChanged(); // docs/PERF.md: the select screen's cached looks are stale
                 log($"[{Id}] created character {handle} ({charId})");
                 await SendAsync(new { t = "created", charId, handle });
                 await EnterWorldAsync(charId, timeout.Token);

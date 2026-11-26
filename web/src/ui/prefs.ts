@@ -90,9 +90,21 @@ export function hudPrefs(): HudPrefsStore { return (shared ??= new HudPrefsStore
 /** The HUD scale: the --mxo-ui-scale CSS variable on <html> (1 when unset). */
 export function uiScale(): number {
   if (typeof document === 'undefined') return 1;
+  // docs/PERF.md: cached; getComputedStyle on every bitmap-text redraw forced a style recalculation after each HUD change.
+  // The value lives on <html> (applyUiScale): a change to its style or class, or a resize, reads it again.
+  if (scaleCache !== null) return scaleCache;
+  if (!scaleWatch && typeof MutationObserver !== 'undefined') {
+    scaleWatch = new MutationObserver(() => { scaleCache = null; });
+    scaleWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    addEventListener('resize', () => { scaleCache = null; });
+  }
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mxo-ui-scale'));
-  return Number.isFinite(v) && v > 0 ? v : 1;
+  const out = Number.isFinite(v) && v > 0 ? v : 1;
+  if (scaleWatch) scaleCache = out;
+  return out;
 }
+let scaleCache: number | null = null;
+let scaleWatch: MutationObserver | null = null;
 
 /** Calls `f` when the HUD scale, the window size or the device pixel ratio changes (coalesced to one frame). */
 export function onUiScaleChange(f: () => void): () => void {

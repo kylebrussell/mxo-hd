@@ -118,6 +118,32 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
         }
         case 'sky':
           return { result: { type: 'sky', sky: await loadSky(store, job.env) }, transfer: [] };
+        case 'ringRead': {
+          const bundles: SectorBundle[] = [], textures: DecodedTexture[] = [];
+          const pack = cache ? await cache.get('ring-' + job.key) : null;
+          if (pack) {
+            try {
+              for (const [k, part] of unpackRing(pack)) {
+                if (k.startsWith('tex-')) textures.push(decodeTextureBlob(part));
+                else { const b = decodeBundle(part); b.stats = { ...b.stats, cached: true }; bundles.push(b); }
+              }
+            } catch { bundles.length = 0; textures.length = 0; }
+          }
+          const transfer = [...new Set([...bundles.flatMap(bundleTransfer), ...textures.flatMap(textureTransfer)])];
+          return { result: { type: 'ring', bundles, textures }, transfer };
+        }
+        case 'ringWrite': {
+          if (!cache) return { result: { type: 'ring', bundles: [], textures: [], written: 0 }, transfer: [] };
+          const keys = [
+            ...job.sectors.map((s) => bundleCacheKey(job.metr, s.index, 'ext', s.tier, s.params)),
+            ...job.textures.map((rid) => `tex-${(rid >>> 0).toString(16)}-${o.supportsBC ? 'bc' : 'rgba'}`),
+          ];
+          const parts: [string, Uint8Array][] = [];
+          for (const k of keys) { const b = await cache.get(k); if (b) parts.push([k, b]); }
+          const pack = packRing(parts);
+          await cache.put('ring-' + job.key, pack);
+          return { result: { type: 'ring', bundles: [], textures: [], written: parts.length }, transfer: [] };
+        }
       }
     },
   };
@@ -143,4 +169,25 @@ async function loadSky(store: AssetStore, env: string): Promise<SkyAssets> {
     try { meshes[k] = parseSkyMesh(await store.readPath(path)); } catch { meshes[k] = null; }
   }
   return { tsecRid: rid, tsec, meshes };
+}
+
+/** docs/PERF.md: a ring file: [u32 index bytes][index JSON: [key, length][]][pad 4] then each part, padded to 4 bytes. */
+export function packRing(parts: [string, Uint8Array][]): Uint8Array {
+  const index = new TextEncoder().encode(JSON.stringify(parts.map(([k, b]) => [k, b.length])));
+  let total = (4 + index.length + 3) & ~3;
+  for (const [, b] of parts) total += (b.length + 3) & ~3;
+  const out = new Uint8Array(total);
+  new DataView(out.buffer).setUint32(0, index.length, true);
+  out.set(index, 4);
+  let p = (4 + index.length + 3) & ~3;
+  for (const [, b] of parts) { out.set(b, p); p += (b.length + 3) & ~3; }
+  return out;
+}
+
+/** The parts of a ring file, each a view into it at a 4-byte aligned offset. */
+export function unpackRing(pack: Uint8Array): [string, Uint8Array][] {
+  const n = new DataView(pack.buffer, pack.byteOffset, pack.byteLength).getUint32(0, true);
+  const index = JSON.parse(new TextDecoder().decode(pack.subarray(4, 4 + n))) as [string, number][];
+  let p = (4 + n + 3) & ~3;
+  return index.map(([k, len]) => { const part = pack.subarray(p, p + len); p += (len + 3) & ~3; if (part.length !== len) throw new Error('ring: truncated'); return [k, part]; });
 }

@@ -26,7 +26,7 @@ import { hudPrefs, uiScale, onUiScaleChange, CHAT_STREAMS, type WindowPos } from
 import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
-import { UIA_CSS, renderUia, layoutTextures, richText, fillParams, UiaView, type UiaCtx } from './render';
+import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
 
@@ -124,6 +124,7 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const t1 = performance.now();
   const art = new UiArt(store, cache);
   await art.preload([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTextures(l!)));
+  await art.pretint([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTints(l!)));
   if (art.failed.size) errors.push(`${art.failed.size} UI textures unavailable: ${[...art.failed].map((r) => r.toString(16)).join(', ')}`);
   const tArt = performance.now() - t1;
   const fonts = await UiFonts.load(store, art);

@@ -29,7 +29,11 @@ export type Job =
   | { type: 'lightmaps'; keys: string[] }
   /** Sector path (lower case) -> .slod rid, for the given paths, from rezmap.lta. */
   | { type: 'slodIndex'; paths: string[] }
-  | { type: 'sky'; env: string };
+  | { type: 'sky'; env: string }
+  /** docs/PERF.md: the near ring around a spawn as one cache file (cached bundles and textures), read in one go. */
+  | { type: 'ringRead'; key: string }
+  /** Writes the ring file from the cache entries of these exterior bundles and textures. */
+  | { type: 'ringWrite'; key: string; metr: string; sectors: { index: number; tier: number; params: TierParams }[]; textures: number[] };
 
 export interface SkyAssets {
   tsecRid: number;
@@ -41,7 +45,8 @@ export type JobResult =
   | { type: 'bundle'; bundle: SectorBundle }
   | { type: 'textures'; textures: DecodedTexture[] }
   | { type: 'slodIndex'; index: [string, number][] }
-  | { type: 'sky'; sky: SkyAssets };
+  | { type: 'sky'; sky: SkyAssets }
+  | { type: 'ring'; bundles: SectorBundle[]; textures: DecodedTexture[]; written?: number };
 
 export type ToWorker = { id: number; init: InitOptions } | { id: number; job: Job };
 export type FromWorker = { id: number; ok: true; result?: JobResult } | { id: number; ok: false; error: string };

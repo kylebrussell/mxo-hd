@@ -3,6 +3,22 @@
 One entry per milestone: stage, what works, evidence, what's open. Newest first. Evidence with game textures
 (screenshots) lives outside the repo, in the session notes folder, under `<stage>-evidence/`.
 
+## 2026-11-26: Performance, round 3 (docs/PERF.md): select → controllable 9.9x warm
+
+- **Results, paired medians against the baseline:**
+  - select → controllable: warm 6.9 s → 0.69 s (9.9x), cold 12.9 s → 2.5 s;
+  - world opened → near ring shown, warm: 2.1 s → 0.12 s;
+  - running: hitches 41–76 → 0–2.8 per minute, CPU per frame p95 17.1 → 9.1 ms.
+- **Changes:**
+  - the proxy caches the dev character-select looks (`/dev/rsi`), and the page fetches them during auth;
+  - the near ring is one OPFS file, read in one job;
+  - the first nav loads alongside the world;
+  - GPU render bundles for the world's scene and shadow passes (`&rb=0` to compare);
+  - the HUD's tints are made off the main thread at character select;
+  - `uiScale()` is cached.
+- **Checks:** `?e2e=base`, `fight` and `create` pass. `world` fails on music as on the baseline. An intermittent garbled
+  hyper-jump echo (an own-view "guessed" read) is listed as open. tsc and 531 unit tests are clean.
+
 ## 2026-11-25: Performance, round 2 (docs/PERF.md, paired runs)
 
 - **Method:** the machine was under load from other agents, so the baseline and the optimised build alternate run by

@@ -524,6 +524,18 @@ export function renderUia(layout: UiaLayout, ctx: UiaCtx, id: string, roots?: st
 }
 
 /** Every texture rid a layout draws. */
+/** The (texture, tint) pairs a layout paints with one RGB tint other than white (UiArt.tinted's inputs). */
+export function layoutTints(layout: UiaLayout): [number, number][] {
+  const out = new Map<string, [number, number]>();
+  for (const w of layout.widgets) for (const i of w.images) {
+    if (!i.rid || !i.colors?.length) continue;
+    const rgb = i.colors[0] & 0xffffff;
+    if (rgb === 0xffffff || !i.colors.every((c) => (c & 0xffffff) === rgb)) continue;
+    out.set((i.rid >>> 0) + ':' + rgb, [i.rid >>> 0, rgb]);
+  }
+  return [...out.values()];
+}
+
 export function layoutTextures(layout: UiaLayout): number[] {
   const out = new Set<number>();
   for (const w of layout.widgets) for (const i of w.images) if (i.rid) out.add(i.rid >>> 0);

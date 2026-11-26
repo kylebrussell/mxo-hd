@@ -62,19 +62,43 @@ export class UiArt {
     const key = tex.rid + ':' + rgb;
     let u = this.tints.get(key);
     if (!u) {
-      const c = document.createElement('canvas');
-      c.width = tex.width; c.height = tex.height;
-      const g = c.getContext('2d')!;
-      g.drawImage(tex.canvas, 0, 0);
-      g.globalCompositeOperation = 'multiply';
-      g.fillStyle = '#' + rgb.toString(16).padStart(6, '0');
-      g.fillRect(0, 0, c.width, c.height);
-      g.globalCompositeOperation = 'destination-in';
-      g.drawImage(tex.canvas, 0, 0);
-      u = c.toDataURL();
+      u = this.tintCanvas(tex, rgb).toDataURL();
       this.tints.set(key, u);
     }
     return u;
+  }
+
+  /**
+   * docs/PERF.md: makes the tinted copies ahead of the HUD's first paint, encoded with toBlob (off the main thread);
+   * tinted() then finds them. Its synchronous PNG encodes were most of a 0.37 s freeze when the HUD first mounted.
+   */
+  async pretint(pairs: [number, number][]): Promise<void> {
+    if (typeof document === 'undefined') return;
+    await Promise.all(pairs.map(async ([rid, rgb]) => {
+      const tex = this.done.get(rid >>> 0);
+      rgb &= 0xffffff;
+      const key = (rid >>> 0) + ':' + rgb;
+      if (!tex || rgb === 0xffffff || this.tints.has(key)) return;
+      const c = this.tintCanvas(tex, rgb);
+      const blob = await new Promise<Blob | null>((res) => c.toBlob(res));
+      if (!blob || this.tints.has(key)) return;
+      const url = URL.createObjectURL(blob);
+      this.urls.push(url);
+      this.tints.set(key, url);
+    }));
+  }
+
+  private tintCanvas(tex: UiTexture, rgb: number): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = tex.width; c.height = tex.height;
+    const g = c.getContext('2d')!;
+    g.drawImage(tex.canvas, 0, 0);
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = '#' + rgb.toString(16).padStart(6, '0');
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(tex.canvas, 0, 0);
+    return c;
   }
 
   async preload(rids: Iterable<number>): Promise<void> { await Promise.all([...new Set(rids)].map((r) => this.load(r))); }

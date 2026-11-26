@@ -514,6 +514,15 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     return p;
   }
 
+  /**
+   * docs/PERF.md: the attachments of the scene pass the world pipelines target (as worldPipelineDesc builds them), for
+   * GPURenderBundleEncoders, and a key that changes whenever they do.
+   */
+  sceneBundleDescriptor(): GPURenderBundleEncoderDescriptor {
+    return { colorFormats: [this.format, ...(this.motionFormat ? [this.motionFormat] : [])], depthStencilFormat: DEPTH_FORMAT, sampleCount: this.host ? scene.sampleCount : 1 };
+  }
+  sceneBundleKey(): string { return `${this.format}|${this.motionFormat ?? ''}|${this.host ? scene.sampleCount : 1}`; }
+
   private pending = new Map<string, Promise<GPURenderPipeline>>();
   /** Same, compiled off the frame (createRenderPipelineAsync): no hitch when a new render style streams in. */
   worldPipelineAsync(layout: number, s: StyleDesc): GPURenderPipeline | Promise<GPURenderPipeline> {

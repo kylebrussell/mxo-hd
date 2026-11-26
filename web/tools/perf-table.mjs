@@ -21,6 +21,10 @@ function row(r) {
   return {
     label: r.l,
     controllable: L.toControllableMs, settled: L.toSettledMs, selectToControllable: d('select', 'firstFrame'),
+    // the dev harness's character-select looks lookup (/dev/rsi): waited between the select screen and its looks
+    // (older builds: everything between auth and the select mark)
+    devLooks: m.selectLooks != null ? d('selectScreen', 'selectLooks') : d('auth', 'select'),
+    controllableNoHarness: L.toControllableMs != null ? L.toControllableMs - (m.selectLooks != null ? d('selectScreen', 'selectLooks') : d('auth', 'select')) : null,
     pool: d('spawn', 'worldCreated'), ready: d('worldCreated', 'worldReady'), nav: d('cooked', 'nav'),
     tail: d('worldReady', 'firstFrame'),
     loadLongMs: L.longFrames?.totalMs, loadBlockingMs: L.longFrames?.blockingMs, loadLongest: L.longFrames?.longest,
@@ -49,7 +53,7 @@ const table = (title, cols) => {
   for (const r of all) console.log(`| ${r.label} | ` + cols.map(([, k, f]) => (f ?? r0)(r[k])).join(' | ') + ' |');
 };
 table('Load (ms after the login click; phases in ms)', [
-  ['controllable', 'controllable'], ['settled', 'settled'], ['select→controllable', 'selectToControllable'],
+  ['controllable', 'controllable'], ['without dev looks', 'controllableNoHarness'], ['dev looks wait', 'devLooks'], ['settled', 'settled'], ['select→controllable', 'selectToControllable'],
   ['spawn→world created', 'pool'], ['world ready', 'ready'], ['nav (from cooked)', 'nav'], ['ready→first frame', 'tail'],
   ['long frames total', 'loadLongMs'], ['blocking', 'loadBlockingMs'], ['longest frame', 'loadLongest'],
 ]);

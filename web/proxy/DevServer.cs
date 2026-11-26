@@ -191,9 +191,37 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
     /// <summary>The rsivalues row of a character (hds getRsiValues order: sex, body, hat, face, shirt, coat, pants, shoes,
     /// gloves, glasses, hair, facialdetail, shirtcolor, pantscolor, coatcolor, shoecolor, glassescolor, haircolor, skintone,
     /// tattoo, facialdetailcolor, leggins), for the character-select avatars; the browser packs it (src/game/rsi-pack.ts).</summary>
-    public async Task<(uint CharId, int[] Values)[]> RsiValuesAsync(string user)
+    /// <remarks>
+    /// docs/PERF.md: cached per user. The query is a `docker exec` into MySQL (0.3–1 s), a harness cost a retail login
+    /// doesn't have. A cached answer is returned at once and refreshed in the background (rsivalues change only at
+    /// creation or a customize, so the next select shows a customize); creating a character bumps
+    /// <see cref="RsiGeneration"/>, and a cache from an older generation is not used.
+    /// </remarks>
+    public Task<(uint CharId, int[] Values)[]> RsiValuesAsync(string user)
     {
         if (user.Length is 0 or > 32 || !user.All(char.IsAsciiLetterOrDigit)) throw new ArgumentException("bad user");
+        int gen = Volatile.Read(ref rsiGeneration);
+        if (rsiCache.TryGetValue(user, out var hit) && hit.Gen == gen)
+        {
+            if (Interlocked.CompareExchange(ref rsiRefreshing, 1, 0) == 0)
+                _ = QueryRsiAsync(user).ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully && Volatile.Read(ref rsiGeneration) == gen) rsiCache[user] = (gen, t.Result);
+                    Volatile.Write(ref rsiRefreshing, 0);
+                }, TaskScheduler.Default);
+            return Task.FromResult(hit.Rows);
+        }
+        return QueryRsiAsync(user).ContinueWith(t => { rsiCache[user] = (gen, t.Result); return t.Result; }, TaskScheduler.Default);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Gen, (uint CharId, int[] Values)[] Rows)> rsiCache = new();
+    private int rsiRefreshing;
+    private static int rsiGeneration;
+    /// <summary>A character was created: cached character-select looks are stale.</summary>
+    public static void RsiChanged() => Interlocked.Increment(ref rsiGeneration);
+
+    private async Task<(uint CharId, int[] Values)[]> QueryRsiAsync(string user)
+    {
         string rows = (await Database.ExecuteAsync(
             "SELECT c.charId, r.sex, r.body, r.hat, r.face, r.shirt, r.coat, r.pants, r.shoes, r.gloves, r.glasses, r.hair, r.facialdetail, " +
             "r.shirtcolor, r.pantscolor, r.coatcolor, r.shoecolor, r.glassescolor, r.haircolor, r.skintone, r.tattoo, r.facialdetailcolor, r.leggins " +

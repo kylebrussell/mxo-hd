@@ -18,7 +18,7 @@ import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
 import type { Drawable, FrameContext, Renderer } from '../render/renderer';
-import type { ShadowContext } from '../render/post/shadows';
+import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
 import type { InstallSource, Job } from '../workers/protocol';
@@ -79,7 +79,15 @@ interface GpuBundle {
   stagedAt?: number;
   /** Pipelines still compiling. */
   compiling?: number;
+  /** docs/PERF.md: the opaque batches recorded as a render bundle for the scene pass, and what it was recorded against. */
+  rb?: RecordedBundle;
+  /** The same per shadow cascade (depth only, caster pipelines). */
+  sb?: (RecordedBundle | undefined)[];
+  /** Blended and decal batches: drawn per frame (sorted / after the ground), not in the bundle. */
+  special?: GpuBatch[];
 }
+
+interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
 
 interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
 
@@ -134,6 +142,11 @@ export class World implements Drawable {
   private built = 0; private cachedN = 0; private buildMs = 0;
   private lastUploadMs = 0; private lastUpdateMs = 0;
   private drawn = { drawCalls: 0, triangles: 0 };
+  /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
+  useBundles = true;
+  /** docs/PERF.md: read / write the near-ring cache file in ready() (false: the sectors load one by one). */
+  useRing = true;
+  private ringLoading = false;
   private disposed = false;
   private log: (s: string) => void;
 
@@ -183,8 +196,9 @@ export class World implements Drawable {
    */
   async ready(pos: ArrayLike<number>, timeoutMs = 20000, radius = Infinity): Promise<boolean> {
     const t0 = performance.now();
+    const ring = Number.isFinite(radius) && this.useRing ? await this.readRing(pos, radius) : null;
     this.update(pos);
-    this.readyTrace = { built: -1, staged: -1, shown: -1, samples: [], near: [] };
+    this.readyTrace = { built: -1, staged: -1, shown: -1, samples: [], near: [], ring: this.readyTrace?.ring ?? null };
     while (performance.now() - t0 < timeoutMs) {
       const near = this.sectors.filter((s) => s.extWant === 0 && s.d <= radius);
       const t = Math.round(performance.now() - t0);
@@ -198,16 +212,84 @@ export class World implements Drawable {
         for (const k of keys) { if (this.texRequested.has(k)) requested++; if (this.readyTextures.some((x) => x.key === k)) arrived++; }
         this.readyTrace.samples.push({ t, waiting: keys.size, requested, arrived, queued: this.exec.queued, running: this.exec.running, lightmaps: [...keys].filter((k) => typeof k === 'string').length, keys: keys.size <= 6 ? [...keys].map(String) : undefined } as any);
       }
-      if (this.nearMissing(radius) === 0) { this.readyTrace.shown = t; return true; }
+      if (this.nearMissing(radius) === 0) {
+        this.readyTrace.shown = t;
+        if (ring && !ring.complete) setTimeout(() => this.writeRing(ring.key, radius), 3000); // after the cache writes land
+        return true;
+      }
       await new Promise((r) => setTimeout(r, 30));
       this.update(pos);
     }
     return false;
   }
 
+  /**
+   * docs/PERF.md: the near ring around a spawn (the sectors ready() waits for, and their textures) is one cache file,
+   * read in one go and staged before the first plan; a warm load otherwise read ~6 bundles and ~100 textures as separate
+   * OPFS files with everything else in flight. Written after a load that had to fetch any of it separately.
+   */
+  private ringKeyFor(pos: ArrayLike<number>, radius: number): string | null {
+    const s = this.sectorAt(pos);
+    if (!s) return null;
+    const t = this.tiers[0];
+    return `${this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${s.index}-${this.q.name}-${radius}-${t.lodDistance}-${t.propMinSize}`;
+  }
+
+  private async readRing(pos: ArrayLike<number>, radius: number): Promise<{ key: string; complete: boolean } | null> {
+    const key = this.ringKeyFor(pos, radius);
+    if (!key) return null;
+    const t0 = performance.now();
+    let res;
+    // frames keep drawing meanwhile; they don't plan until the file is in (its sectors would be asked for again)
+    this.ringLoading = true;
+    try { res = await this.exec.submit('ringRead:' + key, { type: 'ringRead', key }, -2); } catch { return { key, complete: false }; } finally { this.ringLoading = false; }
+    if (res.type !== 'ring' || this.disposed) return { key, complete: false };
+    for (const t of res.textures) { this.r.textures.add(t); }
+    const c = [pos[0], pos[1], pos[2]];
+    let staged = 0;
+    const skipped: string[] = [];
+    for (const b of res.bundles) {
+      const s = this.sectors.find((x) => x.info.index === b.sector);
+      if (!s || b.layer !== 'ext' || b.tier !== 0) { skipped.push(`${b.sector}:${b.layer}${b.tier}:${!!s}`); continue; }
+      s.d = boxDistanceXZ(c, s.info.min, s.info.max);
+      if (desiredTier(s.d, this.q, -1) !== 0 || s.ext.shown?.tier === 0) { skipped.push(`${b.sector}:d${Math.round(s.d)}:${!!s.ext.shown}`); continue; }
+      // a job for it (planned by a frame while the file was read) is no longer needed
+      if (s.ext.pending) { this.exec.cancel(s.ext.pending.key); s.ext.pending = undefined; }
+      if (s.ext.staged) { this.destroy(s.ext.staged); s.ext.staged = undefined; }
+      const g = this.createGpu(b, '0');
+      g.stagedAt = performance.now();
+      s.ext.staged = g;
+      this.built++; this.cachedN++;
+      staged++;
+    }
+    // complete when every near sector within the radius came from the file
+    let need = 0;
+    for (const s of this.sectors) {
+      const d = boxDistanceXZ(c, s.info.min, s.info.max);
+      if (d <= radius && desiredTier(d, this.q, -1) === 0) need++;
+    }
+    this.readyTrace.ring = { ms: Math.round(performance.now() - t0), bundles: staged, decoded: res.bundles.length, textures: res.textures.length, need, skipped: skipped.join(' ') } as any;
+    return { key, complete: need > 0 && staged >= need };
+  }
+
+  private writeRing(key: string, radius: number): void {
+    if (this.disposed) return;
+    const sectors: { index: number; tier: number; params: TierParams }[] = [];
+    const textures = new Set<number>();
+    for (const s of this.sectors) {
+      const g = s.ext.shown;
+      if (!g || g.tier !== 0 || s.d > radius) continue;
+      sectors.push({ index: s.info.index, tier: 0, params: this.tiers[0] });
+      for (const k of g.keys) if (typeof k === 'number') textures.add(k);
+    }
+    if (!sectors.length) return;
+    this.exec.submit('ringWrite:' + key, { type: 'ringWrite', key, metr: this.metr, sectors, textures: [...textures] }, 1e9)
+      .then((r) => { if (r.type === 'ring') this.log(`near-ring cache: ${r.written} parts written (${sectors.length} sectors)`); }, () => {});
+  }
+
   /** When ready() saw the near sectors built, uploaded (staged) and shown (ms after the call). */
   readyTrace = { built: -1, staged: -1, shown: -1, samples: [] as { t: number; waiting: number; requested: number; arrived: number; queued: number; running: number }[],
-    near: [] as Record<string, number | undefined>[] };
+    near: [] as Record<string, number | undefined>[], ring: null as null | Record<string, number> };
 
   /** Sectors within the near radius not yet showing tier 0 (interiors not counted). */
   nearMissing(radius = Infinity): number {
@@ -222,7 +304,7 @@ export class World implements Drawable {
     const t0 = performance.now();
     this.camera = [pos[0], pos[1], pos[2]];
     const moved = Math.hypot(pos[0] - this.lastPlan[0], pos[2] - this.lastPlan[2]);
-    if (moved > 150 || t0 - this.lastPlanAt > 250) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
+    if (!this.ringLoading && (moved > 150 || t0 - this.lastPlanAt > 250)) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
     this.upload();
     this.sky?.update();
     if (this.sky) for (const t of this.sky.neededTextures()) this.wantTexture(t, -1);
@@ -379,6 +461,7 @@ export class World implements Drawable {
     this.r.bufferBytes -= g.bytes;
     this.r.textures.release(g.keys);
     g.batches = [];
+    g.rb = undefined; g.sb = undefined; g.special = undefined;
   }
 
   private wantTexture(k: number | string, priority: number): void {
@@ -429,6 +512,7 @@ export class World implements Drawable {
     let curPipe: GPURenderPipeline | undefined;
     pass.setBindGroup(0, f.frameGroup);
     const eye = f.eye;
+    const recorded: GPURenderBundle[] = [];
     for (const s of this.sectors) {
       if (s.d > maxD) continue;
       const ext = s.ext.shown;
@@ -439,6 +523,17 @@ export class World implements Drawable {
       for (const g of list) {
         if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
         const many = g.batches.length > 4;
+        const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f) : null;
+        if (rb) {
+          // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
+          recorded.push(rb.bundle); draws += rb.draws; tris += rb.tris;
+          for (const b of g.special!) {
+            if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+            if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
+            this.blendedList.push({ b, g, d: dist2(eye, b.centre) });
+          }
+          continue;
+        }
         let boundV: number = -1;
         for (const b of g.batches) {
           if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
@@ -451,6 +546,12 @@ export class World implements Drawable {
           draws++; tris += b.indexCount / 3;
         }
       }
+    }
+    if (recorded.length) {
+      pass.executeBundles(recorded);
+      // executeBundles leaves the pass state unset: what follows (decals, other drawables) binds group 0 again
+      pass.setBindGroup(0, f.frameGroup);
+      curPipe = undefined;
     }
     // [world8] decals onto the ground just drawn (depth-tested, no depth write), before anything transparent
     let dTris = 0;
@@ -476,9 +577,12 @@ export class World implements Drawable {
     const pass = ctx.pass;
     pass.setBindGroup(0, ctx.group);
     let cur: GPURenderPipeline | undefined;
+    const recorded: GPURenderBundle[] = [];
     for (const s of this.sectors) {
       const g = s.ext.shown;
       if (!g || !g.batches.length || !ctx.visible(g.min, g.max)) continue;
+      const sb = this.useBundles ? this.shadowBundle(g, ctx) : null;
+      if (sb) { recorded.push(sb.bundle); ctx.stats.drawCalls += sb.draws; ctx.stats.triangles += sb.tris; continue; }
       const many = g.batches.length > 4;
       let boundV = -1;
       for (const b of g.batches) {
@@ -497,6 +601,55 @@ export class World implements Drawable {
         ctx.stats.drawCalls++; ctx.stats.triangles += b.indexCount / 3;
       }
     }
+    if (recorded.length) pass.executeBundles(recorded);
+  }
+
+  /** Record (or reuse) a bundle's opaque batches for the scene pass. Null while it can't be recorded. */
+  private sceneBundle(g: GpuBundle, f: FrameContext): RecordedBundle | null {
+    const t = this.r.textures, key = this.r.sceneBundleKey();
+    const c = g.rb;
+    if (c && c.key === key && c.group === f.frameGroup && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
+    g.special ??= g.batches.filter((b) => b.blended || b.desc.decal);
+    const enc = this.r.device.createRenderBundleEncoder(this.r.sceneBundleDescriptor());
+    enc.setBindGroup(0, f.frameGroup);
+    let pipe: GPURenderPipeline | undefined, boundV = -1, draws = 0, tris = 0, complete = true;
+    for (const b of g.batches) {
+      if (b.blended || b.desc.decal || !b.pipeline) continue;
+      if (b.pipeline !== pipe) { enc.setPipeline(b.pipeline); pipe = b.pipeline; }
+      if (boundV !== b.layout) { this.bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      this.bindMaterial(enc, b);
+      complete &&= !!b.mgOk && (b.layout !== LAYOUT_PNTL || !!b.lgOk);
+      enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3;
+    }
+    g.rb = { bundle: enc.finish(), key, group: f.frameGroup, epoch: t.epoch, ver: t.version, complete, draws, tris };
+    return g.rb;
+  }
+
+  /** The same for one shadow cascade (depth only). */
+  private shadowBundle(g: GpuBundle, ctx: ShadowContext): RecordedBundle | null {
+    const t = this.r.textures;
+    const c = g.sb?.[ctx.cascade];
+    if (c && c.group === ctx.group && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
+    const enc = this.r.device.createRenderBundleEncoder({ colorFormats: [], depthStencilFormat: SHADOW_FORMAT, sampleCount: 1 });
+    enc.setBindGroup(0, ctx.group);
+    let pipe: GPURenderPipeline | undefined, boundV = -1, draws = 0, tris = 0, complete = true;
+    for (const b of g.batches) {
+      if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+      const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc);
+      if (p !== pipe) { enc.setPipeline(p); pipe = p; }
+      if (boundV !== b.layout) { this.bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+        const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
+        b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+      }
+      complete &&= !!b.mgOk;
+      enc.setBindGroup(1, b.mg);
+      enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3;
+    }
+    (g.sb ??= [])[ctx.cascade] = { bundle: enc.finish(), key: '', group: ctx.group, epoch: t.epoch, ver: t.version, complete, draws, tris };
+    return g.sb[ctx.cascade]!;
   }
 
   drawTransparent(f: FrameContext): void {
@@ -516,12 +669,12 @@ export class World implements Drawable {
     }
   }
 
-  private bindBuffers(pass: GPURenderPassEncoder, g: GpuBundle, layout: number) {
+  private bindBuffers(pass: GPURenderPassEncoder | GPURenderBundleEncoder, g: GpuBundle, layout: number) {
     if (layout === LAYOUT_PNTL) { pass.setVertexBuffer(0, g.lvbuf!); pass.setIndexBuffer(g.libuf!, 'uint32'); }
     else { pass.setVertexBuffer(0, g.vbuf!); pass.setIndexBuffer(g.ibuf!, 'uint32'); }
   }
 
-  private bindMaterial(pass: GPURenderPassEncoder, b: GpuBatch) {
+  private bindMaterial(pass: GPURenderPassEncoder | GPURenderBundleEncoder, b: GpuBatch) {
     const t = this.r.textures;
     if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
       const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);

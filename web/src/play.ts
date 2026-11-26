@@ -60,7 +60,7 @@ import { applyMobileDefaults } from './platform/device';
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
-import { SelectScreen, rememberLook, selectEntries } from './game/select';
+import { SelectScreen, fetchDevRsi, rememberLook, selectEntries } from './game/select';
 import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
 import * as SN from './net/session';
 import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
@@ -335,6 +335,8 @@ async function login() {
     }
   });
   net.user = $<HTMLInputElement>('user').value;
+  // docs/PERF.md: the dev server's character-select looks (a harness-only lookup) load during the auth round trip
+  devRsi = client.hello?.dev ? fetchDevRsi(devBase(), net.user).finally(() => perfMark('devRsi')) : undefined;
   const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
   perfMark('auth');
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
@@ -355,13 +357,20 @@ function remountHud() {
 }
 
 /** Character select: the account's characters as avatars in a row, a button each, and the create form. */
+/** The dev looks for the next select screen, fetched with the login (fetchDevRsi). */
+let devRsi: Promise<Map<number, Uint8Array>> | undefined;
 async function showSelect() {
   const box = $('chars');
   box.innerHTML = '';
-  const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user });
+  perfMark('selectScreen');
+  const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user, devRsi });
+  devRsi = undefined; // a later select (after a jack-out) asks again
+  perfMark('selectLooks');
   // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
   // install time it froze the login reply.
   if (store) preloadCombat(store).catch(() => {});
+  // and the HUD's layouts, art and tints (src/ui/uia/hud.ts loadHudLayouts), so its first mount in the world is cheap
+  if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).catch(() => {}); }
   if (!net.inWorld) {
     select?.show(entries);
     log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
@@ -516,17 +525,25 @@ async function loadInto(w: LoadWorld) {
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
+  // docs/PERF.md: the elevators and the nav of the 4 sectors nearest the spawn load from here, alongside the world;
+  // the rest of the ring follows in the background once the player has control.
+  const st = store;
+  const navP = (async () => {
+    // Elevators: the world's cooked_cod (TransportSpace per floor), read once per world (src/formats/codf.ts).
+    cooked = await st.readPath(w.metr.replace(/\.metr$/, '.cooked_cod')).then(cookedChunks, () => null);
+    perfMark('cooked');
+    const n = await loadNav(nearestSectors(net.sectors, here, Number(params.get('navFirst') ?? 4)));
+    perfMark('nav');
+    return n;
+  })();
   streaming = await worldP;
+  streaming.useBundles = params.get('rb') !== '0'; // docs/PERF.md: &rb=0 encodes the world's batches each frame (A/B)
+  streaming.useRing = params.get('ring') !== '0'; // &ring=0: no near-ring cache file (A/B)
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'));
-  // Elevators: the world's cooked_cod (TransportSpace per floor), read once per world (src/formats/codf.ts).
-  cooked = await store.readPath(w.metr.replace(/\.metr$/, '.cooked_cod')).then(cookedChunks, () => null);
-  perfMark('cooked');
-  // The nav of the 9 sectors around the spawn while the world streams; the rest of the ring follows in the background.
   const t2 = performance.now();
-  const navCount = await loadNav(nearestSectors(net.sectors, here, 9));
-  perfMark('nav');
+  const navCount = await navP;
   await readyP;
   const g = { stats: { triangles: streaming.stats().triangles } };
   net.navRest = loadNavGradually(pick);

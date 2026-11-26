@@ -341,38 +341,194 @@ world load instead of at character select.
 A traced warm load on this build (`tools/perf-run.mjs --trace`, main-thread tasks over 150 ms) still has one, the
 HUD build (`mountUiaHud`, 0.2 s, mostly `tinted`: a PNG encode per tinted sprite on the first mount after install).
 
-## What bounds the metrics that didn't reach 10x
+## Round 3: the dev looks lookup, a near-ring cache file, render bundles
 
-- **Load, warm (2.1 s; 10x would be about 0.6 s).** About 1.0 s of it is the dev harness's character select: it
-  queries the looks from MySQL with `docker exec` (`/dev/rsi`), which a retail login doesn't do. Select →
-  controllable is 1.2 s:
-  - the server handshake (world session, RPC 06, the self spawn): about 0.3 s;
-  - world ready: 0.6–0.9 s, of which the near sectors' OPFS reads are about 300 ms each (`File.arrayBuffer()` with 24
-    reads in flight; sync access handles were worse) and the rest is their textures;
-  - the HUD build: 0.18 s on the main thread.
-  The floor with this design is about 0.3 s of server plus about 0.3 s to show the ground. That's 6–8x on select →
-  controllable, if the near ring were one OPFS read and the HUD and interlock parses left the main thread.
-- **Load, cold (5.2 s).** The near sectors are built from the install in the workers (now 0.3–0.9 s each; the spawn
-  sector takes 0.47 s), and their textures are read and decoded. All install reads on the dev route share Chrome's 6
-  HTTP/1.1 connections to the dev server; the 512 KB blocks cut the request count but don't remove that limit. With a
-  picked folder (directory handle) the 6-connection limit doesn't apply. Below about 1.5–2 s needs the near ring's
-  build split across workers, or a prebuilt local cache, which is the warm case.
-- **Frame time p95/p99.** On this rig both were already at the 60 Hz vsync (16.7 ms) standing, and p99 is there now when
-  running too. 10x isn't measurable at vsync. The CPU cost under it is 5.4–5.6 ms p95, so the frame has about 3x
-  headroom at 60 Hz and fits 144 Hz with the GPU at 5 ms. The hitches that were there went to 0 per minute.
+The method is unchanged (paired, alternating runs under machine load). `GB-*` is the baseline and `GO-*` this build;
+`GR-*` is this build with `&rb=0` (no render bundles), and `GN-*` is this build with `&ring=0` (no ring file).
+
+**What changed:**
+
+| Change | Where |
+|---|---|
+| The character-select looks (`/dev/rsi`, a `docker exec` MySQL query: harness only) are cached per user in the proxy and refreshed in the background. Creating a character invalidates them. The page fetches them while auth runs. | proxy/DevServer.cs, proxy/BrowserSession.cs, game/select.ts `fetchDevRsi`, play.ts |
+| The near ring around the spawn (the sectors `ready()` waits for and their textures) is one OPFS file, read in one worker job (~45 ms for 2 bundles and 100 textures) and staged before the first plan. It's written in the background after a load that had to fetch any of it separately. | workers/handler.ts `ringRead` / `ringWrite`, `packRing` / `unpackRing`; world/world.ts `readRing` / `writeRing` (`&ring=0` turns it off) |
+| The elevators and the nav of the 4 nearest sectors load from the spawn, alongside the world (they were after it: 9 sectors); the rest of the ring follows in the background | play.ts `loadInto` (`&navFirst=`) |
+| Each sector's opaque batches replay from a GPU render bundle in the scene pass, and its casters from one per shadow cascade. A bundle is re-recorded when the scene formats, the frame or cascade bind group, or its textures change. The blended and decal batches are drawn as before. | world/world.ts `sceneBundle` / `shadowBundle`, render/renderer.ts `sceneBundleDescriptor` (`&rb=0` turns it off) |
+| The HUD's tinted sprites are made ahead with `toBlob` (encoded off the main thread). The HUD's layouts, art and tints load at character select, so its first in-world mount no longer freezes the page for 0.37 s just after control. | ui/uia/art.ts `pretint`, ui/uia/render.ts `layoutTints`, play.ts |
+| `uiScale()` is cached (its `getComputedStyle` per bitmap-text redraw forced a style recalculation) | ui/prefs.ts |
+
+**Before → after, paired (medians):**
+
+| Metric | Baseline | Now | Factor |
+|---|---:|---:|---:|
+| **Select → controllable, warm** | 6,855 ms | 689 ms | **9.9x** |
+| Select → controllable, cold | 12,872 ms | 2,522 ms | 5.1x |
+| Login → controllable, warm (with the harness steps) | 7,571 ms | 2,553 ms | 3.0x |
+| Login → controllable, cold (with the harness steps) | 14,214 ms | 4,502 ms | 3.2x |
+| Dev looks wait (harness), warm / cold | 556 / 1,208 ms | 19 / 8 ms | |
+| World opened → near ring shown, warm | 2,144 ms | 124 ms | 17x |
+| Running: hitches over 50 ms per minute, warm / cold | 41.2 / 76.3 | 0 / 2.8 | |
+| Running: frame p99, warm | 50.1 ms | 16.9 ms (vsync) | 3x |
+| Running: CPU per frame p95, warm | 17.1 ms | 9.1 ms | 1.9x |
+| Standing: CPU per frame p95, warm | 14.6 ms | 9.0 ms | 1.6x |
+
+- **Login → controllable** still includes harness time. For the baseline, the dev-looks column is everything between
+  auth and the select mark. For this build, the time between the select screen showing (about 60–250 ms after the login
+  click) and the select mark is the e2e's own select check: it waits until the lineup's avatars have loaded, while the
+  combat data and HUD art load in the background for the world. A player clicks a character whenever they like, so the
+  client's figure is select → controllable.
+- **Select → controllable, warm (689 ms)** splits into:
+  - 0.3–0.4 s of server handshake (world session, RPC 06, the self spawn);
+  - the world opening: ~10 ms;
+  - the near ring from its cache file: ~120 ms;
+  - nav for the 4 nearest sectors: about 0.2–0.3 s after the spawn;
+  - the first frame.
+- **Ring file A/B (`GN` vs `GO`):** with the ring file, world opened → ready takes 124 ms, against 819 ms without it;
+  select → controllable is 689 ms against 1,370 ms.
+- **Render bundles A/B (`GR` vs `GO`):**
+  - Running CPU per frame: p50 6.5 → 4.8 ms, p95 13.4 → 9.1 ms, p99 16.5 → 12.2 ms.
+  - Main-thread busy time over the 32 s route: 11.7–15.7 s → 9.3–9.6 s. `World.draw`, `drawShadow`, `bindMaterial`,
+    `bindBuffers` and `aabbVisible` leave the top of the profile.
+  - Standing, the medians are within the noise of the shared machine.
+  - The cost is per-batch culling: a visible sector draws all its opaque batches. GPU p95 is unchanged at 4.5–5.1 ms.
+
+**Load** (ms after the login click; phases in ms)
+
+| run | controllable | without dev looks | dev looks wait | settled | select→controllable | spawn→world created | world ready | nav (from cooked) | ready→first frame | long frames total | blocking | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| GB-cold1 | 15,091 | 13,833 | 1,258 | 19,585 | 13,691 | 2,280 | 7,829 | 2,161 | 3,124 | 4,547 | 1,307 | 684 |
+| GB-cold2 | 13,337 | 12,179 | 1,158 | 16,878 | 12,053 | 2,077 | 7,188 | 1,683 | 2,452 | 3,895 | 980 | 678 |
+| GB-warm1 | 8,056 | 7,500 | 556 | 8,107 | 7,346 | 1,747 | 2,323 | 1,996 | 2,795 | 2,433 | 793 | 464 |
+| GB-warm2 | 6,246 | 5,921 | 325 | 6,296 | 5,882 | 1,005 | 2,144 | 1,781 | 2,495 | 2,083 | 443 | 419 |
+| GB-warm3 | 7,571 | 7,015 | 556 | 7,608 | 6,855 | 1,546 | 2,100 | 2,001 | 2,830 | 2,541 | 718 | 465 |
+| GO-cold1 | 5,314 | 5,301 | 13 | 15,700 | 3,197 | 164 | 2,725 | 373 | 22 | 1,722 | 502 | 508 |
+| GO-cold2 | 3,689 | 3,687 | 2 | 17,681 | 1,847 | 37 | 1,340 | 207 | 36 | 1,888 | 528 | 418 |
+| GO-warm1 | 2,553 | 2,534 | 19 | 5,384 | 689 | 35 | 110 | 198 | 155 | 1,720 | 768 | 586 |
+| GO-warm2 | 2,634 | 2,606 | 28 | 5,275 | 757 | 39 | 130 | 207 | 174 | 1,800 | 776 | 631 |
+| GO-warm3 | 1,679 | 1,679 | 0 | 3,631 | 528 | 6 | 124 | 71 | 82 | 809 | 403 | 384 |
+| GR-warm1 | 2,171 | 2,170 | 1 | 4,605 | 610 | 27 | 101 | 177 | 136 | 1,186 | 535 | 452 |
+| GR-warm2 | 2,406 | 2,397 | 9 | 5,215 | 719 | 38 | 130 | 212 | 159 | 1,537 | 630 | 444 |
+| GN-warm1 | 3,146 | 3,134 | 12 | 5,642 | 1,356 | 37 | 819 | 226 | 53 | 1,791 | 657 | 527 |
+| GN-warm2 | 3,328 | 3,294 | 34 | 5,915 | 1,383 | 54 | 819 | 219 | 44 | 1,800 | 778 | 587 |
+| **GB-cold (median of 2)** | 14,214 | 13,006 | 1,208 | 18,232 | 12,872 | 2,179 | 7,509 | 1,922 | 2,788 | 4,221 | 1,144 | 681 |
+| **GB-warm (median of 3)** | 7,571 | 7,015 | 556 | 7,608 | 6,855 | 1,546 | 2,144 | 1,996 | 2,795 | 2,433 | 718 | 464 |
+| **GO-cold (median of 2)** | 4,502 | 4,494 | 8 | 16,691 | 2,522 | 101 | 2,033 | 290 | 29 | 1,805 | 515 | 463 |
+| **GO-warm (median of 3)** | 2,553 | 2,534 | 19 | 5,275 | 689 | 35 | 124 | 198 | 155 | 1,720 | 768 | 586 |
+| **GR-warm (median of 2)** | 2,289 | 2,284 | 5 | 4,910 | 665 | 33 | 116 | 195 | 148 | 1,362 | 583 | 448 |
+| **GN-warm (median of 2)** | 3,237 | 3,214 | 23 | 5,779 | 1,370 | 46 | 819 | 223 | 49 | 1,796 | 718 | 557 |
+
+**Standing at Mara** (ms per frame)
+
+| run | CPU p50 | CPU p95 | CPU p99 | GPU p95 | frame p99 | hitches >50 ms / min | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GB-cold1 | 12.0 | 16.0 | 19.6 | 4.1 | 33.4 | 0.0 | 50.0 |
+| GB-cold2 | 9.2 | 14.4 | 17.0 | 4.7 | 33.3 | 0.0 | 33.6 |
+| GB-warm1 | 8.8 | 14.2 | 17.3 | 4.5 | 33.3 | 0.0 | 33.6 |
+| GB-warm2 | 10.9 | 15.7 | 18.6 | 4.7 | 33.4 | 0.0 | 49.9 |
+| GB-warm3 | 8.6 | 14.6 | 17.3 | 5.0 | 33.3 | 0.0 | 33.5 |
+| GO-cold1 | 4.3 | 7.6 | 9.2 | 4.7 | 16.9 | 0.0 | 17.7 |
+| GO-cold2 | 4.6 | 7.6 | 9.6 | 4.7 | 16.9 | 0.0 | 17.0 |
+| GO-warm1 | 5.4 | 9.0 | 11.0 | 4.7 | 16.9 | 0.0 | 50.0 |
+| GO-warm2 | 5.7 | 9.2 | 11.7 | 4.4 | 16.9 | 2.0 | 149.8 |
+| GO-warm3 | 4.1 | 7.0 | 9.0 | 4.9 | 16.8 | 0.0 | 16.9 |
+| GR-warm1 | 3.3 | 6.3 | 8.5 | 5.1 | 17.2 | 0.0 | 33.2 |
+| GR-warm2 | 5.7 | 10.1 | 13.1 | 5.0 | 16.8 | 0.0 | 50.0 |
+| GN-warm1 | 4.3 | 7.7 | 10.1 | 4.9 | 16.9 | 2.0 | 133.3 |
+| GN-warm2 | 5.4 | 8.7 | 11.0 | 4.6 | 16.9 | 2.0 | 133.4 |
+| **GB-cold (median of 2)** | 10.6 | 15.2 | 18.3 | 4.4 | 33.3 | 0.0 | 41.8 |
+| **GB-warm (median of 3)** | 8.8 | 14.6 | 17.3 | 4.7 | 33.3 | 0.0 | 33.6 |
+| **GO-cold (median of 2)** | 4.4 | 7.6 | 9.4 | 4.7 | 16.9 | 0.0 | 17.4 |
+| **GO-warm (median of 3)** | 5.4 | 9.0 | 11.0 | 4.7 | 16.9 | 0.0 | 50.0 |
+| **GR-warm (median of 2)** | 4.5 | 8.2 | 10.8 | 5.1 | 17.0 | 0.0 | 41.6 |
+| **GN-warm (median of 2)** | 4.8 | 8.2 | 10.6 | 4.8 | 16.9 | 2.0 | 133.4 |
+
+**Running the route** (ms per frame)
+
+| run | CPU p50 | CPU p95 | CPU p99 | GPU p95 | frame p99 | hitches >50 ms / min | longest frame |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GB-cold1 | 12.8 | 17.3 | 20.2 | 6.2 | 66.7 | 79.7 | 133.3 |
+| GB-cold2 | 12.4 | 17.6 | 20.0 | 5.3 | 66.7 | 72.9 | 83.4 |
+| GB-warm1 | 11.4 | 16.6 | 20.1 | 4.7 | 50.1 | 41.2 | 150.2 |
+| GB-warm2 | 11.9 | 17.1 | 19.6 | 4.6 | 50.1 | 39.4 | 133.3 |
+| GB-warm3 | 12.0 | 17.7 | 21.8 | 4.6 | 66.7 | 57.8 | 150.2 |
+| GO-cold1 | 5.2 | 9.7 | 12.8 | 4.5 | 33.2 | 1.9 | 149.8 |
+| GO-cold2 | 5.1 | 9.7 | 13.3 | 4.6 | 33.2 | 3.7 | 150.2 |
+| GO-warm1 | 4.5 | 9.1 | 13.1 | 4.6 | 16.9 | 0.0 | 33.6 |
+| GO-warm2 | 4.8 | 9.6 | 12.2 | 4.3 | 16.9 | 0.0 | 33.5 |
+| GO-warm3 | 4.9 | 9.0 | 11.9 | 4.6 | 16.9 | 1.9 | 150.0 |
+| GR-warm1 | 5.0 | 13.0 | 15.9 | 4.9 | 33.2 | 1.9 | 50.1 |
+| GR-warm2 | 8.0 | 13.8 | 17.1 | 4.5 | 33.4 | 5.7 | 66.7 |
+| GN-warm1 | 4.8 | 9.7 | 13.0 | 4.5 | 16.9 | 0.0 | 33.5 |
+| GN-warm2 | 4.5 | 8.5 | 12.2 | 4.5 | 16.9 | 0.0 | 33.5 |
+| **GB-cold (median of 2)** | 12.6 | 17.5 | 20.1 | 5.8 | 66.7 | 76.3 | 108.4 |
+| **GB-warm (median of 3)** | 11.9 | 17.1 | 20.1 | 4.6 | 50.1 | 41.2 | 150.2 |
+| **GO-cold (median of 2)** | 5.2 | 9.7 | 13.1 | 4.5 | 33.2 | 2.8 | 150.0 |
+| **GO-warm (median of 3)** | 4.8 | 9.1 | 12.2 | 4.6 | 16.9 | 0.0 | 33.6 |
+| **GR-warm (median of 2)** | 6.5 | 13.4 | 16.5 | 4.7 | 33.3 | 3.8 | 58.4 |
+| **GN-warm (median of 2)** | 4.7 | 9.1 | 12.6 | 4.5 | 16.9 | 0.0 | 33.5 |
+
+**Memory** (MiB)
+
+| run | JS heap loaded | JS heap after run | GPU loaded | GPU after run |
+|---|---:|---:|---:|---:|
+| GB-cold1 | 563 | 366 | 191 | 230 |
+| GB-cold2 | 545 | 418 | 192 | 231 |
+| GB-warm1 | 515 | 402 | 190 | 231 |
+| GB-warm2 | 516 | 555 | 190 | 230 |
+| GB-warm3 | 434 | 491 | 190 | 231 |
+| GO-cold1 | 712 | 371 | 192 | 231 |
+| GO-cold2 | 636 | 456 | 192 | 231 |
+| GO-warm1 | 643 | 518 | 186 | 231 |
+| GO-warm2 | 464 | 407 | 190 | 231 |
+| GO-warm3 | 647 | 561 | 192 | 231 |
+| GR-warm1 | 444 | 388 | 187 | 231 |
+| GR-warm2 | 426 | 447 | 187 | 230 |
+| GN-warm1 | 433 | 395 | 193 | 232 |
+| GN-warm2 | 435 | 416 | 186 | 231 |
+| **GB-cold (median of 2)** | 554 | 392 | 192 | 231 |
+| **GB-warm (median of 3)** | 515 | 491 | 190 | 231 |
+| **GO-cold (median of 2)** | 674 | 413 | 192 | 231 |
+| **GO-warm (median of 3)** | 643 | 518 | 190 | 231 |
+| **GR-warm (median of 2)** | 435 | 417 | 187 | 231 |
+| **GN-warm (median of 2)** | 434 | 406 | 190 | 232 |
+
+**Functional checks on round 3:**
+
+- `?e2e=base`, `?e2e=fight` and `?e2e=create` pass (create checks the proxy's look cache after a new character).
+- `?e2e=world` fails only on music, on both builds: headless has no audio gesture.
+- Its hyper-jump check failed in 2 of about 7 runs on the optimised builds and 0 of 3 on the baseline. Each time, the
+  server's jump fields in the own view decoded as garbage (peak −3.7e19). The view parser can read an own-view update as
+  a "guessed" one, which may happen when the creation and the update arrive in a different order. That would make this
+  a timing exposure rather than these changes; it's open (a follow-up, not fixed here).
+
+## Where 10x is reached, and what bounds the rest (after round 3)
+
+- **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
+  click a character). What's left is mostly the server's handshake (0.3–0.4 s on localhost) and nav for the 4 nearest
+  sectors (0.2–0.3 s on the main thread). Past that, the floor is about 0.4–0.5 s. Getting there needs nav cached like
+  the ring, or parsed in a worker in a transferable form.
+- **Login → controllable: 3x (7.6 s → 2.6 s warm).** The rest is harness. The dev looks wait is now about 0 (19 ms),
+  and the e2e's select-screen check is about 1 s; neither is in a real login.
+- **Cold load: 3.2x (14.2 s → 4.5 s), select → controllable 5.1x.** The near sectors are built from the install in
+  the workers (0.3–0.9 s each; the spawn sector takes 0.47 s). On the dev route all install reads share Chrome's 6
+  HTTP/1.1 connections; the 512 KB blocks cut the request count but don't remove the limit, and a picked folder
+  doesn't have it. Below about 1.5–2 s needs the near ring's build split across workers.
+- **Frame time p95/p99.** At the 60 Hz vsync (16.7 ms) on this rig, standing and running, so 10x can't be measured.
+  - The hitches that took running p99 to 50–67 ms are gone: 41–76 per minute → 0–2.8.
+  - Under it, the CPU per frame fell 1.6–1.9x at p95 under load.
+  - Quiet-machine runs in round 1 had running CPU p95 at 5.6 ms; render bundles cut a further ~30% of main-thread
+    time while running.
 - **No server-side limit found.** At Mara with `MXO_MOBS=world` the server's view traffic never showed in a slow frame,
   so there's no proposal.
 
 ## Next
 
-1. The first HUD mount's tints (0.2 s): CSS multiply with an alpha mask instead of a PNG encode per sprite, or cache
-   them in OPFS like the UI art. The interlock parse needs a smaller result (moves indexed lazily) before a worker
-   helps, because cloning the parsed result costs as much as parsing it.
-2. GPU render bundles for the world's main and shadow passes: `World.draw` and `drawShadow` plus the culling are still
-   the largest per-frame cost, about 1–1.5 ms.
-3. OPFS: one file per sector neighbourhood (or per world) for the near ring, so a warm load is one read. Also try
-   fewer jobs in flight per worker.
-4. The JS heap: the character library keeps every raw file it reads (`CharacterLibrary.bytes`), and the 512 KB read
-   blocks hold up to 32 MiB per reader.
-5. Re-check the Claude browser pane (3072x2304, its hidden-pane 30 Hz cap) on the built bundle: on the dev server it
+1. Nav for the first sectors in a worker or cache (the last main-thread step before control, 0.2–0.3 s), and the
+   interlock parse at character select (0.36 s). That parse needs a smaller result (moves indexed lazily) before a
+   worker helps, because cloning the parsed result costs as much as parsing it.
+2. Per-frame CPU left: nameplate layout (`Nameplates.layout`), character animation (`mul`, `evaluate`), the HUD's
+   flip-books, and the remaining character shadow draws.
+3. The JS heap: the character library keeps every raw file it reads (`CharacterLibrary.bytes`), and the 512 KB read
+   blocks hold up to 32 MiB per reader. It didn't show as a cost in the profiles.
+4. Re-check the Claude browser pane (3072x2304, its hidden-pane 30 Hz cap) on the built bundle: on the dev server it
    showed 1 s frames while running, with little script time (GPU or presentation).

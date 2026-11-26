@@ -26,15 +26,22 @@ function cachedLook(proxy: string, charId: number): Uint8Array | null {
   try { const v = localStorage.getItem(KEY(proxy, charId)); return v ? unhex(v) : null; } catch { return null; }
 }
 
-/** The looks of an account's characters (dev endpoint, then the local cache). */
-export async function selectEntries(chars: { charId: number; handle: string }[], o: { proxy: string; devBase?: string; user?: string }): Promise<SelectEntry[]> {
+/** The disposable dev server's looks of a user's characters (empty when it isn't one). */
+export async function fetchDevRsi(devBase: string, user: string): Promise<Map<number, Uint8Array>> {
   const dev = new Map<number, Uint8Array>();
-  if (o.devBase && o.user) {
-    try {
-      const r = await fetch(`${o.devBase}/dev/rsi?user=${encodeURIComponent(o.user)}`);
-      if (r.ok) for (const row of (await r.json()) as { charId: number; values: number[] }[]) dev.set(row.charId, packRsi(row.values));
-    } catch { /* not a dev server */ }
-  }
+  try {
+    const r = await fetch(`${devBase}/dev/rsi?user=${encodeURIComponent(user)}`);
+    if (r.ok) for (const row of (await r.json()) as { charId: number; values: number[] }[]) dev.set(row.charId, packRsi(row.values));
+  } catch { /* not a dev server */ }
+  return dev;
+}
+
+/**
+ * The looks of an account's characters (dev endpoint, then the local cache). `devRsi`: a fetchDevRsi already under way
+ * (docs/PERF.md: play.ts starts it with the login, so it overlaps the auth round trip).
+ */
+export async function selectEntries(chars: { charId: number; handle: string }[], o: { proxy: string; devBase?: string; user?: string; devRsi?: Promise<Map<number, Uint8Array>> }): Promise<SelectEntry[]> {
+  const dev = o.devRsi ? await o.devRsi : o.devBase && o.user ? await fetchDevRsi(o.devBase, o.user) : new Map<number, Uint8Array>();
   return chars.map((c) => {
     const d = dev.get(c.charId);
     if (d) return { ...c, rsi: d, source: 'dev' as const };
