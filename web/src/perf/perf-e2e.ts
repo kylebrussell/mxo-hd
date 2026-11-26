@@ -25,6 +25,7 @@ export interface PerfHost {
   scene(): Record<string, unknown>;
   chat(text: string): void;
   cullCount?(): Promise<{ live: number; visible: number } | null>;
+  overlook?(yaw: number, pitch: number, up: number): void;
   save(): Promise<unknown>;
   runSpeed: number;
 }
@@ -152,6 +153,12 @@ export async function perfE2e(h: PerfHost) {
   }
   out.homeAfter = await home(h);
   await h.save();
+  // [lod] &view=horizon: raise the camera 40 m and face north (Downtown in district-offsets.json) for the screenshot
+  if (p.get('view') === 'horizon' && h.overlook) {
+    h.overlook(Number(p.get('yaw') ?? 0), Number(p.get('pitch') ?? -0.04), Number(p.get('up') ?? 4000));
+    await sleep(Number(p.get('settle') ?? 8000));
+    out.horizonScene = h.scene();
+  }
   out.pass = Number.isFinite(out.load.toControllableMs) && (!!out.run || !!out.explored || !ROUTE.length || p.get('run') === '0');
   return out;
 }

@@ -1,0 +1,9 @@
+{
+  "note": "APPROXIMATE placements of the three districts in one city frame (the Slums frame), for drawing the other districts' silhouettes on the horizon only (settings.otherDistricts). The game never placed districts relative to each other: each is its own world. Derived by hand from atlas.xml's city page (0xAA000000) district polygons and each district page's LowerLeft/UpperRight, at about 4000 world units per map pixel, map y = -z. Edit freely: x, z in world units (~cm), yaw in degrees about +Y.",
+  "frame": "slums",
+  "districts": {
+    "slums": { "x": 0, "z": 0, "yaw": 0 },
+    "downtown": { "x": 114786, "z": 363660, "yaw": 0 },
+    "international": { "x": 846970, "z": 770611, "yaw": 0 }
+  }
+}

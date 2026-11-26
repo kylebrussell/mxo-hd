@@ -568,6 +568,53 @@ while running, with 66 hitches a minute.
 - **Next:** HLOD clusters (step 2) replace hundreds of far sector draws and silhouettes with a few merged meshes, and
   attack that CPU and streaming bound directly.
 
+### Step 2: the city to the horizon (HLOD), and the other districts (approximate)
+
+**Two toggles in the World settings, both on in Remastered:**
+
+- **District to the horizon (`cityHorizon`):**
+  - The district's `.slod` silhouettes are merged into HLOD clusters of 4×4 sectors (`src/world/hlod.ts`). Slums has
+    about 100 clusters.
+  - The clusters are built in the asset workers and cached in OPFS, keyed by the install like the rest of the derived
+    cache; they're never in a repo.
+  - A cluster draws when all of it lies past 1.1× the far exterior tier, in one draw instead of up to 16 silhouette
+    bundles. The sectors of nearer clusters keep their own silhouettes and tiers, so nothing is drawn twice or left out.
+  - The fog end moves out to the horizon: 400,000 units, or 1,400,000 with the other districts.
+- **Other districts on the horizon (`otherDistricts`, labelled approximate in the settings panel):**
+  - The other two districts' silhouettes, as HLOD clusters only. They're scenery: never LOD0, never streamed or
+    collided with.
+  - They're placed by `src/world/district-offsets.json`. That's hand-editable: numbers only, x/z in world units and yaw
+    in degrees, with a note on how they were derived.
+  - The game never placed districts relative to each other (each is its own world) and mxo-hd has no offsets. These
+    were read by hand from `atlas.xml`'s city map: each district page's world extent was mapped onto that district's
+    polygon on the city image, at about 4,000 units per map pixel. Downtown comes out about 3.6 km north of the Slums
+    frame and International about 11 km north-east. **They are approximate.**
+  - `&horizon=` and `&others=` switch them for A/B. `&view=horizon` raises the camera 40 m (fly mode, nothing sent)
+    facing north for the screenshots.
+
+**Uncapped, standing then running, fps p50 / 1% low, two runs each.** `H2B` is step 1 with neither feature; `off` and
+`on` are this build with the two toggles off or on.
+
+| | Step 1 | This build, off | This build, on |
+|---|---:|---:|---:|
+| 1x standing | 208–263 / 59–61 | 172–286 / 42–122 | 238–357 / 59–127 |
+| 1x running | 250–323 / 48–53 | 263–400 / 54–66 | 244–345 / 44–64 |
+| 4x standing | 108–170 / 30–52 | 125–128 / 33–34 | **154–156 / 39–44** |
+| 4x standing, CPU per frame p95 | 13.5–22 ms | 17.7–18.7 ms | **12.7–13.2 ms** |
+| 4x running | 124–238 / 15–22 | 135–170 / 17–20 | **192–213 / 20** |
+| 4x per-sector silhouettes resident | 1,493 | 1,493 | 819 (the clusters cover the rest) |
+| GPU memory at 4x | 425 MiB | 425 MiB | 482 MiB |
+
+- **At 4x** the clusters take over most of the silhouette field. That's about a quarter more fps standing and running,
+  and 5 ms less CPU per frame at p95, while also drawing the other districts.
+- **At 1x** the cost is within the noise. The GPU memory is the whole district's clusters plus the two other districts:
+  about +60 MiB.
+- **The first load** builds the clusters in the background: the settle time went from 11 s to 17 s at 4x. After that
+  they come from the cache.
+- **Screenshots** (scratch folder, `H2O-view` / `H2O-off-view`): from 40 m up facing north, with the toggles off, the
+  original fog closes in a few blocks away and the bridge fades into it. With them on, the bridge and a skyline of
+  silhouettes stand clear to the horizon.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they

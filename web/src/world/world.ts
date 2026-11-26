@@ -19,6 +19,8 @@ import { AssetStore } from '../assets';
 import { aabbVisible } from '../render/math';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
 import { GpuCuller } from '../render/cull/gpu-cull';
+import { clusterOf } from './hlod';
+import { otherDistricts } from './districts';
 import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
@@ -91,6 +93,13 @@ interface GpuBundle {
   cullCount?: number;
 }
 
+interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
+
+/** [lod] How far the fog ends with the city to the horizon on (world units; ~4 km). */
+export const HORIZON = 400000;
+/** With the other districts shown: far enough for International (~11 km off in district-offsets.json). */
+export const HORIZON_OTHERS = 1400000;
+
 interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
 
 interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
@@ -157,6 +166,15 @@ export class World implements Drawable {
   occlusion = true;
   private lastEye: number[] | null = null;
   private lastFwd: number[] | null = null;
+  /**
+   * [lod] HLOD clusters of this district (settings.cityHorizon): each the merged silhouettes of CLUSTER x CLUSTER
+   * sectors, drawn when all of it lies past the far exterior tier (its sectors then draw nothing of their own).
+   */
+  clusters: Cluster[] = [];
+  private clusterOfSector = new Map<number, Cluster>();
+  private horizon = false;
+  /** [lod] Scenery from elsewhere (other districts' clusters, src/world/districts.ts): drawn past everything, never streamed. */
+  readonly scenery: GpuBundle[] = [];
   /** Something new is shown: give it culling records before the next pass. */
   private cullScan = true;
   private ringLoading = false;
@@ -198,7 +216,7 @@ export class World implements Drawable {
   setQuality(q: string | Partial<Quality>): void {
     this.q = resolveQuality(q);
     this.tiers = tierParams(this.q);
-    if (this.sky) this.sky.fogDistance = this.q.slod;
+    if (this.sky) this.sky.fogDistance = this.fogFor();
     this.lastPlan = [Infinity, 0, 0];
   }
 
@@ -317,6 +335,20 @@ export class World implements Drawable {
     const t0 = performance.now();
     this.camera = [pos[0], pos[1], pos[2]];
     const moved = Math.hypot(pos[0] - this.lastPlan[0], pos[2] - this.lastPlan[2]);
+    const others = this.othersOn() && this.horizonOn();
+    if (others && this.sceneryState === 'none') void this.loadScenery();
+    if (!others && this.sceneryState !== 'none') {
+      this.sceneryState = 'none';
+      for (const g of this.scenery) this.destroy(g);
+      this.scenery.length = 0;
+    }
+    const hz = this.horizonOn();
+    if (hz !== this.horizon) {
+      this.horizon = hz;
+      if (!hz) for (const cl of this.clusters) cl.active = false;
+      this.lastPlan = [Infinity, 0, 0];
+    }
+    if (this.sky) this.sky.fogDistance = this.fogFor();
     if (!this.ringLoading && (moved > 150 || t0 - this.lastPlanAt > 250)) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
     this.upload();
     this.sky?.update();
@@ -333,18 +365,106 @@ export class World implements Drawable {
     const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
     const cellKey = cell.join('_');
     this.interiorCentre = [cell[0] * INTERIOR_CELL, cell[1] * INTERIOR_STOREY, cell[2] * INTERIOR_CELL];
+    const hl = this.horizonOn();
+    if (hl) this.planClusters();
     for (const s of this.sectors) {
       const d = boxDistanceXZ(c, s.info.min, s.info.max);
       s.d = d;
       s.extWant = desiredTier(d, q, s.ext.shown?.tier ?? -1);
       s.intWant = q.interior > 0 && d < q.interior + INTERIOR_CELL ? cellKey : null;
-      s.slodWant = this.slodRids.has(s.info.index) && d < (s.slod.shown ? q.slod * 1.1 : q.slod);
+      // [lod] with HLOD: every sector of a cluster that isn't drawn as one keeps its own silhouette (no gap at the edge)
+      const cl = hl ? this.clusterOfSector.get(s.info.index) : undefined;
+      s.slodWant = this.slodRids.has(s.info.index) && (cl?.g ? !cl.active : d < (s.slod.shown ? q.slod * 1.1 : q.slod));
       this.planLayer(s, 'ext', s.extWant >= 0 ? String(s.extWant) : null, d * (1 + s.extWant));
       this.planLayer(s, 'int', s.intWant, d + 2000);
       this.planLayer(s, 'slod', s.slodWant ? '0' : null, 6000 + d * 0.3); // after the near detail, before mid tiers
     }
   }
   private interiorCentre: [number, number, number] = [0, 0, 0];
+
+  /** Fog end distance: the original's (the silhouette radius), the horizon, or past the other districts. */
+  private fogFor(): number {
+    if (!this.horizonOn()) return this.q.slod;
+    return Math.max(this.q.slod, this.othersOn() ? HORIZON_OTHERS : HORIZON);
+  }
+
+  private horizonOn(): boolean { return !!this.r.settings?.settings.cityHorizon; }
+  private othersOn(): boolean { return !!this.r.settings?.settings.otherDistricts; }
+  private sceneryState: 'none' | 'loading' | 'loaded' = 'none';
+
+  /**
+   * [lod] The other districts' silhouettes as scenery (src/world/districts.ts): their sector lists and silhouette rids
+   * read once, then clustered and built in the workers at the lowest priority, moved into this district's frame.
+   */
+  private async loadScenery(): Promise<void> {
+    this.sceneryState = 'loading';
+    const store = this.opts.store;
+    if (!store) return;
+    for (const o of otherDistricts(this.metr)) {
+      if (this.disposed || this.sceneryState !== 'loading') return;
+      let infos: SectorInfo[];
+      try { infos = parseMetr(await store.readPath(o.metr)); } catch { continue; }
+      const idx = await this.exec.submit('slodIndex:' + o.key, { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, 2e6).catch(() => null);
+      if (!idx || idx.type !== 'slodIndex' || this.disposed) continue;
+      const rids = new Map(idx.index);
+      const size = infos[0] ? infos[0].max[0] - infos[0].min[0] : 16000;
+      const by = new Map<string, { info: SectorInfo; rid: number }[]>();
+      for (const info of infos) {
+        const rid = rids.get(info.path.toLowerCase());
+        if (rid === undefined) continue;
+        const id = clusterOf(info.min, size);
+        (by.get(id) ?? by.set(id, []).get(id)!).push({ info, rid });
+      }
+      const p = o.place;
+      const tag = `${Math.round(p.x)}_${Math.round(p.z)}_${Math.round((p.yaw * 180) / Math.PI)}`;
+      for (const [id, sectors] of by) {
+        const key = `hlod-${o.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${id}-at${tag}-v1`;
+        this.exec.submit('scenery:' + o.key + id, { type: 'hlod', metr: o.metr, id: -2, key, sectors, place: p }, 2e6).then((res) => {
+          if (this.disposed || this.sceneryState === 'none' || res.type !== 'bundle' || !res.bundle.batches.length) return;
+          this.scenery.push(this.createGpu(res.bundle, 's'));
+          this.cullScan = true;
+        }, () => {});
+      }
+    }
+    this.sceneryState = 'loaded';
+  }
+
+  /** [lod] Clusters made once, their meshes asked for at low priority; a cluster is active past the silhouette radius. */
+  private planClusters(): void {
+    if (!this.clusters.length && this.sectors.length) {
+      const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
+      const by = new Map<string, Cluster>();
+      for (const s of this.sectors) {
+        if (!this.slodRids.has(s.info.index)) continue;
+        const id = clusterOf(s.info.min, size);
+        let cl = by.get(id);
+        if (!cl) { cl = { id, min: [Infinity, 0, Infinity], max: [-Infinity, 0, -Infinity], sectors: [], active: false }; by.set(id, cl); }
+        cl.sectors.push(s);
+        for (const a of [0, 1, 2]) { cl.min[a] = Math.min(cl.min[a], s.info.min[a]); cl.max[a] = Math.max(cl.max[a], s.info.max[a]); }
+        this.clusterOfSector.set(s.info.index, cl);
+      }
+      this.clusters = [...by.values()];
+    }
+    const c = this.camera, q = this.q;
+    // active just past the far exterior tier: the clusters replace the per-sector silhouettes (and their streaming)
+    // for everything beyond, which at 4x draw distance is most of the district
+    const T = q.far * 1.1;
+    for (const cl of this.clusters) {
+      const d = boxDistanceXZ(c, cl.min, cl.max);
+      cl.active = !!cl.g && !cl.g.compiling && d > (cl.active ? T * 0.95 : T);
+      if (!cl.g && !cl.pending) {
+        cl.pending = true;
+        const key = `hlod-${this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${cl.id}-v1`;
+        this.exec.submit('hlod:' + cl.id, { type: 'hlod', metr: this.metr, id: -1, key, sectors: cl.sectors.map((s) => ({ info: s.info, rid: this.slodRids.get(s.info.index)! })) }, 1e6 + d * 0.01)
+          .then((res) => {
+            if (this.disposed || res.type !== 'bundle') return;
+            cl.g = this.createGpu(res.bundle, 'h');
+            this.cullScan = true;
+            this.lastPlan = [Infinity, 0, 0]; // re-plan: the cluster can take over now
+          }, () => { cl.pending = false; });
+      }
+    }
+  }
 
   private planLayer(s: SectorState, layer: Layer, want: string | null, priority: number): void {
     const L = s[layer];
@@ -508,7 +628,8 @@ export class World implements Drawable {
     if (cut) this.culler.stats.cuts++;
     if (this.cullScan) {
       this.cullScan = false;
-      for (const s of this.sectors) for (const g of [s.ext.shown, s.int.shown, s.slod.shown]) {
+      const extra = [...this.clusters.map((cl) => cl.g), ...this.scenery];
+      for (const g of [...this.sectors.flatMap((s) => [s.ext.shown, s.int.shown, s.slod.shown]), ...extra]) {
         if (!g || g.slot0 !== undefined || !g.batches.length) continue;
         if (g.compiling) { this.cullScan = true; continue; } // its pipelines first
         this.register(g);
@@ -567,13 +688,20 @@ export class World implements Drawable {
     pass.setBindGroup(0, f.frameGroup);
     const eye = f.eye;
     const recorded: GPURenderBundle[] = [];
+    const lists: GpuBundle[][] = [];
     for (const s of this.sectors) {
-      if (s.d > maxD) continue;
+      if (s.d > maxD && !this.horizon) continue;
       const ext = s.ext.shown;
       const list: GpuBundle[] = [];
       if (ext) list.push(ext);
       else if (s.slod.shown) list.push(s.slod.shown);
       if (s.int.shown) list.push(s.int.shown);
+      lists.push(list);
+    }
+    // [lod] the district's far clusters and the other districts' silhouettes
+    if (this.horizon) lists.push(this.clusters.filter((cl) => cl.active && cl.g).map((cl) => cl.g!));
+    if (this.scenery.length) lists.push(this.scenery.filter((g) => !g.compiling));
+    for (const list of lists) {
       for (const g of list) {
         if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
         const many = g.batches.length > 4;
@@ -788,6 +916,8 @@ export class World implements Drawable {
       if (L.staged) this.destroy(L.staged);
     }
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
+    for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
+    for (const g of this.scenery) this.destroy(g);
     this.culler?.dispose(); this.culler = null;
   }
 }

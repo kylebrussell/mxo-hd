@@ -15,6 +15,7 @@ import { DerivedCache, bundleCacheKey } from '../cache/opfs';
 import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
 import { BuildContext, buildExterior, buildInterior, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
+import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
 
 export interface HandlerOptions {
@@ -70,6 +71,15 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
         case 'slod':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'slod', 0),
             () => buildSlod(ctx, job.sector, job.rid)));
+        case 'hlod':
+          // [lod] a cluster of silhouettes (src/world/hlod.ts); each sector's own silhouette is cached on the way
+          return reply(await bundle(job.key, async () => {
+            const parts: SectorBundle[] = [];
+            for (const s of job.sectors) {
+              try { parts.push(await bundle(bundleCacheKey(job.metr, s.info.index, 'slod', 0), () => buildSlod(ctx, s.info, s.rid))); } catch { /* skip */ }
+            }
+            return mergeSilhouettes(parts, job.id, job.place);
+          }));
         case 'textures': {
           const out: DecodedTexture[] = [];
           await Promise.all(job.rids.map(async (rid) => {

@@ -223,6 +223,8 @@ async function useInstall(fs: InstallFS) {
     if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
     if (params.has('dd')) renderer.settings.set({ drawDistance: Number(params.get('dd')) });
     if (params.has('cull')) renderer.settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
+    if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
+    if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
@@ -1553,6 +1555,8 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
     chat: (t) => client!.chat(t),
     save: () => saveAndCheck(),
     cullCount: async () => (streaming?.culler ? streaming.culler.visibleCount() : null),
+    // [lod] a raised view for horizon screenshots (fly mode: nothing is sent to the server)
+    overlook: (yaw, pitch, up) => { fly = true; cam.yaw = yaw; cam.pitch = pitch; cam.pos = [cam.pos[0], cam.pos[1] + up, cam.pos[2]]; },
     scene: () => {
       const ents = [...world.entities.values()];
       const s = streaming?.stats();

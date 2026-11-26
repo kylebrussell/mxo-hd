@@ -57,6 +57,16 @@ export interface RenderSettings {
    * compute pass that writes the draws' indirect arguments (src/render/cull). What makes long draw distances affordable.
    */
   gpuCulling: boolean;
+  /**
+   * [lod] The whole district to the horizon: the silhouettes past the streaming radius merged into a few HLOD clusters
+   * (src/world/hlod.ts), cached locally, and the fog end moved out to the horizon.
+   */
+  cityHorizon: boolean;
+  /**
+   * [lod] The other two districts on the horizon as silhouettes, at APPROXIMATE hand-placed offsets
+   * (src/world/district-offsets.json): the retail client never drew one district from another.
+   */
+  otherDistricts: boolean;
   /** Vertical field of view in degrees at 4:3; wider screens see more to the sides (Hor+). */
   fovDeg: number;
   /** HUD scale; 0 = automatic (by viewport height). */
@@ -71,7 +81,7 @@ const BASE: RenderSettings = {
   renderScale: 1, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
   aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
-  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false,
+  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false,
   fovDeg: 63, uiScale: 0, showStats: false,
 };
 
@@ -79,7 +89,7 @@ const BASE: RenderSettings = {
 export const PRESET_FIELDS = [
   'renderScale', 'dynamicResolution', 'minRenderScale', 'sharpness', 'aa', 'anisotropy', 'hdr', 'tonemap', 'exposure',
   'bloom', 'bloomIntensity', 'ssao', 'ssaoFull', 'shadows', 'drawDistance', 'atmosphere', 'enhancedCharacters',
-  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling',
+  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts',
 ] as const satisfies readonly (keyof RenderSettings)[];
 
 type PresetValues = Pick<RenderSettings, (typeof PRESET_FIELDS)[number]>;
@@ -99,7 +109,7 @@ export const PRESETS: Record<PresetName, PresetValues> = {
   remastered: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.67, sharpness: 0.3, aa: 'taa', anisotropy: 16,
     hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.55, ssao: true, ssaoFull: true, shadows: 'high', drawDistance: 2,
-    atmosphere: true, enhancedCharacters: true, gpuCulling: true,
+    atmosphere: true, enhancedCharacters: true, gpuCulling: true, cityHorizon: true, otherDistricts: true,
   }),
 };
 
@@ -154,6 +164,8 @@ export function sanitize(x: unknown, base: RenderSettings = defaultSettings()): 
     bumpMaps: bool(o.bumpMaps, base.bumpMaps),
     props: bool(o.props, base.props),
     gpuCulling: bool(o.gpuCulling, base.gpuCulling),
+    cityHorizon: bool(o.cityHorizon, base.cityHorizon),
+    otherDistricts: bool(o.otherDistricts, base.otherDistricts),
     fovDeg: num(o.fovDeg, 45, 100, base.fovDeg),
     uiScale: o.uiScale === 0 ? 0 : num(o.uiScale, 0.5, 3, base.uiScale),
     showStats: bool(o.showStats, base.showStats),
