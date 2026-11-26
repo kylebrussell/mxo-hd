@@ -33,7 +33,7 @@ if (scale > 0) document.documentElement.style.setProperty('--mxo-ui-scale', Stri
 else applyUiScale(settings.settings);
 settings.subscribe((s) => { if (!(scale > 0)) applyUiScale(s); });
 
-const store = await AssetStore.open(new HttpRangeFS());
+const store = params.get('hud') === 'css' ? undefined : await AssetStore.open(new HttpRangeFS()).catch(() => undefined);
 let yaw = 0.6;
 const hud = mountHud(document.getElementById('ui')!, client, { store, position: () => [17620, 0, 3093], yaw: () => yaw, settings });
 setInterval(() => { yaw += 0.01; }, 50);

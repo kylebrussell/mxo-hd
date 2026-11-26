@@ -14,6 +14,7 @@ export const HUD_KEYS: Record<string, string> = {
   'target.next': 'Tab',
   'ui.abilities': 'KeyK', 'ui.inventory': 'KeyI', 'ui.team': 'KeyP', 'ui.missions': 'KeyJ', 'ui.map': 'KeyM',
   'ui.character': 'KeyU', 'ui.options': 'KeyO',
+  'ui.hudEdit': 'F7',
 };
 for (let n = 1; n <= 10; n++) HUD_KEYS[`hotbar.slot${n}`] = `Digit${n % 10}`;
 

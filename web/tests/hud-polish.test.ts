@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { parseRich, layoutText, type UiFont } from '../src/ui/uia/font';
 import { snapForPoint, anchorPoint, designPoint } from '../src/ui/uia/hud';
 import { snapRect } from '../src/ui/uia/render';
-import { HudPrefsStore, sanitizePrefs, HUD_PREFS_KEY } from '../src/ui/prefs';
+import { HudPrefsStore, sanitizePrefs, HUD_PREFS_KEY, LEGACY_HUD_PREFS_KEY, importLayout } from '../src/ui/prefs';
+import { snapFrame } from '../src/ui/layout-geometry';
 import { buddyAddRecord, buddyRemoveRecord, parseBuddy, pingRecord, parsePing, expForLevel, levelProgress, BUDDY_STATUS } from '../src/ui/social';
 import type { Ffa } from '../src/formats/ffa';
 
@@ -100,6 +101,56 @@ describe('HUD preferences (localStorage)', () => {
     expect(p.chatStreams.area.on).toBe(false);
     expect(p.chatStreams.team.on).toBe(true);
   });
+  it('migrates v1 positions, chat dimensions and settings to v2', () => {
+    const ls = mem();
+    ls.setItem(LEGACY_HUD_PREFS_KEY, JSON.stringify({
+      windows: { chat: { snap: 11, x: 30, y: 420 }, inventory: { snap: 10, x: 430, y: 36 } },
+      chatSize: { w: 350, h: 260 }, bitmapFonts: false, secondHotbar: false,
+      chatStreams: { team: { on: false, panel: 'system' } },
+    }));
+    const saved = new HudPrefsStore(ls).prefs;
+    expect(saved.windows).toEqual({ chat: { snap: 11, x: 30, y: 420 }, inventory: { snap: 10, x: 430, y: 36 } });
+    expect(saved).toMatchObject({ chatSize: { w: 350, h: 260 }, bitmapFonts: false, secondHotbar: false,
+      chatStreams: { team: { on: false, panel: 'system' } }, frames: {}, profiles: [] });
+    expect(JSON.parse(ls.getItem(HUD_PREFS_KEY)!)).toEqual(saved);
+  });
+  it('saves isolated layout snapshots and exchanges them as versioned JSON', () => {
+    const ls = mem(), store = new HudPrefsStore(ls);
+    store.setWindow('chat', { snap: 11, x: 15, y: 390 });
+    store.setFrame('target', { scale: 1.5, opacity: .6, hidden: true });
+    store.set({ chatSize: { w: 360, h: 240 }, snapGrid: true });
+    store.saveLayout('Exploration');
+    store.duplicateLayout('Exploration', 'Copy');
+    store.renameLayout('Copy', 'Combat');
+    store.resetFrame('target');
+    store.resetWindows();
+    expect(store.prefs.frames).toEqual({});
+    expect(store.prefs.chatSize).toBeUndefined();
+    store.loadLayout('Combat');
+    expect(store.prefs.frames.target).toEqual({ scale: 1.5, opacity: .6, hidden: true });
+    expect(store.prefs.windows.chat).toEqual({ snap: 11, x: 15, y: 390 });
+    expect(store.prefs.snapGrid).toBe(true);
+    expect(store.prefs.chatSize).toEqual({ w: 360, h: 240 });
+    const portable = store.exportLayout('Combat');
+    const elsewhere = new HudPrefsStore(ls);
+    expect(() => elsewhere.importLayout(portable)).toThrow('already exists');
+    elsewhere.deleteLayout('Combat');
+    expect(elsewhere.importLayout(portable)).toBe('Combat');
+    expect(elsewhere.exportLayout('Combat')).toBe(portable);
+  });
+  it('rejects unknown fields and unsafe frame keys before importing via the sanitizer', () => {
+    expect(() => importLayout('{"version":2,"name":"A","layout":{"windows":{"chat":{"snap":9,"x":0,"y":1,"future":true}}}}')).toThrow('unknown field');
+    expect(() => importLayout('{"version":2,"name":"A","layout":{"frames":{"__proto__":{}}}}')).toThrow('Invalid frame name');
+    expect(importLayout('{"version":2,"name":"A","layout":{"frames":{"chat":{"scale":4,"opacity":0.5}}}}').layout.frames.chat)
+      .toEqual({ scale: 2, opacity: .5 });
+  });
+});
+
+it('snaps dragged frames to the grid and aligns nearby leading or trailing edges', () => {
+  const rect = { x: 34, y: 45, w: 50, h: 20 };
+  expect(snapFrame(rect, [], true, false)).toMatchObject({ x: 36, y: 48 });
+  expect(snapFrame(rect, [{ x: 80, y: 44, w: 33, h: 8 }], true, true))
+    .toEqual({ x: 30, y: 44, guideX: 80, guideY: 44 });
 });
 
 describe('buddy list, latency echo and experience', () => {

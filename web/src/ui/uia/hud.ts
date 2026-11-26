@@ -23,6 +23,9 @@ import { parseSta, STA } from '../install/sta';
 import type { HudCore, WindowName } from '../core';
 import type { HudView, HudSkin, PanelOptions } from '../css';
 import { hudPrefs, uiScale, onUiScaleChange, CHAT_STREAMS, type WindowPos } from '../prefs';
+import { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
+import type { LayoutFrame } from '../layout-editor';
+export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
@@ -155,28 +158,9 @@ interface Placed {
   at: { x: number; y: number };
   /** Saved in the preferences under this id (windows the user can move). */
   saveId?: string;
-}
-
-/** The SnapTo value for a point on the screen, by thirds (left/centre/right × top/middle/bottom). */
-export function snapForPoint(x: number, y: number, sw: number, sh: number): number {
-  const hc = x < sw / 3 ? 0 : x > (2 * sw) / 3 ? 2 : 1, vc = y < sh / 3 ? 0 : y > (2 * sh) / 3 ? 2 : 1;
-  return [[9, 7, 10], [5, 13, 6], [11, 8, 12]][vc][hc];
-}
-/** Screen position (design px of the zoomed HUD) of a design-space point kept relative to a SnapTo point. */
-export function anchorPoint(snap: number, x: number, y: number, sw: number, sh: number): { x: number; y: number } {
-  const a = UIA_SNAP[snap] ?? UIA_SNAP[0];
-  return {
-    x: a.h === 'r' ? sw - (800 - x) : a.h === 'c' ? sw / 2 + (x - 400) : x,
-    y: a.v === 'b' ? sh - (600 - y) : a.v === 'm' ? sh / 2 + (y - 300) : y,
-  };
-}
-/** The inverse of anchorPoint: the design-space point that lands at screen (x, y) for a SnapTo value. */
-export function designPoint(snap: number, x: number, y: number, sw: number, sh: number): { x: number; y: number } {
-  const a = UIA_SNAP[snap] ?? UIA_SNAP[0];
-  return {
-    x: a.h === 'r' ? x - sw + 800 : a.h === 'c' ? x - sw / 2 + 400 : x,
-    y: a.v === 'b' ? y - sh + 600 : a.v === 'm' ? y - sh / 2 + 300 : y,
-  };
+  preview?: boolean;
+  detached?: boolean;
+  sizeRoot?: string;
 }
 
 interface UiaHudView extends HudView {
@@ -217,6 +201,7 @@ export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Hu
     addPanel(id, el, o) { panels.set(id, { el, opts: o }); inner.addPanel(id, el, o); },
     removePanel(id) { panels.delete(id); inner.removePanel(id); },
     barAbility: (i) => inner.barAbility(i),
+    layoutFrames: () => inner.layoutFrames?.() ?? [],
     hotbar: { get pane() { return inner.hotbar.pane; }, setPane: (n) => inner.hotbar.setPane(n), step: (d) => inner.hotbar.step(d), cast: (r, i) => inner.hotbar.cast(r, i) },
     destroy() { off(); inner.close(false); },
   };
@@ -241,6 +226,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   /** RRGGBB of a CSS colour (for {c:…} markup). */
   const hex6 = (c: string) => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c); return m ? [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, '0')).join('') : c.replace('#', '').slice(0, 6); };
   const placed = new Map<string, Placed>();
+  const frames = new Map<string, LayoutFrame>();
   const cleanups: (() => void)[] = [];
 
   // ================================================================ text helpers (bitmap font, else system font)
@@ -271,28 +257,98 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
 
   // ================================================================ placement
   const scr = () => { const s = uiScale(); return { w: innerWidth / s, h: innerHeight / s, s }; };
-  /** Offset of a grown window: it grows away from the point it snaps to (a bottom-left chat grows up and right). */
+  const scaleOf = (p: Placed): number => {
+    const leader = p.follow && !p.detached ? placed.get(p.follow.id) : undefined;
+    return (prefs.prefs.frames[p.key]?.scale ?? 1) * (leader ? scaleOf(leader) : 1);
+  };
+  /** Keep the original edge or centre when a frame grows. */
   const growAdj = (p: Placed) => {
-    const a = UIA_SNAP[p.snap] ?? UIA_SNAP[0], g = p.grow ?? { w: 0, h: 0 };
-    return { x: a.h === 'r' ? g.w : a.h === 'c' ? g.w / 2 : 0, y: a.v === 'b' ? g.h : a.v === 'm' ? g.h / 2 : 0 };
+    const a = UIA_SNAP[p.snap] ?? UIA_SNAP[0], k = scaleOf(p);
+    const w = p.view.box.w * k - p.home.w, h = p.view.box.h * k - p.home.h;
+    return { x: a.h === 'r' ? w : a.h === 'c' ? w / 2 : 0, y: a.v === 'b' ? h : a.v === 'm' ? h / 2 : 0 };
   };
   function placeOne(p: Placed) {
     const { w: sw, h: sh, s } = scr();
-    const b = p.view.box;
-    let { x, y } = p.follow
-      ? (() => { const q = placed.get(p.follow!.id); return q ? { x: q.at.x + p.follow!.dx, y: q.at.y + p.follow!.dy } : { x: b.x, y: b.y }; })()
+    const leader = p.follow && !p.detached ? placed.get(p.follow.id) : undefined;
+    const k = scaleOf(p);
+    let { x, y } = leader
+      ? { x: leader.at.x + p.follow!.dx * scaleOf(leader), y: leader.at.y + p.follow!.dy * scaleOf(leader) }
       : anchorPoint(p.snap, p.design.x, p.design.y, sw, sh);
-    if (!p.follow) { const g = growAdj(p); x -= g.x; y -= g.y; }
-    // Keep a grip of every window on the screen.
-    if (!p.follow) { x = Math.max(Math.min(x, sw - 24), 24 - b.w); y = Math.max(Math.min(y, sh - 16), 0); }
-    // Whole device pixels, so the art and text stay crisp.
-    const k = s * (devicePixelRatio || 1);
-    p.at = { x: Math.round(x * k) / k, y: Math.round(y * k) / k };
-    p.view.el.style.transform = `translate(${p.at.x}px, ${p.at.y}px)`;
+    if (!leader) {
+      const g = growAdj(p);
+      x = Math.max(Math.min(x - g.x, sw - 24), 24 - p.view.box.w * k);
+      y = Math.max(Math.min(y - g.y, sh - 16), 0);
+    }
+    const px = s * (devicePixelRatio || 1);
+    p.at = { x: Math.round(x * px) / px, y: Math.round(y * px) / px };
+    p.view.el.style.transform = `translate(${p.at.x}px, ${p.at.y}px) scale(${k})`;
     for (const q of placed.values()) if (q.follow?.id === p.key) placeOne(q);
   }
   const placeAll = () => { for (const p of placed.values()) if (!p.follow) placeOne(p); };
   cleanups.push(onUiScaleChange(() => { placeAll(); redrawAllText(); }));
+
+  function present(p: Placed) {
+    const f = prefs.prefs.frames[p.key];
+    const leaderHidden = p.follow && !p.detached && prefs.prefs.frames[p.follow.id]?.hidden;
+    p.view.el.classList.toggle('uia-hidden', !p.preview && (!p.visible || !!f?.hidden || !!leaderHidden));
+    p.view.el.style.opacity = p.preview && f?.hidden ? '0.65' : String(f?.opacity ?? 1);
+  }
+  function resizePlaced(p: Placed, w: number, height: number) {
+    if (!p.sizeRoot) return;
+    const W = Math.round(Math.max(p.home.w < 200 ? p.home.w : 200, Math.min(900, w)));
+    const H = Math.round(Math.max(p.home.h < 150 ? p.home.h : 150, Math.min(700, height)));
+    if (p.view.box.w === W && p.view.box.h === H) return;
+    p.view.resize(p.sizeRoot, W, H);
+    p.view.box.w = W; p.view.box.h = H;
+    p.view.el.style.width = W + 'px'; p.view.el.style.height = H + 'px';
+    placeOne(p);
+  }
+  function editMove(p: Placed, x: number, y: number, commit: boolean) {
+    const { w: sw, h: sh } = scr(), k = scaleOf(p);
+    if (p.follow) p.detached = true;
+    if (commit) p.snap = snapForPoint(x + p.view.box.w * k / 2, y + p.view.box.h * k / 2, sw, sh);
+    const g = growAdj(p);
+    p.design = designPoint(p.snap, x + g.x, y + g.y, sw, sh);
+    placeOne(p);
+    if (commit) prefs.setWindow(p.key, { snap: p.snap, ...p.design });
+  }
+  function registerFrame(p: Placed, label?: string) {
+    const names: Record<string, string> = {
+      player: 'Self vitals', toolbar: 'Hotbar', tabs: 'Window buttons', chatToolbar: 'Minimized chat',
+      statusCommon: 'Character', statusBase: 'Character details', streams: 'Chat streams', lag: 'Latency',
+    };
+    const name = label ?? names[p.key] ?? p.key.replace(/^panel-/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ');
+    frames.set(p.key, {
+      id: p.key, label: name[0].toUpperCase() + name.slice(1), el: p.view.el,
+      visible: () => p.visible && !p.view.el.classList.contains('uia-hidden') && !prefs.prefs.frames[p.key]?.hidden,
+      preview(show) { p.preview = show; present(p); },
+      move(x, y, commit) { const s = uiScale(); editMove(p, x / s, y / s, commit); },
+      resize: p.sizeRoot ? {
+        size: () => ({ w: p.view.box.w, h: p.view.box.h }),
+        apply(w, height, commit) {
+          resizePlaced(p, w, height);
+          if (commit) {
+            const size = { w: p.view.box.w, h: p.view.box.h };
+            if (p.key === 'chat') prefs.set({ chatSize: size }); else prefs.setFrame(p.key, { size });
+          }
+        },
+      } : undefined,
+    });
+    syncPlaced(p);
+  }
+  function syncPlaced(p: Placed) {
+    const pos = prefs.prefs.windows[p.key] ?? p.home;
+    p.snap = pos.snap;
+    p.design = { x: pos.x, y: pos.y };
+    p.detached = !!prefs.prefs.windows[p.key];
+    const size = (p.key === 'chat' ? prefs.prefs.chatSize : prefs.prefs.frames[p.key]?.size) ?? p.home;
+    resizePlaced(p, size.w, size.h);
+    present(p);
+  }
+  cleanups.push(prefs.subscribe(() => {
+    for (const p of placed.values()) syncPlaced(p);
+    placeAll();
+  }));
 
   function mount(key: HudLayoutKey, roots: string[] | undefined, visible = true, id: string = key, movable = true): UiaView | undefined {
     const l = L.layouts[key];
@@ -308,9 +364,10 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     // A sub-window keeps its own SnapTo only when it is a root.
     const home = { snap: first && l.roots.includes(first) ? first.snapTL ?? 0 : snapForPoint(view.box.x + view.box.w / 2, view.box.y + view.box.h / 2, 800, 600), x: view.box.x, y: view.box.y, w: view.box.w, h: view.box.h };
     const saved = prefs.prefs.windows[id];
-    const p: Placed = { key: id, view, visible, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: home.x, y: home.y }, home, at: { x: 0, y: 0 }, saveId: movable ? id : undefined, follow };
+    const p: Placed = { key: id, view, visible, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: home.x, y: home.y }, home, at: { x: 0, y: 0 }, saveId: movable ? id : undefined, follow,
+      sizeRoot: first && (first.action === 'Resz' || first.children.some((child) => /^Rz/.test(child.action))) ? first.name : undefined };
     placed.set(id, p);
-    view.el.classList.toggle('uia-hidden', !visible);
+    registerFrame(p);
     if (movable) dragBy(p, (t) => !!t.closest('.uia-move') && !t.closest('input, .uia-st'));
     // Bring a clicked window to the front.
     view.el.addEventListener('pointerdown', () => { if (p.view.el.nextSibling) { screen.append(p.view.el); for (const q of placed.values()) if (q.follow?.id === p.key) screen.append(q.view.el); } }, true);
@@ -340,7 +397,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
         if (!moved || !p.saveId) return;
         const { w: sw, h: sh } = scr();
         const b = p.view.box;
-        p.snap = snapForPoint(p.at.x + b.w / 2, p.at.y + b.h / 2, sw, sh);
+        p.snap = snapForPoint(p.at.x + b.w * scaleOf(p) / 2, p.at.y + b.h * scaleOf(p) / 2, sw, sh);
         const g = growAdj(p);
         p.design = designPoint(p.snap, p.at.x + g.x, p.at.y + g.y, sw, sh);
         const pos: WindowPos = { snap: p.snap, x: p.design.x, y: p.design.y };
@@ -352,11 +409,9 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
 
   function resetWindows() {
     prefs.resetWindows();
-    for (const p of placed.values()) { p.snap = p.home.snap; p.design = { x: p.home.x, y: p.home.y }; }
-    placeAll();
   }
 
-  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; p.view.el.classList.toggle('uia-hidden', !v); if (v) { screen.append(p.view.el); placeOne(p); } };
+  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; present(p); if (v) { screen.append(p.view.el); placeOne(p); } };
   const isVisible = (id: string) => placed.get(id)?.visible ?? false;
 
   /** A button drawn with the client's 104×25 button art (_v2_buttons [2,2] normal, [2,29] hover, [2,56] pressed). */
@@ -621,19 +676,17 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
 
   // Resizing (Chat_Window_Main is "Resz"; CUIButton-0 is its RzBR grip): children follow their SnapTo corners.
   function sizeChat(w: number, hh: number, save: boolean) {
-    const W = Math.round(Math.max(200, Math.min(900, w))), H = Math.round(Math.max(150, Math.min(700, hh)));
-    chat.resize('Chat_Window_Main', W, H);
     const p = placed.get('chat')!;
-    p.view.box.w = W; p.view.box.h = H;
-    chat.el.style.width = W + 'px'; chat.el.style.height = H + 'px';
-    p.grow = { w: W - p.home.w, h: H - p.home.h };
-    placeOne(p);
-    if (save) prefs.set({ chatSize: { w: W, h: H } });
+    resizePlaced(p, w, hh);
+    if (save) prefs.set({ chatSize: { w: p.view.box.w, h: p.view.box.h } });
   }
+  const chatFrame = placed.get('chat')!;
+  chatFrame.sizeRoot = 'Chat_Window_Main';
+  registerFrame(chatFrame);
   const grip = chat.node('CUIButton-0');
   if (grip) grip.el.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
-    const s = uiScale();
+    const s = uiScale() * scaleOf(chatFrame);
     const n = chat.node('Chat_Window_Main')!;
     const w0 = n.cur.w, h0 = n.cur.h, m0 = { x: e.clientX, y: e.clientY };
     const move = (m: PointerEvent) => sizeChat(w0 + (m.clientX - m0.x) / s, h0 - (m.clientY - m0.y) / s, false);
@@ -978,6 +1031,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     const p: Placed = { key, view, visible: true, snap: saved?.snap ?? home.snap, design: saved ? { x: saved.x, y: saved.y } : { x: r.x, y: r.y }, home, at: { x: 0, y: 0 }, saveId: opts.title || opts.grip ? key : undefined };
     extra.set(id, p);
     placed.set(p.key, p);
+    registerFrame(p, opts.title);
     // Dragging by the title, like the layouts' own "Move" bars.
     if (opts.title) dragBy(p, (t) => !t.closest('.uia-panel-body'), node.el);
     else if (opts.grip) dragBy(p, (t) => !!t.closest(opts.grip!) && !t.closest('input, .uia-st'), node.el); // [s8social]
@@ -989,7 +1043,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     if (!p) return;
     p.view.destroy();
     extra.delete(id);
-    placed.delete(p.key);
+    placed.delete(p.key); frames.delete(p.key);
   }
 
   // ================================================================ the options window (Tabs.uia's options button, O)
@@ -1012,6 +1066,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       check('Second hotbar row', p.secondHotbar, (v) => prefs.set({ secondHotbar: v }), 'The toolbar\'s second row (abilities 11-20 of the pane)'),
       line(`HUD scale ${s.toFixed(2)} (Graphics > Resolution > HUD scale; 0 = automatic). Windows keep to the screen edge or corner they belong to.`, '', { color: color('Text_Disabled') }),
       h('div', { class: 'uia-opt-row' },
+        h('button', { type: 'button', onclick: () => { toggleOptions(false); root.dispatchEvent(new Event('hud-layout')); } }, 'Edit HUD Layout'),
         artButton('Reset windows', () => resetWindows(), 104, 22),
         artButton('Reset interface', () => { prefs.reset(); resetWindows(); if (prefs.prefs.chatSize === undefined) sizeChat(273, 229, false); rebuildChat(); }, 104, 22)),
     );
@@ -1040,6 +1095,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     skin,
     addPanel,
     removePanel,
+    layoutFrames: () => [...frames.values()],
     focusChat() { if (!isVisible('chat')) minimize(false); input.focus(); },
     barAbility: (i) => barAt(0, i)?.[1].id,
     hotbar: { get pane() { return pane; }, setPane: (n) => { pane = ((Math.floor(n) % PANES) + PANES) % PANES; renderBar(); }, step, cast: castAt },

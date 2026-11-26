@@ -14,6 +14,7 @@ export const HUD_FOCUS_SELECTORS: { group: string; selector: string }[] = [
   { group: 'abilities2', selector: '[data-name^="Button_Item"][data-name$="_alt"]' },
   { group: 'target', selector: '.uia-nearby .uia-row, .nearby > *' },
   { group: 'chat', selector: '[data-name="Chat_Text_Input"] input, form input[maxlength="250"]' },
+  { group: 'layout', selector: '[data-hud-layout-control]:not(:disabled)' },
 ];
 
 const visible = (el: HTMLElement) => {
@@ -28,6 +29,7 @@ export function collectTargets(root: ParentNode = document, selectors = HUD_FOCU
   const out: FocusTarget[] = [];
   const seen = new Set<Element>();
   for (const s of selectors) {
+    if (root.querySelector('.hud-layout-editor:not([hidden])') && s.group !== 'layout') continue;
     for (const el of root.querySelectorAll<HTMLElement>(s.selector)) {
       if (seen.has(el) || !visible(el)) continue;
       seen.add(el); out.push({ el, group: s.group });
@@ -107,7 +109,11 @@ export class FocusRing implements MenuSink {
     const from = this.current.getBoundingClientRect();
     const others = t.filter((x) => x.el !== this.current);
     const i = pickNext(rect(from), others.map((x) => rect(x.el.getBoundingClientRect())), dir);
-    if (i >= 0) { this.current = others[i].el; this.place(); }
+    if (i >= 0) {
+      this.current = others[i].el;
+      if (others[i].group === 'layout') this.current.scrollIntoView({ block: 'nearest' });
+      this.place();
+    }
   }
 
   activate(): void {
@@ -115,6 +121,10 @@ export class FocusRing implements MenuSink {
     if (!el) return;
     const group = this.targets().find((x) => x.el === el)?.group ?? '?';
     const name = el.dataset.name ?? el.className;
+    if (group === 'layout' && (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ||
+        el instanceof HTMLInputElement && el.type !== 'checkbox')) {
+      el.focus(); this.log.push({ group, name, how: 'focus' }); return;
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.value.trim()) {
         // The chat input sends on Enter (its own keydown listener).
