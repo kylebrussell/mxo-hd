@@ -92,25 +92,38 @@ if (readabilityDemo) {
     anchor: (view) => view === 2 ? [0, 0.25, 0] : labels.get(view)?.pos,
   });
   for (const p of ui.panels()) p.el.hidden = true;
-  const button = h('button', { type: 'button', onclick: () => {
+  const healAndXp = () => {
     ui.seedHealth(2, 400);
+    ui.emit({ type: 'health', entity: 2, health: 420 });
+    server('80 e6 64 00 00 00 01 00 00 00');
+  };
+  const button = h('button', { type: 'button', onclick: () => {
     ui.emit({ type: 'damage', entity: 101, amount: 38, absorbed: 0 });
     ui.emit({ type: 'damage', entity: 2, amount: 12, absorbed: 0 });
-    ui.emit({ type: 'health', entity: 2, health: 420 });
     ui.emit({ type: 'shot', shooter: 2, target: 102, hit: false });
-    server('80 e6 64 00 00 00 01 00 00 00');
+    healAndXp();
   } }, 'Play sample events');
+  const check = h('p', { role: 'status' });
+  let checkPair = false;
+  const pair = h('button', { type: 'button', onclick: () => { healAndXp(); checkPair = true; } }, 'Check simultaneous heal and XP');
   client.on((e) => {
     const packet = e.t === 'rpc' && client.rpcs.at(-1);
     const gain = packet && parseExpGain(packet.bytes);
     if (gain) ui.gainExperience(gain.gain);
   });
-  info.replaceChildren(h('p', {}, 'Change Readability options, then play the sample events.'), button);
+  info.replaceChildren(h('p', {}, 'Change Readability options, then play the sample events.'), button, pair, check);
   const matrix = new Float32Array(16);
   matrix[0] = matrix[5] = matrix[15] = 2;
   const frame = () => {
     plates.layout(labels, matrix, [0, 0, 0], innerWidth, innerHeight);
     ui.frame(matrix, innerWidth, innerHeight);
+    if (checkPair) {
+      checkPair = false;
+      const heal = ui.root.querySelectorAll('.dmg.heal'), xp = ui.root.querySelectorAll('.dmg.xp');
+      const a = heal[heal.length - 1]?.getBoundingClientRect(), b = xp[xp.length - 1]?.getBoundingClientRect();
+      check.textContent = !a || !b ? 'Enable Health gained and Experience gained to check the pair.'
+        : a.bottom <= b.top || b.bottom <= a.top ? 'PASS: +20 HP and +100 XP have separate lines.' : 'FAIL: combat text overlaps.';
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
