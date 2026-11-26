@@ -68,7 +68,9 @@ export class FarAtlas {
   private uniform: GPUBuffer;
   private next = 0;
   private saveTimer: ReturnType<typeof setInterval>;
-  readonly stats = { atlases: 0, bakes: 0, loaded: 0, saved: 0 };
+  /** `firstBakes`: tiles baked for the first time this load; `timeline`: [first bakes, ms since load] every 100. */
+  readonly stats = { atlases: 0, bakes: 0, loaded: 0, saved: 0, firstBakes: 0, timeline: [] as [number, number][] };
+  private readonly born = performance.now();
   private flatBytes: Uint8Array;
 
   constructor(private r: Renderer, private exec: Executor, private worldKey: string, readonly cell: number, flatColor: readonly number[]) {
@@ -191,6 +193,7 @@ export class FarAtlas {
     pass.end();
     this.mips(enc, a, srgb);
     d.queue.submit([enc.finish()]);
+    if (a.tiers[ti] < 0 && ++this.stats.firstBakes % 100 === 0) this.stats.timeline.push([this.stats.firstBakes, Math.round(performance.now() - this.born)]);
     a.tiers[ti] = tier;
     a.dirty = true;
     t.touch(a.rid);

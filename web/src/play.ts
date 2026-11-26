@@ -226,6 +226,9 @@ async function useInstall(fs: InstallFS) {
     if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
     if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
     if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
+    if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
+    if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
+    if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances

@@ -142,6 +142,8 @@ interface Item {
 export interface AvatarStats {
   entities: number; avatars: number; loading: number; failed: number; markers: number; models: number;
   drawn: number; animatedThisFrame: number; updateMs: number; drawCalls: number; triangles: number;
+  /** [lod] Characters drawn as impostors last frame. */
+  impostors: number;
 }
 
 export class Avatars implements Drawable {
@@ -373,7 +375,7 @@ export class Avatars implements Drawable {
     return {
       entities: this.items.size, avatars, loading, failed, markers, models: this.cache.size,
       drawn: this.last.drawn, animatedThisFrame: this.last.animated, updateMs: +this.last.updateMs.toFixed(3),
-      drawCalls: this.last.drawCalls, triangles: this.last.triangles,
+      drawCalls: this.last.drawCalls, triangles: this.last.triangles, impostors: this.impostorList.length,
     };
   }
 }
