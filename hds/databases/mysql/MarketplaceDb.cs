@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Linq;
 using hds.shared;
 using MySqlConnector;
 
@@ -58,16 +59,33 @@ namespace hds.databases
             };
         }
 
-        /// <summary>Unsold listings; the category filter ignores the last byte's top bit (see MarketplaceRequests.SameCategory).</summary>
-        public List<MarketListing> FindForSale(UInt32 category, UInt32 minPrice, UInt32 maxPrice, int skip, int take)
+        /// <summary>Unsold Browse matches after an exclusive listing ID, in the captured retail order.</summary>
+        public List<MarketListing> FindForSale(MarketplaceRequests.Search search, int take)
         {
             var result = new List<MarketListing>();
+            var parameters = new List<object>
+            {
+                "@a", CategoryKey(search.Category & 0x7fffffff), "@b", CategoryKey(search.Category | 0x80000000),
+                "@max", search.MaxPrice == 0 ? uint.MaxValue : search.MaxPrice,
+                "@after", search.AfterId, "@take", take,
+                "@class", unchecked((int)search.ClassData), "@instance", unchecked((int)search.InstanceData)
+            };
+            string sql = "SELECT * FROM marketplace WHERE is_sold=0 AND category IN (@a,@b) AND price<=@max AND id>@after " +
+                "AND (@class=0 OR itemID=@class) AND (@instance=0 OR purity=@instance)";
+            var excluded = search.BannedOrganizations.Distinct().ToArray();
+            if (excluded.Length > 0)
+            {
+                var names = new string[excluded.Length];
+                for (int i = 0; i < excluded.Length; i++)
+                {
+                    names[i] = "@org" + i;
+                    parameters.Add(names[i]);
+                    parameters.Add(excluded[i]);
+                }
+                sql += " AND charRep NOT IN (" + string.Join(",", names) + ")";
+            }
             using (var conn = Open())
-            using (var cmd = Cmd(conn,
-                       "SELECT * FROM marketplace WHERE is_sold = 0 AND category IN (@a, @b) AND price BETWEEN @min AND @max " +
-                       "ORDER BY price, id LIMIT @skip, @take",
-                       "@a", CategoryKey(category & 0x7fffffff), "@b", CategoryKey(category | 0x80000000),
-                       "@min", (long) minPrice, "@max", (long) maxPrice, "@skip", skip, "@take", take))
+            using (var cmd = Cmd(conn, sql + " ORDER BY id LIMIT @take", parameters.ToArray()))
             using (var r = cmd.ExecuteReader())
             {
                 while (r.Read())

@@ -99,6 +99,7 @@ some requests incorrectly.
 | 3t | Medium | Faction roster Promote and Demote `80 80` | [Faction rank changes](GAMEPLAY-BREADTH-PEERS.md#atomic-faction-rank-changes) verify the current captain and ranks in the same transaction as the write. A failure preserves the roster and returns the stock rank error. |
 | 3u | Medium | Crew roster Make First Mate and Demote `80 87` | [Crew first mate](GAMEPLAY-BREADTH-PEERS.md#atomic-crew-first-mate-changes) checks the current captain and member when committing the role change. A failure keeps the original first mate. |
 | 3v | Medium | Marketplace Selling `81 29` | [Seller listing pages](#marketplace-selling-pages) keep the stock list responsive when a character has many listings. |
+| 3w | Medium | Marketplace Browse `81 24` | [Browse pages](#marketplace-browse-pages) continue after the last listing ID when the player clicks More. |
 | 4 | Medium | Mail Send and Take Attachments `81 e5` / `81 fc` | Each sends or claims attachments in one SQL transaction. Database failures and full bags return a refusal while preserving the transfer for retry. See [native mail transaction check](CLIENT-ACTIONS.md#native-mail-transaction-check). |
 | 4a | Medium | Mail Delete or Undelete and inbox close `81 f4` / `81 f6` | [Mail status writes](CLIENT-ACTIONS.md#atomic-mail-status-changes) restore the saved row on a refused change and apply inbox-close status updates as one operation. |
 | 4b | High | Mail from an ignored sender `81 e5` | [The mail transaction](CLIENT-ACTIONS.md#mail-and-ignores) checks every recipient's stored ignore list before consuming a bag item, moving Info or creating a message. |
@@ -114,6 +115,28 @@ some requests incorrectly.
 | 6b | Medium | Drag a mission item to an NPC `66` | [Hand-in](CLIENT-ACTIONS.md#item-requests-in-detail) checks the current NPC spawn and the tracked bag slot. A stale slot or wrong target keeps the item and objective intact. |
 | 7 | Low | FX completion `81 aa`, world-entry `80 be`, range `81 46` | Senders are known. No reply or authoritative state transition is established. `81 47` and `81 4a` still lack a reachable sender. |
 | 8 | Low | Local support `81 b*`, GM inspection `81 57/59/5b` | Local support and private GM text reports work. External ticket service and structured GM viewers remain open. |
+
+### Marketplace browse pages
+
+The Buy layout contains `MSMoMP_Button_More`. The `81 25` consumer
+at `0x62203ca0` appends 22-byte listings and enables More from
+`MoreItems` at offset 4. It saves the final row's listing ID and
+`0x621ff430` sends it in `81 24` at offset 20. The retained
+rifles and tools pages contain 25 rows each in ascending listing ID,
+with several price reversals within each page.
+
+The stock `81 24` fields are category, class, instance, a pointer to
+the excluded-organization byte array, maximum buying price, listing
+ID and forward flag. The server filters unsold matches before taking
+up to 25 rows after that ID. Nonzero class and instance filters match
+the stored class and descriptor. MoreItems is set when another match
+exists.
+
+Use `marketplace-browse-pages` from the Mara Central booth
+(17000,495,2300). In Loading Area Marketplace, search Codes > Code
+Fragments > Code Bit. Click More twice for pages of 25, 25 and 11.
+Buy the only Code Bit 2, priced at 300. A fresh search has pages of
+25, 25 and 10, with Code Bit 1 in every row.
 
 ### Marketplace selling pages
 

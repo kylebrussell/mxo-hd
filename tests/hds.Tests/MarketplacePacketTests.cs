@@ -98,9 +98,11 @@ public class MarketplacePacketTests
     {
         Assert.True(MarketplaceRequests.TryParseSearch(Hex("49 41 50 53 00 00 00 00 00 00 00 00 19 00 ff c9 9a 3b 00 00 00 00 01 00 00"), out var search));
         Assert.Equal("IAPS", MarketplaceRequests.CategoryText(search.Category));
-        Assert.Equal(25, search.PageSize);
+        Assert.Equal(0u, search.ClassData);
+        Assert.Equal(0u, search.InstanceData);
+        Assert.Empty(search.BannedOrganizations);
         Assert.Equal(999999999u, search.MaxPrice);
-        Assert.Equal(0u, search.Start);
+        Assert.Equal(0u, search.AfterId);
 
         Assert.True(MarketplaceRequests.TryParsePlacement(Hex("49 54 4f 74 e8 03 00 00 01 1a 00 00 00 00 00"), out var place));
         Assert.Equal("ITOt", MarketplaceRequests.CategoryText(place.Category));
