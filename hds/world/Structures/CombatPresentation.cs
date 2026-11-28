@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace hds
 {
@@ -11,6 +12,7 @@ namespace hds
         private const float PairHalfSpacing = 70;
         private static readonly object registrySync = new object();
         private static readonly HashSet<CombatPresentation> registry = new HashSet<CombatPresentation>();
+        private static int activeCount;
         private readonly object sync = new object();
         private readonly WorldClient attacker, defender;
         private readonly Mob mob;
@@ -41,13 +43,22 @@ namespace hds
             bOffset = new[] { -aOffset[0], (float)(by - ay), -aOffset[2] };
             fighters.Add(1, attacker); offsets.Add(1, aOffset); offsets.Add(2, bOffset);
             if (defender != null) fighters.Add(2, defender);
-            lock (registrySync) registry.Add(this);
+            lock (registrySync)
+            {
+                registry.Add(this);
+                Volatile.Write(ref activeCount, registry.Count);
+            }
         }
 
         public static void CheckObservers()
         {
+            if (Volatile.Read(ref activeCount) == 0) return;
             CombatPresentation[] active;
-            lock (registrySync) active = registry.ToArray();
+            lock (registrySync)
+            {
+                if (registry.Count == 0) return;
+                active = registry.ToArray();
+            }
             foreach (var fight in active) fight.RefreshObservers();
         }
         private uint Handle(WorldClient receiver, bool first)
@@ -239,7 +250,11 @@ namespace hds
         public void End(double delay = 0)
         {
             lock (sync) { if (ended) return; ended = true; }
-            lock (registrySync) registry.Remove(this);
+            lock (registrySync)
+            {
+                registry.Remove(this);
+                Volatile.Write(ref activeCount, registry.Count);
+            }
             if (delay > 0) DelayedActions.After(delay, ClearObservers); else ClearObservers();
         }
         private void ClearObservers()

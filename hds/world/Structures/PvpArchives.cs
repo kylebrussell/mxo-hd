@@ -298,6 +298,24 @@ namespace hds
             return applied;
         }
 
+        internal static bool HasSessionForTesting(WorldClient c) => c != null && sessions.TryGetValue(c, out _);
+
+        private static bool AnySenderInRange(double ax, double ay, double az)
+        {
+            SenderSpot[] allSenders = senders.Value;
+            for (int i = 0; i < allSenders.Length; i++)
+            {
+                SenderSpot sp = allSenders[i];
+                double dx = ax - sp.X;
+                double dz = az - sp.Z;
+                if (Math.Abs(ay - sp.Y) <= 3000.0 && dx * dx + dz * dz <= 5000.0 * 5000.0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static void Check(WorldClient c, double now)
         {
             if (!c.playerData.getOnWorld() || c.playerData.waitForRPCShutDown) return;
@@ -305,27 +323,28 @@ namespace hds
             double ax = 0, ay = 0, az = 0;
             NumericalUtils.LtVector3dToDoubles(c.playerInstance.Position.getValue(), ref ax, ref ay, ref az);
 
-            Session s = sessions.GetOrCreateValue(c);
+            // Non-allocating fast exit when the client has never had an archive session and is not near
+            // a district-1 sender or inside an archive construct: avoids ConditionalWeakTable allocation and lock.
+            if (!sessions.TryGetValue(c, out Session s))
+            {
+                if (map == 1)
+                {
+                    if (!AnySenderInRange(ax, ay, az)) return;
+                }
+                else if (!IsArchive(map))
+                {
+                    return;
+                }
+                s = sessions.GetOrCreateValue(c);
+            }
+
             lock (s)
             {
                 // Fast exit for district 1 when the player has no active archive views and no sender is in range:
                 // avoids TransportFence, ViewManager and ObjectStates locks on every visibility pass.
                 if (map == 1 && s.Views.Count == 0)
                 {
-                    SenderSpot[] allSenders = senders.Value;
-                    bool anyInRange = false;
-                    for (int i = 0; i < allSenders.Length; i++)
-                    {
-                        SenderSpot sp = allSenders[i];
-                        double dx = ax - sp.X;
-                        double dz = az - sp.Z;
-                        if (Math.Abs(ay - sp.Y) <= 3000.0 && dx * dx + dz * dz <= 5000.0 * 5000.0)
-                        {
-                            anyInRange = true;
-                            break;
-                        }
-                    }
-                    if (!anyInRange) return;
+                    if (!AnySenderInRange(ax, ay, az)) return;
                 }
                 else if (map != 1 && !IsArchive(map) && s.Views.Count == 0)
                 {

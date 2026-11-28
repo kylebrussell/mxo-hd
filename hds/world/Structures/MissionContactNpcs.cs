@@ -187,12 +187,17 @@ namespace hds
             }
         }
 
+        [ThreadStatic] private static HashSet<UInt64> keepScratch;
+        [ThreadStatic] private static List<ClientView> staleScratch;
+
         /// <summary>Spawns the contacts near each player and takes away those out of range. Called by the view thread.</summary>
         public static void CheckViews(List<WorldClient> clients)
         {
             var byDistrict = GetSpotsByDistrict();
-            var keep = new HashSet<UInt64>();
-            var stale = new List<ClientView>();
+            HashSet<UInt64> keep = keepScratch ?? (keepScratch = new HashSet<UInt64>());
+            List<ClientView> stale = staleScratch ?? (staleScratch = new List<ClientView>());
+            try
+            {
             for (int ci = 0; ci < clients.Count; ci++)
             {
                 WorldClient client = clients[ci];
@@ -240,6 +245,12 @@ namespace hds
                         client.viewMan.removeViewByViewId(view.ViewID);
                     }
                 }
+            }
+            }
+            finally
+            {
+                keep.Clear();
+                stale.Clear();
             }
         }
 

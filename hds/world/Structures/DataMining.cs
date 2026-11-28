@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading;
 using hds.databases;
 using hds.shared;
 using hds.world.Structures;
@@ -42,6 +43,13 @@ namespace hds
         }
         private static readonly object sync = new object();
         private static List<Ground> ground;
+        private static List<Ground> groundLuggables;
+        private static int groundLoaded;
+        private static int groundLuggableCount;
+        private static readonly HashSet<WorldClient> luggableViewClients = new HashSet<WorldClient>();
+        private static int luggableViewClientCount;
+        private static readonly HashSet<WorldClient> activeSearchClients = new HashSet<WorldClient>();
+        private static int activeSearchCount;
         private static readonly List<Ground> visibleScratch = new List<Ground>();
         private static readonly List<ClientView> viewScratch = new List<ClientView>();
         private static readonly ConditionalWeakTable<WorldClient, Search> searches = new ConditionalWeakTable<WorldClient, Search>();
@@ -87,8 +95,55 @@ namespace hds
         }
         private static void Load()
         {
-            if (ground == null) ground = WorldLuggablesDb.Load().Where(g => Find(g.Goid) != null).ToList();
+            if (ground == null)
+            {
+                ground = WorldLuggablesDb.Load().Where(g => Find(g.Goid) != null).ToList();
+                groundLuggables = new List<Ground>();
+                for (int i = 0; i < ground.Count; i++)
+                {
+                    if (!ground[i].Node) groundLuggables.Add(ground[i]);
+                }
+                Volatile.Write(ref groundLuggableCount, groundLuggables.Count);
+                Volatile.Write(ref groundLoaded, 1);
+            }
         }
+        private static void AddGroundLocked(Ground g)
+        {
+            ground.Add(g);
+            if (!g.Node)
+            {
+                groundLuggables.Add(g);
+                Volatile.Write(ref groundLuggableCount, groundLuggables.Count);
+            }
+        }
+        private static void RemoveGroundLocked(Ground g)
+        {
+            ground.Remove(g);
+            if (!g.Node)
+            {
+                groundLuggables.Remove(g);
+                Volatile.Write(ref groundLuggableCount, groundLuggables.Count);
+            }
+        }
+        internal static void OnDisconnect(WorldClient c)
+        {
+            if (c == null) return;
+            if (Volatile.Read(ref luggableViewClientCount) == 0 && Volatile.Read(ref activeSearchCount) == 0) return;
+            lock (sync)
+            {
+                if (luggableViewClients.Remove(c))
+                {
+                    Volatile.Write(ref luggableViewClientCount, luggableViewClients.Count);
+                }
+                if (activeSearchClients.Remove(c))
+                {
+                    Volatile.Write(ref activeSearchCount, activeSearchClients.Count);
+                }
+                searches.Remove(c);
+            }
+        }
+        internal static (int Luggables, int ViewClients, int Searches) TrackingCountsForTesting =>
+            (Volatile.Read(ref groundLuggableCount), Volatile.Read(ref luggableViewClientCount), Volatile.Read(ref activeSearchCount));
         private static void Position(WorldClient c, out double x, out double y, out double z)
         {
             x = y = z = 0; NumericalUtils.LtVector3dToDoubles(c.playerInstance.Position.getValue(), ref x, ref y, ref z);
@@ -100,6 +155,7 @@ namespace hds
             {
                 Stop(c); var s = searches.GetOrCreateValue(c); s.Tool = tool; s.District = (ushort)c.playerData.getDistrictId();
                 s.Ability = ability; s.Expires = UtilityAbilities.Locators[tool].type == 0 ? TimeUtils.GetSimTimeSeconds() + 10 : double.PositiveInfinity;
+                if (activeSearchClients.Add(c)) Volatile.Write(ref activeSearchCount, activeSearchClients.Count);
                 c.messageQueue.addRpcMessage(AbilityBuffs.BuildExclusive(ability, true));
                 Output.WriteDebugLog("[DATA-MINING] search char="+c.playerData.getCharID()+" ability="+ability+" tool="+tool+" outcome=on");
             }
@@ -114,6 +170,7 @@ namespace hds
                 ability = s.Ability;
                 foreach (ushort id in s.Markers) c.messageQueue.addRpcMessage(DataMiningPackets.Remove(id));
                 searches.Remove(c);
+                if (activeSearchClients.Remove(c)) Volatile.Write(ref activeSearchCount, activeSearchClients.Count);
                 c.messageQueue.addRpcMessage(AbilityBuffs.BuildExclusive(ability, false));
                 Output.WriteDebugLog("[DATA-MINING] search char="+c.playerData.getCharID()+" ability="+ability+" tool="+s.Tool+" outcome=off");
                 return true;
@@ -125,39 +182,63 @@ namespace hds
         public static void Check(WorldClient c)
         {
             if (!c.playerData.getOnWorld() || c.playerData.waitForRPCShutDown) return;
+            // Lock-free fast exit on steady-state passes when no ground luggables, luggable views, or searches exist.
+            if (Volatile.Read(ref groundLoaded) == 1 &&
+                Volatile.Read(ref groundLuggableCount) == 0 &&
+                Volatile.Read(ref luggableViewClientCount) == 0 &&
+                Volatile.Read(ref activeSearchCount) == 0)
+            {
+                return;
+            }
             lock (sync)
             {
-                Load(); Position(c, out double x, out double y, out double z);
+                Load();
+                bool hasLuggables = groundLuggables.Count > 0;
+                bool hadViews = luggableViewClients.Contains(c);
+                bool hasSearch = activeSearchClients.Contains(c);
+                if (!hasLuggables && !hadViews && !hasSearch) return;
+
+                Position(c, out double x, out double y, out double z);
                 ushort district = (ushort)c.playerData.getDistrictId();
                 visibleScratch.Clear();
-                for (int i = 0; i < ground.Count; i++)
+                if (hasLuggables)
                 {
-                    Ground g = ground[i];
-                    if (!g.Node && InRange(g, district, x, y, z, 5000))
+                    for (int i = 0; i < groundLuggables.Count; i++)
                     {
-                        visibleScratch.Add(g);
-                    }
-                }
-                for (int i = 0; i < visibleScratch.Count; i++)
-                {
-                    Spawn(c, visibleScratch[i]);
-                }
-                c.viewMan.CollectNonPlayerViewsInEntityRange(982000000000UL, 983000000000UL, viewScratch);
-                for (int i = 0; i < viewScratch.Count; i++)
-                {
-                    ClientView v = viewScratch[i];
-                    bool stillVisible = false;
-                    for (int j = 0; j < visibleScratch.Count; j++)
-                    {
-                        if (visibleScratch[j].Entity == v.entityId)
+                        Ground g = groundLuggables[i];
+                        if (InRange(g, district, x, y, z, 5000))
                         {
-                            stillVisible = true;
-                            break;
+                            visibleScratch.Add(g);
                         }
                     }
-                    if (!stillVisible) Delete(c, v);
+                    for (int i = 0; i < visibleScratch.Count; i++)
+                    {
+                        Spawn(c, visibleScratch[i]);
+                    }
                 }
-                if (!searches.TryGetValue(c, out var s)) return;
+                if (hadViews || visibleScratch.Count > 0)
+                {
+                    c.viewMan.CollectNonPlayerViewsInEntityRange(982000000000UL, 983000000000UL, viewScratch);
+                    for (int i = 0; i < viewScratch.Count; i++)
+                    {
+                        ClientView v = viewScratch[i];
+                        bool stillVisible = false;
+                        for (int j = 0; j < visibleScratch.Count; j++)
+                        {
+                            if (visibleScratch[j].Entity == v.entityId)
+                            {
+                                stillVisible = true;
+                                break;
+                            }
+                        }
+                        if (!stillVisible) Delete(c, v);
+                    }
+                    if (visibleScratch.Count == 0 && luggableViewClients.Remove(c))
+                    {
+                        Volatile.Write(ref luggableViewClientCount, luggableViewClients.Count);
+                    }
+                }
+                if (!hasSearch || !searches.TryGetValue(c, out var s)) return;
                 var visible = visibleScratch;
                 if (c.playerData.isDead || district != s.District || UtilityAbilities.Level(c, s.Ability) <= 0 ||
                     UtilityAbilities.Level(c, UtilityAbilities.LocatorRequirement(s.Tool)) <= 0 ||
@@ -209,7 +290,14 @@ namespace hds
         {
             if (c.viewMan.FindViewForEntity(g.Entity)?.viewCreated == true) return;
             GameObject obj = BuildObject(g);
-            if (obj != null) new ServerPackets().SendSpawnGameObject(c, obj, g.Entity);
+            if (obj != null)
+            {
+                new ServerPackets().SendSpawnGameObject(c, obj, g.Entity);
+                if (luggableViewClients.Add(c))
+                {
+                    Volatile.Write(ref luggableViewClientCount, luggableViewClients.Count);
+                }
+            }
         }
         public static GameObject BuildObject(Ground g)
         {
@@ -268,7 +356,7 @@ namespace hds
                 }
                 Log("outcome=success db=committed ground="+g.Id+" bagSlot="+slot);
                 pickedGoid = g.Goid;
-                ground.Remove(g);
+                RemoveGroundLocked(g);
                 new ServerPackets().sendInventoryItemAdd(slot,g.Goid,0,0,c);
                 foreach (WorldClient other in SocialHandler.OnlineWhere(p => p.playerData.getOnWorld()))
                 { ClientView view = other.viewMan.FindViewForEntity(g.Entity); if (view != null) Delete(other,view); }
@@ -320,7 +408,7 @@ namespace hds
                     return;
                 }
                 Output.WriteDebugLog("[DATA-MINING] drop char="+c.playerData.getCharID()+" bagSlot="+slot+" goid="+g.Goid+" ground="+g.Id+" outcome=success db=committed");
-                ground.Add(g); new ServerPackets().sendInventoryItemDelete(slot,c); Spawn(c,g); c.FlushQueue();
+                AddGroundLocked(g); new ServerPackets().sendInventoryItemDelete(slot,c); Spawn(c,g); c.FlushQueue();
             }
         }
         /// <summary>Release the flagged light luggables to the departure floor before crossing an Archive boundary.</summary>
@@ -366,7 +454,7 @@ namespace hds
                 var packets = new ServerPackets();
                 foreach (var (slot, dropped) in drops)
                 {
-                    ground.Add(dropped);
+                    AddGroundLocked(dropped);
                     packets.sendInventoryItemDelete(slot, client);
                     Output.WriteDebugLog($"[DATA-MINING] archive drop char={character} bagSlot={slot} goid={dropped.Goid} district={district} ground={dropped.Id}");
                 }
@@ -385,7 +473,7 @@ namespace hds
             lock (sync)
             {
                 Load(); var g = new Ground {Goid=goid,District=(ushort)c.playerData.getDistrictId(),X=p.x,Y=p.y,Z=p.z};
-                g.Id=WorldLuggablesDb.Insert(g); ground.Add(g); if (!g.Node) Spawn(c,g);
+                g.Id=WorldLuggablesDb.Insert(g); AddGroundLocked(g); if (!g.Node) Spawn(c,g);
                 Say(c,"Utility fixture " + goid + " placed."); c.FlushQueue();
             }
         }

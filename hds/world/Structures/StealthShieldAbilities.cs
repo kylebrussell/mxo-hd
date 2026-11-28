@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using hds.shared;
 using System.Runtime.CompilerServices;
 
@@ -23,7 +24,27 @@ namespace hds
         private sealed class Session { internal int Action; internal Motion Motion; }
         private sealed class Motion { internal int Token,World,Life;internal ulong Target;internal ushort Ability;internal byte Counter,PreviousStance,Action=KnifeThrow;internal double Until; internal readonly Dictionary<WorldClient,(uint Actor,uint Target)> Sent=new Dictionary<WorldClient,(uint Actor,uint Target)>(); }
         private static readonly ConditionalWeakTable<WorldClient,Session> sessions=new ConditionalWeakTable<WorldClient,Session>();
+        private static readonly object activeMotionsSync=new object();
+        private static readonly HashSet<WorldClient> activeMotionCasters=new HashSet<WorldClient>();
+        private static int activeMotionCount;
         private static Session Of(WorldClient c)=>sessions.GetValue(c,_=>new Session());
+        private static void RegisterActiveMotion(WorldClient caster)
+        {
+            if(caster==null)return;
+            lock(activeMotionsSync){activeMotionCasters.Add(caster);Volatile.Write(ref activeMotionCount,activeMotionCasters.Count);}
+        }
+        private static void UnregisterActiveMotion(WorldClient caster)
+        {
+            if(caster==null||Volatile.Read(ref activeMotionCount)==0)return;
+            lock(activeMotionsSync){if(activeMotionCasters.Remove(caster))Volatile.Write(ref activeMotionCount,activeMotionCasters.Count);}
+        }
+        internal static void OnDisconnect(WorldClient caster)
+        {
+            if(caster==null)return;
+            UnregisterActiveMotion(caster);
+            if(sessions.TryGetValue(caster,out Session s))s.Motion=null;
+        }
+        internal static int ActiveMotionCountForTesting => Volatile.Read(ref activeMotionCount);
         public sealed class Cast
         {
             internal int World,Life,Action,StealthVersion,Level;
@@ -70,7 +91,7 @@ namespace hds
         public static void ActionTaken(WorldClient caster)
         {
             var session=Of(caster);session.Action++;
-            if(session.Motion!=null){var motion=session.Motion;session.Motion=null;
+            if(session.Motion!=null){var motion=session.Motion;session.Motion=null;UnregisterActiveMotion(caster);
                 if(caster.playerData.getOnWorld()&&!caster.playerData.isDead&&!caster.playerData.duelDeath)ResetMotion(caster,motion.PreviousStance);}
         }
         internal static bool TargetCurrent(Cast cast,WorldClient target,Mob mob)=>ReferenceEquals(cast.Target,(object)target??mob)&&
@@ -161,6 +182,7 @@ namespace hds
                 Life=caster.playerData.lifeGeneration,Target=target,Ability=ability,
                 Counter=++caster.playerData.emoteCounter,PreviousStance=caster.playerData.stance,Action=action,Until=TimeUtils.GetSimTimeSeconds()+MotionSeconds};
             state.Motion=motion;
+            RegisterActiveMotion(caster);
             var ownTarget=caster.viewMan.FindViewForEntity(target);
             // Flush now: the own motion used to wait for the caster's next flush (seconds later after 454's stun records).
             if(ownTarget?.viewCreated==true){caster.messageQueue.addObjectMessage(BuildThrow(true,motion.Counter,motion.Ability,DuelPackets.Handle(ownTarget.ViewID,ownTarget.spawnId),motion.Action),false);caster.FlushQueue();}
@@ -169,8 +191,13 @@ namespace hds
             DelayedActions.AfterFor(caster,MotionSeconds,()=>
             {
                 if(!caster.Alive || caster.playerData.isDead || caster.playerData.duelDeath ||
-                    caster.playerData.worldGeneration!=motion.World || caster.playerData.lifeGeneration!=motion.Life || state.Motion!=motion)return;
+                    caster.playerData.worldGeneration!=motion.World || caster.playerData.lifeGeneration!=motion.Life || state.Motion!=motion)
+                {
+                    if(state.Motion==motion){state.Motion=null;UnregisterActiveMotion(caster);}
+                    return;
+                }
                 state.Motion=null;
+                UnregisterActiveMotion(caster);
                 ResetMotion(caster,motion.PreviousStance);
             });
         }
@@ -194,18 +221,34 @@ namespace hds
         }
         public static void CheckObservers()
         {
-            foreach(var pair in sessions)
+            if(Volatile.Read(ref activeMotionCount)==0)return;
+            WorldClient[] casters;
+            lock(activeMotionsSync)
             {
-                var caster=pair.Key;var motion=pair.Value.Motion;
-                if(motion==null||motion.World!=caster.playerData.worldGeneration||motion.Life!=caster.playerData.lifeGeneration||
-                    caster.playerData.isDead||motion.Until<=TimeUtils.GetSimTimeSeconds())continue;
+                if(activeMotionCasters.Count==0)return;
+                casters=activeMotionCasters.ToArray();
+            }
+            double now=TimeUtils.GetSimTimeSeconds();
+            for(int i=0;i<casters.Length;i++)
+            {
+                var caster=casters[i];
+                if(caster==null||!sessions.TryGetValue(caster,out Session state)){UnregisterActiveMotion(caster);continue;}
+                var motion=state.Motion;
+                if(motion==null||!caster.Alive||motion.World!=caster.playerData.worldGeneration||motion.Life!=caster.playerData.lifeGeneration||
+                    caster.playerData.isDead||motion.Until<=now)
+                {
+                    if(motion!=null&&state.Motion==motion)state.Motion=null;
+                    UnregisterActiveMotion(caster);
+                    continue;
+                }
                 foreach(var observer in SocialHandler.OnlineWhere(c=>c!=caster&&c.playerData.getDistrictId()==caster.playerData.getDistrictId()))
                 {var actor=observer.viewMan.FindViewForEntity(caster.playerData.getEntityId());if(actor?.viewCreated==true)SendMotion(observer,caster,actor.ViewID,motion);}
             }
         }
         public static void AfterSpawn(WorldClient observer,WorldClient caster,ushort actor)
         {
-            var motion=Of(caster).Motion;
+            if(caster==null||!sessions.TryGetValue(caster,out Session state))return;
+            var motion=state.Motion;
             if(motion!=null&&motion.World==caster.playerData.worldGeneration&&motion.Life==caster.playerData.lifeGeneration&&
                 !caster.playerData.isDead&&motion.Until>TimeUtils.GetSimTimeSeconds())SendMotion(observer,caster,actor,motion);
         }
