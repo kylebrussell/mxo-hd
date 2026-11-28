@@ -15,6 +15,7 @@ namespace hds{
     public class MarketPlaceHandler{
 
         internal static MarketplaceDb Db = new MarketplaceDb();
+        private const int SellerPageSize = 25;
 
         // Keep market wallet publication in the same order as listing and checkout commits.
         private static readonly object TransactionLock = new object();
@@ -33,12 +34,15 @@ namespace hds{
             }
         }
 
-        /// <summary>Client 81 29 00 00 00 00 01: the marketplace window opened.</summary>
+        /// <summary>Client 81 29 requests a page of the caller's own listings.</summary>
         public void ProcessOpen(ref byte[] packet)
         {
+            if (!MarketplaceRequests.TryParseSellerPage(packet, out uint afterId)) return;
             WorldClient client = Store.currentClient;
-            List<MarketListing> mine = Db.FindBySeller(client.playerData.getCharID());
-            client.messageQueue.addRpcMessage(MarketplacePackets.MyListings(mine));
+            List<MarketListing> mine = Db.FindBySeller(client.playerData.getCharID(), afterId, SellerPageSize + 1);
+            bool more = mine.Count > SellerPageSize;
+            if (more) mine.RemoveAt(SellerPageSize);
+            client.messageQueue.addRpcMessage(MarketplacePackets.MyListings(mine, more));
             client.FlushQueue();
         }
 

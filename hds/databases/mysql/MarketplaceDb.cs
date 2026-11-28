@@ -79,11 +79,13 @@ namespace hds.databases
             return result;
         }
 
-        public List<MarketListing> FindBySeller(UInt32 charId)
+        public List<MarketListing> FindBySeller(UInt32 charId, UInt32 afterId, int take)
         {
             var result = new List<MarketListing>();
             using (var conn = Open())
-            using (var cmd = Cmd(conn, "SELECT * FROM marketplace WHERE charID = @c AND is_sold = 0 ORDER BY id", "@c", (long) charId))
+            using (var cmd = Cmd(conn,
+                "SELECT * FROM marketplace WHERE charID=@c AND is_sold=0 AND id>@after ORDER BY id LIMIT @take",
+                "@c", charId, "@after", afterId, "@take", take))
             using (var r = cmd.ExecuteReader())
             {
                 while (r.Read())

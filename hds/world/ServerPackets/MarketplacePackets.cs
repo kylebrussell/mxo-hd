@@ -68,24 +68,28 @@ namespace hds
             return Framed(0x8125, morePages ? 1u : 0u, rows.ReturnFinalPacket(), rows.ReturnFinalPacket().Length);
         }
 
-        /// <summary>81 2a, the player's own listings when the marketplace opens: 24 bytes per listing, goid,
+        /// <summary>81 2a, a page of the player's own listings: MoreItems u8, Status u32, then 24 bytes per listing, goid,
         /// descriptor, listing id, price, delist price, listed time. Retail's one sample had a 00 after the descriptor
         /// (25 bytes, length still 24); with that byte the 7.6005 client read every field one byte early (a 101,000
         /// listing showed 25,856,000, and De-list sent listing id 256 for 1), so it is left out.</summary>
-        public static byte[] MyListings(IList<MarketListing> listings)
+        public static byte[] MyListings(IList<MarketListing> listings, bool more = false)
         {
-            PacketContent rows = new PacketContent();
+            PacketContent packet = new PacketContent();
+            packet.AddUint16(0x812a, 0);
+            packet.AddUint16(9, 1);
+            packet.AddByte(more ? (byte)1 : (byte)0);
+            packet.AddUint32(0, 1); // Status
+            packet.AddUint16((ushort)(24 * listings.Count), 1);
             foreach (MarketListing listing in listings)
             {
-                rows.AddUint32(listing.GoId, 1);
-                rows.AddUint32(listing.Descriptor, 1);
-                rows.AddUint32(listing.Id, 1);
-                rows.AddUint32(listing.Price, 1);
-                rows.AddUint32(listing.DelistPrice, 1);
-                rows.AddUint32(listing.Created, 1);
+                packet.AddUint32(listing.GoId, 1);
+                packet.AddUint32(listing.Descriptor, 1);
+                packet.AddUint32(listing.Id, 1);
+                packet.AddUint32(listing.Price, 1);
+                packet.AddUint32(listing.DelistPrice, 1);
+                packet.AddUint32(listing.Created, 1);
             }
-
-            return Framed(0x812a, 0, rows.ReturnFinalPacket(), 24 * listings.Count);
+            return packet.ReturnFinalPacket();
         }
 
         /// <summary>81 2c: listing result with the source container, slot, client UI data and status.</summary>
@@ -148,6 +152,15 @@ namespace hds
     /// <summary>Parsers for the client's marketplace RPCs (rpcData = bytes after the two-byte header).</summary>
     public static class MarketplaceRequests
     {
+        /// <summary>81 29: exclusive last MarketplaceID, then SearchForward=1. Stock opens with ID zero.</summary>
+        internal static bool TryParseSellerPage(byte[] body, out uint afterId)
+        {
+            afterId = 0;
+            if (body == null || body.Length != 5 || body[4] != 1) return false;
+            afterId = BitConverter.ToUInt32(body, 0);
+            return true;
+        }
+
         public struct Search
         {
             public UInt32 Category;
