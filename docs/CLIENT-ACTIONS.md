@@ -336,6 +336,23 @@ All layouts are client.dll's; the values are retail's. Strings are `<u16 length 
 - No postage: the client has MailInfoCost and MailItemCost settings, whose values and use were not traced.
 - Not done: mail to several recipients with attachments (the client refuses it anyway), folders other than storing the name, and items forwarded to mail when the bag is full (`MailService.SystemMessage` and `Deliver` are there for it).
 
+### Mail inbox capacity
+
+Player mail uses the server's advertised 300-message cap. The client
+`EnforceInboxLimit` field cannot waive it. The check counts the same
+visible rows as the inbox listing. Deleted rows count until the normal
+`81 f6` purge runs, and legacy rows already marked purged take no slot.
+An over-capacity send replies with `81 e6` status `0x0e000081`
+and explains in chat that the attachment and Info were kept.
+
+Use `mail-inbox-capacity` at Mara Central (17000,495,2300). Send QAFriend
+**Inbox Check** with a nonempty body, the Health Pill in raw bag slot 3,
+and 200 Info. The full inbox refuses delivery. Send
+`{"actor":"QAFriend","action":"mail-capacity-retry"}` to confirm the
+original state and purge one filler. Retry the same mail and send
+`{"actor":"QAFriend","action":"mail-capacity-verify"}` to check one
+delivery, one pill, 300 Info on the sender and 250 on QAFriend.
+
 ### Mail recipient world
 
 The stock Compose window normalizes `World.Handle` into

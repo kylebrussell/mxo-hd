@@ -451,8 +451,9 @@ namespace hds
                     if (recipient != character && transfer.RecipientIgnores(recipient, senderHandle))
                         throw new Refusal(MailPackets.Ignoring,
                             "A recipient is ignoring you. Your items and information were kept.");
-                    if (send.EnforceInboxLimit && transfer.InboxCount(recipient) >= MailPackets.InboxLimit)
-                        throw new Refusal(MailPackets.InboxFull);
+                    if (transfer.InboxCount(recipient) >= MailPackets.InboxLimit)
+                        throw new Refusal(MailPackets.InboxFull,
+                            "The recipient's inbox is full. Your items and information were kept.");
                 }
 
                 var items = new List<MailItem>();
