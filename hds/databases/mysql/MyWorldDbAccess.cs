@@ -1229,15 +1229,6 @@ namespace hds.databases{
 			return entries;
 		}
 
-		/// <summary>The slot after the highest ability or code storage slot of a character.</summary>
-		public UInt16 GetNextAbilitySlot(UInt32 charId)
-		{
-			object scalar = ScalarQuery(
-				"SELECT COALESCE(MAX(slot), -1) + 1 FROM char_abilities WHERE char_id = @charId AND slot < @firstSlot",
-				P("@charId", charId), P("@firstSlot", CharacterAttributes.FirstSlot));
-			return Convert.ToUInt16(scalar);
-		}
-
 		public System.Collections.Generic.HashSet<int> GetAbilityInventorySlots(UInt32 charId)
 		{
 			var slots = new System.Collections.Generic.HashSet<int>();
@@ -1245,16 +1236,6 @@ namespace hds.databases{
 				reader => slots.Add(Convert.ToInt32(reader.GetValue(0))),
 				P("@charId", charId), P("@firstSlot", CharacterAttributes.FirstSlot));
 			return slots;
-		}
-
-		public void AddCodeStorage(UInt32 charId, CodeStorage.Entry entry)
-		{
-			NonQuery("INSERT INTO char_abilities SET char_id = @charId, slot = @slot, ability_id = @abilityId, level = @level, is_loaded = 0, ability_name = @name, added = NOW()",
-				P("@charId", charId),
-				P("@slot", entry.Slot),
-				P("@abilityId", CodeStorage.BaseValue(entry.Goid)),
-				P("@level", entry.Count - 1),
-				P("@name", "Code storage " + entry.Goid));
 		}
 
 		public void SetCodeStorageCount(UInt32 charId, UInt16 slot, int count)

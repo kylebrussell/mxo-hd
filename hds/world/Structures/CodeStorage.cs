@@ -149,20 +149,25 @@ namespace hds
             public List<Entry> Added = new List<Entry>();
 
             public int ItemsMoved;
+
+            public bool HasRemainder;
         }
 
         /// <summary>
         /// Moves every uploadable bag item into storage: an existing entry of the same kind grows (up to
-        /// <see cref="MaxCount"/>), otherwise a new entry takes <paramref name="nextSlot"/> onwards. Worn items
-        /// (slot 97 and up) are never touched.
+        /// <see cref="MaxCount"/>), otherwise a new entry takes the next free archive slot. Prefer appending after
+        /// the existing entries, then reuse gaps within the client archive. Worn items are never touched.
         /// </summary>
-        public static UploadPlan PlanUpload(IEnumerable<Crafting.InventoryItem> bag, IEnumerable<Entry> stored, UInt16 nextSlot)
+        public static UploadPlan PlanUpload(IEnumerable<Crafting.InventoryItem> bag, IEnumerable<Entry> stored,
+            UInt16 nextSlot, IEnumerable<int> occupiedSlots = null)
         {
             UploadPlan plan = new UploadPlan();
             Dictionary<UInt32, Entry> byGoid = new Dictionary<UInt32, Entry>();
             HashSet<UInt32> existing = new HashSet<UInt32>();
+            var occupied = occupiedSlots == null ? new HashSet<int>() : new HashSet<int>(occupiedSlots);
             foreach (Entry entry in stored)
             {
+                occupied.Add(entry.Slot);
                 if (!byGoid.ContainsKey(entry.Goid))
                 {
                     byGoid[entry.Goid] = entry;
@@ -174,7 +179,7 @@ namespace hds
             items.Sort((a, b) => a.Slot.CompareTo(b.Slot));
             foreach (Crafting.InventoryItem item in items)
             {
-                if (!Crafting.IsBagSlot(item.Slot) || !IsUploadable(item.Goid))
+                if (!Crafting.IsBagSlot(item.Slot) || !IsUploadable(item.Goid) || item.Count <= 0)
                 {
                     continue;
                 }
@@ -182,10 +187,19 @@ namespace hds
                 Entry entry;
                 if (!byGoid.TryGetValue(item.Goid, out entry))
                 {
-                    entry = new Entry(nextSlot++, item.Goid, 0);
+                    while (nextSlot < CentralStorage.Slots && occupied.Contains(nextSlot)) ++nextSlot;
+                    int? slot = nextSlot < CentralStorage.Slots ? nextSlot++ : CentralStorage.FirstFreeSlot(occupied);
+                    if (!slot.HasValue)
+                    {
+                        plan.HasRemainder = true;
+                        continue;
+                    }
+                    occupied.Add(slot.Value);
+                    entry = new Entry((ushort)slot.Value, item.Goid, 0);
                 }
 
                 int moved = Math.Min(item.Count, MaxCount - entry.Count);
+                plan.HasRemainder |= moved < item.Count;
                 if (moved <= 0)
                 {
                     continue;
@@ -215,7 +229,7 @@ namespace hds
                     bool changed = true;
                     foreach (Entry before in stored)
                     {
-                        if (before.Goid == entry.Goid && before.Count == entry.Count)
+                        if (before.Slot == entry.Slot && before.Count == entry.Count)
                         {
                             changed = false;
                         }

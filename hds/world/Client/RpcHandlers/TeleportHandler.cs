@@ -180,10 +180,7 @@ namespace hds
                         Output.WriteDebugLog("[HARDLINE] Uploaded hardline " + hardline + " in district " + district);
                     }
                     // Upload also moves the bag's Code Bits and fragments into code storage; its records go before the 81 18
-                    int uploaded = CodeStorageHandler.UploadCode(client, out bool abilityCodeUploaded);
-                    client.messageQueue.addRpcMessage(uploaded == 0
-                        ? HardlineBooths.BuildUploadDone()
-                        : HardlineBooths.BuildItemsUploaded(uploaded, abilityCodeUploaded));
+                    CodeStorageHandler.QueueUpload(client, reportHardlineStatus: true);
                     break;
 
                 case 0x07: // Hack Construct (rule 10024 HardlineHackConstruct)

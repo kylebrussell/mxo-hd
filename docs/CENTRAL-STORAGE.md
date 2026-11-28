@@ -100,6 +100,31 @@ bag keeps all ten and the archive stays empty of Code Bit 1. Headless
 coverage also forces late failures on download and the archive's own split
 and merge, then checks each successful retry.
 
+## Atomic hardline upload
+
+Hardline Upload moves all eligible Code Bit and fragment stacks in one
+transaction. It locks the character, bag and archive, writes the actual
+rows by ID, and publishes bag and archive records after commit. A failure
+rolls back every stack write and reports `81 18` with invalid-transaction
+status and a notice that the Bits and fragments were kept. Ability-code
+learning still uses its own acquisition transaction. If one kind of
+transfer succeeds and the stack transaction fails, Upload Status reports
+partial success.
+
+The planner prefers appending new rows and reuses a free slot below 520
+when the last slot is occupied. It preserves the existing one-stack merge
+rule. Unmoved items stay in the bag, with the stock partial or full status
+as appropriate.
+
+Use `hardline-upload-atomic` at the Mara Central booth (17000,495,2300).
+Choose **Upload** to hit the disclosed QA database refusal. Bag 3 keeps
+three Code Bit 2 and bag 4 keeps ten Code Bit 1. Dismiss the result, split
+one bit from bag 4 into slot 5 and recycle that one bit. Upload again to
+transfer the three Code Bit 2 to archive slot 518 (5 to 8) and create a
+new archive row with nine Code Bit 1. A third Upload leaves both stacks
+unchanged. The headless replay also lifts the database constraint and
+retries the exact original request with all ten Code Bit 1.
+
 ## Tests
 
 - `tests/hds.Tests/CentralStorageTests.cs`: parsing, records, and every rule and refusal above.
