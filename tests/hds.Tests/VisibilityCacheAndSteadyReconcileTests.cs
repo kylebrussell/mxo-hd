@@ -46,62 +46,39 @@ public class VisibilityCacheAndSteadyReconcileTests
     [Fact]
     public void MobVisibilityCache_VersionedMembershipAndDirtyQueue_TracksMutationsWithoutFullRebuild()
     {
-        ArrayList savedMobs = WorldServer.mobs;
+        var testMobs = new WorldServer.VersionedArrayList();
         var cache = new WorldThreads.MobVisibilityCache();
         var mobA = MakeMob(900101, district: 1, x: 100, z: 100);
         var mobB = MakeMob(900102, district: 1, x: 200, z: 200);
+        testMobs.Add(mobA);
+        testMobs.Add(mobB);
 
-        lock (WorldServer.mobs.SyncRoot)
-        {
-            WorldServer.mobs.Add(mobA);
-            WorldServer.mobs.Add(mobB);
-        }
+        cache.UpdateFromList(testMobs);
+        int genAfterFirst = cache.Generation;
+        Assert.NotEqual(0, genAfterFirst);
+        Assert.Equal(genAfterFirst, mobA.WorldCacheGeneration);
+        Assert.Equal(genAfterFirst, mobB.WorldCacheGeneration);
+        Assert.True(mobA.VisibilityCacheIndex >= 0);
+        Assert.Same(mobA, cache.Mobs[mobA.VisibilityCacheIndex]);
 
-        try
-        {
-            cache.UpdateFromWorld();
-            int genAfterFirst = cache.Generation;
-            Assert.NotEqual(0, genAfterFirst);
-            Assert.Equal(genAfterFirst, mobA.WorldCacheGeneration);
-            Assert.Equal(genAfterFirst, mobB.WorldCacheGeneration);
-            Assert.True(mobA.VisibilityCacheIndex >= 0);
-            Assert.Same(mobA, cache.Mobs[mobA.VisibilityCacheIndex]);
+        // Moving mobA across cells and updating dead/spawned state must refresh in place without rebuilding.
+        mobA.setXPos(12000);
+        mobA.setZPos(12000);
+        mobA.setIsDead(true);
+        cache.UpdateFromList(testMobs);
 
-            // Moving mobA across cells and updating dead/spawned state must refresh in place without rebuilding.
-            mobA.setXPos(12000);
-            mobA.setZPos(12000);
-            mobA.setIsDead(true);
-            cache.UpdateFromWorld();
+        Assert.Equal(genAfterFirst, cache.Generation);
+        ref readonly WorldThreads.MobEntry entryA = ref cache.Entries[mobA.VisibilityCacheIndex];
+        Assert.Equal(12000f, entryA.X);
+        Assert.Equal(12000f, entryA.Z);
+        Assert.False(entryA.CanIntroduce);
 
-            Assert.Equal(genAfterFirst, cache.Generation);
-            ref readonly WorldThreads.MobEntry entryA = ref cache.Entries[mobA.VisibilityCacheIndex];
-            Assert.Equal(12000f, entryA.X);
-            Assert.Equal(12000f, entryA.Z);
-            Assert.False(entryA.CanIntroduce);
-
-            // Adding another mob bumps WorldServer.mobs membership version and triggers a Rebuild with a new Generation.
-            var mobC = MakeMob(900103, district: 1, x: 300, z: 300);
-            lock (WorldServer.mobs.SyncRoot) WorldServer.mobs.Add(mobC);
-            try
-            {
-                cache.UpdateFromWorld();
-                Assert.NotEqual(genAfterFirst, cache.Generation);
-                Assert.Equal(cache.Generation, mobC.WorldCacheGeneration);
-            }
-            finally
-            {
-                lock (WorldServer.mobs.SyncRoot) WorldServer.mobs.Remove(mobC);
-            }
-        }
-        finally
-        {
-            lock (WorldServer.mobs.SyncRoot)
-            {
-                WorldServer.mobs.Remove(mobA);
-                WorldServer.mobs.Remove(mobB);
-            }
-            WorldServer.mobs = savedMobs;
-        }
+        // Adding another mob bumps VersionedArrayList membership version and triggers a Rebuild with a new Generation.
+        var mobC = MakeMob(900103, district: 1, x: 300, z: 300);
+        testMobs.Add(mobC);
+        cache.UpdateFromList(testMobs);
+        Assert.NotEqual(genAfterFirst, cache.Generation);
+        Assert.Equal(cache.Generation, mobC.WorldCacheGeneration);
     }
 
     [Fact]
@@ -216,53 +193,33 @@ public class VisibilityCacheAndSteadyReconcileTests
     [Fact]
     public void MobVisibilityCache_DirtyQueueOverflow_FallsBackAndStillTracksLaterMutations()
     {
-        var saved = new ArrayList();
-        lock (WorldServer.mobs.SyncRoot)
-        {
-            saved.AddRange(WorldServer.mobs);
-            WorldServer.mobs.Clear();
-        }
-
         const int totalMobs = 4200;
+        var testMobs = new WorldServer.VersionedArrayList();
         var mobs = new List<Mob>(totalMobs);
-        try
+        for (int i = 0; i < totalMobs; i++)
         {
-            lock (WorldServer.mobs.SyncRoot)
-            {
-                for (int i = 0; i < totalMobs; i++)
-                {
-                    var m = MakeMob(950000UL + (ulong)i, district: 1, x: i, z: 0);
-                    mobs.Add(m);
-                    WorldServer.mobs.Add(m);
-                }
-            }
-
-            var cache = new WorldThreads.MobVisibilityCache();
-            cache.UpdateFromWorld();
-            int gen = cache.Generation;
-
-            // Mutate all 4,200 mobs to overflow the 4,096 dirty queue; fallback scan must catch all of them.
-            for (int i = 0; i < totalMobs; i++)
-            {
-                mobs[i].setXPos(i + 100);
-            }
-            cache.UpdateFromWorld();
-            Assert.Equal(gen, cache.Generation);
-            Assert.Equal(4299f, cache.Entries[totalMobs - 1].X);
-
-            // Mutate the last mob again (the one that hit overflow): its visibilityDirtyQueued must NOT be stuck at 1!
-            mobs[totalMobs - 1].setXPos(9999);
-            cache.UpdateFromWorld();
-            Assert.Equal(9999f, cache.Entries[totalMobs - 1].X);
+            var m = MakeMob(950000UL + (ulong)i, district: 1, x: i, z: 0);
+            mobs.Add(m);
+            testMobs.Add(m);
         }
-        finally
+
+        var cache = new WorldThreads.MobVisibilityCache();
+        cache.UpdateFromList(testMobs);
+        int gen = cache.Generation;
+
+        // Mutate all 4,200 mobs to overflow the 4,096 dirty queue; fallback scan must catch all of them.
+        for (int i = 0; i < totalMobs; i++)
         {
-            lock (WorldServer.mobs.SyncRoot)
-            {
-                WorldServer.mobs.Clear();
-                WorldServer.mobs.AddRange(saved);
-            }
+            mobs[i].setXPos(i + 100);
         }
+        cache.UpdateFromList(testMobs);
+        Assert.Equal(gen, cache.Generation);
+        Assert.Equal(4299f, cache.Entries[totalMobs - 1].X);
+
+        // Mutate the last mob again (the one that hit overflow): its visibilityDirtyQueued must NOT be stuck at 1!
+        mobs[totalMobs - 1].setXPos(9999);
+        cache.UpdateFromList(testMobs);
+        Assert.Equal(9999f, cache.Entries[totalMobs - 1].X);
     }
 
     [Fact]

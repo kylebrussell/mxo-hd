@@ -55,13 +55,15 @@ namespace hds
             private System.Collections.ArrayList lastWorldMobsRef;
             public int Generation { get; private set; }
 
-            public void UpdateFromWorld()
+            public void UpdateFromWorld() => UpdateFromList(WorldServer.mobs);
+
+            internal void UpdateFromList(System.Collections.ArrayList worldMobs)
             {
                 bool membershipChanged = false;
-                System.Collections.ArrayList worldMobs = WorldServer.mobs;
                 lock (worldMobs.SyncRoot)
                 {
-                    if (WorldServer.TryGetDefaultMobsBacking(worldMobs, out WorldServer.VersionedArrayList backing))
+                    WorldServer.VersionedArrayList backing = worldMobs as WorldServer.VersionedArrayList;
+                    if (backing != null || WorldServer.TryGetDefaultMobsBacking(worldMobs, out backing))
                     {
                         long currentVer = backing.Version;
                         int worldCount = backing.Count;
