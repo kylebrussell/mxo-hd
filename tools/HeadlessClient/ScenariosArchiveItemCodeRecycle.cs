@@ -56,7 +56,7 @@ public static partial class Scenarios
 
         async Task Recycled(ushort slot, uint amount, uint balance)
         {
-            await player.WaitForRpcAsync($"80 e7 {Le(amount)} 0f 00 00 00");
+            await player.WaitForRpcAsync($"80 e7 {Le(amount)} 00 00 00 00 0f 00 00 00");
             await player.WaitForRpcAsync($"80 e4 {Le(balance)} 0f 00 00 00");
             await player.WaitForRpcAsync($"5f {Le(slot)} 00");
             Check.Equal((long)balance, await Cash(), "The quoted payout commits exactly once");
