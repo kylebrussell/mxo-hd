@@ -27,8 +27,8 @@ public sealed class ArchiveCompileQuoteMode : NativeQaMode
         Check.That(NavMesh.Locate(1, X, Y, Z, out var stand) && !stand.indoors && stand.floorY + 95 == Y,
             "CSR starts at the verified outdoor Mara Central hardline stand");
         Check.Equal(3L, await db.LongAsync("SELECT COUNT(*) FROM char_abilities WHERE char_id=110 AND " +
-            $"((slot IN (400,401) AND ability_id={2399 << 7} AND level=1) OR " +
-            $"(slot=402 AND ability_id={CodeStorage.BaseValue(4)} AND level=0))"),
+            $"((slot IN (410,411) AND ability_id={2399 << 7} AND level=1) OR " +
+            $"(slot=412 AND ability_id={CodeStorage.BaseValue(4)} AND level=0))"),
             "Two Writer-format pills and one marketplace-format Lock Pick are seeded");
         Check.Equal(116L, await db.LongAsync("SELECT cash FROM characters WHERE charId=110"),
             "The three displayed prices total the fixture's balance");
