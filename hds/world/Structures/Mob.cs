@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Threading;
 using hds.shared;
@@ -844,16 +845,24 @@ namespace hds
 
         public void updateAnimation(byte animationByte)
         {
-            // Through Animation Packet here if you want to start / stop walking etc.
-            // aka 0x0e
-            var pak = new PacketContent();
-            pak.AddByte(0x02);
-            pak.AddByte(0x0e);
-            pak.AddByte(animationByte);
-            pak.AddByte((byte) rotation);
-            pak.AddFloatLtVector3f((float) getXPos(), (float) getYPos(), (float) getZPos());
+            updateAnimation(animationByte, null);
+        }
 
-            Store.world.SendViewUpdateToClientsWhoHasMobSpawned(pak, this, deferFlush: true);
+        internal void updateAnimation(byte animationByte, List<WorldClient> recipientsOverride)
+        {
+            // Through Animation Packet here if you want to start / stop walking etc.
+            // aka 0x0e: 02 0e <anim:u8> <rot:u8> <x:f32> <y:f32> <z:f32> (16 bytes)
+            byte[] payload = new byte[16];
+            payload[0] = 0x02;
+            payload[1] = 0x0e;
+            payload[2] = animationByte;
+            payload[3] = (byte)rotation;
+            Span<byte> posSpan = payload.AsSpan(4, 12);
+            BinaryPrimitives.WriteSingleLittleEndian(posSpan.Slice(0, 4), (float)getXPos());
+            BinaryPrimitives.WriteSingleLittleEndian(posSpan.Slice(4, 4), (float)getYPos());
+            BinaryPrimitives.WriteSingleLittleEndian(posSpan.Slice(8, 4), (float)getZPos());
+
+            Store.world.SendViewUpdateDataToClientsWhoHasMobSpawned(payload, this, deferFlush: true, recipientsOverride: recipientsOverride);
         }
 
         /// <summary>

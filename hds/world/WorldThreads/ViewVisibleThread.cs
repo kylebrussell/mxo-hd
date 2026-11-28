@@ -342,7 +342,7 @@ namespace hds
                 stage=ScaleDiagnostics.Stage("subways",stage);
                 CheckForStaticObjectsViewsInRange(sampleArray, sampleCount);
                 stage=ScaleDiagnostics.Stage("static-objects",stage);
-                MissionContactNpcs.CheckViews(aliveClients);
+                MissionContactNpcs.CheckViews(sampleArray, sampleCount);
                 stage=ScaleDiagnostics.Stage("contacts",stage);
                 foreach (WorldClient client in aliveClients) SafeFloorProbe.Check(client);
                 foreach (WorldClient client in aliveClients) PosterBoxFloorProbe.Check(client);
@@ -665,6 +665,7 @@ namespace hds
             }
 
             const double viewRangeSq = (double)ViewRange * ViewRange;
+            int currentSubwayCount = subwayIndexCount;
             HashSet<ulong> nearbySubwayEntities = subwayNearbyScratch ?? (subwayNearbyScratch = new HashSet<ulong>());
             List<List<Subway>> neighborCells = subwayNeighborScratch ?? (subwayNeighborScratch = new List<List<Subway>>(9));
             List<ClientView> viewsToDelete = subwayDeleteScratch ?? (subwayDeleteScratch = new List<ClientView>());
@@ -672,20 +673,22 @@ namespace hds
             {
             foreach (WorldClient thisclient in clients)
             {
-                if (thisclient == null || thisclient.Alive == false)
+                if (thisclient == null)
                 {
                     continue;
                 }
-
-                if (thisclient.playerData.getOnWorld() == false ||
+                if (thisclient.Alive == false ||
+                    thisclient.playerData.getOnWorld() == false ||
                     thisclient.playerData.waitForRPCShutDown)
                 {
+                    thisclient.HasSubwaysCache = false;
                     continue;
                 }
 
                 ushort districtId = (ushort)thisclient.playerData.getDistrictId();
                 if (!subwaysByDistrict.TryGetValue(districtId, out SpatialGrid<Subway> grid))
                 {
+                    thisclient.HasSubwaysCache = false;
                     continue;
                 }
 
@@ -695,7 +698,7 @@ namespace hds
                 NumericalUtils.LtVector3dToDoubles(thisclient.playerInstance.Position.getValue(),
                     ref playerX, ref playerY, ref playerZ);
 
-                CheckClientStaticSubways(thisclient, (float)playerX, (float)playerZ, grid, viewRangeSq,
+                CheckClientStaticSubways(thisclient, districtId, (float)playerX, (float)playerZ, currentSubwayCount, grid, viewRangeSq,
                     nearbySubwayEntities, neighborCells, viewsToDelete);
             }
             }
@@ -716,6 +719,7 @@ namespace hds
             }
 
             const double viewRangeSq = (double)ViewRange * ViewRange;
+            int currentSubwayCount = subwayIndexCount;
             HashSet<ulong> nearbySubwayEntities = subwayNearbyScratch ?? (subwayNearbyScratch = new HashSet<ulong>());
             List<List<Subway>> neighborCells = subwayNeighborScratch ?? (subwayNeighborScratch = new List<List<Subway>>(9));
             List<ClientView> viewsToDelete = subwayDeleteScratch ?? (subwayDeleteScratch = new List<ClientView>());
@@ -724,14 +728,21 @@ namespace hds
                 for (int si = 0; si < sampleCount; si++)
                 {
                     ref readonly PlayerSample sample = ref samples[si];
-                    if (!sample.Eligible) continue;
+                    WorldClient client = sample.Client;
+                    if (client == null) continue;
+                    if (!sample.Eligible)
+                    {
+                        client.HasSubwaysCache = false;
+                        continue;
+                    }
                     ushort districtId = (ushort)sample.District;
                     if (!subwaysByDistrict.TryGetValue(districtId, out SpatialGrid<Subway> grid))
                     {
+                        client.HasSubwaysCache = false;
                         continue;
                     }
 
-                    CheckClientStaticSubways(sample.Client, (float)sample.X, (float)sample.Z, grid, viewRangeSq,
+                    CheckClientStaticSubways(client, districtId, (float)sample.X, (float)sample.Z, currentSubwayCount, grid, viewRangeSq,
                         nearbySubwayEntities, neighborCells, viewsToDelete);
                 }
             }
@@ -745,14 +756,27 @@ namespace hds
 
         private static void CheckClientStaticSubways(
             WorldClient thisclient,
+            ushort districtId,
             float playerX,
             float playerZ,
+            int currentSubwayCount,
             SpatialGrid<Subway> grid,
             double viewRangeSq,
             HashSet<ulong> nearbySubwayEntities,
             List<List<Subway>> neighborCells,
             List<ClientView> viewsToDelete)
         {
+            long viewVer = thisclient.viewMan.VersionLockFree;
+            if (thisclient.HasSubwaysCache &&
+                thisclient.LastSubwaysDistrict == districtId &&
+                thisclient.LastSubwaysX == playerX &&
+                thisclient.LastSubwaysZ == playerZ &&
+                thisclient.LastSubwaysViewVersion == viewVer &&
+                thisclient.LastSubwaysCount == currentSubwayCount)
+            {
+                return;
+            }
+
             nearbySubwayEntities.Clear();
             grid.CollectNeighborCells(playerX, playerZ, ViewRange, neighborCells);
             for (int c = 0; c < neighborCells.Count; c++)
@@ -800,9 +824,26 @@ namespace hds
                 packets.sendDeleteViewPacket(thisclient, view.ViewID);
                 thisclient.viewMan.removeViewByViewId(view.ViewID);
             }
+
+            thisclient.LastSubwaysDistrict = districtId;
+            thisclient.LastSubwaysX = playerX;
+            thisclient.LastSubwaysZ = playerZ;
+            thisclient.LastSubwaysViewVersion = thisclient.viewMan.VersionLockFree;
+            thisclient.LastSubwaysCount = currentSubwayCount;
+            thisclient.HasSubwaysCache = true;
         }
 
-        private static void CheckForStaticObjectsViewsInRange(PlayerSample[] samples, int sampleCount)
+        internal static UInt64 CombineDecimalEntityId(UInt16 metrId, UInt32 staticId)
+        {
+            UInt64 mult = 10;
+            while (mult <= staticId)
+            {
+                mult *= 10;
+            }
+            return (UInt64)metrId * mult + staticId;
+        }
+
+        internal static void CheckForStaticObjectsViewsInRange(PlayerSample[] samples, int sampleCount)
         {
             EnsureStaticObjectIndex();
             if (staticObjectsByDistrict == null)
@@ -819,10 +860,26 @@ namespace hds
                 for (int si = 0; si < sampleCount; si++)
                 {
                     ref readonly PlayerSample sample = ref samples[si];
-                    if (!sample.Eligible) continue;
                     WorldClient thisclient = sample.Client;
+                    if (thisclient == null) continue;
+                    if (!sample.Eligible)
+                    {
+                        thisclient.HasStaticObjectsCache = false;
+                        continue;
+                    }
                     ushort districtId = (ushort)sample.District;
                     if (!staticObjectsByDistrict.TryGetValue(districtId, out SpatialGrid<StaticWorldObject> grid))
+                    {
+                        thisclient.HasStaticObjectsCache = false;
+                        continue;
+                    }
+
+                    long viewVer = thisclient.viewMan.VersionLockFree;
+                    if (thisclient.HasStaticObjectsCache &&
+                        thisclient.LastStaticObjectsDistrict == districtId &&
+                        thisclient.LastStaticObjectsX == sample.X &&
+                        thisclient.LastStaticObjectsZ == sample.Z &&
+                        thisclient.LastStaticObjectsViewVersion == viewVer)
                     {
                         continue;
                     }
@@ -874,12 +931,10 @@ namespace hds
                                         break;
                                     }
 
-                                    String entityHackString =
-                                        "" + staticWorldObject.metrId + "" + staticWorldObject.mxoStaticId;
-                                    UInt64 entityStaticId = UInt64.Parse(entityHackString);
+                                    UInt64 entityStaticId = CombineDecimalEntityId(staticWorldObject.metrId,
+                                        staticWorldObject.mxoStaticId);
 
-                                    ClientView view = thisclient.viewMan.GetViewForEntityAndGo(entityStaticId,
-                                        NumericalUtils.ByteArrayToUint16(staticWorldObject.type, 1));
+                                    ClientView view = thisclient.viewMan.GetViewForEntityAndGo(entityStaticId, typeId);
 
                                     if (!view.viewCreated && thisclient.playerData.getOnWorld())
                                     {
@@ -905,6 +960,12 @@ namespace hds
                         new ServerPackets().sendDeleteViewPacket(thisclient, view.ViewID);
                         thisclient.viewMan.removeViewByViewId(view.ViewID);
                     }
+
+                    thisclient.LastStaticObjectsDistrict = districtId;
+                    thisclient.LastStaticObjectsX = sample.X;
+                    thisclient.LastStaticObjectsZ = sample.Z;
+                    thisclient.LastStaticObjectsViewVersion = thisclient.viewMan.VersionLockFree;
+                    thisclient.HasStaticObjectsCache = true;
                 }
             }
             finally
