@@ -29,7 +29,51 @@ namespace hds
         public static Dictionary<string, WorldClient> Clients { get; set; }
 
         // Collection to store the spawned npcs 
-        public static ArrayList mobs = ArrayList.Synchronized(new ArrayList());
+        // Version-tracked ArrayList backing WorldServer.mobs so MobVisibilityCache detects membership
+        // stability in O(1) instead of taking 7,000 synchronized indexer locks on every 500 ms pass.
+        internal sealed class VersionedArrayList : ArrayList
+        {
+            private long version;
+            public long Version => Volatile.Read(ref version);
+            private void Bump() => Interlocked.Increment(ref version);
+
+            public override object this[int index]
+            {
+                get => base[index];
+                set { base[index] = value; Bump(); }
+            }
+
+            public override int Add(object value) { int r = base.Add(value); Bump(); return r; }
+            public override void AddRange(ICollection c) { base.AddRange(c); Bump(); }
+            public override void Clear() { base.Clear(); Bump(); }
+            public override void Insert(int index, object value) { base.Insert(index, value); Bump(); }
+            public override void InsertRange(int index, ICollection c) { base.InsertRange(index, c); Bump(); }
+            public override void Remove(object obj) { base.Remove(obj); Bump(); }
+            public override void RemoveAt(int index) { base.RemoveAt(index); Bump(); }
+            public override void RemoveRange(int index, int count) { base.RemoveRange(index, count); Bump(); }
+            public override void Reverse() { base.Reverse(); Bump(); }
+            public override void Reverse(int index, int count) { base.Reverse(index, count); Bump(); }
+            public override void SetRange(int index, ICollection c) { base.SetRange(index, c); Bump(); }
+            public override void Sort() { base.Sort(); Bump(); }
+            public override void Sort(IComparer comparer) { base.Sort(comparer); Bump(); }
+            public override void Sort(int index, int count, IComparer comparer) { base.Sort(index, count, comparer); Bump(); }
+        }
+
+        private static readonly VersionedArrayList MobsBacking = new VersionedArrayList();
+        private static readonly ArrayList DefaultMobsList = ArrayList.Synchronized(MobsBacking);
+
+        public static ArrayList mobs = DefaultMobsList;
+
+        internal static bool TryGetDefaultMobsBacking(ArrayList list, out VersionedArrayList backing)
+        {
+            if (ReferenceEquals(list, DefaultMobsList))
+            {
+                backing = MobsBacking;
+                return true;
+            }
+            backing = null;
+            return false;
+        }
         public static ArrayList subways = ArrayList.Synchronized(new ArrayList());
         public static UInt64 entityIdCounter = 1;
         public static ArrayList gameServerEntities = ArrayList.Synchronized(new ArrayList()); // should hold all GameObject Entities where a view can be created (static, dynamic etc.)

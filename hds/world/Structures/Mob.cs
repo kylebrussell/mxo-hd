@@ -45,13 +45,84 @@ namespace hds
         } // Mission data dead=1: visible on first entry and late views.
         private bool is_lootable;
         private bool is_spawned = true;
-        // Dirty-tracking counters so MobVisibilityCache skips unchanged mobs across the ~7,000-mob catalog.
+        // Dirty-tracking counters + deduplicated dirty queue so MobVisibilityCache updates only
+        // mutated mobs in O(dirty) instead of scanning all ~7,000 Gen2 Mob objects every pass.
         internal static long AnyVisibilityVersion;
+        private static readonly object VisibilityDirtySync = new object();
+        private static readonly List<Mob> VisibilityDirtyMobs = new List<Mob>(64);
+        private static int visibilityDirtyOverflow;
+        private static object visibilityDirtyOwner;
+
         internal int VisibilityVersion;
+        private int visibilityDirtyQueued;
+        internal int VisibilityCacheIndex = -1;
+        internal int WorldCacheGeneration;
+        internal long LastVisiblePassId;
+
         private void MarkVisibilityChanged()
         {
             Interlocked.Increment(ref VisibilityVersion);
+            if (Volatile.Read(ref visibilityDirtyOwner) != null &&
+                Interlocked.Exchange(ref visibilityDirtyQueued, 1) == 0)
+            {
+                lock (VisibilityDirtySync)
+                {
+                    if (VisibilityDirtyMobs.Count < 4096)
+                    {
+                        VisibilityDirtyMobs.Add(this);
+                    }
+                    else
+                    {
+                        // Never leave visibilityDirtyQueued stuck at 1 if not actually enqueued.
+                        Volatile.Write(ref visibilityDirtyQueued, 0);
+                        Volatile.Write(ref visibilityDirtyOverflow, 1);
+                    }
+                }
+            }
+            // Increment global version AFTER enqueuing so a consumer reading AnyVisibilityVersion
+            // before draining is guaranteed to observe this mob in VisibilityDirtyMobs.
             Interlocked.Increment(ref AnyVisibilityVersion);
+        }
+
+        internal void ResetVisibilityDirtyQueued() => Volatile.Write(ref visibilityDirtyQueued, 0);
+
+        internal static void ClaimVisibilityDirtyOwner(object owner)
+        {
+            lock (VisibilityDirtySync)
+            {
+                Volatile.Write(ref visibilityDirtyOwner, owner);
+                for (int i = 0; i < VisibilityDirtyMobs.Count; i++)
+                {
+                    Volatile.Write(ref VisibilityDirtyMobs[i].visibilityDirtyQueued, 0);
+                }
+                VisibilityDirtyMobs.Clear();
+                Volatile.Write(ref visibilityDirtyOverflow, 0);
+            }
+        }
+
+        internal static bool TryDrainVisibilityDirty(object owner, List<Mob> destination)
+        {
+            destination.Clear();
+            lock (VisibilityDirtySync)
+            {
+                if (!ReferenceEquals(visibilityDirtyOwner, owner))
+                {
+                    return false;
+                }
+                bool overflow = Volatile.Read(ref visibilityDirtyOverflow) != 0;
+                Volatile.Write(ref visibilityDirtyOverflow, 0);
+                for (int i = 0; i < VisibilityDirtyMobs.Count; i++)
+                {
+                    Mob mob = VisibilityDirtyMobs[i];
+                    Volatile.Write(ref mob.visibilityDirtyQueued, 0);
+                    if (!overflow)
+                    {
+                        destination.Add(mob);
+                    }
+                }
+                VisibilityDirtyMobs.Clear();
+                return !overflow;
+            }
         }
         // Explicit server-owned NPC grants; never inferred from a name or accepted in an ability request.
         private readonly System.Collections.Generic.HashSet<ushort> abilityGrants = new System.Collections.Generic.HashSet<ushort>();

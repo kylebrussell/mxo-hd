@@ -87,6 +87,16 @@ namespace hds
         internal bool HasEvaluatedPlayerViews;
         internal long LastEvaluatedViewVersion;
         internal List<WorldClient> LastNearPlayers;
+        // Steady-state visibility reconciliation caches (owned by ViewVisibleThread / Parallel.For per-client).
+        internal List<ulong> LastVisiblePlayerEntities;
+        internal long LastVisiblePlayerViewVersion;
+        internal ushort LastVisiblePlayerGoId;
+        internal bool LastAllPlayersSettled;
+        internal List<ulong> LastVisibleIntroducibleMobs;
+        internal List<ulong> LastVisibleNonIntroducibleMobs;
+        internal long LastMobViewVersion;
+        internal ushort LastMobViewDistrict;
+        internal bool LastAllMobsSettled;
 
         public WorldClient(EndPoint _Remote, Socket _socket, string _key)
         {
@@ -1076,6 +1086,14 @@ namespace hds
             messageQueue?.ForgetWorldObjects();
             LastNearPlayers?.Clear();
             LastNearPlayers = null;
+            LastVisiblePlayerEntities?.Clear();
+            LastVisiblePlayerEntities = null;
+            LastAllPlayersSettled = false;
+            LastVisibleIntroducibleMobs?.Clear();
+            LastVisibleIntroducibleMobs = null;
+            LastVisibleNonIntroducibleMobs?.Clear();
+            LastVisibleNonIntroducibleMobs = null;
+            LastAllMobsSettled = false;
         }
 
         public void processPacket(byte[] packet)
