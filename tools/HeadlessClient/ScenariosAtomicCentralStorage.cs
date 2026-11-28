@@ -37,9 +37,10 @@ public static partial class Scenarios
 
         var before = Cursor();
         player.SendRpc(upload);
+        await player.WaitForRpcAsync(ArchiveMoveRelease);
         await player.WaitForTextAsync(kept);
         await player.WaitForRpcAsync("81 18 00 00 9c 02 00 0c");
-        NoBagOrArchiveMutation(before);
+        NoBagOrArchiveMutation(before, releasesMove: true);
         Check.Equal(10L, await BagCount(), "Failed archive insert restores the entire bag stack");
         Check.Equal(0L, await StoredCount(), "Failed upload stores nothing");
 
@@ -86,8 +87,9 @@ public static partial class Scenarios
         string download = $"62 {Le(first)} 03 00 00";
         before = Cursor();
         player.SendRpc(download);
+        await player.WaitForRpcAsync(ArchiveMoveRelease);
         await player.WaitForTextAsync(kept);
-        NoBagOrArchiveMutation(before);
+        NoBagOrArchiveMutation(before, releasesMove: true);
         Check.Equal(10L, await StoredCount(first), "Failed bag insert restores the archive stack");
         Check.Equal(0L, await BagCount(), "Failed download gives nothing");
 
@@ -100,9 +102,10 @@ public static partial class Scenarios
         Check.Equal(0, player.World.Problems.Count, "Storage records decode");
 
         int Cursor() => player.World.RpcSnapshot().Count;
-        void NoBagOrArchiveMutation(int start) =>
+        void NoBagOrArchiveMutation(int start, bool releasesMove = false) =>
             Check.That(player.World.RpcSnapshot().Skip(start)
-                .All(record => record.Bytes[0] != 0x5e && record.Bytes[0] != 0x5f && record.Bytes[0] != 0x69),
+                .All(record => (releasesMove && record.Bytes.SequenceEqual(ArchiveMoveReleaseBytes)) ||
+                    record.Bytes[0] is not (0x5e or 0x5f or 0x69)),
                 "A failed operation publishes no tentative bag or archive mutation");
 
         async Task<ushort> ArchiveAdd(int count)

@@ -47,6 +47,7 @@ public class CentralStorageTests
     public void RecordsMatchTheClientsHandlers()
     {
         Assert.Equal("5f1001" + "00", Hex(CentralStorage.BuildRemove(0x110)));
+        Assert.Equal("5f080200", Hex(CentralStorage.BuildMoveRelease()));
         // Retail single-item upload (crashover2k uploadcodebits 239): 81 18 01 00 00 00 00 00
         Assert.Equal("8118010000000000", Hex(CentralStorage.BuildUploadResult(1, false, CentralStorage.Success)));
         Assert.Equal("81180000c802000c", Hex(CentralStorage.BuildUploadResult(0, false, CentralStorage.StorageFull)));
@@ -141,6 +142,8 @@ public class CentralStorageTests
         Assert.Equal(CentralStorage.InvalidStorageLocation, Download(ToBag(0x208), Bag(), Storage()).Status);
         Assert.Equal(CentralStorage.StorageEmpty, Download(ToBag(9), Bag(), Storage()).Status);
         Assert.Equal(CentralStorage.InvalidStorageItem, Download(ToBag(1), Bag(), Storage()).Status);
+        Assert.Equal(CentralStorage.InvalidItemType, Download(ToBag(9), Bag(), Storage((9, 4, 2))).Status);
+        Assert.Equal(CentralStorage.InvalidItemType, Download(ToBag(9, 5), Bag(), Storage((9, 2399, 2))).Status);
         Assert.Equal(CentralStorage.InvalidBagLocation, Download(ToBag(9, 97), Bag(), Storage((9, CodeBit1, 1))).Status);
         Assert.Equal(CentralStorage.BagNotEmpty, Download(ToBag(9, 2), Bag((2, Shirt, 1)), Storage((9, CodeBit1, 1))).Status);
         Assert.Equal(CentralStorage.BagFull, Download(ToBag(9, 2), Bag((2, CodeBit1, 64)), Storage((9, CodeBit1, 1))).Status);
