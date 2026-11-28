@@ -31,7 +31,7 @@ import { loadWorldIndex, nearestSectors } from './world/district';
 import { World, openExecutor, type WorldOptions } from './world/world';
 import type { Executor } from './workers/pool';
 import { SettingsPanel } from './render/settings-panel';
-import { worldQuality } from './render/settings';
+import { snapDetail, worldQuality } from './render/settings';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
 import { loadSectorNav } from './world/interior-nav';
 import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
@@ -233,7 +233,7 @@ async function useInstall(fs: InstallFS) {
     if (params.has('glow')) renderer.settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
     if (params.has('skyline')) renderer.settings.set({ skylineBake: params.get('skyline') === '1' }); // [lod] skyline bake
     if (params.has('meshes')) renderer.settings.set({ skylineMeshes: params.get('meshes') === '1' }); // [lod] skyline stand-ins
-    if (params.has('mid')) renderer.settings.set({ midBand: params.get('mid') === '1' }); // [lod] mid band
+    if (params.has('detail')) renderer.settings.set({ buildingDetail: snapDetail(Number(params.get('detail')), 1) }); // [lod] building detail distance
     if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
     if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
     if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors

@@ -832,6 +832,42 @@ while running, with 66 hitches a minute.
     about 3 km away and around 80 px tall at 1600 x 900, so the gain there is modest.
   - The sky's hard colour seam looking south (`bluesky2`; in the sky dome, not from this package).
 
+### Building detail distance (the mid band as a player setting, 2026-11-27)
+
+- **The setting:** `settings.buildingDetail` ("Building detail distance", World section of the settings panel)
+  replaces the on/off `midBand`.
+  - Steps: Off (1.0x), Medium (1.4x), High (1.75x) and Far (2.0x) times the far exterior tier's distance.
+  - Saved with the other settings. A saved value that isn't a step snaps to the nearest one; the old `midBand` on/off
+    reads as 1.75x / 1.0x.
+  - Applied live: a settings change resets the world's quality.
+  - Remastered defaults to Medium (1.4x): about 730 m at its draw distance.
+  - Harness switch: `&detail=`.
+- **Measured:**
+  - Same harness, route and machine as step 4: the Remastered draw distance (`dd=2`), the full package on, uncapped,
+    20 s standing then the run route.
+  - Four values, three alternating rounds, no lock interruptions.
+  - "Average" is 1000 / mean frame time. The 1% low is the harness's (1000 / p99 frame time).
+
+| Building detail | Standing: average fps | 1% low | p99 ms | Running: average fps | 1% low | p99 ms | GPU MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Off (1.0x) | 283 | 119 | 8.5 | 245 | 60 | 16.7 | 569-577 |
+| Medium (1.4x) | 256 | 110 | 9.1 | 215 | 53 | 19.6 | 591-593 |
+| High (1.75x) | 236 | 96 | 10.5 | 226 | 56 | 17.9 | 609-610 |
+| Far (2.0x) | 227 | 87 | 11.6 | 234 | 56 | 18.0 | 625 |
+
+- **Standing**, the cost grows steadily with the distance:
+  - 1.4x costs 9% of average fps, 7% of the 1% low and 0.6 ms of p99;
+  - 1.75x and 2.0x cost 19% and 27% of the 1% low.
+- **Running** doesn't separate the four this time. The rounds vary from 41 to 65 fps 1% low within one setting, more
+  than between settings. Even Off came out at 60 here against 86 in the step-4 runs: the build has more in it since
+  (the merged UI work) and the profile was freshly primed.
+- **Why 1.4x:**
+  - It turns the blockiest band (500-730 m at Remastered) into real buildings. In the screenshots
+    (`building-detail-*-{1.0x,1.4x,1.75x,2.0x}.jpg`) that is most of the visible change.
+  - 2.0x adds a few landmark towers on top, at 3-4 times the standing cost.
+  - 1.6x wasn't a step: the standing cost is close to linear between 1.4x and 1.75x, and nothing in the shots
+    appears only at 1.6x.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they

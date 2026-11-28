@@ -82,9 +82,10 @@ export interface RenderSettings {
   skylineMeshes: boolean;
   /**
    * [lod] The mid band: the far exterior tier (real meshes, original uvs and textures, no small props) reaches
-   * MID_BAND times as far before the silhouettes take over.
+   * this many times as far before the silhouettes take over ("Building detail distance": one of BUILDING_DETAIL;
+   * 1 = off).
    */
-  midBand: boolean;
+  buildingDetail: number;
   /** [lod] A subtle green in the atmospheric haze (0 none, 1 strongest); used while `atmosphere` is on. */
   hazeTint: number;
   /** [lod] Distant characters (past 35 m, IMPOSTOR_NEAR) as cheap instanced impostors (src/render/impostors.ts). */
@@ -105,7 +106,7 @@ const BASE: RenderSettings = {
   renderScale: 1, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
   aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
-  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, farGlow: false, skylineBake: false, skylineMeshes: false, midBand: false, hazeTint: 0, impostors: false, lodFade: false,
+  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, farGlow: false, skylineBake: false, skylineMeshes: false, buildingDetail: 1, hazeTint: 0, impostors: false, lodFade: false,
   fovDeg: 63, uiScale: 0, showStats: false,
 };
 
@@ -113,7 +114,7 @@ const BASE: RenderSettings = {
 export const PRESET_FIELDS = [
   'renderScale', 'dynamicResolution', 'minRenderScale', 'sharpness', 'aa', 'anisotropy', 'hdr', 'tonemap', 'exposure',
   'bloom', 'bloomIntensity', 'ssao', 'ssaoFull', 'shadows', 'drawDistance', 'atmosphere', 'enhancedCharacters',
-  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts', 'farTextures', 'farFacades', 'farGlow', 'skylineBake', 'skylineMeshes', 'midBand', 'hazeTint', 'impostors', 'lodFade',
+  'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts', 'farTextures', 'farFacades', 'farGlow', 'skylineBake', 'skylineMeshes', 'buildingDetail', 'hazeTint', 'impostors', 'lodFade',
 ] as const satisfies readonly (keyof RenderSettings)[];
 
 type PresetValues = Pick<RenderSettings, (typeof PRESET_FIELDS)[number]>;
@@ -133,7 +134,7 @@ export const PRESETS: Record<PresetName, PresetValues> = {
   remastered: pick({
     ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.67, sharpness: 0.3, aa: 'taa', anisotropy: 16,
     hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.55, ssao: true, ssaoFull: true, shadows: 'high', drawDistance: 2,
-    atmosphere: true, enhancedCharacters: true, gpuCulling: true, cityHorizon: true, otherDistricts: true, farTextures: true, farFacades: true, farGlow: true, skylineBake: true, skylineMeshes: true, midBand: true, hazeTint: 0.35, impostors: true, lodFade: true,
+    atmosphere: true, enhancedCharacters: true, gpuCulling: true, cityHorizon: true, otherDistricts: true, farTextures: true, farFacades: true, farGlow: true, skylineBake: true, skylineMeshes: true, buildingDetail: 1.4, hazeTint: 0.35, impostors: true, lodFade: true,
   }),
 };
 
@@ -195,7 +196,8 @@ export function sanitize(x: unknown, base: RenderSettings = defaultSettings()): 
     farGlow: bool(o.farGlow, base.farGlow),
     skylineBake: bool(o.skylineBake, base.skylineBake),
     skylineMeshes: bool(o.skylineMeshes, base.skylineMeshes),
-    midBand: bool(o.midBand, base.midBand),
+    // (saved before the setting had steps: midBand on was the 1.75x band)
+    buildingDetail: snapDetail(o.buildingDetail ?? (o.midBand === true ? 1.75 : o.midBand === false ? 1 : undefined), base.buildingDetail),
     hazeTint: num(o.hazeTint, 0, 1, base.hazeTint),
     impostors: bool(o.impostors, base.impostors),
     lodFade: bool(o.lodFade, base.lodFade),
@@ -261,8 +263,14 @@ import { QUALITY, type Quality } from '../world/quality';
  * silhouettes, interiors) are Stage 1's medium tier scaled by drawDistance (1 = the original's reach); memory and
  * upload budgets follow the preset's class (low / medium / high / ultra).
  */
-/** [lod] How much farther the far exterior tier reaches with settings.midBand. */
-export const MID_BAND = 1.75;
+/** [lod] The "Building detail distance" steps (settings.buildingDetail): how far the far exterior tier reaches. */
+export const BUILDING_DETAIL = [1, 1.4, 1.75, 2] as const;
+
+/** The nearest step to a saved or given value (the default when it isn't a number). */
+export function snapDetail(v: unknown, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return BUILDING_DETAIL.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a), BUILDING_DETAIL[0] as number);
+}
 
 export function worldQuality(s: RenderSettings): Quality {
   const preset = matchPreset(s);
@@ -271,7 +279,7 @@ export function worldQuality(s: RenderSettings): Quality {
   const b = QUALITY[tier], m = QUALITY.medium, dd = s.drawDistance;
   return {
     ...b, name: preset,
-    near: Math.round(m.near * dd), mid: Math.round(m.mid * dd), far: Math.round(m.far * dd * (s.midBand ? MID_BAND : 1)), slod: Math.round(m.slod * dd),
+    near: Math.round(m.near * dd), mid: Math.round(m.mid * dd), far: Math.round(m.far * dd * s.buildingDetail), slod: Math.round(m.slod * dd),
     interior: Math.round(m.interior * Math.min(dd, 3)), lightmaps: tier !== 'low',
   };
 }
