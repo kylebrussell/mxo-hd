@@ -18,20 +18,6 @@ namespace hds
         /// <summary>The window is a Loading Area view (laviewinventory.cpp); nothing in the world sends these.</summary>
         public static bool IsOpenFor(WorldClient client) => client.playerData.DistrictIsLA();
 
-        private static Func<int, CentralStorage.Entry> StorageOf(UInt32 charId)
-        {
-            Dictionary<int, CentralStorage.Entry> entries = new Dictionary<int, CentralStorage.Entry>();
-            foreach (int slot in Db.GetAbilityInventorySlots(charId))
-            {
-                entries[slot] = CentralStorage.Entry.Ability;
-            }
-            foreach (CodeStorage.Entry entry in Db.GetCodeStorage(charId))
-            {
-                entries[entry.Slot] = CentralStorage.Entry.Code(entry.Goid, entry.Count);
-            }
-            return slot => entries.TryGetValue(slot, out CentralStorage.Entry entry) ? entry : default(CentralStorage.Entry);
-        }
-
         /// <summary>Client 62.</summary>
         public static void ProcessMove(WorldClient client, byte[] rpcData)
         {
@@ -149,7 +135,7 @@ namespace hds
         private static void Refuse(WorldClient client, string what, uint status)
         {
             Output.WriteDebugLog("[CENTRAL STORAGE] " + what + " refused: " + CentralStorage.NameOf(status));
-            new ServerPackets().sendSystemChatMessage(client, "You can't do that: " + CentralStorage.Describe(status) + ".", "SYSTEM");
+            new ServerPackets().sendSystemChatMessage(client, "You can't do that: " + CentralStorage.Describe(status) + ".", "BROADCAST");
         }
 
         /// <summary>
@@ -159,36 +145,32 @@ namespace hds
         /// </summary>
         public static void ProcessRecycle(WorldClient client, UInt16 slot)
         {
-            UInt32 charId = client.playerData.getCharID();
-            CentralStorage.Entry entry = StorageOf(charId)(slot);
-            UInt32 status = !IsOpenFor(client) ? CentralStorage.InvalidTransaction
-                : !CentralStorage.IsStorageSlot(slot) ? CentralStorage.InvalidStorageLocation
-                : entry.Kind == CentralStorage.Kind.Empty ? CentralStorage.StorageEmpty
-                : entry.Kind == CentralStorage.Kind.Ability ? CentralStorage.InvalidStorageItem
-                : CentralStorage.Success;
-            if (status != CentralStorage.Success)
+            if (!IsOpenFor(client))
             {
-                Refuse(client, "Recycle of storage slot " + slot, status);
+                Refuse(client, "Recycle of storage slot " + slot, CentralStorage.InvalidTransaction);
                 return;
             }
 
-            UInt32 quote=VendorPricing.GetRecyclePrice(entry.Goid);
+            var publication = new AbilityAcquisition.Publication(client);
             try
             {
-                InventoryPayout result=Db.ExchangeInventoryForInfo(charId,slot,entry.Goid,entry.Count,quote,storage:true);
-                if(result==null){ClientActionsHandler.Notice(client,"That storage item changed; try again.");return;}
-                client.playerData.setInfo(result.Cash);
-                ServerPackets pak=new ServerPackets();
-                pak.SendInfoDelta(client,result.Credited,ServerPackets.InfoReasonRecycle);
-                pak.SendInfoCurrent(client,result.Cash,ServerPackets.InfoReasonRecycle);
-                client.messageQueue.addRpcMessage(CentralStorage.BuildRemove(slot));
-                client.FlushQueue();
-                Output.WriteDebugLog("[CENTRAL STORAGE] Recycled storage slot "+slot+" for "+result.Credited);
+                InventoryPayout result = Db.RecycleStorageCode(publication.Character, slot, out uint status);
+                if (result == null)
+                {
+                    Refuse(client, "Recycle of storage slot " + slot, status);
+                    return;
+                }
+                const uint reason = ServerPackets.InfoReasonRecycle;
+                if (publication.PublishPurchase(client, result.Cash, ServerPackets.BuildInfoDelta(result.Credited, reason),
+                    ServerPackets.BuildInfoCurrent(result.Cash, reason), CentralStorage.BuildRemove(slot)))
+                    client.FlushQueue();
+                Output.WriteDebugLog($"[CENTRAL STORAGE] Recycled storage slot {slot} for {result.Credited}");
             }
             catch(Exception e)
             {
                 Output.WriteDebugLog("[CENTRAL STORAGE] Recycle rolled back: "+e.Message);
-                ClientActionsHandler.Notice(client,"The recycle could not be completed. Your item and information were kept.");
+                new ServerPackets().sendSystemChatMessage(client,
+                    "The recycle could not be completed. Your item and information were kept.", "BROADCAST");
             }
         }
     }

@@ -1229,15 +1229,6 @@ namespace hds.databases{
 			return entries;
 		}
 
-		public System.Collections.Generic.HashSet<int> GetAbilityInventorySlots(UInt32 charId)
-		{
-			var slots = new System.Collections.Generic.HashSet<int>();
-			QueryRows("SELECT slot FROM char_abilities WHERE char_id = @charId AND slot < @firstSlot",
-				reader => slots.Add(Convert.ToInt32(reader.GetValue(0))),
-				P("@charId", charId), P("@firstSlot", CharacterAttributes.FirstSlot));
-			return slots;
-		}
-
 		public void SetCodeStorageCount(UInt32 charId, UInt16 slot, int count)
 		{
 			NonQuery("UPDATE char_abilities SET level = @level WHERE char_id = @charId AND slot = @slot AND (ability_id & 0xFC000000) = 0x84000000 LIMIT 1",

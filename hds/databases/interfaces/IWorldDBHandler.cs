@@ -74,7 +74,8 @@ namespace hds.databases.interfaces{
         VendorBuyback.Result SellVendorItem(uint character, ushort slot, string session, uint vendor);
         VendorBuyback.Result BuyBackVendorItem(uint character, string session, uint vendor);
         AbilityAcquisition.Receipt AcquireAbility(UInt32 character, UInt32 goid, UInt32 price, UInt16? bagSlot = null, UInt16? archiveSlot = null, UInt16[] reserved = null);
-        InventoryPayout ExchangeInventoryForInfo(UInt32 character, UInt16 slot, UInt32 expectedGoid, int expectedCount, UInt32 quote, bool storage = false);
+        InventoryPayout ExchangeInventoryForInfo(UInt32 character, UInt16 slot, UInt32 expectedGoid, int expectedCount, UInt32 quote);
+        InventoryPayout RecycleStorageCode(UInt32 character, UInt16 slot, out UInt32 status);
 
         AbilityMemory.Result CommitAbilityLoadout(uint charId, IReadOnlyList<AbilityProgression.LoadoutEntry> entries, bool unload, int characterLevel);
         void UpdateAbilityLoadOut(List<UInt16> abilitySlots, uint loaded);
@@ -123,7 +124,6 @@ namespace hds.databases.interfaces{
         void SaveDeathPenalty(UInt32 charId, float factor, double at);
         void RemoveCodeStorage(UInt32 charId, UInt16 slot);
         /// <summary>Known-abilities slots (below 0x208) an ability or stored code holds: central storage's occupied slots.</summary>
-        HashSet<int> GetAbilityInventorySlots(UInt32 charId);
         void UpdateRsiPartValue(string part, uint value, UInt32 charId);
         bool IsSlotinUseByItem(UInt16 slotId);
 
