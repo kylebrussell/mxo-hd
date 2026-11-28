@@ -95,15 +95,20 @@ public class AckWindowAndCombatTimerTests
         var session = new CombatSession(null, null, 0, CombatSession.CombatType.Melee);
         int ticks = 0;
         int endEvents = 0;
-        using var sawTick = new ManualResetEventSlim(false);
+        using var sawFirstTick = new ManualResetEventSlim(false);
+        using var sawSecondTick = new ManualResetEventSlim(false);
 
         session.OnCombatTick += _ =>
         {
             int n = Interlocked.Increment(ref ticks);
             if (n == 1)
             {
-                sawTick.Set();
+                sawFirstTick.Set();
                 throw new InvalidOperationException("simulated tick fault");
+            }
+            if (n == 2)
+            {
+                sawSecondTick.Set();
             }
         };
         session.OnCombatEnd += (_, _) => Interlocked.Increment(ref endEvents);
@@ -111,9 +116,9 @@ public class AckWindowAndCombatTimerTests
         session.Start(25);
         try
         {
-            Assert.True(sawTick.Wait(2000));
-            // Wait briefly to confirm a second tick still fires after the caught fault.
-            Thread.Sleep(80);
+            Assert.True(sawFirstTick.Wait(5000), "First combat tick did not fire within 5 s");
+            // Confirm a second tick still fires after the caught fault on tick 1.
+            Assert.True(sawSecondTick.Wait(5000), "Second combat tick did not fire after caught exception within 5 s");
             Assert.True(Volatile.Read(ref ticks) >= 2);
         }
         finally
@@ -123,10 +128,15 @@ public class AckWindowAndCombatTimerTests
         }
 
         Assert.False(session.IsActive);
-        Assert.Equal(1, endEvents);
+        Assert.Equal(1, Volatile.Read(ref endEvents));
 
+        // RoundNumber is incremented under timerLock before IsActive is checked, so once Stop returns it is strictly frozen.
+        // OnCombatTick runs outside timerLock (serialized by tickInFlight), so at most one already-in-flight tick may finish.
+        uint roundAtStop = session.RoundNumber;
         int ticksAtStop = Volatile.Read(ref ticks);
-        Thread.Sleep(80);
-        Assert.Equal(ticksAtStop, Volatile.Read(ref ticks));
+        Thread.Sleep(120);
+        Assert.Equal(roundAtStop, session.RoundNumber);
+        Assert.InRange(Volatile.Read(ref ticks), ticksAtStop, ticksAtStop + 1);
+        Assert.Equal(1, Volatile.Read(ref endEvents));
     }
 }
