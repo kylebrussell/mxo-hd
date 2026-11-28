@@ -152,6 +152,22 @@ regression checks the cursor release for the captured Move request and
 for an occupied or full bag, then repeats Compile once after depletion
 to check that it cannot produce another item.
 
+## Recycle a Writer code
+
+The stock Recycle quote at `0x620403bc` passes the selected archive
+descriptor to the class-`0x2e` price routine. The routine decodes both
+ordinary and flagged item-code values at `0x621db762` and keeps the
+quantity multiplier at one. The server now accepts either format and
+commits the whole-entry removal and one-unit Info payout together.
+Known abilities and ambiguous slots remain protected.
+
+Use `archive-item-code-recycle` at Mara Central booth 152
+(17000,495,2300). In **Equipment > Code Archive**, confirm **Recycle**
+on Health Pill 1.0. The disposable SQL rule refuses a balance of 503,
+so the code keeps both charges and the balance stays 500. Recycle the
+Lock Pick code for 50, then repeat the pill recycle for 3. Both rows
+should disappear and the final balance should be 553.
+
 ## Tests
 
 - `tests/hds.Tests/CentralStorageTests.cs`: parsing, records, and every rule and refusal above.
