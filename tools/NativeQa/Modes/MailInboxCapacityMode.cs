@@ -22,7 +22,7 @@ public sealed class MailInboxCapacityMode : NativeQaMode
         readyMessages: new[] {
             "Verified Mara Central NAV CSR (17000,495,2300), QAFriend (17120,495,2300). No teleport or target. QAFriend's inbox has 300 visible messages.",
             "Phone > Email > New. Compose to QAFriend with subject Inbox Check and a nonempty body. Right-click the Health Pill in raw bag slot 3 > Email this item, and attach 200 Info. Send. Expect 81 e6 status 81 00 00 0e, readable full-inbox chat, 500 Info and the pill still in bag 3. Dismiss the stock Mail popup if it opens.",
-            """Send {"actor":"QAFriend","action":"mail-capacity-retry"}. The headless recipient verifies no transfer and deletes and purges one filler via the normal inbox RPCs. Wait for "One message purged. 299 visible messages; the pill and both wallets were kept." """,
+            """Send {"actor":"QAFriend","action":"mail-capacity-retry"}. The headless recipient confirms the pill and both balances were kept, then deletes and purges one filler via the normal inbox RPCs. Verify the helper reports 299 visible messages.""",
             """Retry the same mail in this session. Expect 81 e6 success, 300 Info, bag 3 empty. Send {"actor":"QAFriend","action":"mail-capacity-verify"}. Check exactly one delivery with one pill, QAFriend at 250 Info and 300 visible messages."""
         });
 
@@ -53,6 +53,6 @@ public sealed class MailInboxCapacityMode : NativeQaMode
         await Scenarios.CheckMailCapacityStateAsync(db, Sender, Recipient, delivered);
         if (delivered) return "One pill and 200 Info delivered. QAFriend has 250 Info and 300 visible messages.";
         await Scenarios.MakeMailCapacityAsync(db, actor);
-        return "One message purged. 299 visible messages; the pill and both wallets were kept.";
+        return "One message purged. The inbox has 299 visible messages. The pill and both balances were kept.";
     }
 }
