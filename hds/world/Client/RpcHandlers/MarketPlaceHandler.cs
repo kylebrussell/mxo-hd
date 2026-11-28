@@ -15,7 +15,7 @@ namespace hds{
     public class MarketPlaceHandler{
 
         internal static MarketplaceDb Db = new MarketplaceDb();
-        private const int SellerPageSize = 25;
+        private const int PageSize = 25;
 
         // Keep market wallet publication in the same order as listing and checkout commits.
         private static readonly object TransactionLock = new object();
@@ -39,9 +39,9 @@ namespace hds{
         {
             if (!MarketplaceRequests.TryParseSellerPage(packet, out uint afterId)) return;
             WorldClient client = Store.currentClient;
-            List<MarketListing> mine = Db.FindBySeller(client.playerData.getCharID(), afterId, SellerPageSize + 1);
-            bool more = mine.Count > SellerPageSize;
-            if (more) mine.RemoveAt(SellerPageSize);
+            List<MarketListing> mine = Db.FindBySeller(client.playerData.getCharID(), afterId, PageSize + 1);
+            bool more = mine.Count > PageSize;
+            if (more) mine.RemoveAt(PageSize);
             client.messageQueue.addRpcMessage(MarketplacePackets.MyListings(mine, more));
             client.FlushQueue();
         }
@@ -55,10 +55,9 @@ namespace hds{
                 return;
             }
 
-            UInt32 maxPrice = search.MaxPrice == 0 ? UInt32.MaxValue : search.MaxPrice;
             // One row more than a page tells whether there are more pages.
-            List<MarketListing> rows = Db.FindForSale(search.Category, search.MinPrice, maxPrice, (int) search.Start, search.PageSize + 1);
-            bool more = rows.Count > search.PageSize;
+            List<MarketListing> rows = Db.FindForSale(search, PageSize + 1);
+            bool more = rows.Count > PageSize;
             if (more)
             {
                 rows.RemoveAt(rows.Count - 1);

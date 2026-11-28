@@ -1631,8 +1631,10 @@ public class AbilityHostileTests
     public void PathogenistAuraDeactivatesBeforeAnUnaffordablePulse(ushort ability, ushort upkeep)
     {
         var caster = Client(innerStrength: (ushort)(2 * upkeep - 1));
-        var previous = WorldServer.Clients;
+        var previousClients = WorldServer.Clients;
+        var previousMobs = WorldServer.mobs;
         WorldServer.Clients = new() { ["caster"] = caster };
+        WorldServer.mobs = new();
         try
         {
             AbilityAuras.Start(caster, ability);
@@ -1655,7 +1657,8 @@ public class AbilityHostileTests
         finally
         {
             AbilityAuras.Clear(caster, announce: false);
-            WorldServer.Clients = previous;
+            WorldServer.Clients = previousClients;
+            WorldServer.mobs = previousMobs;
         }
     }
 

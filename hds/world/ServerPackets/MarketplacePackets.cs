@@ -48,24 +48,27 @@ namespace hds
         /// <summary>The stock listing dialog uses ceil(price * 0.03f), with single precision at input and output.</summary>
         public static UInt32 ListingFeeFor(UInt32 price) => (UInt32)(float)Math.Ceiling((double)(float)price * 0.03f);
 
-        /// <summary>81 25 09 00 &lt;more pages u32&gt; 00 &lt;length u16&gt; then 22 bytes per listing:
-        /// goid, descriptor, listing id, price, seller rep (u8), listed time, 00. Retail answered a 25-per-page
-        /// request with 25 rows and "more" = 1 (rifles, tools), an empty category with all zeros.</summary>
+        /// <summary>81 25: MoreItems u8, Status u32, then 22 bytes per listing:
+        /// goid, descriptor, listing id, price, seller rep (u8), listed time, 00.</summary>
         public static byte[] BrowseResult(bool morePages, IList<MarketListing> listings)
         {
-            PacketContent rows = new PacketContent();
+            PacketContent packet = new PacketContent();
+            packet.AddUint16(0x8125, 0);
+            packet.AddUint16(9, 1);
+            packet.AddByte(morePages ? (byte)1 : (byte)0);
+            packet.AddUint32(0, 1); // Status
+            packet.AddUint16((ushort)(22 * listings.Count), 1);
             foreach (MarketListing listing in listings)
             {
-                rows.AddUint32(listing.GoId, 1);
-                rows.AddUint32(listing.Descriptor, 1);
-                rows.AddUint32(listing.Id, 1);
-                rows.AddUint32(listing.Price, 1);
-                rows.AddByte(listing.SellerRep);
-                rows.AddUint32(listing.Created, 1);
-                rows.AddByte(0x00);
+                packet.AddUint32(listing.GoId, 1);
+                packet.AddUint32(listing.Descriptor, 1);
+                packet.AddUint32(listing.Id, 1);
+                packet.AddUint32(listing.Price, 1);
+                packet.AddByte(listing.SellerRep);
+                packet.AddUint32(listing.Created, 1);
+                packet.AddByte(0);
             }
-
-            return Framed(0x8125, morePages ? 1u : 0u, rows.ReturnFinalPacket(), rows.ReturnFinalPacket().Length);
+            return packet.ReturnFinalPacket();
         }
 
         /// <summary>81 2a, a page of the player's own listings: MoreItems u8, Status u32, then 24 bytes per listing, goid,
@@ -136,17 +139,6 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
-        private static byte[] Framed(UInt16 header, UInt32 flag, byte[] rows, int length)
-        {
-            PacketContent pak = new PacketContent();
-            pak.AddUint16(header, 0);
-            pak.AddUint16(9, 1);
-            pak.AddUint32(flag, 1);
-            pak.AddByte(0x00);
-            pak.AddUint16((UInt16) length, 1);
-            pak.AddByteArray(rows);
-            return pak.ReturnFinalPacket();
-        }
     }
 
     /// <summary>Parsers for the client's marketplace RPCs (rpcData = bytes after the two-byte header).</summary>
@@ -164,10 +156,11 @@ namespace hds
         public struct Search
         {
             public UInt32 Category;
-            public UInt32 MinPrice;
-            public UInt16 PageSize;
+            public UInt32 ClassData;
+            public UInt32 InstanceData;
             public UInt32 MaxPrice;
-            public UInt32 Start;
+            public UInt32 AfterId;
+            public byte[] BannedOrganizations;
         }
 
         public struct Placement
@@ -179,27 +172,33 @@ namespace hds
             public UInt32 ClientUiData;
         }
 
-        /// <summary>81 24 &lt;category&gt; &lt;u32 0&gt; &lt;u32 0&gt; &lt;u16 25&gt; &lt;u32 999999999&gt; &lt;u32 0&gt; 01 00 00 (every retail
-        /// search). Read as category, min price, (unknown), page size, max price, first row; only category,
-        /// page size and max price ever varied from what is shown, so the rest is a guess.</summary>
+        /// <summary>81 24: CategoryID, ClassData, InstanceData, organization-array offset, MaxBuyingPrice,
+        /// MarketplaceID cursor and SearchForward. The stock Browse sender always sends SearchForward=1.</summary>
         public static bool TryParseSearch(byte[] rpcData, out Search search)
         {
             search = new Search();
-            if (rpcData == null || rpcData.Length < 22)
-            {
-                return false;
-            }
+            if (rpcData == null || rpcData.Length < 23 || rpcData[22] != 1) return false;
 
-            search.Category = BitConverter.ToUInt32(rpcData, 0);
-            search.MinPrice = BitConverter.ToUInt32(rpcData, 4);
-            search.PageSize = BitConverter.ToUInt16(rpcData, 12);
-            search.MaxPrice = BitConverter.ToUInt32(rpcData, 14);
-            search.Start = BitConverter.ToUInt32(rpcData, 18);
-            if (search.PageSize == 0 || search.PageSize > 100)
+            int offset = BitConverter.ToUInt16(rpcData, 12);
+            byte[] banned = Array.Empty<byte>();
+            if (offset != 0)
             {
-                search.PageSize = 25;
+                int array = offset - 2;
+                if (array < 23 || array > rpcData.Length - 2) return false;
+                int count = BitConverter.ToUInt16(rpcData, array);
+                if (count != rpcData.Length - array - 2) return false;
+                if (count != 0) banned = rpcData.AsSpan(array + 2, count).ToArray();
             }
-
+            else if (rpcData.Length != 23) return false;
+            search = new Search
+            {
+                Category = BitConverter.ToUInt32(rpcData, 0),
+                ClassData = BitConverter.ToUInt32(rpcData, 4),
+                InstanceData = BitConverter.ToUInt32(rpcData, 8),
+                MaxPrice = BitConverter.ToUInt32(rpcData, 14),
+                AfterId = BitConverter.ToUInt32(rpcData, 18),
+                BannedOrganizations = banned
+            };
             return true;
         }
 
