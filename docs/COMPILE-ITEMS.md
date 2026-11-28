@@ -55,6 +55,23 @@ Compile the remaining code from the Loading Area Code Archive. Each success
 adds one separate revolver and debits 1 Info. The code goes from two charges
 to one, then disappears.
 
+## Loading Area compile refusals
+
+The Code Archive's Compile button at `0x620400a9` calls the
+`60` sender at `0x621d4b90`, which sets the inventory-busy byte.
+The stock `61` handler at `0x621ca250` forwards the result to
+the in-world Compiler window (ID `0x2b`). The Loading Area cursor
+stays busy when it receives only that result. An Archive refusal sends the
+[no-op cursor release](CENTRAL-STORAGE.md#what-the-server-does-ours-from-the-above)
+alongside its original `61` result and a visible reason. On success the
+ordinary bag and archive updates release the cursor.
+
+Use `loading-area-compile-refusal` from Mara Central booth 152
+(17000,495,2300). In **Equipment > Code Archive**, compiling Lock Pick at
+100 Info returns `61 04` and keeps both codes. In the same window,
+compile Redpill Special for 1 Info. The headless replay also verifies the
+full-bag and depleted-code refusals.
+
 ## Reproducible verification and native handoff
 
 Units exercise native start/close parsing, exact tool/world/eligibility authority and on/off wire records. Fresh headless `compile-session-authority` proves both executors refuse no-session requests, zero-IS activation emits UI state without producing items, repeated start is idempotent, wrong tool and stale close are refused, matching60 consumes one owned source, and close/tool loss/unload revoke authority. `compile-storage-depletion` and `native-crafting-requests` preserve successful native recipe behavior after tool activation. The fresh relog also verifies the new helper stays disabled with dev commands0.
