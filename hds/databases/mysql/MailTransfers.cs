@@ -105,7 +105,8 @@ namespace hds.databases
 
             public int InboxCount(uint character)
             {
-                using var command = Prepare("SELECT COUNT(*) FROM mail WHERE ownerCharId=@c", "@c", character);
+                using var command = Prepare("SELECT COUNT(*) FROM mail WHERE ownerCharId=@c AND status<>@purged",
+                    "@c", character, "@purged", MailPackets.StatusPurged);
                 return Convert.ToInt32(command.ExecuteScalar());
             }
 
