@@ -327,16 +327,18 @@ namespace hds
 
         /// <summary>
         /// 68 with IsCentralStorageItem: the split dialog's amount from a storage stack dropped on a storage slot (0x620a07ba).
-        /// The client writes both slots as bytes. Into an empty slot (or the first free one for 6b) it makes a new entry; onto
-        /// the same item it adds while the entry has room.
+        /// The client writes only the low byte of each slot. Resolve occupied slots under the archive lock.
+        /// Into an empty slot (or the first free one for 6b) it makes a new entry. Onto the same item it adds while the entry has room.
         /// </summary>
         public static Plan PlanSplit(UInt16 source, UInt16 dest, UInt32 amount, Func<int, Entry> storageAt, Func<int?> firstFreeStorage)
         {
-            if (!IsStorageSlot(source)) return Plan.Refuse(InvalidStorageLocation);
+            if (!TryResolveSplitSlot(source, storageAt, out source)) return Plan.Refuse(InvalidStorageLocation);
             Entry from = storageAt(source);
             if (from.Kind == Kind.Empty) return Plan.Refuse(StorageEmpty);
             if (from.Kind != Kind.Code) return Plan.Refuse(InvalidStorageItem);
             if (amount < 1 || amount > from.Count) return Plan.Refuse(InvalidTransaction);
+            if (dest != NoSlot && !TryResolveSplitSlot(dest, storageAt, out dest))
+                return Plan.Refuse(InvalidStorageLocation);
 
             int target;
             if (dest == NoSlot || dest == source)
@@ -347,7 +349,6 @@ namespace hds
             }
             else
             {
-                if (!IsStorageSlot(dest)) return Plan.Refuse(InvalidStorageLocation);
                 target = dest;
             }
 
@@ -362,6 +363,22 @@ namespace hds
                 SourceSlot = source, SourceCount = from.Count - (int)amount, StorageSlot = (UInt16)target, StorageCount = had + (int)amount,
                 StorageIsNew = to.Kind == Kind.Empty, Moved = (int)amount
             };
+        }
+
+        private static bool TryResolveSplitSlot(ushort wireSlot, Func<int, Entry> storageAt, out ushort slot)
+        {
+            slot = wireSlot;
+            if (wireSlot > byte.MaxValue) return false;
+
+            bool occupied = false;
+            for (int candidate = wireSlot; candidate < Slots; candidate += byte.MaxValue + 1)
+            {
+                if (storageAt(candidate).Kind == Kind.Empty) continue;
+                if (occupied) return false;
+                occupied = true;
+                slot = (ushort)candidate;
+            }
+            return true;
         }
 
         /// <summary>The lowest storage slot no ability or code holds.</summary>

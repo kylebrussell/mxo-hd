@@ -130,7 +130,7 @@ namespace hds
                 byte[][] packets = amount.HasValue ? new[] { from, to } : new[] { to, from };
                 if (publication.Publish(client, packets)) client.FlushQueue();
                 Output.WriteDebugLog($"[CENTRAL STORAGE] {(amount.HasValue ? "Split" : "Merge")} committed " +
-                    $"char={publication.Character} source={source} count={plan.SourceCount} " +
+                    $"char={publication.Character} source={plan.SourceSlot} count={plan.SourceCount} " +
                     $"archive={plan.StorageSlot} count={plan.StorageCount}");
             }
         }

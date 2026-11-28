@@ -96,7 +96,7 @@ namespace hds.databases
                     plan = splitAmount.HasValue
                         ? CentralStorage.PlanSplit(source, dest, splitAmount.Value, StoredAt, StorageFree)
                         : CentralStorage.PlanMerge(source, dest, StoredAt);
-                    goid = StoredAt(source).Goid;
+                    goid = plan.Refused ? 0 : StoredAt(plan.SourceSlot).Goid;
                 }
                 else if (move.FromBag)
                 {
@@ -114,7 +114,8 @@ namespace hds.databases
                 using var bagCommand = new MySqlCommand(null, connection, tx);
                 if (move == null)
                 {
-                    if (!WriteStorageCount(tx, character, source, archive[source].Id, goid, plan.SourceCount, plan.SourceHasDirectCharges) ||
+                    if (!WriteStorageCount(tx, character, plan.SourceSlot, archive[plan.SourceSlot].Id, goid,
+                            plan.SourceCount, plan.SourceHasDirectCharges) ||
                         !WriteStorageCount(tx, character, plan.StorageSlot,
                             plan.StorageIsNew ? (uint?)null : archive[plan.StorageSlot].Id, goid, plan.StorageCount, plan.DestinationHasDirectCharges))
                         return Failed();
