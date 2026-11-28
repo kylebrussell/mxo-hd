@@ -97,7 +97,8 @@ namespace hds
         {
             Empty,
             Ability,
-            Code
+            Code,
+            ItemCode
         }
 
         /// <summary>A storage slot's contents.</summary>
@@ -108,6 +109,7 @@ namespace hds
             public int Count;
 
             public static Entry Code(UInt32 goid, int count) => new Entry { Kind = Kind.Code, Goid = goid, Count = count };
+            public static Entry ItemCode(UInt32 goid, int charges) => new Entry { Kind = Kind.ItemCode, Goid = goid, Count = charges };
             public static readonly Entry Ability = new Entry { Kind = Kind.Ability };
         }
 
@@ -149,6 +151,7 @@ namespace hds
             /// <summary>Storage to storage: the source slot and its count after.</summary>
             public UInt16 SourceSlot;
             public int SourceCount;
+            public bool SourceHasDirectCharges, DestinationHasDirectCharges;
 
             public bool Refused => Status != Success && Status != PartialUpload;
 
@@ -234,6 +237,7 @@ namespace hds
 
             Entry dest = storageAt(target);
             if (dest.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageLocation);
+            if (dest.Kind == Kind.ItemCode) return Plan.Refuse(StorageNotEmpty);
             if (dest.Kind == Kind.Code && dest.Goid != bag.Goid) return Plan.Refuse(StorageNotEmpty);
             int had = dest.Kind == Kind.Code ? dest.Count : 0;
             int moved = Math.Min(bag.Count, StorageMax - had);
@@ -259,7 +263,7 @@ namespace hds
             Entry entry = storageAt(move.Source);
             if (entry.Kind == Kind.Empty) return Plan.Refuse(StorageEmpty);
             if (entry.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageItem);
-            if (!CodeStorage.IsUploadable(entry.Goid)) return Plan.Refuse(InvalidItemType);
+            if (entry.Kind == Kind.ItemCode || !CodeStorage.IsUploadable(entry.Goid)) return Plan.Refuse(InvalidItemType);
             int max = BagMax(entry.Goid);
 
             int target;
@@ -306,14 +310,18 @@ namespace hds
             if (!IsStorageSlot(source) || !IsStorageSlot(dest) || source == dest) return Plan.Refuse(InvalidStorageLocation);
             Entry from = storageAt(source), to = storageAt(dest);
             if (from.Kind == Kind.Empty) return Plan.Refuse(StorageEmpty);
-            if (from.Kind != Kind.Code || to.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageItem);
+            if (from.Kind == Kind.Ability || to.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageItem);
             if (to.Kind == Kind.Empty) return Plan.Refuse(StorageEmpty);
             if (from.Goid != to.Goid) return Plan.Refuse(StorageNotEmpty);
-            int moved = Math.Min(from.Count, StorageMax - to.Count);
+            // A flagged material can be taken straight to the bag. Its item code requires Compile.
+            if (from.Kind != to.Kind && CodeStorage.IsUploadable(from.Goid)) return Plan.Refuse(InvalidItemType);
+            int max = to.Kind == Kind.ItemCode ? OrdinaryItemCode.MaxCharges : StorageMax;
+            int moved = Math.Min(from.Count, max - to.Count);
             if (moved <= 0) return Plan.Refuse(StorageFull);
             return new Plan
             {
-                SourceSlot = source, SourceCount = from.Count - moved, StorageSlot = dest, StorageCount = to.Count + moved, Moved = moved
+                SourceSlot = source, SourceCount = from.Count - moved, StorageSlot = dest, StorageCount = to.Count + moved, Moved = moved,
+                SourceHasDirectCharges = from.Kind == Kind.ItemCode, DestinationHasDirectCharges = to.Kind == Kind.ItemCode
             };
         }
 
@@ -345,6 +353,7 @@ namespace hds
 
             Entry to = storageAt(target);
             if (to.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageLocation);
+            if (to.Kind == Kind.ItemCode) return Plan.Refuse(StorageNotEmpty);
             if (to.Kind == Kind.Code && to.Goid != from.Goid) return Plan.Refuse(StorageNotEmpty);
             int had = to.Kind == Kind.Code ? to.Count : 0;
             if (had + amount > StorageMax) return Plan.Refuse(StorageFull);

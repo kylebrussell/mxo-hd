@@ -114,9 +114,9 @@ namespace hds.databases
                 using var bagCommand = new MySqlCommand(null, connection, tx);
                 if (move == null)
                 {
-                    if (!WriteStorageCount(tx, character, source, archive[source].Id, goid, plan.SourceCount) ||
+                    if (!WriteStorageCount(tx, character, source, archive[source].Id, goid, plan.SourceCount, plan.SourceHasDirectCharges) ||
                         !WriteStorageCount(tx, character, plan.StorageSlot,
-                            plan.StorageIsNew ? (uint?)null : archive[plan.StorageSlot].Id, goid, plan.StorageCount))
+                            plan.StorageIsNew ? (uint?)null : archive[plan.StorageSlot].Id, goid, plan.StorageCount, plan.DestinationHasDirectCharges))
                         return Failed();
                 }
                 else if (move.FromBag)
@@ -151,7 +151,7 @@ namespace hds.databases
         {
             var archive = new Dictionary<int, (uint Id, uint Value, CentralStorage.Entry Entry)>();
             using var read = new MySqlCommand(
-                "SELECT id,slot,ability_id,level FROM char_abilities WHERE char_id=@character AND slot BETWEEN 0 AND @last " +
+                "SELECT id,slot,ability_id,level,is_loaded FROM char_abilities WHERE char_id=@character AND slot BETWEEN 0 AND @last " +
                 "ORDER BY slot,id FOR UPDATE", tx.Connection, tx);
             read.Parameters.AddWithValue("@character", character);
             read.Parameters.AddWithValue("@last", CentralStorage.Slots - 1);
@@ -165,6 +165,9 @@ namespace hds.databases
                 var entry = CodeStorage.IsCode(value) && goid != 0 && level >= 0 && level < CodeStorage.MaxCount
                     ? CentralStorage.Entry.Code(goid, (int)level + 1)
                     : CentralStorage.Entry.Ability;
+                if (goid != 0 && value == (goid << 7) && level >= 1 && level <= OrdinaryItemCode.MaxCharges &&
+                    !rows.GetBoolean(4) && OrdinaryItemCode.CanMaterialize(CraftingRules.Find(goid)))
+                    entry = CentralStorage.Entry.ItemCode(goid, (int)level);
                 // Legacy characters can have repeated known slots. Reserve an ambiguous slot
                 // without letting it block an unrelated move or select an arbitrary row.
                 if (!archive.TryAdd(slot, (rows.GetUInt32(0), value, entry)))
@@ -173,7 +176,8 @@ namespace hds.databases
             return archive;
         }
 
-        private static bool WriteStorageCount(MySqlTransaction tx, uint character, ushort slot, uint? id, uint goid, int count)
+        private static bool WriteStorageCount(MySqlTransaction tx, uint character, ushort slot, uint? id, uint goid, int count,
+            bool directCharges = false)
         {
             using var change = new MySqlCommand(null, tx.Connection, tx);
             if (id.HasValue)
@@ -190,7 +194,7 @@ namespace hds.databases
                 change.Parameters.AddWithValue("@slot", slot);
                 change.Parameters.AddWithValue("@code", CodeStorage.BaseValue(goid));
             }
-            if (count > 0) change.Parameters.AddWithValue("@level", count - 1);
+            if (count > 0) change.Parameters.AddWithValue("@level", directCharges ? count : count - 1);
             return change.ExecuteNonQuery() == 1;
         }
     }
