@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using hds.shared;
 
 namespace hds
@@ -73,6 +74,7 @@ namespace hds
 
         public static void Check(WorldClient c)
         {
+            if (c?.playerData == null || Volatile.Read(ref c.playerData.craftingSession) == null) return;
             lock (c.playerData.craftingSync)
                 if (c.playerData.craftingSession is State state) Authorized(c, state.Slot, state.Ability);
         }

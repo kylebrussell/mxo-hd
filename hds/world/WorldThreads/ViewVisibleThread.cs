@@ -278,7 +278,8 @@ namespace hds
                 foreach (WorldClient client in aliveClients) SafeFloorProbe.Check(client);
                 foreach (WorldClient client in aliveClients) PosterBoxFloorProbe.Check(client);
                 stage=ScaleDiagnostics.Stage("floor-probes",stage);
-                foreach (WorldClient client in aliveClients) PvpArchives.Check(client, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()/1000.0);
+                double pvpArchiveNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                foreach (WorldClient client in aliveClients) PvpArchives.Check(client, pvpArchiveNow);
                 ScaleDiagnostics.Stage("pvp-archives",stage);
               }
               catch (Exception ex)
@@ -1485,6 +1486,8 @@ namespace hds
                 {
                 TradeHandler.Abort(deadClient);
                 SubwayHandler.OnDisconnect(deadClient);
+                DataMining.OnDisconnect(deadClient);
+                StealthShieldAbilities.OnDisconnect(deadClient);
                 CombatManager.RemoveClient(deadClient);
                 MissionPersistence.Suspend(deadClient);
                 TutorialMission.Of(deadClient)?.Abandon();
