@@ -163,6 +163,26 @@ public class CentralStorageTests
     }
 
     [Fact]
+    public void MergeKeepsTheDestinationEncodingAndCapsDirectCharges()
+    {
+        var source = CentralStorage.Entry.Code(2399, 4);
+        var destination = CentralStorage.Entry.ItemCode(2399, 126);
+        var partial = CentralStorage.PlanMerge(9, 4, slot => slot == 9 ? source : destination);
+        Assert.Equal((3, 127), (partial.SourceCount, partial.StorageCount));
+        Assert.False(partial.SourceHasDirectCharges);
+        Assert.True(partial.DestinationHasDirectCharges);
+
+        var reverse = CentralStorage.PlanMerge(4, 9, slot => slot == 9 ? source : destination);
+        Assert.Equal((2, 128), (reverse.SourceCount, reverse.StorageCount));
+        Assert.True(reverse.SourceHasDirectCharges);
+        Assert.False(reverse.DestinationHasDirectCharges);
+
+        var mixedMaterial = CentralStorage.PlanMerge(9, 4, slot => slot == 9
+            ? CentralStorage.Entry.Code(Fragment, 4) : CentralStorage.Entry.ItemCode(Fragment, 2));
+        Assert.Equal(CentralStorage.InvalidItemType, mixedMaterial.Status);
+    }
+
+    [Fact]
     public void SplitInsideStorage()
     {
         var plan = CentralStorage.PlanSplit(9, CentralStorage.NoSlot, 4, Storage((9, CodeBit1, 10)), () => 3);

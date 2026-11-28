@@ -76,9 +76,10 @@ namespace hds
             return ServerPackets.BuildInventoryItemAdd(plan.BagSlot, goid, TradePackets.Descriptor(0, plan.BagCount));
         }
 
-        private static byte[] StorageUpdate(ushort slot, uint goid, int count, bool isNew)
+        private static byte[] StorageUpdate(ushort slot, uint goid, int count, bool isNew, bool directCharges = false)
         {
             if (count == 0) return CentralStorage.BuildRemove(slot);
+            if (directCharges) return OrdinaryItemCode.Update(slot, goid << 7, count);
             return isNew ? CodeStorage.BuildAdd(slot, goid, count) : CodeStorage.BuildUpdate(slot, goid, count);
         }
 
@@ -89,10 +90,12 @@ namespace hds
             Output.WriteDebugLog($"[CENTRAL STORAGE] Move refused char={publication.Character}: {CentralStorage.NameOf(status)}");
             string notice = result.RolledBack ? "The storage move could not be saved. Your items were kept." :
                 "You can't do that: " + CentralStorage.Describe(status) + ".";
-            if (!upload && status == CentralStorage.InvalidItemType)
+            if (moveBetweenContainers && !upload && status == CentralStorage.InvalidItemType)
                 notice = OrdinaryItemCode.CanMaterialize(CraftingRules.Find(result.Goid))
                     ? "Use Compile in the Code Archive to turn this code into an item. Your code was kept."
                     : "Only stored Code Bits and code fragments can be moved into your bag.";
+            if (!moveBetweenContainers && status == CentralStorage.InvalidItemType)
+                notice = "Item codes and stored materials cannot share an archive stack.";
             var packets = new List<byte[]>(3);
             if (moveBetweenContainers) packets.Add(CentralStorage.BuildCursorRelease());
             if (!upload || result.RolledBack) packets.Add(ServerPackets.BuildSystemChatMessage(notice, "BROADCAST"));
@@ -122,8 +125,8 @@ namespace hds
                     return;
                 }
 
-                byte[] from = StorageUpdate(plan.SourceSlot, result.Goid, plan.SourceCount, false);
-                byte[] to = StorageUpdate(plan.StorageSlot, result.Goid, plan.StorageCount, plan.StorageIsNew);
+                byte[] from = StorageUpdate(plan.SourceSlot, result.Goid, plan.SourceCount, false, plan.SourceHasDirectCharges);
+                byte[] to = StorageUpdate(plan.StorageSlot, result.Goid, plan.StorageCount, plan.StorageIsNew, plan.DestinationHasDirectCharges);
                 byte[][] packets = amount.HasValue ? new[] { from, to } : new[] { to, from };
                 if (publication.Publish(client, packets)) client.FlushQueue();
                 Output.WriteDebugLog($"[CENTRAL STORAGE] {(amount.HasValue ? "Split" : "Merge")} committed " +

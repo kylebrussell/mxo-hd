@@ -104,6 +104,7 @@ some requests incorrectly.
 | 3y | High | Central Storage Move to bag `62` | [Item codes require Compile](CENTRAL-STORAGE.md#item-code-compile-check). Moving stored Code Bits or fragments still delivers the material directly. |
 | 3z | Medium | Loading Area Compile `60` | [Compile refusals](COMPILE-ITEMS.md#loading-area-compile-refusals) release the stock cursor and explain why the code was kept. |
 | 3aa | Medium | Code Archive Recycle `5d` | [Writer and marketplace codes](CENTRAL-STORAGE.md#recycle-a-writer-code) accept the stock one-unit quote and commit the archive removal and Info payout together. |
+| 3ab | Medium | Code Archive Merge `67` | [Same-item code merges](CENTRAL-STORAGE.md#merge-item-codes) preserve the destination's charge format and commit both slot writes together. |
 | 4 | Medium | Mail Send and Take Attachments `81 e5` / `81 fc` | Each sends or claims attachments in one SQL transaction. Database failures and full bags return a refusal while preserving the transfer for retry. See [native mail transaction check](CLIENT-ACTIONS.md#native-mail-transaction-check). |
 | 4a | Medium | Mail Delete or Undelete and inbox close `81 f4` / `81 f6` | [Mail status writes](CLIENT-ACTIONS.md#atomic-mail-status-changes) restore the saved row on a refused change and apply inbox-close status updates as one operation. |
 | 4b | High | Mail from an ignored sender `81 e5` | [The mail transaction](CLIENT-ACTIONS.md#mail-and-ignores) checks every recipient's stored ignore list before consuming a bag item, moving Info or creating a message. |

@@ -168,6 +168,24 @@ so the code keeps both charges and the balance stays 500. Recycle the
 Lock Pick code for 50, then repeat the pill recycle for 3. Both rows
 should disappear and the final balance should be 553.
 
+## Merge item codes
+
+The stock archive drag handler at `0x620a0831–0x620a08a8` compares
+decoded item GOIDs and sends `67` for matching archive rows. Writer
+codes use direct charges, and marketplace item codes can carry the
+flagged count-minus-one format. A merge preserves the destination's
+format and leaves excess charges on their original row. Direct-charge
+codes hold at most 127. Stored materials retain their existing stack
+rules.
+
+Use `archive-item-code-merge` at Mara Central booth 152
+(17000,495,2300). In **Equipment > Code Archive**, drag the two-charge
+Health Pill code onto the three-charge code, then drag the four-charge
+code onto the merged five-charge code. The final row holds nine charges
+and Info stays at 500. Compile once for eight remaining charges,
+one Health Pill and 491 Info. Headless QA also forces a destination
+write failure to verify that both code rows are kept.
+
 ## Tests
 
 - `tests/hds.Tests/CentralStorageTests.cs`: parsing, records, and every rule and refusal above.

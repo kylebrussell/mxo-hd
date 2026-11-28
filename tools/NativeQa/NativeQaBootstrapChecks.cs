@@ -85,7 +85,7 @@ public static class NativeQaBootstrapChecks
                     Modes.TransmitCodeMode or Modes.ShadowReadyPresentationMode or Modes.MultiNpcAggroMode or
                     Modes.DatamineTapTransferRulesMode or Modes.AtomicSecureTradeMode or Modes.AtomicBagStacksMode or
                     Modes.AtomicCentralStorageMode or Modes.CentralStorageCompileItemCodeMode or Modes.LoadingAreaCompileRefusalMode or
-                    Modes.AtomicHardlineUploadMode or Modes.ArchiveItemCodeRecycleMode or
+                    Modes.AtomicHardlineUploadMode or Modes.ArchiveItemCodeRecycleMode or Modes.ArchiveItemCodeMergeMode or
                     Modes.AtomicBagSlotSwapMode or Modes.AtomicWeaponEquipmentMode or
                     Modes.AtomicClothingEquipmentMode or Modes.ShotgunEdgeMode or Modes.AtomicLuggableTransfersMode or
                     Modes.AtomicGroupBankMode or Modes.CorpseWindowReplacementMode or Modes.AtomicFactionFoundingMode or
