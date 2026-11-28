@@ -47,6 +47,7 @@ public class CentralStorageTests
     public void RecordsMatchTheClientsHandlers()
     {
         Assert.Equal("5f1001" + "00", Hex(CentralStorage.BuildRemove(0x110)));
+        Assert.Equal("5f080200", Hex(CentralStorage.BuildMoveRelease()));
         // Retail single-item upload (crashover2k uploadcodebits 239): 81 18 01 00 00 00 00 00
         Assert.Equal("8118010000000000", Hex(CentralStorage.BuildUploadResult(1, false, CentralStorage.Success)));
         Assert.Equal("81180000c802000c", Hex(CentralStorage.BuildUploadResult(0, false, CentralStorage.StorageFull)));

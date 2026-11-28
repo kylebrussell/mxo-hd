@@ -44,7 +44,7 @@ namespace hds
                 var plan = result.Plan;
                 if (plan.Refused)
                 {
-                    PublishRefusal(client, publication, result, move.FromBag);
+                    PublishRefusal(client, publication, result, move.FromBag, moveBetweenContainers: true);
                     return;
                 }
                 if (plan.LearnAbility)
@@ -73,9 +73,11 @@ namespace hds
             catch (Exception error)
             {
                 Output.WriteDebugLog("[ABILITY ACQUISITION] LA upload refused/rolled back: " + error.Message);
-                publication.Notice(client, error is AbilityAcquisition.Refusal ? error.Message :
-                    "The ability upload could not be completed. Its code was kept.");
-                publication.Publish(client, CentralStorage.BuildUploadResult(0, false, CentralStorage.InvalidTransaction));
+                string notice = error is AbilityAcquisition.Refusal ? error.Message :
+                    "The ability upload could not be completed. Its code was kept.";
+                publication.Publish(client, CentralStorage.BuildMoveRelease(),
+                    ServerPackets.BuildSystemChatMessage(notice, "SYSTEM"),
+                    CentralStorage.BuildUploadResult(0, false, CentralStorage.InvalidTransaction));
                 return;
             }
             CodeStorageHandler.PublishLearn(client, receipt, publication, true);
@@ -95,7 +97,7 @@ namespace hds
         }
 
         private static void PublishRefusal(WorldClient client, AbilityAcquisition.Publication publication,
-            CentralStorage.Receipt result, bool upload)
+            CentralStorage.Receipt result, bool upload, bool moveBetweenContainers = false)
         {
             uint status = result.Plan.Status;
             Output.WriteDebugLog($"[CENTRAL STORAGE] Move refused char={publication.Character}: {CentralStorage.NameOf(status)}");
@@ -105,15 +107,11 @@ namespace hds
                 notice = OrdinaryItemCode.CanMaterialize(CraftingRules.Find(result.Goid))
                     ? "Use Compile in the Code Archive to turn this code into an item. Your code was kept."
                     : "Only stored Code Bits and code fragments can be moved into your bag.";
-            byte[] message = ServerPackets.BuildSystemChatMessage(notice, "BROADCAST");
-            byte[][] packets;
-            if (!upload) packets = new[] { message };
-            else
-            {
-                byte[] statusPacket = CentralStorage.BuildUploadResult(0, false, status);
-                packets = result.RolledBack ? new[] { message, statusPacket } : new[] { statusPacket };
-            }
-            if (publication.Publish(client, packets)) client.FlushQueue();
+            var packets = new List<byte[]>(3);
+            if (moveBetweenContainers) packets.Add(CentralStorage.BuildMoveRelease());
+            if (!upload || result.RolledBack) packets.Add(ServerPackets.BuildSystemChatMessage(notice, "BROADCAST"));
+            if (upload) packets.Add(CentralStorage.BuildUploadResult(0, false, status));
+            if (publication.Publish(client, packets.ToArray())) client.FlushQueue();
         }
 
         /// <summary>Client 67 with IsCentralStorageItem 1.</summary>

@@ -30,6 +30,7 @@ public static partial class Scenarios
 
         // In the world the window doesn't exist: refused with LTPS_SPINVALIDINVENTORYTRANSACTION in the upload result
         player.SendRpc("62 03 00 6b 00 01");
+        await player.WaitForRpcAsync(ArchiveMoveRelease);
         await player.WaitForRpcAsync("81 18 00 00 9c 02 00 0c");
         Check.Equal(0L, await context.Database.LongAsync(Stored(NpcLoot.CodeBit1)), "Nothing stored from the world");
 
@@ -38,6 +39,7 @@ public static partial class Scenarios
 
         // Storage slot past the array: LTPS_SPINVALIDCENTRALSTORAGELOCATION
         player.SendRpc("62 03 00 08 02 01");
+        await player.WaitForRpcAsync(ArchiveMoveRelease);
         await player.WaitForRpcAsync("81 18 00 00 59 02 00 0c");
 
         player.SendRpc("62 03 00 6b 00 01");
@@ -75,8 +77,9 @@ public static partial class Scenarios
         await GoToLoadingAreaAsync(relogged);
         relogged.SkipReceived();
 
-        // An empty storage slot: refused in chat (no client record carries a status for this direction)
+        // An empty storage slot: release the Move cursor and describe the refusal in chat.
         relogged.SendRpc($"62 {Le((ushort)(slot + 1))} 6b 00 00");
+        await relogged.WaitForRpcAsync(ArchiveMoveRelease);
         await relogged.WaitForTextAsync("You can't do that");
 
         relogged.SendRpc($"62 {Le(slot)} 6b 00 00");

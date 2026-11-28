@@ -77,8 +77,18 @@ Each request is answered in the order shown:
 - With `6b` it joins the lowest bag stack of the same item that has room, otherwise it takes the first free bag slot.
 
 **Refusals:**
-- Storing: an `81 18` with the status, for example CENTRALSTORAGEFULL, INVALIDITEMTYPE, or CENTRALSTORAGENOTEMPTY for an occupied slot of another kind.
-- Everything else: a chat line, "You can't do that: ...". The client has no record that carries a status for those.
+- A refused `62` Move in either direction sends `5f 08 02 00` to release
+  the client cursor. Both Move senders call `0x62019fc0`, which sets the
+  inventory-busy byte. The inbound `62` switch entry at `0x6217eb18`
+  points at the default handler. The archive `5f` path at `0x62179935`
+  calls `0x621e1b20`. That handler clears the busy byte at
+  `0x621e1b30` before rejecting slots at or beyond `0x208` at
+  `0x621e1b38`. Slot `0x208` therefore changes no client slot. The
+  release is based on these client handlers. The captured success path
+  uses actual item updates to release the same cursor.
+- Storing also sends an `81 18` status such as CENTRALSTORAGEFULL,
+  INVALIDITEMTYPE or CENTRALSTORAGENOTEMPTY.
+- Downloads and other storage refusals explain the reason in chat.
 
 **Choices we made, because the client is silent:**
 - No swaps. Retail's NOTEMPTY codes exist, and the client's storage-to-storage drop of different items does nothing. A drop onto an occupied slot of another item is refused with CENTRALSTORAGENOTEMPTY or PERSONALINVNOTEMPTY.
@@ -132,13 +142,15 @@ retries the exact original request with all ten Code Bit 1.
 ## Item-code compile check
 
 Use `central-storage-compile-item-code` at Mara Central booth 152
-(17000,495,2300). In the Loading Area, a Move request for the Lock Pick
-code in slot 400 gives a Compile notice and keeps its two charges and the
-500 Info balance. Move the Code Bit 1 stack from slot 401 as a control.
+(17000,495,2300). In the Loading Area, click **Move =>** on the Lock Pick
+code in slot 400. The refusal gives a Compile notice and keeps its two
+charges and the 500 Info balance. In the same window and session, move
+the Code Bit 1 stack from slot 401 as a control.
 In **Equipment > Code Archive**, each **Compile** makes one Lock Pick
 and costs 120 Info. The last compile removes the code. The headless
-regression checks both Move destination forms and repeats Compile once
-after depletion to check that it cannot produce another item.
+regression checks the cursor release for the captured Move request and
+for an occupied or full bag, then repeats Compile once after depletion
+to check that it cannot produce another item.
 
 ## Tests
 
