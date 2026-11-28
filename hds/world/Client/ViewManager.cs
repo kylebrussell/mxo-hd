@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 
 namespace hds
 {
@@ -107,6 +108,7 @@ namespace hds
 
         /// <summary>See ViewList.Version.</summary>
         public long Version { get { lock (views) return views.Version; } }
+        internal long VersionLockFree => views.VersionLockFree;
 
         public int Count
         {
@@ -270,6 +272,62 @@ namespace hds
             }
         }
 
+        internal long ReconcilePlayerSampleIndices(
+            WorldThreads.PlayerSample[] sampleArray,
+            List<int> nearbyIndices,
+            UInt16 playerGoId,
+            List<(WorldClient Other, ClientView View)> toSpawn,
+            List<ClientView> toDelete)
+        {
+            toSpawn.Clear();
+            toDelete.Clear();
+            lock (views)
+            {
+                long stamp = ++reconcileStamp;
+                bool hasMulti = views.HasMultiEntity;
+                int nearbyCount = nearbyIndices.Count;
+                for (int i = 0; i < nearbyCount; i++)
+                {
+                    ref readonly WorldThreads.PlayerSample sample = ref sampleArray[nearbyIndices[i]];
+                    ulong entityId = sample.Entity;
+                    ClientView view = views.FirstForEntity(entityId);
+                    if (view == null || view.ViewID == 0)
+                    {
+                        view = addView(entityId, sample.Goid);
+                        view.ReconcileStamp = stamp;
+                    }
+                    else
+                    {
+                        view.ReconcileStamp = stamp;
+                        if (hasMulti)
+                        {
+                            views.StampExtraEntityViews(entityId, stamp);
+                        }
+                    }
+
+                    if (!view.viewCreated)
+                    {
+                        toSpawn.Add((sample.Client, view));
+                    }
+                }
+
+                List<ClientView> playerViews = views.ViewsWithGoId(playerGoId);
+                if (playerViews != null)
+                {
+                    for (int i = 0; i < playerViews.Count; i++)
+                    {
+                        ClientView view = playerViews[i];
+                        if (view != null && view.viewCreated && view.ReconcileStamp != stamp)
+                        {
+                            toDelete.Add(view);
+                        }
+                    }
+                }
+
+                return views.Version;
+            }
+        }
+
         /// <summary>
         /// Collects created views matching <paramref name="goId"/> whose entity is not in <paramref name="nearbySet"/>
         /// under a single lock without scanning unrelated views or copying the view list.
@@ -375,14 +433,15 @@ namespace hds
         /// Stamp-based mob view reconciliation (zero HashSet): stamps non-introducible nearby corpses so they
         /// stay alive in range, reconciles introducible mobs in a single lookup, and scans only non-player views.
         /// </summary>
-        internal void ReconcileMobViews(
+        internal long ReconcileMobViews(
             ushort districtId,
             List<Mob> nonIntroducibleNearby,
             List<Mob> introducibleMobs,
             Dictionary<ulong, Mob> mobsByEntity,
             List<(Mob Mob, ClientView View)> toSpawn,
             List<(Mob Mob, ClientView View)> petsToRefresh,
-            List<(ClientView View, Mob Mob)> toDelete)
+            List<(ClientView View, Mob Mob)> toDelete,
+            int worldCacheGeneration = 0)
         {
             toSpawn.Clear();
             petsToRefresh.Clear();
@@ -393,10 +452,12 @@ namespace hds
                 bool hasMulti = views.HasMultiEntity;
                 for (int i = 0; i < nonIntroducibleNearby.Count; i++)
                 {
-                    ulong entityId = nonIntroducibleNearby[i].getEntityId();
+                    Mob corpse = nonIntroducibleNearby[i];
+                    ulong entityId = corpse.getEntityId();
                     ClientView existing = views.FirstForEntity(entityId);
                     if (existing != null)
                     {
+                        existing.MobRef = corpse;
                         existing.ReconcileStamp = stamp;
                         if (hasMulti) views.StampExtraEntityViews(entityId, stamp);
                     }
@@ -416,6 +477,7 @@ namespace hds
                     {
                         views.StampExtraEntityViews(entityId, stamp);
                     }
+                    view.MobRef = mob;
                     view.ReconcileStamp = stamp;
                     if (!view.viewCreated)
                     {
@@ -432,12 +494,32 @@ namespace hds
                 {
                     ClientView view = nonPlayers[i];
                     if (view == null || !view.viewCreated) continue;
-                    if (!mobsByEntity.TryGetValue(view.entityId, out Mob mob)) continue;
+                    Mob mob = view.MobRef;
+                    if (mob != null)
+                    {
+                        if (worldCacheGeneration != 0)
+                        {
+                            if (mob.WorldCacheGeneration != worldCacheGeneration) continue;
+                        }
+                        else if (!mobsByEntity.TryGetValue(view.entityId, out mob))
+                        {
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        if (view.staticObject != null || view.GoID == HardlineBooths.PhoneBoothType ||
+                            view.GoID == 6568 || view.GoID == 8400) continue;
+                        if (!mobsByEntity.TryGetValue(view.entityId, out mob)) continue;
+                        view.MobRef = mob;
+                    }
                     if (view.ReconcileStamp != stamp || mob.getDistrict() != districtId)
                     {
                         toDelete.Add((view, mob));
                     }
                 }
+
+                return views.Version;
             }
         }
 
@@ -445,6 +527,59 @@ namespace hds
         /// Collects visible ordinary mobs (and any currently selected mob) directly from non-player views
         /// without allocating a Snapshot() copy or probing player views against mobsByEntity.
         /// </summary>
+        internal void CollectVisibleMobs(
+            Dictionary<ulong, Mob> mobs,
+            int worldCacheGeneration,
+            uint districtId,
+            bool isDead,
+            ushort targetView,
+            ushort targetSpawn,
+            long visiblePassId,
+            List<Mob> visible,
+            HashSet<Mob> selected)
+        {
+            if (mobs == null || mobs.Count == 0) return;
+            lock (views)
+            {
+                List<ClientView> nonPlayers = views.NonPlayerViews;
+                for (int i = 0; i < nonPlayers.Count; i++)
+                {
+                    ClientView view = nonPlayers[i];
+                    if (view == null || !view.viewCreated || view.viewNeedsToBeDeleted) continue;
+                    Mob mob = view.MobRef;
+                    if (mob != null)
+                    {
+                        if (worldCacheGeneration != 0)
+                        {
+                            if (mob.WorldCacheGeneration != worldCacheGeneration) continue;
+                        }
+                        else if (!mobs.TryGetValue(view.entityId, out mob))
+                        {
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        // Skip static booth, subway, and signpost views before probing the 7,000-entry mob dictionary.
+                        if (view.staticObject != null || view.GoID == HardlineBooths.PhoneBoothType ||
+                            view.GoID == 6568 || view.GoID == 8400) continue;
+                        if (!mobs.TryGetValue(view.entityId, out mob)) continue;
+                        view.MobRef = mob;
+                    }
+                    if (!MobMotion.Ordinary(mob) || mob.getDistrict() != districtId) continue;
+                    if (mob.LastVisiblePassId != visiblePassId)
+                    {
+                        mob.LastVisiblePassId = visiblePassId;
+                        visible.Add(mob);
+                    }
+                    if (!isDead && view.ViewID == targetView && view.spawnId == targetSpawn)
+                    {
+                        selected.Add(mob);
+                    }
+                }
+            }
+        }
+
         internal void CollectVisibleMobs(
             Dictionary<ulong, Mob> mobs,
             uint districtId,
@@ -520,7 +655,10 @@ namespace hds
         internal bool HasMultiEntity => multiByEntity != null && multiByEntity.Count > 0;
 
         /// <summary>Bumped by every add, remove, replace and clear: the visibility pass skips a player whose views and surroundings are unchanged.</summary>
-        public long Version { get; private set; }
+        private long version;
+        public long Version => version;
+        internal long VersionLockFree => Volatile.Read(ref version);
+        private void BumpVersion() => Volatile.Write(ref version, version + 1);
 
         public ClientView FirstForEntity(UInt64 entityId) =>
             directByEntity.TryGetValue(entityId, out ClientView view) ? view : null;
@@ -548,7 +686,7 @@ namespace hds
         protected override void InsertItem(int index, ClientView item)
         {
             base.InsertItem(index, item);
-            Version++;
+            BumpVersion();
             if (item == null) return;
             if (index == Count - 1)
             {
@@ -564,7 +702,7 @@ namespace hds
         {
             ClientView item = this[index];
             base.RemoveItem(index);
-            Version++;
+            BumpVersion();
             if (item == null) return;
             UnindexEntity(item.entityId, item);
             UnindexViewId(item.ViewID, item);
@@ -575,14 +713,14 @@ namespace hds
         protected override void SetItem(int index, ClientView item)
         {
             base.SetItem(index, item);
-            Version++;
+            BumpVersion();
             Rebuild();
         }
 
         protected override void ClearItems()
         {
             base.ClearItems();
-            Version++;
+            BumpVersion();
             directByEntity.Clear();
             multiByEntity?.Clear();
             firstByEntity.Clear();

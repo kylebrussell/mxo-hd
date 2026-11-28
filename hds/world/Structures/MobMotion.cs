@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using hds.shared;
 
 namespace hds
@@ -30,6 +31,20 @@ namespace hds
         }
         private static readonly object sync = new object();
         private static readonly Dictionary<Mob,Motion> moving = new Dictionary<Mob,Motion>();
+        private static int activeChaserCount;
+        private static long visiblePassCounter;
+
+        private static void SetTarget(Motion state, WorldClient target)
+        {
+            bool hadTarget = state.Target != null;
+            bool hasTarget = target != null;
+            if (hadTarget != hasTarget)
+            {
+                Interlocked.Add(ref activeChaserCount, hasTarget ? 1 : -1);
+            }
+            state.Target = target;
+        }
+
         internal static int? QaSeed(string dev,string database,string raw) => dev=="1" && database!=null &&
             database.StartsWith("mxotest_",StringComparison.Ordinal) && database.Length>8 &&
             database.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_') && int.TryParse(raw,out int seed) ? seed : (int?)null;
@@ -41,14 +56,29 @@ namespace hds
             return new Motion{Updated=now,WaitUntil=now+random.Next(MinimumIdleSeconds,MaximumIdleSeconds+1),
                 Life=mob.DeathGeneration,Random=random};
         }
-        public static bool Chasing(Mob mob) { lock(sync)return moving.TryGetValue(mob,out var state)&&state.Target!=null; }
+        public static bool Chasing(Mob mob)
+        {
+            if (mob == null || Volatile.Read(ref activeChaserCount) == 0) return false;
+            lock(sync) return moving.TryGetValue(mob,out var state)&&state.Target!=null;
+        }
         internal static bool HoldingFor(Mob mob,WorldClient client)
         {
+            if (mob == null || client == null || Volatile.Read(ref activeChaserCount) == 0) return false;
             lock(sync)
                 return moving.TryGetValue(mob,out var state)&&state.Life==mob.DeathGeneration&&
                     state.Holding&&ReferenceEquals(state.Target,client);
         }
-        internal static void ResetFixtureMotion(Mob mob) { lock (sync) moving.Remove(mob); }
+        internal static void ResetFixtureMotion(Mob mob)
+        {
+            lock (sync)
+            {
+                if (moving.TryGetValue(mob, out var removed))
+                {
+                    SetTarget(removed, null);
+                    moving.Remove(mob);
+                }
+            }
+        }
         private static double[] Position(Mob mob)=>new[]{mob.getXPos(),mob.getYPos(),mob.getZPos()};
         private static double[] Position(WorldClient client)
         {
@@ -86,7 +116,7 @@ namespace hds
                     if(!PlanChase(mob.getDistrict(), state, from, target))return false;
                 }
                 else state.Path = null;
-                state.Target=client;state.Enrage=enrage;state.Goal=null;return true;
+                SetTarget(state, client); state.Enrage=enrage;state.Goal=null;return true;
             }
         }
 
@@ -136,7 +166,7 @@ namespace hds
                 mob.currentState=(int)Mob.statusList.STANDING;
                 mob.updateAnimation((byte)Mob.Animations.STAND);
             }
-            state.Walking=false;state.Holding=false;state.TakeoverPending=false;state.Goal=null;state.Target=null;state.Enrage=null;state.Path=null;
+            state.Walking=false;state.Holding=false;state.TakeoverPending=false;state.Goal=null;SetTarget(state, null);state.Enrage=null;state.Path=null;
             state.WaitUntil=now+state.Random.Next(MinimumIdleSeconds,MaximumIdleSeconds+1);
         }
         private static void QueueTakeover(Mob mob,Motion state,WorldClient target,ClientView view)
@@ -170,17 +200,18 @@ namespace hds
                 }
             });
         }
-        [ThreadStatic] private static HashSet<Mob> visibleScratch;
+        [ThreadStatic] private static List<Mob> visibleListScratch;
         [ThreadStatic] private static HashSet<Mob> selectedScratch;
 
-        internal static void Tick(List<WorldClient> clients,Dictionary<ulong,Mob> mobs,double now)
+        internal static void Tick(List<WorldClient> clients,Dictionary<ulong,Mob> mobs,double now,int worldCacheGeneration = 0)
         {
-            HashSet<Mob> visible = visibleScratch;
-            if (visible == null) visibleScratch = visible = new HashSet<Mob>(64);
+            List<Mob> visible = visibleListScratch;
+            if (visible == null) visibleListScratch = visible = new List<Mob>(64);
             HashSet<Mob> selected = selectedScratch;
             if (selected == null) selectedScratch = selected = new HashSet<Mob>(16);
             visible.Clear();
             selected.Clear();
+            long passId = Interlocked.Increment(ref visiblePassCounter);
             try
             {
             for(int ci=0;ci<clients.Count;ci++)
@@ -190,31 +221,45 @@ namespace hds
                 {
                     var data=client.playerData;
                     // The native client selects the NPC when opening its radial.
-                    client.viewMan.CollectVisibleMobs(mobs,data.getDistrictId(),data.isDead,
-                        data.currentSelectedTargetViewId,data.currentSelectedTargetSpawnId,visible,selected);
+                    client.viewMan.CollectVisibleMobs(mobs,worldCacheGeneration,data.getDistrictId(),data.isDead,
+                        data.currentSelectedTargetViewId,data.currentSelectedTargetSpawnId,passId,visible,selected);
                 }
             }
+            bool anySelected = selected.Count > 0;
             lock(sync)
             {
                 List<Mob> stale=null;
-                foreach(var mob in moving.Keys)
+                foreach(var kv in moving)
                 {
-                    if(!visible.Contains(mob))
+                    if(kv.Key.LastVisiblePassId != passId)
                     {
                         if(stale==null)stale=new List<Mob>();
-                        stale.Add(mob);
+                        stale.Add(kv.Key);
                     }
                 }
                 if(stale!=null)
                 {
-                    for(int i=0;i<stale.Count;i++)moving.Remove(stale[i]);
+                    for(int i=0;i<stale.Count;i++)
+                    {
+                        Mob staleMob = stale[i];
+                        if (moving.TryGetValue(staleMob, out var removed))
+                        {
+                            SetTarget(removed, null);
+                            moving.Remove(staleMob);
+                        }
+                    }
                 }
-                foreach(var mob in visible)
+                for(int vi=0;vi<visible.Count;vi++)
                 {
-                    if(!moving.TryGetValue(mob,out var state)||state.Life!=mob.DeathGeneration)moving[mob]=state=New(mob,now);
+                    Mob mob = visible[vi];
+                    if(!moving.TryGetValue(mob,out var state)||state.Life!=mob.DeathGeneration)
+                    {
+                        if (state != null) SetTarget(state, null);
+                        moving[mob]=state=New(mob,now);
+                    }
                     double elapsed=now-state.Updated;state.Updated=now;
-                    if(mob.getCombatTarget()!=null){state.Goal=null;state.Target=null;state.Enrage=null;state.Path=null;state.Walking=false;state.Holding=false;state.TakeoverPending=false;continue;}
-                    if(state.Target==null&&selected.Contains(mob))
+                    if(mob.getCombatTarget()!=null){state.Goal=null;SetTarget(state, null);state.Enrage=null;state.Path=null;state.Walking=false;state.Holding=false;state.TakeoverPending=false;continue;}
+                    if(state.Target==null&&anySelected&&selected.Contains(mob))
                     {
                         if(state.Goal!=null||state.Walking)Stop(mob,state,now);
                         state.WaitUntil=Math.Max(state.WaitUntil,now+SelectionGraceSeconds);

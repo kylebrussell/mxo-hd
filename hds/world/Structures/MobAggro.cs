@@ -135,31 +135,45 @@ namespace hds
                 return;
             }
 
-            CombatHandler handler = CombatManager.GetHandler(client);
-            bool supporting = HasActiveNpcFight(client);
-            if (!supporting && (!handler.CanStartNpcAggro || !RetryReady(client, now))) return;
+            CombatHandler handler = CombatManager.FindHandler(client);
+            bool supporting = handler != null && handler.CurrentNpcOpponentFor(client) != null;
+            if (!supporting && ((handler != null && !handler.CanStartNpcAggro) || !RetryReady(client, now))) return;
 
             double px = 0, py = 0, pz = 0;
             NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref px, ref py, ref pz);
             byte[] levelBytes = client.playerInstance.Level.getValue();
             int playerLevel = levelBytes != null && levelBytes.Length > 0 ? levelBytes[0] : 1;
 
+            double rangeSq = RangeUnits * RangeUnits;
+
             // Stealth (docs/STEALTH.md): invisible players are ignored; a sneaker is tested by the NPCs that would attack
             if (Stealth.Current(client) != null)
             {
                 var willing = new List<(Mob, double)>();
-                foreach (List<Mob> cell in grid.GetNeighborCells((float)px, (float)pz, (float)RangeUnits))
-                    foreach (Mob mob in cell)
+                List<List<Mob>> stealthCells = aggroCellScratch;
+                if (stealthCells == null) aggroCellScratch = stealthCells = new List<List<Mob>>(9);
+                grid.CollectNeighborCells((float)px, (float)pz, (float)RangeUnits, stealthCells);
+                for (int ci = 0; ci < stealthCells.Count; ci++)
+                {
+                    List<Mob> cell = stealthCells[ci];
+                    for (int mi = 0; mi < cell.Count; mi++)
                     {
-                        double d = Math.Sqrt((mob.getXPos() - px) * (mob.getXPos() - px) + (mob.getZPos() - pz) * (mob.getZPos() - pz));
-                        if (SameFloor(mob.getYPos(), py) && WouldAttack(mob, d, playerLevel)) willing.Add((mob, d));
+                        Mob mob = cell[mi];
+                        double dx = mob.getXPos() - px;
+                        double dz = mob.getZPos() - pz;
+                        double distSq = dx * dx + dz * dz;
+                        if (distSq > rangeSq || !SameFloor(mob.getYPos(), py)) continue;
+                        double d = Math.Sqrt(distSq);
+                        if (WouldAttack(mob, d, playerLevel)) willing.Add((mob, d));
                     }
+                }
                 if (Stealth.IgnoredByNpcs(client, willing, now)) return;
             }
 
             Mob attacker = null;
             ClientView attackerView = null;
-            double best = double.MaxValue;
+            double bestSq = rangeSq;
+            bool hasAttacker = false;
             List<List<Mob>> cells = aggroCellScratch;
             if (cells == null) aggroCellScratch = cells = new List<List<Mob>>(9);
             grid.CollectNeighborCells((float)px, (float)pz, (float)RangeUnits, cells);
@@ -171,10 +185,17 @@ namespace hds
                     Mob mob = cell[mi];
                     double dx = mob.getXPos() - px;
                     double dz = mob.getZPos() - pz;
-                    double distance = Math.Sqrt(dx * dx + dz * dz);
-                    if (!SameFloor(mob.getYPos(), py)) continue;
-                    if (!supporting && distance <= RangeUnits && MobMotion.HoldingFor(mob, client)) return;
-                    if ((!supporting && distance >= best) || !WouldAttack(mob, distance, playerLevel))
+                    double distSq = dx * dx + dz * dz;
+                    if (distSq > rangeSq || !SameFloor(mob.getYPos(), py)) continue;
+                    if (!supporting && MobMotion.HoldingFor(mob, client)) return;
+                    if (!supporting && hasAttacker && distSq >= bestSq) continue;
+                    if (mob.PassiveTarget || mob.isFriendly || mob.getIsDead() || !mob.getIsSpawned() ||
+                        mob.getCombatTarget() != null || MobMotion.Chasing(mob))
+                    {
+                        continue;
+                    }
+                    double distance = Math.Sqrt(distSq);
+                    if (!WouldAttack(mob, distance, playerLevel))
                     {
                         continue;
                     }
@@ -199,7 +220,8 @@ namespace hds
 
                     attacker = mob;
                     attackerView = view;
-                    best = distance;
+                    bestSq = distSq;
+                    hasAttacker = true;
                 }
             }
 
@@ -217,7 +239,7 @@ namespace hds
         internal static bool RetryReady(WorldClient client, double now) => now - client.playerData.lastAggroAt >= RetrySeconds;
 
         internal static bool HasActiveNpcFight(WorldClient client) =>
-            CombatManager.GetHandler(client).CurrentNpcOpponentFor(client) != null;
+            CombatManager.FindHandler(client)?.CurrentNpcOpponentFor(client) != null;
 
         public static void Retaliate(WorldClient client, Mob mob)
         {

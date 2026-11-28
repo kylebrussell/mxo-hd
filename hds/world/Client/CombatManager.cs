@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace hds
 {
@@ -7,13 +8,17 @@ namespace hds
     {
         private static readonly Dictionary<WorldClient, CombatHandler> Handlers =
             new Dictionary<WorldClient, CombatHandler>();
+        private static int handlerCount;
+
         internal static KeyValuePair<WorldClient,CombatHandler>[] SnapshotHandlers()
         {
+            if (Volatile.Read(ref handlerCount) == 0) return Array.Empty<KeyValuePair<WorldClient, CombatHandler>>();
             lock(Handlers)return new List<KeyValuePair<WorldClient,CombatHandler>>(Handlers).ToArray();
         }
 
         internal static CombatHandler FindHandler(WorldClient client)
         {
+            if (client == null || Volatile.Read(ref handlerCount) == 0) return null;
             lock (Handlers)
                 return Handlers.TryGetValue(client, out var handler) ? handler : null;
         }
@@ -31,6 +36,7 @@ namespace hds
                 {
                     handler = new CombatHandler(client);
                     Handlers[client] = handler;
+                    Volatile.Write(ref handlerCount, Handlers.Count);
                 }
 
                 return handler;
@@ -54,6 +60,7 @@ namespace hds
                 {
                     handler.StopCombatIfActive(CombatSession.CombatEndReason.AttackerFled);
                     Handlers.Remove(client);
+                    Volatile.Write(ref handlerCount, Handlers.Count);
                 }
             }
         }

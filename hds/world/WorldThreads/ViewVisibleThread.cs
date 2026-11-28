@@ -36,48 +36,81 @@ namespace hds
             public int VisibilityVersion;
             public bool Spawned;
             public bool CanIntroduce;
+            public bool HasPet;
         }
 
         // Single-threaded cache owned by ViewVisibleThread so the ~7,000 world mobs are not copied and
         // re-bucketed into fresh dictionaries/lists every 500 ms pass when only a handful wander.
         internal sealed class MobVisibilityCache
         {
+            private static int nextGeneration;
             public readonly List<Mob> Mobs = new List<Mob>();
             public MobEntry[] Entries = Array.Empty<MobEntry>();
             public readonly Dictionary<ulong, Mob> ByEntity = new Dictionary<ulong, Mob>();
             public readonly Dictionary<ushort, SpatialGrid<Mob>> Grids = new Dictionary<ushort, SpatialGrid<Mob>>();
             public readonly Dictionary<ushort, SpatialGrid<int>> IndexGrids = new Dictionary<ushort, SpatialGrid<int>>();
+            private readonly List<Mob> dirtyScratch = new List<Mob>(64);
             private long lastGlobalVisibilityVersion = -1;
+            private long lastMembershipVersion = -1;
+            private System.Collections.ArrayList lastWorldMobsRef;
+            public int Generation { get; private set; }
 
-            public void UpdateFromWorld()
+            public void UpdateFromWorld() => UpdateFromList(WorldServer.mobs);
+
+            internal void UpdateFromList(System.Collections.ArrayList worldMobs)
             {
                 bool membershipChanged = false;
-                lock (WorldServer.mobs.SyncRoot)
+                lock (worldMobs.SyncRoot)
                 {
-                    int worldCount = WorldServer.mobs.Count;
-                    if (worldCount != Mobs.Count)
+                    WorldServer.VersionedArrayList backing = worldMobs as WorldServer.VersionedArrayList;
+                    if (backing != null || WorldServer.TryGetDefaultMobsBacking(worldMobs, out backing))
                     {
-                        membershipChanged = true;
+                        long currentVer = backing.Version;
+                        int worldCount = backing.Count;
+                        if (!ReferenceEquals(lastWorldMobsRef, worldMobs) ||
+                            currentVer != lastMembershipVersion ||
+                            worldCount != Mobs.Count)
+                        {
+                            membershipChanged = true;
+                            Mobs.Clear();
+                            if (Mobs.Capacity < worldCount) Mobs.Capacity = worldCount;
+                            for (int i = 0; i < worldCount; i++)
+                            {
+                                Mobs.Add(backing[i] as Mob);
+                            }
+                            lastMembershipVersion = currentVer;
+                            lastWorldMobsRef = worldMobs;
+                        }
                     }
                     else
                     {
-                        for (int i = 0; i < worldCount; i++)
+                        int worldCount = worldMobs.Count;
+                        if (!ReferenceEquals(lastWorldMobsRef, worldMobs) || worldCount != Mobs.Count)
                         {
-                            if (!ReferenceEquals(WorldServer.mobs[i], Mobs[i]))
+                            membershipChanged = true;
+                        }
+                        else
+                        {
+                            for (int i = 0; i < worldCount; i++)
                             {
-                                membershipChanged = true;
-                                break;
+                                if (!ReferenceEquals(worldMobs[i], Mobs[i]))
+                                {
+                                    membershipChanged = true;
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    if (membershipChanged)
-                    {
-                        Mobs.Clear();
-                        if (Mobs.Capacity < worldCount) Mobs.Capacity = worldCount;
-                        for (int i = 0; i < worldCount; i++)
+                        if (membershipChanged)
                         {
-                            Mobs.Add(WorldServer.mobs[i] as Mob);
+                            Mobs.Clear();
+                            if (Mobs.Capacity < worldCount) Mobs.Capacity = worldCount;
+                            for (int i = 0; i < worldCount; i++)
+                            {
+                                Mobs.Add(worldMobs[i] as Mob);
+                            }
+                            lastMembershipVersion = -1;
+                            lastWorldMobsRef = worldMobs;
                         }
                     }
                 }
@@ -95,45 +128,69 @@ namespace hds
                     return;
                 }
 
-                // Partial dirty scan: skip the ~6,970 untouched mobs in a single integer compare and refresh only
-                // mobs whose VisibilityVersion changed since the last pass.
+                // O(dirty) fast path: drain only mutated mobs queued by Mob.MarkVisibilityChanged() instead of
+                // scanning all ~7,000 Gen2 Mob objects every 500 ms pass.
                 MobEntry[] entries = Entries;
                 int count = Mobs.Count;
+                if (Mob.TryDrainVisibilityDirty(this, dirtyScratch))
+                {
+                    for (int d = 0; d < dirtyScratch.Count; d++)
+                    {
+                        Mob mob = dirtyScratch[d];
+                        if (mob == null) continue;
+                        int idx = mob.VisibilityCacheIndex;
+                        if ((uint)idx < (uint)count && ReferenceEquals(Mobs[idx], mob))
+                        {
+                            RefreshMobEntry(mob, idx, entries);
+                        }
+                    }
+                    dirtyScratch.Clear();
+                    lastGlobalVisibilityVersion = globalVer;
+                    return;
+                }
+
+                // Fallback full dirty scan (only if dirty queue overflowed or another cache instance owns the queue).
                 for (int i = 0; i < count; i++)
                 {
                     Mob mob = Mobs[i];
                     if (mob == null) continue;
-                    ref MobEntry e = ref entries[i];
-                    int mobVer = Volatile.Read(ref mob.VisibilityVersion);
-                    if (e.VisibilityVersion == mobVer) continue;
-
-                    float x = (float)mob.getXPos();
-                    float z = (float)mob.getZPos();
-                    ushort district = mob.getDistrict();
-                    e.X = x;
-                    e.Z = z;
-                    e.Spawned = mob.getIsSpawned();
-                    e.CanIntroduce = DeathPresentation.CanIntroduceNpc(mob);
-                    e.VisibilityVersion = mobVer;
-                    SpatialGrid<Mob> grid = GetOrCreateGrid(district);
-                    long cellKey = grid.GetCellKey(x, z);
-                    if (e.District != district || e.CellKey != cellKey)
-                    {
-                        if (Grids.TryGetValue(e.District, out SpatialGrid<Mob> oldGrid))
-                        {
-                            oldGrid.RemoveFromCell(e.CellKey, mob);
-                        }
-                        if (IndexGrids.TryGetValue(e.District, out SpatialGrid<int> oldIndexGrid))
-                        {
-                            oldIndexGrid.RemoveFromCell(e.CellKey, i);
-                        }
-                        grid.AddToCell(cellKey, mob);
-                        GetOrCreateIndexGrid(district).AddToCell(cellKey, i);
-                        e.District = district;
-                        e.CellKey = cellKey;
-                    }
+                    RefreshMobEntry(mob, i, entries);
                 }
                 lastGlobalVisibilityVersion = globalVer;
+            }
+
+            private void RefreshMobEntry(Mob mob, int index, MobEntry[] entries)
+            {
+                ref MobEntry e = ref entries[index];
+                int mobVer = Volatile.Read(ref mob.VisibilityVersion);
+                if (e.VisibilityVersion == mobVer) return;
+
+                float x = (float)mob.getXPos();
+                float z = (float)mob.getZPos();
+                ushort district = mob.getDistrict();
+                e.X = x;
+                e.Z = z;
+                e.Spawned = mob.getIsSpawned();
+                e.CanIntroduce = DeathPresentation.CanIntroduceNpc(mob);
+                e.HasPet = mob.pet != null;
+                e.VisibilityVersion = mobVer;
+                SpatialGrid<Mob> grid = GetOrCreateGrid(district);
+                long cellKey = grid.GetCellKey(x, z);
+                if (e.District != district || e.CellKey != cellKey)
+                {
+                    if (Grids.TryGetValue(e.District, out SpatialGrid<Mob> oldGrid))
+                    {
+                        oldGrid.RemoveFromCell(e.CellKey, mob);
+                    }
+                    if (IndexGrids.TryGetValue(e.District, out SpatialGrid<int> oldIndexGrid))
+                    {
+                        oldIndexGrid.RemoveFromCell(e.CellKey, index);
+                    }
+                    grid.AddToCell(cellKey, mob);
+                    GetOrCreateIndexGrid(district).AddToCell(cellKey, index);
+                    e.District = district;
+                    e.CellKey = cellKey;
+                }
             }
 
             private SpatialGrid<Mob> GetOrCreateGrid(ushort district)
@@ -158,7 +215,12 @@ namespace hds
 
             private void Rebuild()
             {
+                Mob.ClaimVisibilityDirtyOwner(this);
                 long globalVer = Volatile.Read(ref Mob.AnyVisibilityVersion);
+                int gen = Interlocked.Increment(ref nextGeneration);
+                if (gen == 0) gen = Interlocked.Increment(ref nextGeneration);
+                Generation = gen;
+
                 ByEntity.Clear();
                 foreach (SpatialGrid<Mob> g in Grids.Values) g.Clear();
                 foreach (SpatialGrid<int> g in IndexGrids.Values) g.Clear();
@@ -178,6 +240,9 @@ namespace hds
                     }
 
                     int mobVer = Volatile.Read(ref mob.VisibilityVersion);
+                    mob.ResetVisibilityDirtyQueued();
+                    mob.VisibilityCacheIndex = i;
+                    mob.WorldCacheGeneration = gen;
                     ByEntity[mob.getEntityId()] = mob;
                     float x = (float)mob.getXPos();
                     float z = (float)mob.getZPos();
@@ -195,7 +260,8 @@ namespace hds
                         CellKey = cellKey,
                         VisibilityVersion = mobVer,
                         Spawned = mob.getIsSpawned(),
-                        CanIntroduce = DeathPresentation.CanIntroduceNpc(mob)
+                        CanIntroduce = DeathPresentation.CanIntroduceNpc(mob),
+                        HasPet = mob.pet != null
                     };
                 }
                 lastGlobalVisibilityVersion = globalVer;
@@ -211,7 +277,7 @@ namespace hds
             List<Subway> subways = new List<Subway>();
             List<WorldClient> deadClients = new List<WorldClient>();
             List<WorldClient> aliveClients = new List<WorldClient>();
-            Dictionary<uint, SpatialGrid<WorldClient>> clientGrids = new Dictionary<uint, SpatialGrid<WorldClient>>();
+            Dictionary<uint, SpatialGrid<int>> clientIndexGrids = new Dictionary<uint, SpatialGrid<int>>();
             Dictionary<ulong, WorldClient> clientsByEntity = new Dictionary<ulong, WorldClient>();
             while (true)
             {
@@ -249,17 +315,20 @@ namespace hds
                     }
                 }
 
-                PopulateClientGrids(aliveClients, clientGrids);
-                PopulateClientByEntity(aliveClients, clientsByEntity);
+                // Decode every alive player's position and metadata ONCE per visibility pass into
+                // reusablePlayerSamples + clientIndexGrids + clientsByEntity, reused across stages.
+                int sampleCount = BuildPlayerSamplesAndIndexGrids(
+                    aliveClients, clientIndexGrids, clientsByEntity, out bool canSkipPlayerViews);
+                PlayerSample[] sampleArray = reusablePlayerSamples;
                 Dictionary<ushort, SpatialGrid<Mob>> mobGrids = mobCache.Grids;
                 Dictionary<ulong, Mob> mobsByEntity = mobCache.ByEntity;
                 stage=ScaleDiagnostics.Stage("snapshot",stage);
 
-                CheckPlayerViews(aliveClients, clientGrids, clientsByEntity);
+                CheckPlayerViewsFromSamples(sampleArray, sampleCount, canSkipPlayerViews, clientIndexGrids, clientsByEntity);
                 stage=ScaleDiagnostics.Stage("player-views",stage);
-                CheckPlayerMobViews(aliveClients, mobCache);
+                CheckPlayerMobViews(sampleArray, sampleCount, mobCache);
                 stage=ScaleDiagnostics.Stage("mob-views",stage);
-                MobMotion.Tick(aliveClients,mobsByEntity,TimeUtils.GetSimTimeSeconds());
+                MobMotion.Tick(aliveClients,mobsByEntity,TimeUtils.GetSimTimeSeconds(),mobCache.Generation);
                 stage=ScaleDiagnostics.Stage("mob-motion",stage);
                 CombatPresentation.CheckObservers();
                 StealthShieldAbilities.CheckObservers();
@@ -269,9 +338,9 @@ namespace hds
                 stage=ScaleDiagnostics.Stage("per-player",stage);
                 MobAggro.Check(aliveClients, mobGrids);
                 stage=ScaleDiagnostics.Stage("aggro",stage);
-                CheckForStaticSubways(aliveClients, subways);
+                CheckForStaticSubways(sampleArray, sampleCount, subways);
                 stage=ScaleDiagnostics.Stage("subways",stage);
-                CheckForStaticObjectsViewsInRange(aliveClients);
+                CheckForStaticObjectsViewsInRange(sampleArray, sampleCount);
                 stage=ScaleDiagnostics.Stage("static-objects",stage);
                 MissionContactNpcs.CheckViews(aliveClients);
                 stage=ScaleDiagnostics.Stage("contacts",stage);
@@ -626,53 +695,8 @@ namespace hds
                 NumericalUtils.LtVector3dToDoubles(thisclient.playerInstance.Position.getValue(),
                     ref playerX, ref playerY, ref playerZ);
 
-                nearbySubwayEntities.Clear();
-                grid.CollectNeighborCells((float)playerX, (float)playerZ, ViewRange, neighborCells);
-                for (int c = 0; c < neighborCells.Count; c++)
-                {
-                    List<Subway> cell = neighborCells[c];
-                    for (int s = 0; s < cell.Count; s++)
-                    {
-                        Subway thisSubway = cell[s];
-                        if (thisSubway == null)
-                        {
-                            continue;
-                        }
-
-                        double dx = (double)(float)playerX - (float)thisSubway.worldObject.pos_x;
-                        double dz = (double)(float)playerZ - (float)thisSubway.worldObject.pos_z;
-                        if (dx * dx + dz * dz > viewRangeSq)
-                        {
-                            continue;
-                        }
-
-                        UInt64 entityStaticId = GetSubwayEntityId(thisSubway);
-                        nearbySubwayEntities.Add(entityStaticId);
-
-                        ClientView view = thisclient.viewMan.FindViewForEntity(entityStaticId);
-                        if (view == null || !view.viewCreated)
-                        {
-                            view = thisclient.viewMan.GetViewForEntityAndGo(entityStaticId,
-                                NumericalUtils.ByteArrayToUint16(thisSubway.worldObject.type, 1));
-                            if (!view.viewCreated && thisclient.playerData.getOnWorld())
-                            {
-                                ServerPackets pak = new ServerPackets();
-                                pak.SendSpawnGameObject(thisclient, thisSubway.gameObjectData, entityStaticId);
-                                view.spawnId = thisclient.playerData.spawnViewUpdateCounter;
-                                view.viewCreated = true;
-                            }
-                        }
-                    }
-                }
-
-                thisclient.viewMan.CollectStaleViewsByGoId(SubwayTypeId, nearbySubwayEntities, viewsToDelete);
-                for (int i = 0; i < viewsToDelete.Count; i++)
-                {
-                    ClientView view = viewsToDelete[i];
-                    ServerPackets packets = new ServerPackets();
-                    packets.sendDeleteViewPacket(thisclient, view.ViewID);
-                    thisclient.viewMan.removeViewByViewId(view.ViewID);
-                }
+                CheckClientStaticSubways(thisclient, (float)playerX, (float)playerZ, grid, viewRangeSq,
+                    nearbySubwayEntities, neighborCells, viewsToDelete);
             }
             }
             finally
@@ -683,7 +707,102 @@ namespace hds
             }
         }
 
-        private static void CheckForStaticObjectsViewsInRange(List<WorldClient> clients)
+        private static void CheckForStaticSubways(PlayerSample[] samples, int sampleCount, List<Subway> subways)
+        {
+            EnsureSubwayIndex(subways);
+            if (subwaysByDistrict == null)
+            {
+                return;
+            }
+
+            const double viewRangeSq = (double)ViewRange * ViewRange;
+            HashSet<ulong> nearbySubwayEntities = subwayNearbyScratch ?? (subwayNearbyScratch = new HashSet<ulong>());
+            List<List<Subway>> neighborCells = subwayNeighborScratch ?? (subwayNeighborScratch = new List<List<Subway>>(9));
+            List<ClientView> viewsToDelete = subwayDeleteScratch ?? (subwayDeleteScratch = new List<ClientView>());
+            try
+            {
+                for (int si = 0; si < sampleCount; si++)
+                {
+                    ref readonly PlayerSample sample = ref samples[si];
+                    if (!sample.Eligible) continue;
+                    ushort districtId = (ushort)sample.District;
+                    if (!subwaysByDistrict.TryGetValue(districtId, out SpatialGrid<Subway> grid))
+                    {
+                        continue;
+                    }
+
+                    CheckClientStaticSubways(sample.Client, (float)sample.X, (float)sample.Z, grid, viewRangeSq,
+                        nearbySubwayEntities, neighborCells, viewsToDelete);
+                }
+            }
+            finally
+            {
+                nearbySubwayEntities.Clear();
+                neighborCells.Clear();
+                viewsToDelete.Clear();
+            }
+        }
+
+        private static void CheckClientStaticSubways(
+            WorldClient thisclient,
+            float playerX,
+            float playerZ,
+            SpatialGrid<Subway> grid,
+            double viewRangeSq,
+            HashSet<ulong> nearbySubwayEntities,
+            List<List<Subway>> neighborCells,
+            List<ClientView> viewsToDelete)
+        {
+            nearbySubwayEntities.Clear();
+            grid.CollectNeighborCells(playerX, playerZ, ViewRange, neighborCells);
+            for (int c = 0; c < neighborCells.Count; c++)
+            {
+                List<Subway> cell = neighborCells[c];
+                for (int s = 0; s < cell.Count; s++)
+                {
+                    Subway thisSubway = cell[s];
+                    if (thisSubway == null)
+                    {
+                        continue;
+                    }
+
+                    double dx = (double)playerX - (float)thisSubway.worldObject.pos_x;
+                    double dz = (double)playerZ - (float)thisSubway.worldObject.pos_z;
+                    if (dx * dx + dz * dz > viewRangeSq)
+                    {
+                        continue;
+                    }
+
+                    UInt64 entityStaticId = GetSubwayEntityId(thisSubway);
+                    nearbySubwayEntities.Add(entityStaticId);
+
+                    ClientView view = thisclient.viewMan.FindViewForEntity(entityStaticId);
+                    if (view == null || !view.viewCreated)
+                    {
+                        view = thisclient.viewMan.GetViewForEntityAndGo(entityStaticId,
+                            NumericalUtils.ByteArrayToUint16(thisSubway.worldObject.type, 1));
+                        if (!view.viewCreated && thisclient.playerData.getOnWorld())
+                        {
+                            ServerPackets pak = new ServerPackets();
+                            pak.SendSpawnGameObject(thisclient, thisSubway.gameObjectData, entityStaticId);
+                            view.spawnId = thisclient.playerData.spawnViewUpdateCounter;
+                            view.viewCreated = true;
+                        }
+                    }
+                }
+            }
+
+            thisclient.viewMan.CollectStaleViewsByGoId(SubwayTypeId, nearbySubwayEntities, viewsToDelete);
+            for (int i = 0; i < viewsToDelete.Count; i++)
+            {
+                ClientView view = viewsToDelete[i];
+                ServerPackets packets = new ServerPackets();
+                packets.sendDeleteViewPacket(thisclient, view.ViewID);
+                thisclient.viewMan.removeViewByViewId(view.ViewID);
+            }
+        }
+
+        private static void CheckForStaticObjectsViewsInRange(PlayerSample[] samples, int sampleCount)
         {
             EnsureStaticObjectIndex();
             if (staticObjectsByDistrict == null)
@@ -697,38 +816,30 @@ namespace hds
             List<ClientView> viewsToDelete = staticDeleteScratch ?? (staticDeleteScratch = new List<ClientView>());
             try
             {
-            foreach (WorldClient thisclient in clients)
-            {
-                if (thisclient == null || thisclient.Alive == false)
+                for (int si = 0; si < sampleCount; si++)
                 {
-                    continue;
-                }
-
-                if (thisclient.playerData.getOnWorld() &&
-                    thisclient.playerData.waitForRPCShutDown == false)
-                {
-                    double playerX = 0;
-                    double playerY = 0;
-                    double playerZ = 0;
-                    NumericalUtils.LtVector3dToDoubles(thisclient.playerInstance.Position.getValue(), ref playerX,
-                        ref playerY, ref playerZ);
-
-                    ushort districtId = (ushort)thisclient.playerData.getDistrictId();
+                    ref readonly PlayerSample sample = ref samples[si];
+                    if (!sample.Eligible) continue;
+                    WorldClient thisclient = sample.Client;
+                    ushort districtId = (ushort)sample.District;
                     if (!staticObjectsByDistrict.TryGetValue(districtId, out SpatialGrid<StaticWorldObject> grid))
                     {
                         continue;
                     }
 
+                    float playerX = (float)sample.X;
+                    float playerZ = (float)sample.Z;
+
                     nearbyBooths.Clear();
-                    grid.CollectNeighborCells((float)playerX, (float)playerZ, ViewRange, neighborCells);
+                    grid.CollectNeighborCells(playerX, playerZ, ViewRange, neighborCells);
                     for (int c = 0; c < neighborCells.Count; c++)
                     {
                         List<StaticWorldObject> cell = neighborCells[c];
                         for (int s = 0; s < cell.Count; s++)
                         {
                             StaticWorldObject staticWorldObject = cell[s];
-                            double dx = (double)(float)playerX - (float)staticWorldObject.pos_x;
-                            double dz = (double)(float)playerZ - (float)staticWorldObject.pos_z;
+                            double dx = (double)playerX - (float)staticWorldObject.pos_x;
+                            double dz = (double)playerZ - (float)staticWorldObject.pos_z;
                             if (dx * dx + dz * dz > viewRangeSq)
                             {
                                 continue;
@@ -796,7 +907,6 @@ namespace hds
                     }
                 }
             }
-            }
             finally
             {
                 nearbyBooths.Clear();
@@ -839,10 +949,11 @@ namespace hds
         }
 
         private static void EvaluateClientMobViews(
-            WorldClient thisclient,
+            in PlayerSample sample,
             MobEntry[] entries,
             Dictionary<ushort, SpatialGrid<int>> indexGrids,
             Dictionary<ulong, Mob> mobsByEntity,
+            int worldCacheGeneration,
             MobViewWorkerScratch scratch,
             out ushort districtId)
         {
@@ -851,36 +962,44 @@ namespace hds
             scratch.PetsToRefresh.Clear();
             scratch.ViewsToDelete.Clear();
 
-            if (thisclient == null || thisclient.Alive == false)
+            WorldClient thisclient = sample.Client;
+            if (thisclient == null || !sample.Eligible)
             {
+                if (thisclient != null) thisclient.LastAllMobsSettled = false;
                 return;
             }
 
-            if (thisclient.playerData.getOnWorld() == false || thisclient.playerData.waitForRPCShutDown)
-            {
-                return;
-            }
-
-            districtId = (ushort)thisclient.playerData.getDistrictId();
+            districtId = (ushort)sample.District;
             if (!indexGrids.TryGetValue(districtId, out SpatialGrid<int> grid))
             {
+                thisclient.LastAllMobsSettled = false;
                 return;
             }
 
             const float viewRangeSq = ViewRange * ViewRange;
-            double playerX = 0;
-            double playerY = 0;
-            double playerZ = 0;
-            NumericalUtils.LtVector3dToDoubles(thisclient.playerInstance.Position.getValue(),
-                ref playerX, ref playerY, ref playerZ);
-            float px = (float)playerX;
-            float pz = (float)playerZ;
+            float px = (float)sample.X;
+            float pz = (float)sample.Z;
 
             List<Mob> nonIntroducibleMobs = scratch.NonIntroducibleMobs;
             List<Mob> introducibleMobs = scratch.IntroducibleMobs;
             List<List<int>> neighborCells = scratch.NeighborCells;
             nonIntroducibleMobs.Clear();
             introducibleMobs.Clear();
+
+            long observedViewVersion = thisclient.viewMan.VersionLockFree;
+            List<ulong> lastIntroducible = thisclient.LastVisibleIntroducibleMobs;
+            List<ulong> lastNonIntroducible = thisclient.LastVisibleNonIntroducibleMobs;
+            bool canCheckSteady = thisclient.LastAllMobsSettled &&
+                thisclient.LastMobViewDistrict == districtId &&
+                thisclient.LastMobViewVersion == observedViewVersion &&
+                lastIntroducible != null &&
+                lastNonIntroducible != null;
+            bool sameIntroducible = canCheckSteady;
+            bool sameNonIntroducible = canCheckSteady;
+            int expectedIntroCount = canCheckSteady ? lastIntroducible.Count : -1;
+            int expectedNonIntroCount = canCheckSteady ? lastNonIntroducible.Count : -1;
+            bool anyPet = false;
+
             grid.CollectNeighborCells(px, pz, ViewRange, neighborCells);
             for (int c = 0; c < neighborCells.Count; c++)
             {
@@ -906,17 +1025,71 @@ namespace hds
                     // and one the client never sees spawned puts every later view id one off.
                     if (!e.CanIntroduce && !MissionPersistence.PendingLootOwner(thisclient, e.Mob))
                     {
+                        if (sameNonIntroducible)
+                        {
+                            int pos = nonIntroducibleMobs.Count;
+                            if (pos >= expectedNonIntroCount || lastNonIntroducible[pos] != e.Mob.getEntityId())
+                            {
+                                sameNonIntroducible = false;
+                            }
+                        }
                         nonIntroducibleMobs.Add(e.Mob);
                         continue;
                     }
 
+                    if (e.HasPet) anyPet = true;
+                    if (sameIntroducible)
+                    {
+                        int pos = introducibleMobs.Count;
+                        if (pos >= expectedIntroCount || lastIntroducible[pos] != e.Mob.getEntityId())
+                        {
+                            sameIntroducible = false;
+                        }
+                    }
                     introducibleMobs.Add(e.Mob);
                 }
             }
 
-            thisclient.viewMan.ReconcileMobViews(
+            if (!anyPet && sameIntroducible && sameNonIntroducible &&
+                introducibleMobs.Count == expectedIntroCount &&
+                nonIntroducibleMobs.Count == expectedNonIntroCount &&
+                thisclient.viewMan.VersionLockFree == observedViewVersion)
+            {
+                return;
+            }
+
+            long reconciledVersion = thisclient.viewMan.ReconcileMobViews(
                 districtId, nonIntroducibleMobs, introducibleMobs, mobsByEntity,
-                scratch.MobsToSpawn, scratch.PetsToRefresh, scratch.ViewsToDelete);
+                scratch.MobsToSpawn, scratch.PetsToRefresh, scratch.ViewsToDelete,
+                worldCacheGeneration);
+
+            if (lastIntroducible == null)
+            {
+                lastIntroducible = new List<ulong>(introducibleMobs.Count);
+                thisclient.LastVisibleIntroducibleMobs = lastIntroducible;
+            }
+            lastIntroducible.Clear();
+            for (int i = 0; i < introducibleMobs.Count; i++)
+            {
+                lastIntroducible.Add(introducibleMobs[i].getEntityId());
+            }
+
+            if (lastNonIntroducible == null)
+            {
+                lastNonIntroducible = new List<ulong>(nonIntroducibleMobs.Count);
+                thisclient.LastVisibleNonIntroducibleMobs = lastNonIntroducible;
+            }
+            lastNonIntroducible.Clear();
+            for (int i = 0; i < nonIntroducibleMobs.Count; i++)
+            {
+                lastNonIntroducible.Add(nonIntroducibleMobs[i].getEntityId());
+            }
+
+            thisclient.LastMobViewVersion = reconciledVersion;
+            thisclient.LastMobViewDistrict = districtId;
+            thisclient.LastAllMobsSettled = scratch.MobsToSpawn.Count == 0 &&
+                scratch.PetsToRefresh.Count == 0 &&
+                scratch.ViewsToDelete.Count == 0;
         }
 
         private static void ApplyMobViewActions(
@@ -989,22 +1162,23 @@ namespace hds
             }
         }
 
-        private static void CheckPlayerMobViews(List<WorldClient> clients, MobVisibilityCache mobCache)
+        private static void CheckPlayerMobViews(PlayerSample[] sampleArray, int sampleCount, MobVisibilityCache mobCache)
         {
             MobEntry[] entries = mobCache.Entries;
             Dictionary<ushort, SpatialGrid<int>> indexGrids = mobCache.IndexGrids;
             Dictionary<ulong, Mob> mobsByEntity = mobCache.ByEntity;
+            int worldCacheGeneration = mobCache.Generation;
 
-            if (clients.Count < ParallelVisibilityClientThreshold)
+            if (sampleCount < ParallelVisibilityClientThreshold)
             {
                 MobViewWorkerScratch scratch = GetThreadMobViewScratch();
-                for (int ci = 0; ci < clients.Count; ci++)
+                for (int ci = 0; ci < sampleCount; ci++)
                 {
-                    WorldClient thisclient = clients[ci];
-                    EvaluateClientMobViews(thisclient, entries, indexGrids, mobsByEntity, scratch, out ushort districtId);
+                    ref readonly PlayerSample sample = ref sampleArray[ci];
+                    EvaluateClientMobViews(in sample, entries, indexGrids, mobsByEntity, worldCacheGeneration, scratch, out ushort districtId);
                     if (scratch.MobsToSpawn.Count > 0 || scratch.PetsToRefresh.Count > 0 || scratch.ViewsToDelete.Count > 0)
                     {
-                        ApplyMobViewActions(thisclient, districtId, scratch.MobsToSpawn, scratch.PetsToRefresh, scratch.ViewsToDelete);
+                        ApplyMobViewActions(sample.Client, districtId, scratch.MobsToSpawn, scratch.PetsToRefresh, scratch.ViewsToDelete);
                     }
                 }
                 return;
@@ -1015,18 +1189,18 @@ namespace hds
             List<DeferredMobViewActions> deferred = null;
             object deferredLock = new object();
 
-            Parallel.For(0, clients.Count, VisibilityParallelOptions,
+            Parallel.For(0, sampleCount, VisibilityParallelOptions,
                 GetThreadMobViewScratch,
                 (ci, state, scratch) =>
                 {
-                    WorldClient thisclient = clients[ci];
-                    EvaluateClientMobViews(thisclient, entries, indexGrids, mobsByEntity, scratch, out ushort districtId);
+                    ref readonly PlayerSample sample = ref sampleArray[ci];
+                    EvaluateClientMobViews(in sample, entries, indexGrids, mobsByEntity, worldCacheGeneration, scratch, out ushort districtId);
                     if (scratch.MobsToSpawn.Count > 0 || scratch.PetsToRefresh.Count > 0 || scratch.ViewsToDelete.Count > 0)
                     {
                         var action = new DeferredMobViewActions
                         {
                             ClientIndex = ci,
-                            Client = thisclient,
+                            Client = sample.Client,
                             DistrictId = districtId,
                             MobsToSpawn = scratch.MobsToSpawn.Count > 0 ? new List<(Mob Mob, ClientView View)>(scratch.MobsToSpawn) : null,
                             PetsToRefresh = scratch.PetsToRefresh.Count > 0 ? new List<(Mob Mob, ClientView View)>(scratch.PetsToRefresh) : null,
@@ -1074,6 +1248,8 @@ namespace hds
         private sealed class PlayerViewWorkerScratch
         {
             public readonly List<List<WorldClient>> NeighborCells = new List<List<WorldClient>>(9);
+            public readonly List<List<int>> NeighborIndexCells = new List<List<int>>(9);
+            public readonly List<int> NearbyIndices = new List<int>(64);
             public readonly List<PlayerSample> NearbySamples = new List<PlayerSample>(64);
             public readonly List<(WorldClient Other, ClientView View)> ToSpawn = new List<(WorldClient Other, ClientView View)>();
             public readonly List<ClientView> ToDelete = new List<ClientView>();
@@ -1125,6 +1301,76 @@ namespace hds
             };
         }
 
+        private static int BuildPlayerSamplesAndIndexGrids(
+            List<WorldClient> clients,
+            Dictionary<uint, SpatialGrid<int>> clientIndexGrids,
+            Dictionary<ulong, WorldClient> clientsByEntity,
+            out bool canSkip)
+        {
+            foreach (SpatialGrid<int> g in clientIndexGrids.Values) g.Clear();
+            clientsByEntity.Clear();
+
+            long currentPass = ++playerViewPassCounter;
+            long prevPass = currentPass - 1;
+            if (reusablePlayerSamples.Length < clients.Count)
+            {
+                reusablePlayerSamples = new PlayerSample[Math.Max(clients.Count, 64)];
+            }
+
+            PlayerSample[] sampleArray = reusablePlayerSamples;
+            int sampleCount = 0;
+            canSkip = previousPlayerSampleCount >= 0;
+
+            for (int i = 0; i < clients.Count; i++)
+            {
+                WorldClient client = clients[i];
+                if (client == null || client.VisibilityCurrentPassId == currentPass) continue;
+                client.VisibilityCurrentPassId = currentPass;
+
+                PlayerSample sample = SampleSingle(client);
+                if (sample.Hidden) canSkip = false;
+
+                if (client.VisibilityLastPassId != prevPass)
+                {
+                    canSkip = false;
+                    sample.Changed = true;
+                }
+                else
+                {
+                    PlayerSample before = client.LastPlayerSample;
+                    sample.Changed = !sample.SameAs(in before);
+                    if (before.Eligible != sample.Eligible || before.District != sample.District)
+                    {
+                        canSkip = false;
+                    }
+                }
+
+                int sampleIndex = sampleCount++;
+                client.LastPlayerSample = sample;
+                client.VisibilityLastPassId = currentPass;
+                client.VisibilitySampleIndex = sampleIndex;
+                sampleArray[sampleIndex] = sample;
+
+                clientsByEntity[sample.Entity] = client;
+                if (sample.Eligible)
+                {
+                    if (!clientIndexGrids.TryGetValue(sample.District, out SpatialGrid<int> grid))
+                    {
+                        grid = new SpatialGrid<int>(ViewRange);
+                        clientIndexGrids.Add(sample.District, grid);
+                    }
+                    grid.Add((float)sample.X, (float)sample.Z, sampleIndex);
+                }
+            }
+
+            if (sampleCount != previousPlayerSampleCount)
+            {
+                canSkip = false;
+            }
+            previousPlayerSampleCount = sampleCount;
+            return sampleCount;
+        }
+
         private static bool TryLookupSample(WorldClient client, PlayerSample[] sampleArray, int sampleCount, out PlayerSample sample)
         {
             int idx = client.VisibilitySampleIndex;
@@ -1135,6 +1381,236 @@ namespace hds
             }
             sample = default;
             return false;
+        }
+
+        private static void EvaluateSinglePlayerViewsFromIndexGrid(
+            int currentIndex,
+            in PlayerSample current,
+            PlayerSample[] sampleArray,
+            int sampleCount,
+            bool canSkip,
+            Dictionary<uint, SpatialGrid<int>> clientIndexGrids,
+            PlayerViewWorkerScratch scratch)
+        {
+            scratch.ToSpawn.Clear();
+            scratch.ToDelete.Clear();
+
+            WorldClient currentClient = current.Client;
+            if (!current.Eligible)
+            {
+                if (currentClient != null) currentClient.LastAllPlayersSettled = false;
+                return;
+            }
+
+            uint districtId = current.District;
+            if (!clientIndexGrids.TryGetValue(districtId, out SpatialGrid<int> grid))
+            {
+                currentClient.LastAllPlayersSettled = false;
+                return;
+            }
+
+            long observedViewVersion = currentClient.viewMan.VersionLockFree;
+            List<List<int>> neighborCells = scratch.NeighborIndexCells;
+            if (canSkip && !current.Changed && currentClient.HasEvaluatedPlayerViews &&
+                currentClient.LastEvaluatedViewVersion == observedViewVersion &&
+                !NeighbourChangedIndexGrid(grid, in current, currentClient.LastNearPlayers, sampleArray, sampleCount, neighborCells))
+            {
+                scratch.Skipped++;
+                return;
+            }
+
+            const double viewRangeSq = (double)ViewRange * ViewRange;
+            float currentPlayerX = (float)current.X;
+            float currentPlayerZ = (float)current.Z;
+
+            List<int> nearbyIndices = scratch.NearbyIndices;
+            nearbyIndices.Clear();
+            List<WorldClient> nearList = currentClient.LastNearPlayers;
+            if (nearList == null)
+            {
+                nearList = new List<WorldClient>();
+                currentClient.LastNearPlayers = nearList;
+            }
+            int nearWrite = 0;
+            int nearCount = nearList.Count;
+
+            List<ulong> lastEntities = currentClient.LastVisiblePlayerEntities;
+            bool canCheckSteady = currentClient.LastAllPlayersSettled &&
+                lastEntities != null &&
+                currentClient.LastVisiblePlayerGoId == current.Goid &&
+                currentClient.LastVisiblePlayerViewVersion == observedViewVersion;
+            bool sameEntitySequence = canCheckSteady;
+            int expectedCount = canCheckSteady ? lastEntities.Count : -1;
+
+            grid.CollectNeighborCells(currentPlayerX, currentPlayerZ, ViewRange, neighborCells);
+            for (int cellIdx = 0; cellIdx < neighborCells.Count; cellIdx++)
+            {
+                List<int> cell = neighborCells[cellIdx];
+                for (int oi = 0; oi < cell.Count; oi++)
+                {
+                    int otherIdx = cell[oi];
+                    if (otherIdx == currentIndex)
+                    {
+                        continue;
+                    }
+
+                    ref readonly PlayerSample other = ref sampleArray[otherIdx];
+                    WorldClient otherClient = other.Client;
+                    if (otherClient == null || ReferenceEquals(otherClient, currentClient))
+                    {
+                        continue;
+                    }
+
+                    // Avoid redundant writes into Gen2 List<WorldClient> to eliminate GC write-barrier traffic in steady state.
+                    if (nearWrite < nearCount)
+                    {
+                        if (!ReferenceEquals(nearList[nearWrite], otherClient))
+                        {
+                            nearList[nearWrite] = otherClient;
+                        }
+                    }
+                    else
+                    {
+                        nearList.Add(otherClient);
+                        nearCount++;
+                    }
+                    nearWrite++;
+
+                    if (!other.Eligible || other.District != districtId)
+                    {
+                        continue;
+                    }
+
+                    double dx = currentPlayerX - (float)other.X;
+                    double dz = currentPlayerZ - (float)other.Z;
+                    if (dx * dx + dz * dz > viewRangeSq)
+                    {
+                        continue;
+                    }
+
+                    // A sneaking or invisible enemy stays out of this player's sight (docs/STEALTH.md)
+                    if (other.Hidden && Stealth.HiddenFrom(currentClient, otherClient))
+                    {
+                        continue;
+                    }
+
+                    if (sameEntitySequence)
+                    {
+                        int pos = nearbyIndices.Count;
+                        if (pos >= expectedCount || lastEntities[pos] != other.Entity)
+                        {
+                            sameEntitySequence = false;
+                        }
+                    }
+                    nearbyIndices.Add(otherIdx);
+                }
+            }
+
+            if (nearWrite < nearCount)
+            {
+                nearList.RemoveRange(nearWrite, nearCount - nearWrite);
+            }
+
+            if (sameEntitySequence && nearbyIndices.Count == expectedCount)
+            {
+                long currentVer = currentClient.viewMan.VersionLockFree;
+                if (currentVer == observedViewVersion)
+                {
+                    currentClient.LastEvaluatedViewVersion = currentVer;
+                    currentClient.HasEvaluatedPlayerViews = true;
+                    return;
+                }
+            }
+
+            long version = currentClient.viewMan.ReconcilePlayerSampleIndices(
+                sampleArray, nearbyIndices, current.Goid, scratch.ToSpawn, scratch.ToDelete);
+
+            if (lastEntities == null)
+            {
+                lastEntities = new List<ulong>(nearbyIndices.Count);
+                currentClient.LastVisiblePlayerEntities = lastEntities;
+            }
+            lastEntities.Clear();
+            for (int i = 0; i < nearbyIndices.Count; i++)
+            {
+                lastEntities.Add(sampleArray[nearbyIndices[i]].Entity);
+            }
+            currentClient.LastVisiblePlayerViewVersion = version;
+            currentClient.LastVisiblePlayerGoId = current.Goid;
+            currentClient.LastAllPlayersSettled = scratch.ToSpawn.Count == 0 && scratch.ToDelete.Count == 0;
+            currentClient.LastEvaluatedViewVersion = version;
+            currentClient.HasEvaluatedPlayerViews = true;
+        }
+
+        private static void CheckPlayerViewsFromSamples(
+            PlayerSample[] sampleArray,
+            int sampleCount,
+            bool canSkip,
+            Dictionary<uint, SpatialGrid<int>> clientIndexGrids,
+            Dictionary<ulong, WorldClient> clientsByEntity)
+        {
+            if (sampleCount < ParallelVisibilityClientThreshold)
+            {
+                PlayerViewWorkerScratch scratch = GetThreadPlayerViewScratch();
+                for (int si = 0; si < sampleCount; si++)
+                {
+                    ref readonly PlayerSample current = ref sampleArray[si];
+                    EvaluateSinglePlayerViewsFromIndexGrid(si, in current, sampleArray, sampleCount, canSkip, clientIndexGrids, scratch);
+                    if (scratch.ToSpawn.Count > 0 || scratch.ToDelete.Count > 0)
+                    {
+                        ApplyPlayerViewActions(current.Client, clientsByEntity, scratch.ToSpawn, scratch.ToDelete);
+                    }
+                }
+                if (scratch.Skipped > 0)
+                {
+                    Interlocked.Add(ref SkippedPlayerEvaluations, scratch.Skipped);
+                }
+                return;
+            }
+
+            List<DeferredPlayerViewActions> deferred = null;
+            object deferredLock = new object();
+
+            Parallel.For(0, sampleCount, VisibilityParallelOptions,
+                GetThreadPlayerViewScratch,
+                (si, state, scratch) =>
+                {
+                    ref readonly PlayerSample current = ref sampleArray[si];
+                    EvaluateSinglePlayerViewsFromIndexGrid(si, in current, sampleArray, sampleCount, canSkip, clientIndexGrids, scratch);
+                    if (scratch.ToSpawn.Count > 0 || scratch.ToDelete.Count > 0)
+                    {
+                        var action = new DeferredPlayerViewActions
+                        {
+                            SampleIndex = si,
+                            Client = current.Client,
+                            ToSpawn = scratch.ToSpawn.Count > 0 ? new List<(WorldClient Other, ClientView View)>(scratch.ToSpawn) : null,
+                            ToDelete = scratch.ToDelete.Count > 0 ? new List<ClientView>(scratch.ToDelete) : null
+                        };
+                        lock (deferredLock)
+                        {
+                            if (deferred == null) deferred = new List<DeferredPlayerViewActions>();
+                            deferred.Add(action);
+                        }
+                    }
+                    return scratch;
+                },
+                scratch =>
+                {
+                    if (scratch.Skipped > 0)
+                    {
+                        Interlocked.Add(ref SkippedPlayerEvaluations, scratch.Skipped);
+                    }
+                });
+
+            if (deferred != null)
+            {
+                deferred.Sort((a, b) => a.SampleIndex.CompareTo(b.SampleIndex));
+                for (int i = 0; i < deferred.Count; i++)
+                {
+                    DeferredPlayerViewActions action = deferred[i];
+                    ApplyPlayerViewActions(action.Client, clientsByEntity, action.ToSpawn, action.ToDelete);
+                }
+            }
         }
 
         private static void EvaluateSinglePlayerViews(
@@ -1148,21 +1624,24 @@ namespace hds
             scratch.ToSpawn.Clear();
             scratch.ToDelete.Clear();
 
+            WorldClient currentClient = current.Client;
             if (!current.Eligible)
             {
+                if (currentClient != null) currentClient.LastAllPlayersSettled = false;
                 return;
             }
 
-            WorldClient currentClient = current.Client;
             uint districtId = current.District;
             if (!clientGrids.TryGetValue(districtId, out SpatialGrid<WorldClient> grid))
             {
+                currentClient.LastAllPlayersSettled = false;
                 return;
             }
 
+            long observedViewVersion = currentClient.viewMan.VersionLockFree;
             List<List<WorldClient>> neighborCells = scratch.NeighborCells;
             if (canSkip && !current.Changed && currentClient.HasEvaluatedPlayerViews &&
-                currentClient.LastEvaluatedViewVersion == currentClient.viewMan.Version &&
+                currentClient.LastEvaluatedViewVersion == observedViewVersion &&
                 !NeighbourChanged(grid, in current, currentClient.LastNearPlayers, sampleArray, sampleCount, neighborCells))
             {
                 scratch.Skipped++;
@@ -1181,7 +1660,16 @@ namespace hds
                 nearList = new List<WorldClient>();
                 currentClient.LastNearPlayers = nearList;
             }
-            nearList.Clear();
+            int nearWrite = 0;
+            int nearCount = nearList.Count;
+
+            List<ulong> lastEntities = currentClient.LastVisiblePlayerEntities;
+            bool canCheckSteady = currentClient.LastAllPlayersSettled &&
+                lastEntities != null &&
+                currentClient.LastVisiblePlayerGoId == current.Goid &&
+                currentClient.LastVisiblePlayerViewVersion == observedViewVersion;
+            bool sameEntitySequence = canCheckSteady;
+            int expectedCount = canCheckSteady ? lastEntities.Count : -1;
 
             grid.CollectNeighborCells(currentPlayerX, currentPlayerZ, ViewRange, neighborCells);
             for (int cellIdx = 0; cellIdx < neighborCells.Count; cellIdx++)
@@ -1195,7 +1683,19 @@ namespace hds
                         continue;
                     }
 
-                    nearList.Add(otherClient);
+                    if (nearWrite < nearCount)
+                    {
+                        if (!ReferenceEquals(nearList[nearWrite], otherClient))
+                        {
+                            nearList[nearWrite] = otherClient;
+                        }
+                    }
+                    else
+                    {
+                        nearList.Add(otherClient);
+                        nearCount++;
+                    }
+                    nearWrite++;
 
                     // A client the grid holds but this pass didn't sample (added since the snapshot) is read live.
                     if (!TryLookupSample(otherClient, sampleArray, sampleCount, out PlayerSample other))
@@ -1221,12 +1721,50 @@ namespace hds
                         continue;
                     }
 
+                    if (sameEntitySequence)
+                    {
+                        int pos = nearbySamples.Count;
+                        if (pos >= expectedCount || lastEntities[pos] != other.Entity)
+                        {
+                            sameEntitySequence = false;
+                        }
+                    }
                     nearbySamples.Add(other);
+                }
+            }
+
+            if (nearWrite < nearCount)
+            {
+                nearList.RemoveRange(nearWrite, nearCount - nearWrite);
+            }
+
+            if (sameEntitySequence && nearbySamples.Count == expectedCount)
+            {
+                long currentVer = currentClient.viewMan.VersionLockFree;
+                if (currentVer == observedViewVersion)
+                {
+                    currentClient.LastEvaluatedViewVersion = currentVer;
+                    currentClient.HasEvaluatedPlayerViews = true;
+                    return;
                 }
             }
 
             long version = currentClient.viewMan.ReconcilePlayerSamples(
                 nearbySamples, current.Goid, scratch.ToSpawn, scratch.ToDelete);
+
+            if (lastEntities == null)
+            {
+                lastEntities = new List<ulong>(nearbySamples.Count);
+                currentClient.LastVisiblePlayerEntities = lastEntities;
+            }
+            lastEntities.Clear();
+            for (int i = 0; i < nearbySamples.Count; i++)
+            {
+                lastEntities.Add(nearbySamples[i].Entity);
+            }
+            currentClient.LastVisiblePlayerViewVersion = version;
+            currentClient.LastVisiblePlayerGoId = current.Goid;
+            currentClient.LastAllPlayersSettled = scratch.ToSpawn.Count == 0 && scratch.ToDelete.Count == 0;
             currentClient.LastEvaluatedViewVersion = version;
             currentClient.HasEvaluatedPlayerViews = true;
         }
@@ -1409,6 +1947,30 @@ namespace hds
                     ApplyPlayerViewActions(action.Client, clientsByEntity, action.ToSpawn, action.ToDelete);
                 }
             }
+        }
+
+        /// <summary>Whether anyone in the player's neighbour cells now, or in them at its last evaluation, changed.</summary>
+        private static bool NeighbourChangedIndexGrid(SpatialGrid<int> grid, in PlayerSample current, List<WorldClient> near,
+            PlayerSample[] sampleArray, int sampleCount, List<List<int>> neighborCells)
+        {
+            if (near != null)
+            {
+                for (int i = 0; i < near.Count; i++)
+                {
+                    if (!TryLookupSample(near[i], sampleArray, sampleCount, out PlayerSample s) || s.Changed) return true;
+                }
+            }
+            grid.CollectNeighborCells((float)current.X, (float)current.Z, ViewRange, neighborCells);
+            for (int c = 0; c < neighborCells.Count; c++)
+            {
+                List<int> cell = neighborCells[c];
+                for (int i = 0; i < cell.Count; i++)
+                {
+                    int idx = cell[i];
+                    if ((uint)idx >= (uint)sampleCount || sampleArray[idx].Changed) return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>Whether anyone in the player's neighbour cells now, or in them at its last evaluation, changed.</summary>
