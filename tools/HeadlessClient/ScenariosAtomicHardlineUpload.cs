@@ -35,8 +35,20 @@ public static partial class Scenarios
 
     public static async Task ProveAtomicHardlineUploadAsync(HeadlessPlayer player, ThrowawayDatabase database)
     {
+        bool IsFixtureBooth(ViewCreation view) => view.Attributes.TryGetValue("Position", out var position) &&
+            Math.Abs(BitConverter.ToDouble(position) - 17000) < 10 &&
+            Math.Abs(BitConverter.ToDouble(position, 16) - 2300) < 300;
+        await player.WaitUntilAsync(() => player.ViewsOfGoid(592).Any(IsFixtureBooth), "Mara Central booth", TimeSpan.FromSeconds(10));
+        var booth = player.ViewsOfGoid(592).Last(IsFixtureBooth);
+
+        async Task Upload()
+        {
+            player.SendRpc($"80 c7 {MissionNpcId(booth)} 04 00");
+            await player.WaitForRpcAsync("81 18");
+        }
+
         int cursor = player.World.RpcSnapshot().Count;
-        await ZionUpload(player);
+        await Upload();
         var refused = player.World.RpcSnapshot().Skip(cursor).ToArray();
         Check.That(refused.Any(rpc => rpc.Bytes.SequenceEqual(WireFormat.FromHex("81 18 00 00 9c 02 00 0c"))),
             "Stock Upload Status reports the failed transaction");
@@ -53,7 +65,7 @@ public static partial class Scenarios
         await database.ExecuteAsync("ALTER TABLE char_abilities DROP CHECK qa_hardline_upload");
         player.SkipReceived();
         cursor = player.World.RpcSnapshot().Count;
-        await ZionUpload(player);
+        await Upload();
         var committed = player.World.RpcSnapshot().Skip(cursor).ToArray();
         string[] expected =
         {
@@ -74,7 +86,7 @@ public static partial class Scenarios
 
         player.SkipReceived();
         cursor = player.World.RpcSnapshot().Count;
-        await ZionUpload(player);
+        await Upload();
         var emptyUpload = player.World.RpcSnapshot().Skip(cursor).ToArray();
         Check.That(emptyUpload.Any(rpc => rpc.Bytes.SequenceEqual(HardlineBooths.BuildUploadDone())),
             "A hardline-only upload keeps its normal success result");
