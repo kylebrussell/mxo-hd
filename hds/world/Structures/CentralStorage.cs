@@ -379,10 +379,10 @@ namespace hds
         }
 
         /// <summary>
-        /// Both 62 senders set the inventory busy flag. The archive 5f consumer clears it before bounding the slot
+        /// The archive Move and Compile senders set the inventory busy flag. The archive 5f consumer clears it before bounding the slot
         /// (621e1b30..621e1b3d). The first out-of-range slot releases the cursor without removing any entry.
         /// </summary>
-        public static byte[] BuildMoveRelease() => BuildRemove(Slots);
+        public static byte[] BuildCursorRelease() => BuildRemove(Slots);
 
         /// <summary>
         /// <c>81 18 &lt;SingleItemUploaded&gt; &lt;AbilityCodeUploaded&gt; &lt;Status u32&gt;</c>. The client shows "Upload Status" with

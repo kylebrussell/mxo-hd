@@ -256,10 +256,35 @@ namespace hds
                         result = CompileFlaggedCode(client, r, sources[0].Goid, inLoadingArea);
                     }
                 }
+                if (inLoadingArea && r?.FromCrafting != true)
+                {
+                    FinishLoadingAreaCompile(client, result);
+                    return;
+                }
                 client.messageQueue.addRpcMessage(new byte[] { 0x61, result });
                 if (result == 1) Notice(client, "This compile requires an owned supported item code, Code Bit or fragment and a valid Loading Area or Compile session.");
                 client.FlushQueue();
             }
+        }
+
+        internal static void FinishLoadingAreaCompile(WorldClient client, byte result)
+        {
+            // Stock 61 dispatch updates the in-world Compiler only. On success the real
+            // inventory records already release the Code Archive's pending cursor.
+            if (result != 0)
+                client.messageQueue.addRpcMessage(CentralStorage.BuildCursorRelease());
+            client.messageQueue.addRpcMessage(new byte[] { 0x61, result });
+            if (result != 0)
+            {
+                string notice = result switch
+                {
+                    3 => "Your inventory is full. Make room to compile this code.",
+                    4 => "You do not have enough information to compile this code.",
+                    _ => "This compile requires an owned supported item code, Code Bit or fragment and a valid Loading Area or Compile session."
+                };
+                client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(notice, "BROADCAST"));
+            }
+            client.FlushQueue();
         }
 
         private static byte CompileFlaggedCode(WorldClient client, ClientActionRequests.StoredCompile request, uint goid, bool inLoadingArea)

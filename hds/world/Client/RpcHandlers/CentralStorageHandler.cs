@@ -75,7 +75,7 @@ namespace hds
                 Output.WriteDebugLog("[ABILITY ACQUISITION] LA upload refused/rolled back: " + error.Message);
                 string notice = error is AbilityAcquisition.Refusal ? error.Message :
                     "The ability upload could not be completed. Its code was kept.";
-                publication.Publish(client, CentralStorage.BuildMoveRelease(),
+                publication.Publish(client, CentralStorage.BuildCursorRelease(),
                     ServerPackets.BuildSystemChatMessage(notice, "SYSTEM"),
                     CentralStorage.BuildUploadResult(0, false, CentralStorage.InvalidTransaction));
                 return;
@@ -108,7 +108,7 @@ namespace hds
                     ? "Use Compile in the Code Archive to turn this code into an item. Your code was kept."
                     : "Only stored Code Bits and code fragments can be moved into your bag.";
             var packets = new List<byte[]>(3);
-            if (moveBetweenContainers) packets.Add(CentralStorage.BuildMoveRelease());
+            if (moveBetweenContainers) packets.Add(CentralStorage.BuildCursorRelease());
             if (!upload || result.RolledBack) packets.Add(ServerPackets.BuildSystemChatMessage(notice, "BROADCAST"));
             if (upload) packets.Add(CentralStorage.BuildUploadResult(0, false, status));
             if (publication.Publish(client, packets.ToArray())) client.FlushQueue();

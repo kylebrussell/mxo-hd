@@ -46,12 +46,12 @@ namespace hds
             catch (System.Data.Common.DbException ex)
             {
                 Output.WriteDebugLog($"[COMPILE60] Loading Area transaction failed item={archived.Goid}: {ex}");
-                Finish(client, 1);
+                ClientActionsHandler.FinishLoadingAreaCompile(client, 1);
                 return true;
             }
             PublishTransfer(client, archived, materialized);
             Output.WriteDebugLog($"[COMPILE60] Loading Area item={archived.Goid} requestItem={request.Item} slot={request.Slot} result={materialized.Result} cost={price} remaining={materialized.Remaining}");
-            Finish(client, materialized.Result);
+            ClientActionsHandler.FinishLoadingAreaCompile(client, materialized.Result);
             return true;
         }
 
