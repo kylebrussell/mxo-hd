@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using hds.databases.interfaces;
 using hds.shared;
 
@@ -11,71 +12,72 @@ namespace hds
     /// </summary>
     public static class CodeStorageHandler
     {
-        /// <summary>
-        /// Moves the bag's Code Bits and code fragments into storage and queues the retail records (2e message, 5f per
-        /// emptied bag slot, 69 00 per grown entry, 5e per new entry). The caller sends the booth's 81 18 answer after
-        /// this and flushes. Returns how many items moved.
-        /// </summary>
-        public static int UploadCode(WorldClient client, out bool abilityCodeUploaded)
+        /// <summary>Commit the bulk code transfer and queue its inventory updates and 81 18 result.</summary>
+        public static void QueueUpload(WorldClient client, bool reportHardlineStatus)
         {
-            lock(client.playerData.craftingSync) return UploadLocked(client,out abilityCodeUploaded);
+            lock (client.playerData.craftingSync) UploadLocked(client, reportHardlineStatus);
         }
-        private static int UploadLocked(WorldClient client,out bool abilityCodeUploaded)
+
+        private static void UploadLocked(WorldClient client, bool reportHardlineStatus)
         {
-            abilityCodeUploaded = false;
-            var publication=new AbilityAcquisition.Publication(client);
-            UInt32 charId = client.playerData.getCharID();
-            IWorldDBHandler db = Store.dbManager.WorldDbHandler;
-
-            List<Crafting.InventoryItem> bag = db.GetInventoryItems(charId);
-            List<CodeStorage.Entry> stored = db.GetCodeStorage(charId);
-            UInt16 nextSlot = db.GetNextAbilitySlot(charId);
-            CodeStorage.UploadPlan plan = CodeStorage.PlanUpload(bag, stored, nextSlot);
-
-            var learned=new List<AbilityAcquisition.Receipt>();
-            foreach(var item in bag)
+            var publication = new AbilityAcquisition.Publication(client);
+            uint character = publication.Character;
+            var db = Store.dbManager.WorldDbHandler;
+            var packets = new List<byte[]>();
+            CodeStorage.UploadPlan plan = db.UploadCodeStacks(character);
+            List<Crafting.InventoryItem> bag;
+            try { bag = db.GetInventoryItems(character); }
+            catch (DbException error)
             {
-                if(!AbilityAcquisition.UploadCandidate(item))continue;
-                try { learned.Add(db.AcquireAbility(charId,item.Goid,0,item.Slot,null,plan.Added.ConvertAll(e=>e.Slot).ToArray())); }
-                catch(Exception error)
+                Output.WriteDebugLog($"[ABILITY ACQUISITION] Could not read upload candidates char={character}: {error.Message}");
+                bag = new List<Crafting.InventoryItem>();
+                packets.Add(ServerPackets.BuildSystemChatMessage("Ability codes could not be checked. They were kept.", "BROADCAST"));
+            }
+            int learned = 0;
+            foreach (var item in bag)
+            {
+                if (!AbilityAcquisition.UploadCandidate(item)) continue;
+                try
                 {
-                    Output.WriteDebugLog("[ABILITY ACQUISITION] Upload refused/rolled back: "+error.Message);
-                    publication.Notice(client,error is AbilityAcquisition.Refusal?error.Message:"The ability upload could not be completed. Its code was kept.");
+                    AddLearnPackets(packets, db.AcquireAbility(character, item.Goid, 0, item.Slot, null), false);
+                    learned++;
+                }
+                catch (Exception error)
+                {
+                    Output.WriteDebugLog("[ABILITY ACQUISITION] Upload refused/rolled back: " + error.Message);
+                    packets.Add(ServerPackets.BuildSystemChatMessage(error is AbilityAcquisition.Refusal ? error.Message :
+                        "The ability upload could not be completed. Its code was kept.", "BROADCAST"));
                 }
             }
-            if(plan.ItemsMoved==0&&learned.Count==0)return 0;
-            string name=StringUtils.charBytesToString_NZ(client.playerInstance.CharacterName.getValue());
-            client.messageQueue.addRpcMessage(CodeStorage.BuildUploadMessage(name));
-            abilityCodeUploaded=learned.Count>0;
-            foreach(var receipt in learned)PublishLearn(client,receipt,publication);
 
-            foreach (UInt16 slot in plan.ClearedBagSlots)
+            int uploaded = learned + (plan?.ItemsMoved ?? 0);
+            if (uploaded > 0)
+                packets.Insert(0, CodeStorage.BuildUploadMessage(StringUtils.charBytesToString_NZ(client.playerInstance.CharacterName.getValue())));
+            if (plan == null)
             {
-                db.RemoveItemAtInventorySlot(slot, charId);
-                client.messageQueue.addRpcMessage(ServerPackets.BuildInventoryItemDelete(slot));
+                packets.Add(ServerPackets.BuildSystemChatMessage("The code upload could not be saved. Your Code Bits and fragments were kept.", "BROADCAST"));
+            }
+            else if (plan.ItemsMoved > 0)
+            {
+                foreach (ushort slot in plan.ClearedBagSlots) packets.Add(ServerPackets.BuildInventoryItemDelete(slot));
+                foreach (var stack in plan.ShrunkBagSlots) packets.Add(ItemStacks.BuildStackCount(stack.Key, stack.Value));
+                foreach (var entry in plan.Updated) packets.Add(CodeStorage.BuildUpdate(entry.Slot, entry.Goid, entry.Count));
+                foreach (var entry in plan.Added) packets.Add(CodeStorage.BuildAdd(entry.Slot, entry.Goid, entry.Count));
+                Output.WriteDebugLog($"[CODE STORAGE] Uploaded {plan.ItemsMoved} items: {plan.ClearedBagSlots.Count} bag slots emptied, " +
+                    $"{plan.Updated.Count} entries grew, {plan.Added.Count} new");
             }
 
-            foreach (KeyValuePair<UInt16, int> shrunk in plan.ShrunkBagSlots)
-            {
-                db.SetInventoryCount(shrunk.Key, charId, shrunk.Value);
-                client.messageQueue.addRpcMessage(ItemStacks.BuildStackCount(shrunk.Key, shrunk.Value));
-            }
-
-            foreach (CodeStorage.Entry entry in plan.Updated)
-            {
-                db.SetCodeStorageCount(charId, entry.Slot, entry.Count);
-                client.messageQueue.addRpcMessage(CodeStorage.BuildUpdate(entry.Slot, entry.Goid, entry.Count));
-            }
-
-            foreach (CodeStorage.Entry entry in plan.Added)
-            {
-                db.AddCodeStorage(charId, entry);
-                client.messageQueue.addRpcMessage(CodeStorage.BuildAdd(entry.Slot, entry.Goid, entry.Count));
-            }
-
-            Output.WriteDebugLog("[CODE STORAGE] Uploaded " + plan.ItemsMoved + " items: " + plan.ClearedBagSlots.Count +
-                                 " bag slots emptied, " + plan.Updated.Count + " entries grew, " + plan.Added.Count + " new");
-            return plan.ItemsMoved + learned.Count;
+            uint status = CentralStorage.Success;
+            if (plan == null || plan.HasRemainder)
+                status = uploaded > 0 ? CentralStorage.PartialUpload :
+                    plan == null ? CentralStorage.InvalidTransaction : CentralStorage.StorageFull;
+            if (status != CentralStorage.Success)
+                packets.Add(CentralStorage.BuildUploadResult(uploaded, learned > 0, status));
+            else if (uploaded == 0 && reportHardlineStatus)
+                packets.Add(HardlineBooths.BuildUploadDone());
+            else
+                packets.Add(HardlineBooths.BuildItemsUploaded(uploaded, learned > 0));
+            publication.Publish(client, packets.ToArray());
         }
 
         /// <summary>
@@ -84,17 +86,23 @@ namespace hds
         /// </summary>
         public static void ProcessUploadRequest(WorldClient client)
         {
-            UploadCode(client, out _);
-            client.messageQueue.addRpcMessage(new byte[] { 0x81, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
+            QueueUpload(client, reportHardlineStatus: false);
             client.FlushQueue();
         }
 
         internal static void PublishLearn(WorldClient client,AbilityAcquisition.Receipt receipt,AbilityAcquisition.Publication publication,bool la=false)
         {
-            uint value=0x80000000u|((uint)AbilityAcquisition.Identity(receipt.Goid)<<10)|1u;
-            var packets=new List<byte[]>{ServerPackets.BuildInventoryItemDelete(receipt.BagSlot),ServerPackets.BuildKnownAbilityAdd(receipt.ArchiveSlot,value)};
-            if(la)packets.Add(CentralStorage.BuildUploadResult(1,true,CentralStorage.Success));
-            publication.Publish(client,packets.ToArray());
+            var packets = new List<byte[]>();
+            AddLearnPackets(packets, receipt, la);
+            publication.Publish(client, packets.ToArray());
+        }
+
+        private static void AddLearnPackets(List<byte[]> packets, AbilityAcquisition.Receipt receipt, bool la)
+        {
+            uint value = 0x80000000u | ((uint)AbilityAcquisition.Identity(receipt.Goid) << 10) | 1u;
+            packets.Add(ServerPackets.BuildInventoryItemDelete(receipt.BagSlot));
+            packets.Add(ServerPackets.BuildKnownAbilityAdd(receipt.ArchiveSlot, value));
+            if (la) packets.Add(CentralStorage.BuildUploadResult(1, true, CentralStorage.Success));
         }
 
         /// <summary>Takes one item from storage: 69 00 with the new count, or 5f with PersonalInventoryItem 0 for the last one.</summary>

@@ -64,6 +64,7 @@ namespace hds.databases.interfaces{
         void SaveInfo(WorldClient client, long exp);
         CentralStorage.Receipt MoveCentralStorage(uint character, CentralStorage.Move move);
         CentralStorage.Receipt MoveCentralStorageStack(uint character, ushort source, ushort dest, uint? splitAmount);
+        CodeStorage.UploadPlan UploadCodeStacks(uint character);
         StackMoves.Receipt SplitBagStack(uint character, StackMoves.Split split);
         StackMoves.Receipt MergeBagStack(uint character, StackMoves.Merge merge);
         TradeItem GetTradeItem(uint character, byte slot);
@@ -114,8 +115,6 @@ namespace hds.databases.interfaces{
         CollectorExchange ExchangeCollectorItems(UInt32 charId, UInt32 requiredItem, int quantity, UInt32 rewardItem, bool uniqueReward = false);
         void AddItemToInventory(UInt16 slotId, UInt32 itemGoID, int count);
         List<CodeStorage.Entry> GetCodeStorage(UInt32 charId);
-        UInt16 GetNextAbilitySlot(UInt32 charId);
-        void AddCodeStorage(UInt32 charId, CodeStorage.Entry entry);
         void SetCodeStorageCount(UInt32 charId, UInt16 slot, int count);
         HashSet<UInt32> GetLearnedRecipes(UInt32 charId);
         Crafting.DecompileResult DecompileItem(uint charId, ushort slot, byte toolSlot, uint expectedGoid,

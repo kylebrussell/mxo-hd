@@ -123,10 +123,24 @@ public class CodeStorageTests
         Assert.Empty(plan.ClearedBagSlots);
         Assert.Equal(new[] { new KeyValuePair<ushort, int>(0x28, 4) }, plan.ShrunkBagSlots.ToArray());
         Assert.Equal(128, plan.Updated.Single().Count);
+        Assert.True(plan.HasRemainder);
 
         var none = CodeStorage.PlanUpload(new[] { Item(0x28, 7339, 5) }, new[] { Stored(0x192, 7339, 128) }, 0x200);
         Assert.Equal(0, none.ItemsMoved);
         Assert.Empty(none.Updated);
+        Assert.True(none.HasRemainder);
+    }
+
+    [Fact]
+    public void FullArchiveLeavesNewKindsInTheBag()
+    {
+        var plan = CodeStorage.PlanUpload(new[] { Item(3, 7332, 10) }, Array.Empty<CodeStorage.Entry>(),
+            CentralStorage.Slots, Enumerable.Range(0, CentralStorage.Slots));
+
+        Assert.Empty(plan.Added);
+        Assert.Empty(plan.ClearedBagSlots);
+        Assert.Equal(0, plan.ItemsMoved);
+        Assert.True(plan.HasRemainder);
     }
 
     [Fact]

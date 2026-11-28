@@ -15,6 +15,53 @@ namespace hds.databases
         public CentralStorage.Receipt MoveCentralStorageStack(uint character, ushort source, ushort dest, uint? splitAmount) =>
             TransferStorage(character, null, source, dest, splitAmount);
 
+        public CodeStorage.UploadPlan UploadCodeStacks(uint character)
+        {
+            try
+            {
+                using var connection = new MySqlConnection(connectionString);
+                connection.Open();
+                using var tx = connection.BeginTransaction();
+                using (var owner = new MySqlCommand("SELECT charId FROM characters WHERE charId=@character FOR UPDATE", connection, tx))
+                {
+                    owner.Parameters.AddWithValue("@character", character);
+                    if (owner.ExecuteScalar() == null) return null;
+                }
+
+                var bag = ReadLockedBagStacks(tx, character);
+                if (bag == null) return null;
+                var archive = ReadLockedArchive(tx, character);
+                var items = bag.Select(row => new Crafting.InventoryItem((ushort)row.Key, row.Value.Item.Goid, row.Value.Item.Count));
+                var stored = archive.Where(row => row.Value.Entry.Kind == CentralStorage.Kind.Code)
+                    .Select(row => new CodeStorage.Entry((ushort)row.Key, row.Value.Entry.Goid, row.Value.Entry.Count));
+                ushort nextSlot = (ushort)(archive.Keys.DefaultIfEmpty(-1).Max() + 1);
+                var plan = CodeStorage.PlanUpload(items, stored, nextSlot, archive.Keys);
+
+                foreach (ushort slot in plan.ClearedBagSlots)
+                {
+                    using var change = new MySqlCommand(null, connection, tx);
+                    if (!WriteBagCount(change, bag[slot].Id, 0)) return null;
+                }
+                foreach (var stack in plan.ShrunkBagSlots)
+                {
+                    using var change = new MySqlCommand(null, connection, tx);
+                    if (!WriteBagCount(change, bag[stack.Key].Id, stack.Value)) return null;
+                }
+                foreach (var entry in plan.Updated)
+                    if (!WriteStorageCount(tx, character, entry.Slot, archive[entry.Slot].Id, entry.Goid, entry.Count)) return null;
+                foreach (var entry in plan.Added)
+                    if (!WriteStorageCount(tx, character, entry.Slot, null, entry.Goid, entry.Count)) return null;
+
+                tx.Commit();
+                return plan;
+            }
+            catch (DbException error)
+            {
+                Output.WriteDebugLog($"[CODE STORAGE] Bulk upload rolled back char={character}: {error.Message}");
+                return null;
+            }
+        }
+
         private CentralStorage.Receipt TransferStorage(uint character, CentralStorage.Move move,
             ushort source, ushort dest, uint? splitAmount)
         {
