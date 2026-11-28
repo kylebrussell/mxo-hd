@@ -69,6 +69,10 @@ Each request is answered in the order shown:
 - An unknown ability's code is learned in a free slot, as the bulk upload does (`5e` with the ability value, `81 18 01 01`).
 
 **Taking an entry out:**
+- Move transfers stored Code Bits and fragments. An item code stays in the
+  archive for **Compile**, which uses one charge and the normal Info quote.
+  This also applies to bought and de-listed marketplace codes stored with
+  the same archive flag as bits and fragments.
 - It takes as much as one bag slot holds (64).
 - With `6b` it joins the lowest bag stack of the same item that has room, otherwise it takes the first free bag slot.
 
@@ -124,6 +128,17 @@ transfer the three Code Bit 2 to archive slot 518 (5 to 8) and create a
 new archive row with nine Code Bit 1. A third Upload leaves both stacks
 unchanged. The headless replay also lifts the database constraint and
 retries the exact original request with all ten Code Bit 1.
+
+## Item-code compile check
+
+Use `central-storage-compile-item-code` at Mara Central booth 152
+(17000,495,2300). In the Loading Area, a Move request for the Lock Pick
+code in slot 400 gives a Compile notice and keeps its two charges and the
+500 Info balance. Move the Code Bit 1 stack from slot 401 as a control.
+In **Equipment > Code Archive**, each **Compile** makes one Lock Pick
+and costs 120 Info. The last compile removes the code. The headless
+regression checks both Move destination forms and repeats Compile once
+after depletion to check that it cannot produce another item.
 
 ## Tests
 

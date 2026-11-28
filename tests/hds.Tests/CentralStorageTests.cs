@@ -141,6 +141,8 @@ public class CentralStorageTests
         Assert.Equal(CentralStorage.InvalidStorageLocation, Download(ToBag(0x208), Bag(), Storage()).Status);
         Assert.Equal(CentralStorage.StorageEmpty, Download(ToBag(9), Bag(), Storage()).Status);
         Assert.Equal(CentralStorage.InvalidStorageItem, Download(ToBag(1), Bag(), Storage()).Status);
+        Assert.Equal(CentralStorage.InvalidItemType, Download(ToBag(9), Bag(), Storage((9, 4, 2))).Status);
+        Assert.Equal(CentralStorage.InvalidItemType, Download(ToBag(9, 5), Bag(), Storage((9, 2399, 2))).Status);
         Assert.Equal(CentralStorage.InvalidBagLocation, Download(ToBag(9, 97), Bag(), Storage((9, CodeBit1, 1))).Status);
         Assert.Equal(CentralStorage.BagNotEmpty, Download(ToBag(9, 2), Bag((2, Shirt, 1)), Storage((9, CodeBit1, 1))).Status);
         Assert.Equal(CentralStorage.BagFull, Download(ToBag(9, 2), Bag((2, CodeBit1, 64)), Storage((9, CodeBit1, 1))).Status);

@@ -247,7 +247,8 @@ namespace hds
         }
 
         /// <summary>
-        /// 62 with PersonalInventoryItem 0: as much of the storage entry as one bag slot holds, into the bag. With no destination
+        /// 62 with PersonalInventoryItem 0: as much stored code material as one bag slot holds, into the bag. Item codes
+        /// remain available for Compile. With no destination
         /// (6b) it joins the lowest bag stack of the same item with room, otherwise the first free bag slot. Onto a stack of the
         /// same item it adds what fits; another item there is refused.
         /// </summary>
@@ -258,6 +259,7 @@ namespace hds
             Entry entry = storageAt(move.Source);
             if (entry.Kind == Kind.Empty) return Plan.Refuse(StorageEmpty);
             if (entry.Kind == Kind.Ability) return Plan.Refuse(InvalidStorageItem);
+            if (!CodeStorage.IsUploadable(entry.Goid)) return Plan.Refuse(InvalidItemType);
             int max = BagMax(entry.Goid);
 
             int target;

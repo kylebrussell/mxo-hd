@@ -101,6 +101,10 @@ namespace hds
             Output.WriteDebugLog($"[CENTRAL STORAGE] Move refused char={publication.Character}: {CentralStorage.NameOf(status)}");
             string notice = result.RolledBack ? "The storage move could not be saved. Your items were kept." :
                 "You can't do that: " + CentralStorage.Describe(status) + ".";
+            if (!upload && status == CentralStorage.InvalidItemType)
+                notice = OrdinaryItemCode.CanMaterialize(CraftingRules.Find(result.Goid))
+                    ? "Use Compile in the Code Archive to turn this code into an item. Your code was kept."
+                    : "Only stored Code Bits and code fragments can be moved into your bag.";
             byte[] message = ServerPackets.BuildSystemChatMessage(notice, "BROADCAST");
             byte[][] packets;
             if (!upload) packets = new[] { message };
