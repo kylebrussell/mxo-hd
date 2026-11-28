@@ -16,7 +16,7 @@ public sealed class CentralStorageCompileItemCodeMode : NativeQaMode
             "CSR starts at verified Mara Central booth 152 (17000,495,2300) with 500 Info and an empty bag. Right-click the booth > Loading Area > confirm. Open Central Storage > Equipment.",
             "Select Lock Pick on the archive side and click Move =>. Expect 62 90 01 01 00 00, 5f 08 02 00 (cursor release), and 'Use Compile in the Code Archive'. Check two charges, empty bag, and 500 Info.",
             "In the same session, select Code Bit 1 x3 in the same window and click Move =>. Expect 62 for slot 401, archive 5f 91 01 00 and a bag 5e, all three bits in the bag, and 500 Info.",
-            "In Equipment > Code Archive, select the two-charge Lock Pick code and click Compile once. Expect 60 for slot 400 (Item may be zero), 69 00 for one remaining charge, a single Lock Pick bag add, 61 00 and 380 Info. Compile once more for archive 5f, a second Lock Pick and 260 Info."
+            "In Equipment > Code Archive, select the two-charge Lock Pick code and click Compile once. Expect 60 for slot 400 (Item may be zero), 69 00 for one remaining charge, a single Lock Pick bag add, 61 00 and 400 Info. Compile once more for archive 5f, a second Lock Pick and 300 Info."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)

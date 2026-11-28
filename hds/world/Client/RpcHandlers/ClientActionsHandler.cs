@@ -293,8 +293,8 @@ namespace hds
             var item = CraftingRules.Find(goid);
             bool ordinary = inLoadingArea && !uploadable && OrdinaryItemCode.CanMaterialize(item);
             if ((!uploadable && !ordinary) || item == null) return 1;
-            long cost = ordinary ? OrdinaryItemCode.Cost(item, 0) :
-                CraftingRules.InfoCost(item, inLoadingArea ? 0 : CraftingHandler.Skill(client, 530));
+            long cost = inLoadingArea ? CraftingRules.LoadingAreaCompileCost(item) :
+                CraftingRules.InfoCost(item, CraftingHandler.Skill(client, 530));
             ClientActionRequests.Materialized transfer;
             try
             {

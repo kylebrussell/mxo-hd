@@ -40,7 +40,7 @@ namespace hds
             var item = CraftingRules.Find(archived.Goid);
             if (!OrdinaryItemCode.CanMaterialize(item)) return false;
 
-            long price = OrdinaryItemCode.Cost(item, 0);
+            long price = CraftingRules.LoadingAreaCompileCost(item);
             ClientActionRequests.Materialized materialized;
             try { materialized = db.MaterializeOrdinaryItemCode(character, archived, null, price); }
             catch (System.Data.Common.DbException ex)

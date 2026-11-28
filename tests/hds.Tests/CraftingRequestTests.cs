@@ -125,6 +125,16 @@ public class CraftingRequestTests
     }
 
     [Fact]
+    public void LoadingAreaCompileUsesTheStockQuoteAndFallback()
+    {
+        Assert.Equal(7, CraftingRules.LoadingAreaCompileCost(CraftingRules.Find(2399)));
+        Assert.Equal(100, CraftingRules.LoadingAreaCompileCost(CraftingRules.Find(4)));
+        Assert.Equal(10, CraftingRules.LoadingAreaCompileCost(CraftingRules.Find(7332)));
+        Assert.Equal(100, CraftingRules.LoadingAreaCompileCost(new CraftingRules.Item()));
+        Assert.Equal(0, CraftingRules.LoadingAreaCompileCost(new CraftingRules.Item { Price = 9 }));
+    }
+
+    [Fact]
     public void FullBagPreflightConsidersFreedIngredientsAndStackRoom()
     {
         var bag = Enumerable.Range(1, 96).Select(i => new Crafting.InventoryItem((ushort)i, 1271)).ToList();

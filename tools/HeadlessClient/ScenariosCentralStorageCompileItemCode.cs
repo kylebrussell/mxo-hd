@@ -56,16 +56,16 @@ public static partial class Scenarios
         await player.WaitForRpcAsync($"69 00 90 01 {Le(CodeStorage.Pack(ArchiveLockPick, 1))} 00 00");
         await player.WaitForRpcAsync("5e ?? ?? 04 00 00 00");
         await player.WaitForRpcAsync("61 00");
-        await CheckItemCode(1, 1, 380);
+        await CheckItemCode(1, 1, 400);
         player.SendRpc(compile);
         await player.WaitForRpcAsync("5f 90 01 00");
         await player.WaitForRpcAsync("5e ?? ?? 04 00 00 00");
         await player.WaitForRpcAsync("61 00");
-        await CheckItemCode(0, 2, 260);
+        await CheckItemCode(0, 2, 300);
 
         player.SendRpc(compile);
         await player.WaitForRpcAsync("61 01");
-        await CheckItemCode(0, 2, 260);
+        await CheckItemCode(0, 2, 300);
         Check.Equal(0, player.World.Problems.Count, "All archive and inventory records decode");
 
         async Task RefuseMove(ushort source, ushort destination, string notice)

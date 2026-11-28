@@ -7,7 +7,7 @@ public static partial class Scenarios
     private const uint RefusalLockPick = 4, RefusalRevolver = 2565;
 
     public static string LoadingAreaCompileRefusalSql(uint character) => $"""
-        UPDATE characters SET cash=100 WHERE charId={character};
+        UPDATE characters SET cash=99 WHERE charId={character};
         DELETE FROM inventory WHERE charId={character} AND slot BETWEEN 1 AND 96;
         DELETE FROM char_abilities WHERE char_id={character} AND slot IN (400,401);
         INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES
@@ -28,13 +28,13 @@ public static partial class Scenarios
         await ClientActionEnterLoadingArea(player);
 
         await Refusal(400, "61 04", "You do not have enough information to compile this code.");
-        await CheckState(100, 1, 0);
+        await CheckState(99, 1, 0);
 
         const uint filler = 942;
         string rows = string.Join(",", Enumerable.Range(1, 96).Select(slot => $"({player.CharId},{slot},{filler},1)"));
         await db.ExecuteAsync("INSERT INTO inventory(charId,slot,goid,count) VALUES " + rows);
         await Refusal(401, "61 03", "Your inventory is full. Make room to compile this code.");
-        await CheckState(100, 1, 0);
+        await CheckState(99, 1, 0);
         Check.Equal(96L, await db.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={player.CharId} " +
             $"AND slot BETWEEN 1 AND 96 AND goid={filler} AND count=1"), "The full bag is unchanged");
         await db.ExecuteAsync($"DELETE FROM inventory WHERE charId={player.CharId} AND slot BETWEEN 1 AND 96 AND goid={filler}");
@@ -43,10 +43,10 @@ public static partial class Scenarios
         await player.WaitForRpcAsync("5f 91 01 00");
         await player.WaitForRpcAsync("5e 01 00 05 0a 00 00 00 00 00 00 01");
         await player.WaitForRpcAsync("61 00");
-        await CheckState(99, 0, 1);
+        await CheckState(98, 0, 1);
 
         await Refusal(401, "61 01", "This compile requires an owned supported item code");
-        await CheckState(99, 0, 1);
+        await CheckState(98, 0, 1);
         Check.Equal(0, player.World.Problems.Count, "Compile replies stay framed");
 
         async Task Refusal(ushort slot, string reply, string notice)
