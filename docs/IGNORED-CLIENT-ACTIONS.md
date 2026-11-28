@@ -98,6 +98,7 @@ some requests incorrectly.
 | 3s | High | Faction Leave `71 01` | [Faction leave](GAMEPLAY-BREADTH-PEERS.md#atomic-faction-leave) commits the crew rank reset and member affiliations together. A refusal restores the faction panel and the crew stays affiliated. |
 | 3t | Medium | Faction roster Promote and Demote `80 80` | [Faction rank changes](GAMEPLAY-BREADTH-PEERS.md#atomic-faction-rank-changes) verify the current captain and ranks in the same transaction as the write. A failure preserves the roster and returns the stock rank error. |
 | 3u | Medium | Crew roster Make First Mate and Demote `80 87` | [Crew first mate](GAMEPLAY-BREADTH-PEERS.md#atomic-crew-first-mate-changes) checks the current captain and member when committing the role change. A failure keeps the original first mate. |
+| 3v | Medium | Marketplace Selling `81 29` | [Seller listing pages](#marketplace-selling-pages) keep the stock list responsive when a character has many listings. |
 | 4 | Medium | Mail Send and Take Attachments `81 e5` / `81 fc` | Each sends or claims attachments in one SQL transaction. Database failures and full bags return a refusal while preserving the transfer for retry. See [native mail transaction check](CLIENT-ACTIONS.md#native-mail-transaction-check). |
 | 4a | Medium | Mail Delete or Undelete and inbox close `81 f4` / `81 f6` | [Mail status writes](CLIENT-ACTIONS.md#atomic-mail-status-changes) restore the saved row on a refused change and apply inbox-close status updates as one operation. |
 | 4b | High | Mail from an ignored sender `81 e5` | [The mail transaction](CLIENT-ACTIONS.md#mail-and-ignores) checks every recipient's stored ignore list before consuming a bag item, moving Info or creating a message. |
@@ -113,6 +114,24 @@ some requests incorrectly.
 | 6b | Medium | Drag a mission item to an NPC `66` | [Hand-in](CLIENT-ACTIONS.md#item-requests-in-detail) checks the current NPC spawn and the tracked bag slot. A stale slot or wrong target keeps the item and objective intact. |
 | 7 | Low | FX completion `81 aa`, world-entry `80 be`, range `81 46` | Senders are known. No reply or authoritative state transition is established. `81 47` and `81 4a` still lack a reachable sender. |
 | 8 | Low | Local support `81 b*`, GM inspection `81 57/59/5b` | Local support and private GM text reports work. External ticket service and structured GM viewers remain open. |
+
+### Marketplace selling pages
+
+The stock Selling window opens with `81 29 00 00 00 00 01`. Its
+`81 2a` consumer at `0x622038e0` appends 24-byte rows and reads
+`MoreItems` at raw offset 4 and `Status` at 5. When `MoreItems`
+is set and there is a row, `0x622039b3` sends the last listing's ID
+with `SearchForward=1` through `0x621ff510`.
+
+The server returns up to 25 owned, unsold listings after the supplied
+ID. A 26th matching row sets `MoreItems`. Each full reply is 611
+bytes, so larger Selling lists arrive as several bounded replies.
+
+Use `marketplace-selling-pages` from the Mara Central booth
+(17000,495,2300). In Loading Area Marketplace > Selling, the 61 seeded
+listings arrive in pages of 25, 25 and 11. De-list the Lock Pick code
+priced at 1,060. It returns to Possessions for a fee of 32. Reopening
+Selling shows 60 listings in pages of 25, 25 and 10.
 
 ### Marketplace listing refusal
 

@@ -236,7 +236,7 @@ Open the stock inbox from Phone > Email. Retail also sent system mail for loot o
 | `81 1d` | No fields (take the information; the server's `81 1e` InfoAmount answers). Its sender (0x621d4ff0) is never called, jumped to or pointed at | D | not sent by this client | none |
 | `81 1a` | No fields, `viewcontainer.cpp`: closing the loot window. Server `81 1a` also closes it (retail `loot.txt:420`; client dispatcher `62179a05`) | D, C 40, U 33 | handled: close active loot selection, preserve unclaimed corpse contents | low |
 | `81 21` | Slot u8: a bag item dropped onto the open container window (the drop handler's target 15, 0x620a045b, from the window's `MLUp`); the server's `81 22` (ObjectID, InstanceData, Status) answers. Guess: putting an item into a mission container | D | handled: nearby open mission Put container; `81 22` result; generic storage remains missing | low |
-| `81 29` | Marketplace: my listings / next page (MarketplaceID, SearchForward) | D, C 7 | handled | medium |
+| `81 29` | Marketplace Selling, first page or automatic continuation (MarketplaceID, SearchForward) | D, C 7 | handled: bounded `81 2a` pages | medium |
 | `81 24` | Marketplace search | D, C 84 | handled | medium |
 | `81 26` | Marketplace buy or de-list | D, C 14 | handled: atomic sale/delivery; ordinary item codes go to the archive | medium |
 | `81 2b` | Marketplace: list an item | D, C 2 | handled: bag items and ordinary archive codes, with an [atomic listing fee](IGNORED-CLIENT-ACTIONS.md#marketplace-listing-fee) and a correlated `81 2c` result | medium |
