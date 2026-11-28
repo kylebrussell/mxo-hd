@@ -197,6 +197,25 @@ public class CentralStorageTests
     }
 
     [Fact]
+    public void SplitResolvesUniqueHighSlotsAndRejectsAmbiguousBytes()
+    {
+        var plan = CentralStorage.PlanSplit(144, 145, 3, Storage((400, CodeBit1, 6), (401, CodeBit1, 2)), () => 3);
+        Assert.Equal(((ushort)400, 3, (ushort)401, 5), (plan.SourceSlot, plan.SourceCount, plan.StorageSlot, plan.StorageCount));
+
+        var sourceCollision = CentralStorage.PlanSplit(144, 145, 3,
+            Storage((144, CodeBit1, 6), (400, CodeBit1, 6), (401, CodeBit1, 2)), () => 3);
+        Assert.Equal(CentralStorage.InvalidStorageLocation, sourceCollision.Status);
+
+        var destCollision = CentralStorage.PlanSplit(144, 145, 3,
+            Storage((400, CodeBit1, 6), (145, CodeBit1, 2), (401, CodeBit1, 2)), () => 3);
+        Assert.Equal(CentralStorage.InvalidStorageLocation, destCollision.Status);
+
+        var thirdBank = CentralStorage.PlanSplit(4, 8, 2, Storage((516, CodeBit1, 5)), () => 3);
+        Assert.Equal(((ushort)516, (ushort)8, 2, true),
+            (thirdBank.SourceSlot, thirdBank.StorageSlot, thirdBank.StorageCount, thirdBank.StorageIsNew));
+    }
+
+    [Fact]
     public void FirstFreeSlotSkipsAbilitiesAndCode()
     {
         Assert.Equal(2, CentralStorage.FirstFreeSlot(new HashSet<int> { 0, 1, 3 }));

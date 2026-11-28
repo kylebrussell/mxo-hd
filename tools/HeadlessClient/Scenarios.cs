@@ -414,6 +414,7 @@ public static partial class Scenarios
         new Scenario("loading-area-compile-refusal", LoadingAreaCompileRefusal, StillNpcs),
         new Scenario("archive-item-code-recycle", ArchiveItemCodeRecycle, StillNpcs),
         new Scenario("archive-item-code-merge", ArchiveItemCodeMerge, StillNpcs),
+        new Scenario("archive-split-slots", ArchiveSplitSlots, StillNpcs),
         new Scenario("hardline-upload-atomic", AtomicHardlineUpload, StillNpcs),
         new Scenario("subway-platform-logins-keep-car-views", SubwayPlatformLoginsKeepCarViews),
         new Scenario("large02-partial-world", Large02PartialWorld, StillNpcs),

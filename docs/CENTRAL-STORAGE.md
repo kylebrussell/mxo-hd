@@ -94,7 +94,7 @@ Each request is answered in the order shown:
 - No swaps. Retail's NOTEMPTY codes exist, and the client's storage-to-storage drop of different items does nothing. A drop onto an occupied slot of another item is refused with CENTRALSTORAGENOTEMPTY or PERSONALINVNOTEMPTY.
 - The requests are accepted only in the Loading Area, where the window exists. Anywhere else they get INVALIDINVENTORYTRANSACTION.
 - `6b` always means "any slot", although storage slot 0x6b exists. The client's own paths use it that way.
-- A split takes the client's byte slots as they come. Storage slots above 0xff can't be split, and a new character's code sits far below that.
+- A split resolves each byte to the occupied archive slot with that low byte. Ambiguous bytes are refused without changing either stack. A destination with no occupied match keeps its literal low slot, and the 6b any-slot rule is unchanged.
 
 ## Atomic moves
 
