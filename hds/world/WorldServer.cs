@@ -783,6 +783,23 @@ namespace hds
 
         internal void SendMovementUpdateToAllPlayers(SelfViewUpdate state, UInt32 charId, UInt64 entityId)
         {
+            if (state == null) return;
+            var value = new SelfViewUpdateValue(
+                state.Flags,
+                state.Action.HasValue,
+                state.Action ?? 0,
+                state.Yaw.HasValue,
+                state.Yaw ?? 0,
+                state.HasPosition,
+                state.X,
+                state.Y,
+                state.Z,
+                state.End);
+            SendMovementUpdateToAllPlayers(in value, charId, entityId);
+        }
+
+        internal void SendMovementUpdateToAllPlayers(in SelfViewUpdateValue state, UInt32 charId, UInt64 entityId)
+        {
             WorldClient current = Store.currentClient;
             uint moverDistrict = current != null && current.playerData != null && current.playerData.getCharID() == charId
                 ? current.playerData.getDistrictId()
@@ -810,7 +827,7 @@ namespace hds
                         continue;
                     }
 
-                    client.messageQueue.AddOrCoalesceMovement(view.ViewID, state);
+                    client.messageQueue.AddOrCoalesceMovement(view.ViewID, in state);
                     client.MarkFlushPending();
                 }
             }
@@ -958,10 +975,15 @@ namespace hds
 
         public void SendViewUpdateToClientsWhoHasMobSpawned(PacketContent packet, Mob mob, byte[] followingUpdate = null, bool forceFlush = false, bool deferFlush = false)
         {
-            byte[] updateData = packet.ReturnFinalPacket();
+            SendViewUpdateDataToClientsWhoHasMobSpawned(packet.ReturnFinalPacket(), mob, followingUpdate, forceFlush, deferFlush);
+        }
+
+        internal void SendViewUpdateDataToClientsWhoHasMobSpawned(byte[] updateData, Mob mob, byte[] followingUpdate = null, bool forceFlush = false, bool deferFlush = false, List<WorldClient> recipientsOverride = null)
+        {
             ulong mobEntityId = mob.getEntityId();
             ushort mobDistrict = mob.getDistrict();
-            List<WorldClient> recipients = RentClientSnapshot();
+            bool rented = recipientsOverride == null;
+            List<WorldClient> recipients = rented ? RentClientSnapshot() : recipientsOverride;
             try
             {
                 int count = recipients.Count;
@@ -980,7 +1002,7 @@ namespace hds
             }
             finally
             {
-                ReturnClientSnapshot(recipients);
+                if (rented) ReturnClientSnapshot(recipients);
             }
         }
 

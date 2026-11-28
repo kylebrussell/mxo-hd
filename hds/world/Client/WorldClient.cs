@@ -97,6 +97,24 @@ namespace hds
         internal long LastMobViewVersion;
         internal ushort LastMobViewDistrict;
         internal bool LastAllMobsSettled;
+        // Per-client steady-state caches for static booths, subways, and mission contacts (owned by ViewVisibleThread).
+        internal bool HasStaticObjectsCache;
+        internal ushort LastStaticObjectsDistrict;
+        internal double LastStaticObjectsX;
+        internal double LastStaticObjectsZ;
+        internal long LastStaticObjectsViewVersion;
+        internal bool HasSubwaysCache;
+        internal ushort LastSubwaysDistrict;
+        internal double LastSubwaysX;
+        internal double LastSubwaysZ;
+        internal long LastSubwaysViewVersion;
+        internal int LastSubwaysCount;
+        internal bool HasContactsCache;
+        internal ushort LastContactsDistrict;
+        internal double LastContactsX;
+        internal double LastContactsZ;
+        internal long LastContactsViewVersion;
+        internal object LastContactsTableRef;
 
         public WorldClient(EndPoint _Remote, Socket _socket, string _key)
         {
@@ -275,7 +293,11 @@ namespace hds
                 {
                     SequencedMessage message = (SequencedMessage)q[i];
                     // Give up on object messages the client still hasn't acked after the last allowed send.
-                    int maxSends = message.ReliableObject ? SequencedMessage.MaxReliableObjectSends : SequencedMessage.MaxObjectSends;
+                    // When ObjectResendEnabled is false, non-reliable object messages are one-shot (never resent),
+                    // so evict and recycle them after sendCounter >= 1 instead of retaining them until 10 sends.
+                    int maxSends = message.ReliableObject
+                        ? SequencedMessage.MaxReliableObjectSends
+                        : (SequencedMessage.ObjectResendEnabled ? SequencedMessage.MaxObjectSends : 1);
                     if (message.sendCounter >= maxSends)
                     {
                         if (message.ReliableObject)
@@ -1094,6 +1116,10 @@ namespace hds
             LastVisibleNonIntroducibleMobs?.Clear();
             LastVisibleNonIntroducibleMobs = null;
             LastAllMobsSettled = false;
+            HasStaticObjectsCache = false;
+            HasSubwaysCache = false;
+            HasContactsCache = false;
+            LastContactsTableRef = null;
         }
 
         public void processPacket(byte[] packet)

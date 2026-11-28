@@ -21,8 +21,15 @@ namespace hds
             while (true)
             {
                 long tickStart = Environment.TickCount64;
-                SnapshotClientsForFlush(clients);
-                FlushClientBatch(clients, parallelOptions);
+                try
+                {
+                    SnapshotClientsForFlush(clients);
+                    FlushClientBatch(clients, parallelOptions);
+                }
+                catch (Exception ex)
+                {
+                    Output.WriteLine("[FLUSH] Flush pass failed: " + ex);
+                }
 
                 long elapsed = Environment.TickCount64 - tickStart;
                 int sleepMs = WorldClient.FlushIntervalMs - (int)elapsed;

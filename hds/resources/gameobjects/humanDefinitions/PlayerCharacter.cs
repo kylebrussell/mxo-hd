@@ -43,7 +43,7 @@ namespace hds
 		/// </summary>
 		public int parseAutoView(ref byte[] buffer, int _offset)
 		{
-			if (!SelfViewEntry.TryParse(buffer, _offset, out SelfViewEntry entry, out string failure))
+			if (!SelfViewEntry.TryParseValue(buffer, _offset, out SelfViewEntryValue entry, out string failure))
 			{
 				byte[] rest = new byte[Math.Max(0, buffer.Length - _offset)];
 				ArrayUtils.copy(buffer, _offset, rest, 0, rest.Length);
@@ -53,9 +53,9 @@ namespace hds
 				return buffer.Length;
 			}
 
-			SelfViewUpdate state = entry.State;
-			if (state != null)
+			if (entry.HasState)
 			{
+				SelfViewUpdateValue state = entry.State;
 				if (state.HasPosition && (!state.PositionInWorldUnits || !ControlActions.CanMove(Store.currentClient)))
 				{
 					if (!state.PositionInWorldUnits)
@@ -66,13 +66,13 @@ namespace hds
 				#if DEBUG
 				Output.WriteLine("[MPM] Parsing selfview Attributes");
 				#endif
-				if (state.Action.HasValue)
+				if (state.HasAction)
 				{
-					Action.setValue(state.Action.Value);
+					Action.setValue(state.Action);
 				}
-				if (state.Yaw.HasValue)
+				if (state.HasYaw)
 				{
-					YawInterval.setValue(state.Yaw.Value);
+					YawInterval.setValue(state.Yaw);
 				}
 				if (state.HasPosition)
 				{
@@ -86,10 +86,10 @@ namespace hds
 				}
 
 				// Other players see this player through a view of their own; the update goes there unchanged
-				// (less the echoed 0x20 counter). Forward directly from SelfViewUpdate without allocating byte[].
+				// (less the echoed 0x20 counter). Forward directly from SelfViewUpdateValue without allocating.
 				if ((state.Flags & ~SelfViewUpdate.Flag20) != 0)
 				{
-					ForwardStateToOthers(state);
+					ForwardStateToOthers(in state);
 				}
 			}
 
@@ -103,9 +103,9 @@ namespace hds
 			return entry.End;
 		}
 
-		private static void ForwardStateToOthers(SelfViewUpdate state)
+		private static void ForwardStateToOthers(in SelfViewUpdateValue state)
 		{
-			Store.world.SendMovementUpdateToAllPlayers(state, Store.currentClient.playerData.getCharID(), Store.currentClient.playerData.getEntityId());
+			Store.world.SendMovementUpdateToAllPlayers(in state, Store.currentClient.playerData.getCharID(), Store.currentClient.playerData.getEntityId());
 		}
 		
         internal byte[] GetFullSelfViewAttributeGroups()

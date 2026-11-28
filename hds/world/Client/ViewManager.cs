@@ -509,7 +509,7 @@ namespace hds
                     else
                     {
                         if (view.staticObject != null || view.GoID == HardlineBooths.PhoneBoothType ||
-                            view.GoID == 6568 || view.GoID == 8400) continue;
+                            view.GoID == 6568 || view.GoID == 8400 || view.GoID == MissionContactNpcs.ContactGoid) continue;
                         if (!mobsByEntity.TryGetValue(view.entityId, out mob)) continue;
                         view.MobRef = mob;
                     }
@@ -549,6 +549,11 @@ namespace hds
                     Mob mob = view.MobRef;
                     if (mob != null)
                     {
+                        bool alreadySeen = mob.LastVisiblePassId == visiblePassId;
+                        if (alreadySeen && (isDead || targetView == 0 || view.ViewID != targetView))
+                        {
+                            continue;
+                        }
                         if (worldCacheGeneration != 0)
                         {
                             if (mob.WorldCacheGeneration != worldCacheGeneration) continue;
@@ -562,7 +567,7 @@ namespace hds
                     {
                         // Skip static booth, subway, and signpost views before probing the 7,000-entry mob dictionary.
                         if (view.staticObject != null || view.GoID == HardlineBooths.PhoneBoothType ||
-                            view.GoID == 6568 || view.GoID == 8400) continue;
+                            view.GoID == 6568 || view.GoID == 8400 || view.GoID == MissionContactNpcs.ContactGoid) continue;
                         if (!mobs.TryGetValue(view.entityId, out mob)) continue;
                         view.MobRef = mob;
                     }

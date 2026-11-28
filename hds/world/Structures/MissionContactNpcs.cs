@@ -201,50 +201,20 @@ namespace hds
             for (int ci = 0; ci < clients.Count; ci++)
             {
                 WorldClient client = clients[ci];
-                if (client == null || !client.Alive || !client.playerData.getOnWorld() || client.playerData.waitForRPCShutDown)
+                if (client == null)
                 {
+                    continue;
+                }
+                if (!client.Alive || !client.playerData.getOnWorld() || client.playerData.waitForRPCShutDown)
+                {
+                    client.HasContactsCache = false;
                     continue;
                 }
 
                 double px = 0, py = 0, pz = 0;
                 NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref px, ref py, ref pz);
                 UInt16 district = (UInt16)client.playerData.getDistrictId();
-                keep.Clear();
-                if (byDistrict.TryGetValue(district, out var districtSpots))
-                {
-                    for (int i = 0; i < districtSpots.Length; i++)
-                    {
-                        MissionContactSpot spot = districtSpots[i].Spot;
-                        double dx = spot.x - px, dz = spot.z - pz, distSq = dx * dx + dz * dz;
-                        if (distSq > DespawnRangeSq)
-                        {
-                            continue; // neither kept nor spawned: no view lookup needed
-                        }
-
-                        UInt64 entity = EntityId(spot);
-                        ClientView existing = client.viewMan.FindViewForEntity(entity);
-                        if (existing != null && existing.viewCreated)
-                        {
-                            keep.Add(entity);
-                        }
-                        else if (distSq <= SpawnRangeSq)
-                        {
-                            keep.Add(entity);
-                            new ServerPackets().SendSpawnGameObject(client, BuildContactObject(spot), entity);
-                        }
-                    }
-                }
-
-                client.viewMan.CollectStaleViewsByGoId(ContactGoid, keep, stale);
-                for (int i = 0; i < stale.Count; i++)
-                {
-                    ClientView view = stale[i];
-                    if (view.entityId >= EntityBase && view.entityId < EntityBase + 100000)
-                    {
-                        new ServerPackets().sendDeleteViewPacket(client, view.ViewID);
-                        client.viewMan.removeViewByViewId(view.ViewID);
-                    }
-                }
+                CheckClientViews(client, px, pz, district, byDistrict, keep, stale);
             }
             }
             finally
@@ -252,6 +222,102 @@ namespace hds
                 keep.Clear();
                 stale.Clear();
             }
+        }
+
+        internal static void CheckViews(WorldThreads.PlayerSample[] samples, int sampleCount)
+        {
+            var byDistrict = GetSpotsByDistrict();
+            HashSet<UInt64> keep = keepScratch ?? (keepScratch = new HashSet<UInt64>());
+            List<ClientView> stale = staleScratch ?? (staleScratch = new List<ClientView>());
+            try
+            {
+            for (int si = 0; si < sampleCount; si++)
+            {
+                ref readonly WorldThreads.PlayerSample sample = ref samples[si];
+                WorldClient client = sample.Client;
+                if (client == null)
+                {
+                    continue;
+                }
+                if (!sample.Eligible)
+                {
+                    client.HasContactsCache = false;
+                    continue;
+                }
+
+                CheckClientViews(client, sample.X, sample.Z, (UInt16)sample.District, byDistrict, keep, stale);
+            }
+            }
+            finally
+            {
+                keep.Clear();
+                stale.Clear();
+            }
+        }
+
+        private static void CheckClientViews(
+            WorldClient client,
+            double px,
+            double pz,
+            UInt16 district,
+            Dictionary<UInt16, (MissionContactSpot Spot, MissionContact Contact)[]> byDistrict,
+            HashSet<UInt64> keep,
+            List<ClientView> stale)
+        {
+            long viewVer = client.viewMan.VersionLockFree;
+            if (client.HasContactsCache &&
+                client.LastContactsDistrict == district &&
+                client.LastContactsX == px &&
+                client.LastContactsZ == pz &&
+                client.LastContactsViewVersion == viewVer &&
+                ReferenceEquals(client.LastContactsTableRef, byDistrict))
+            {
+                return;
+            }
+
+            keep.Clear();
+            if (byDistrict.TryGetValue(district, out var districtSpots))
+            {
+                for (int i = 0; i < districtSpots.Length; i++)
+                {
+                    MissionContactSpot spot = districtSpots[i].Spot;
+                    double dx = spot.x - px, dz = spot.z - pz, distSq = dx * dx + dz * dz;
+                    if (distSq > DespawnRangeSq)
+                    {
+                        continue; // neither kept nor spawned: no view lookup needed
+                    }
+
+                    UInt64 entity = EntityId(spot);
+                    ClientView existing = client.viewMan.FindViewForEntity(entity);
+                    if (existing != null && existing.viewCreated)
+                    {
+                        keep.Add(entity);
+                    }
+                    else if (distSq <= SpawnRangeSq)
+                    {
+                        keep.Add(entity);
+                        new ServerPackets().SendSpawnGameObject(client, BuildContactObject(spot), entity);
+                    }
+                }
+            }
+
+            client.viewMan.CollectStaleViewsByGoId(ContactGoid, keep, stale);
+            for (int i = 0; i < stale.Count; i++)
+            {
+                ClientView view = stale[i];
+                if (view.entityId >= EntityBase && view.entityId < EntityBase + 100000)
+                {
+                    new ServerPackets().sendDeleteViewPacket(client, view.ViewID);
+                    client.viewMan.removeViewByViewId(view.ViewID);
+                }
+            }
+
+            client.LastContactsDistrict = district;
+            client.LastContactsX = px;
+            client.LastContactsZ = pz;
+            client.LastContactsViewVersion = client.viewMan.VersionLockFree;
+            client.LastContactsTableRef = byDistrict;
+            client.HasContactsCache = true;
         }
 
         /// <summary>A contact's view was used (retail: 80 c7 &lt;view&gt; &lt;spawn&gt; 02 00): their mission list. False if it isn't one.</summary>

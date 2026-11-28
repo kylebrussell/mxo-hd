@@ -42,40 +42,98 @@ namespace hds
         private long receiptLogicalSequence;
         internal int ObjectReceiptCount {get{lock(receiptSync)return receipts.Count;}}
         // Optional observer only: every SUCCESSFULLY dispatched packet advances the unambiguous 12-bit window.
-        internal void RecordDispatchedReceipts(ushort sequence,System.Collections.Generic.IEnumerable<SequencedMessage> messages)
+        internal void RecordDispatchedReceipts(ushort sequence, List<SequencedMessage> messages)
         {
-            sequence=(ushort)(sequence&0xfff);
-            lock(receiptSync)
+            sequence = (ushort)(sequence & 0xfff);
+            lock (receiptSync)
             {
-                if(receiptSequenceKnown)
+                if (receiptSequenceKnown)
                 {
-                    int delta=(sequence-receiptLastSequence)&0xfff;
-                    if(delta==0)
+                    int delta = (sequence - receiptLastSequence) & 0xfff;
+                    if (delta == 0)
                     {
-                        if(receipts.Count>0)
+                        if (receipts.Count > 0)
                         {
-                            receipts.RemoveWhere(r=>r.Finished);
+                            receipts.RemoveWhere(r => r.Finished);
                             Volatile.Write(ref activeReceiptCount, receipts.Count);
                         }
                         return;
                     }
-                    if(delta>=0x800)
+                    if (delta >= 0x800)
                     {
-                        if(receipts.Count>0)
+                        if (receipts.Count > 0)
                         {
-                            foreach(var r in receipts)r.Cancel();
+                            foreach (var r in receipts) r.Cancel();
                             receipts.Clear();
                             Volatile.Write(ref activeReceiptCount, 0);
                         }
-                        receiptLogicalSequence=0;
+                        receiptLogicalSequence = 0;
+                        receiptSequenceKnown = false;
+                        return;
                     }
-                    else receiptLogicalSequence+=delta;
+                    receiptLogicalSequence += delta;
                 }
-                receiptSequenceKnown=true;receiptLastSequence=sequence;
-                if(receipts.Count==0) return;
-                foreach(var r in receipts)r.Advance(receiptLogicalSequence);
-                foreach(var message in messages)message.ObjectReceipt?.Dispatched(sequence,receiptLogicalSequence);
-                receipts.RemoveWhere(r=>r.Finished);
+                receiptSequenceKnown = true;
+                receiptLastSequence = sequence;
+                if (receipts.Count == 0) return;
+                foreach (var r in receipts) r.Advance(receiptLogicalSequence);
+                if (messages != null)
+                {
+                    for (int i = 0; i < messages.Count; i++)
+                    {
+                        messages[i].ObjectReceipt?.Dispatched(sequence, receiptLogicalSequence);
+                    }
+                }
+                receipts.RemoveWhere(r => r.Finished);
+                Volatile.Write(ref activeReceiptCount, receipts.Count);
+            }
+        }
+
+        internal void RecordDispatchedReceipts(ushort sequence, System.Collections.Generic.IEnumerable<SequencedMessage> messages)
+        {
+            if (messages is List<SequencedMessage> list)
+            {
+                RecordDispatchedReceipts(sequence, list);
+                return;
+            }
+            sequence = (ushort)(sequence & 0xfff);
+            lock (receiptSync)
+            {
+                if (receiptSequenceKnown)
+                {
+                    int delta = (sequence - receiptLastSequence) & 0xfff;
+                    if (delta == 0)
+                    {
+                        if (receipts.Count > 0)
+                        {
+                            receipts.RemoveWhere(r => r.Finished);
+                            Volatile.Write(ref activeReceiptCount, receipts.Count);
+                        }
+                        return;
+                    }
+                    if (delta >= 0x800)
+                    {
+                        if (receipts.Count > 0)
+                        {
+                            foreach (var r in receipts) r.Cancel();
+                            receipts.Clear();
+                            Volatile.Write(ref activeReceiptCount, 0);
+                        }
+                        receiptLogicalSequence = 0;
+                        receiptSequenceKnown = false;
+                        return;
+                    }
+                    receiptLogicalSequence += delta;
+                }
+                receiptSequenceKnown = true;
+                receiptLastSequence = sequence;
+                if (receipts.Count == 0) return;
+                foreach (var r in receipts) r.Advance(receiptLogicalSequence);
+                if (messages != null)
+                {
+                    foreach (var message in messages) message.ObjectReceipt?.Dispatched(sequence, receiptLogicalSequence);
+                }
+                receipts.RemoveWhere(r => r.Finished);
                 Volatile.Write(ref activeReceiptCount, receipts.Count);
             }
         }
@@ -339,7 +397,12 @@ namespace hds
         internal SequencedMessage AddReliableObject(byte[] messageBlock, int world, long transport,
             SequencedMessage prerequisite = null, ObjectMessageReceipt receipt = null)
         {
-            if (receipt != null) lock (receiptSync) { receipts.RemoveWhere(r => r.Finished); receipts.Add(receipt); Volatile.Write(ref activeReceiptCount, receipts.Count); }
+            if (receipt != null) lock (receiptSync)
+            {
+                receipts.RemoveWhere(r => r.Finished);
+                receipts.Add(receipt);
+                Volatile.Write(ref activeReceiptCount, receipts.Count);
+            }
             SequencedMessage message = new SequencedMessage(messageBlock)
             {
                 ObjectReceipt = receipt,
@@ -383,7 +446,12 @@ namespace hds
         private void AddObject(byte[] messageBlock,bool isTimed,ObjectMessageReceipt receipt)
         {
             if(MissionOutput.Stage(this,messageBlock,true,isTimed,receipt))return;
-            if(receipt!=null)lock(receiptSync){receipts.RemoveWhere(r=>r.Finished);receipts.Add(receipt);Volatile.Write(ref activeReceiptCount, receipts.Count);}
+            if(receipt!=null)lock(receiptSync)
+            {
+                receipts.RemoveWhere(r=>r.Finished);
+                receipts.Add(receipt);
+                Volatile.Write(ref activeReceiptCount, receipts.Count);
+            }
             SequencedMessage message = new SequencedMessage(messageBlock) {ObjectReceipt=receipt};
             message.isTimed = isTimed;
             lock (ObjectMessagesQueue.SyncRoot)
@@ -478,6 +546,32 @@ namespace hds
             }
 
             AddOrCoalesceMovementCore(viewId, newFlags, state.Action, state.Yaw, hasPos, pos0, pos1, pos2);
+        }
+
+        /// <summary>Zero-allocation overload reading movement fields directly from value-type <see cref="SelfViewUpdateValue"/>.</summary>
+        internal void AddOrCoalesceMovement(ushort viewId, in SelfViewUpdateValue state)
+        {
+            byte newFlags = (byte)(state.Flags & ~SelfViewUpdate.Flag20);
+            if (newFlags == 0) return;
+
+            uint pos0 = 0, pos1 = 0, pos2 = 0;
+            bool hasPos = state.HasPosition;
+            if (hasPos)
+            {
+                pos0 = BitConverter.SingleToUInt32Bits(state.X);
+                pos1 = BitConverter.SingleToUInt32Bits(state.Y);
+                pos2 = BitConverter.SingleToUInt32Bits(state.Z);
+            }
+
+            AddOrCoalesceMovementCore(
+                viewId,
+                newFlags,
+                state.HasAction ? (byte?)state.Action : null,
+                state.HasYaw ? (byte?)state.Yaw : null,
+                hasPos,
+                pos0,
+                pos1,
+                pos2);
         }
 
         private void AddOrCoalesceMovementCore(ushort viewId, byte newFlags, byte? action, byte? yaw, bool hasPos, uint pos0, uint pos1, uint pos2)

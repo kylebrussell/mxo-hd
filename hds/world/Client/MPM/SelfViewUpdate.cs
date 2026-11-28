@@ -220,6 +220,81 @@ namespace hds
             return true;
         }
 
+        /// <summary>
+        /// Zero-allocation value-type parser for the hot inbound movement path (<see cref="PlayerCharacter.parseAutoView"/>).
+        /// Produces identical validation and field values to <see cref="TryParse(byte[], int, out SelfViewEntry, out string)"/>
+        /// without allocating <see cref="SelfViewEntry"/> or <see cref="SelfViewUpdate"/> heap objects.
+        /// </summary>
+        internal static bool TryParseValue(byte[] buffer, int offset, out SelfViewEntryValue entry, out string failure)
+        {
+            entry = default;
+            failure = null;
+            if (buffer == null || offset < 0 || offset >= buffer.Length)
+            {
+                failure = "no data";
+                return false;
+            }
+
+            byte subView = buffer[offset];
+            if (subView == 0 || (subView & ~(PartState | PartNames)) != 0)
+            {
+                failure = "unknown sub-view " + subView.ToString("x2");
+                return false;
+            }
+
+            int pos = offset + 1;
+            bool hasState = false;
+            SelfViewUpdateValue state = default;
+
+            if ((subView & PartState) != 0)
+            {
+                if (!SelfViewUpdateValue.TryParse(buffer, pos, out state))
+                {
+                    failure = "state flags " + (pos < buffer.Length ? buffer[pos].ToString("x2") : "missing");
+                    return false;
+                }
+                hasState = true;
+                pos = state.End;
+            }
+
+            byte[] lastName = null;
+            byte[] firstName = null;
+            if ((subView & PartNames) != 0)
+            {
+                if (pos >= buffer.Length || buffer[pos] != NamesFlags)
+                {
+                    failure = "name flags " + (pos < buffer.Length ? buffer[pos].ToString("x2") : "missing");
+                    return false;
+                }
+                pos++;
+                lastName = ReadPrefixed(buffer, ref pos);
+                firstName = lastName == null ? null : ReadPrefixed(buffer, ref pos);
+                if (firstName == null)
+                {
+                    failure = "names cut short";
+                    return false;
+                }
+            }
+
+            if (pos != buffer.Length)
+            {
+                if (pos + 2 > buffer.Length)
+                {
+                    failure = "trailing byte after entry";
+                    return false;
+                }
+                int nextView = buffer[pos] | (buffer[pos + 1] << 8);
+                if (nextView != 0 && nextView != 2)
+                {
+                    failure = "unexpected bytes after entry";
+                    return false;
+                }
+            }
+
+            entry = new SelfViewEntryValue(subView, hasState, state, lastName, firstName, offset, pos);
+            return true;
+        }
+
         private static byte[] ReadPrefixed(byte[] buffer, ref int pos)
         {
             if (pos >= buffer.Length)
@@ -235,6 +310,116 @@ namespace hds
             Array.Copy(buffer, pos + 1, value, 0, length);
             pos += 1 + length;
             return value;
+        }
+    }
+
+    internal readonly struct SelfViewUpdateValue
+    {
+        public readonly byte Flags;
+        public readonly bool HasAction;
+        public readonly byte Action;
+        public readonly bool HasYaw;
+        public readonly byte Yaw;
+        public readonly bool HasPosition;
+        public readonly float X;
+        public readonly float Y;
+        public readonly float Z;
+        public readonly int End;
+
+        public SelfViewUpdateValue(byte flags, bool hasAction, byte action, bool hasYaw, byte yaw, bool hasPosition, float x, float y, float z, int end)
+        {
+            Flags = flags;
+            HasAction = hasAction;
+            Action = action;
+            HasYaw = hasYaw;
+            Yaw = yaw;
+            HasPosition = hasPosition;
+            X = x;
+            Y = y;
+            Z = z;
+            End = end;
+        }
+
+        public bool PositionInWorldUnits => FitsWorldUnit(X) && FitsWorldUnit(Y) && FitsWorldUnit(Z);
+
+        private static bool FitsWorldUnit(double coordinate) => coordinate >= int.MinValue && coordinate <= int.MaxValue;
+
+        public static bool TryParse(byte[] buffer, int offset, out SelfViewUpdateValue update)
+        {
+            update = default;
+            if (buffer == null || offset < 0 || offset >= buffer.Length)
+            {
+                return false;
+            }
+
+            byte flags = buffer[offset];
+            if ((flags & ~SelfViewUpdate.KnownFlags) != 0)
+            {
+                return false;
+            }
+
+            int pos = offset + 1;
+            if ((flags & SelfViewUpdate.Flag20) != 0)
+            {
+                if (pos + 1 > buffer.Length) return false;
+                pos++;
+            }
+
+            bool hasAction = false;
+            byte action = 0;
+            if ((flags & SelfViewUpdate.FlagAction) != 0)
+            {
+                if (pos + 1 > buffer.Length) return false;
+                hasAction = true;
+                action = buffer[pos++];
+            }
+
+            bool hasYaw = false;
+            byte yaw = 0;
+            if ((flags & SelfViewUpdate.FlagYaw) != 0)
+            {
+                if (pos + 1 > buffer.Length) return false;
+                hasYaw = true;
+                yaw = buffer[pos++];
+            }
+
+            bool hasPosition = false;
+            float x = 0f, y = 0f, z = 0f;
+            if ((flags & SelfViewUpdate.FlagPosition) != 0)
+            {
+                if (pos + 12 > buffer.Length) return false;
+                ReadOnlySpan<byte> span = buffer.AsSpan(pos, 12);
+                x = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(0, 4));
+                y = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(4, 4));
+                z = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(8, 4));
+                hasPosition = true;
+                pos += 12;
+            }
+
+            update = new SelfViewUpdateValue(flags, hasAction, action, hasYaw, yaw, hasPosition, x, y, z, pos);
+            return true;
+        }
+    }
+
+    internal readonly struct SelfViewEntryValue
+    {
+        public readonly byte SubView;
+        public readonly bool HasState;
+        public readonly SelfViewUpdateValue State;
+        public readonly byte[] LastName;
+        public readonly byte[] FirstName;
+        public readonly int Start;
+        public readonly int End;
+
+        public SelfViewEntryValue(byte subView, bool hasState, SelfViewUpdateValue state, byte[] lastName, byte[] firstName, int start, int end)
+        {
+            SubView = subView;
+            HasState = hasState;
+            State = state;
+            LastName = lastName;
+            FirstName = firstName;
+            Start = start;
+            End = end;
         }
     }
 }
