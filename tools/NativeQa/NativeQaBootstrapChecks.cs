@@ -97,7 +97,8 @@ public static class NativeQaBootstrapChecks
                     Modes.MailReadRecoveryMode or Modes.MailRecipientWorldMode or Modes.MarketplaceListingRefusalMode or
                     Modes.MissionGiveDragSlotMode or Modes.IgnoreListWriteRefusalMode or Modes.VendorAbilityBuyRefusalMode or
                     Modes.BuddyListWriteRefusalMode or Modes.BackgroundSaveResultMode or Modes.BackgroundChunkedSaveMode or
-                    Modes.MailInboxCapacityMode or Modes.MarketplaceSellingPagesMode or Modes.MarketplaceBrowsePagesMode)
+                    Modes.MailInboxCapacityMode or Modes.MarketplaceSellingPagesMode or Modes.MarketplaceBrowsePagesMode or
+                    Modes.MarketplaceSaleNoticeMode)
             {
                 probe = await HeadlessPlayer.LoginAsync(server.Address, "CSR_AbilityQA", "CSR_Tester", stockCharacterLoad: true);
                 Check.Equal(110u, probe.CharId, "Ability-sweep UI seed is delivered only to the owned CSR");

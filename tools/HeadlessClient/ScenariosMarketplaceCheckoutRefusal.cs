@@ -46,8 +46,8 @@ public static partial class Scenarios
         Check.Equal(55, (await RequestBrowsePageAsync(buyer, 0)).Bytes.Length, "Both rows are still searchable after rollback");
         Check.That(!buyer.World.RpcSnapshot().Skip(buyerCursor).Any(r => r.Bytes is [0x5e, ..] or [0x80, 0xe4 or 0xe7, ..]),
             "The refused checkout publishes no item or wallet changes");
-        Check.That(!seller.World.RpcSnapshot().Skip(sellerCursor).Any(r => r.Bytes is [0x80, 0xe4 or 0xe7, ..]),
-            "The seller sees no tentative credit");
+        Check.That(!seller.World.RpcSnapshot().Skip(sellerCursor).Any(r => r.Bytes is [0x80, 0xe4 or 0xe7, ..] or [0x81, 0x28, ..]),
+            "The seller sees no tentative credit or sold notice");
 
         await Buy(CheckoutControlId, 7333, 300, 200, 800, 7);
         await db.ExecuteAsync($"ALTER TABLE marketplace DROP CONSTRAINT {CheckoutRefusalConstraint}");

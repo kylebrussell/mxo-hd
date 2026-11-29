@@ -132,6 +132,19 @@ namespace hds
         public static byte[] BuyRefused(UInt32 listingId, byte requestedSlot, UInt32 status) =>
             BuyResult(listingId, requestedSlot, 0, 0, 0, status);
 
+        /// <summary>81 28: remove a just-sold listing from the seller's open Marketplace lists.</summary>
+        public static byte[] SaleNotice(MarketListing listing, uint price)
+        {
+            var packet = new PacketContent();
+            packet.AddUint16(0x8128, 0);
+            packet.AddUint32(listing.Id, 1);
+            packet.AddUint32(listing.WireGoid, 1);
+            packet.AddUint32(listing.WireDescriptor, 1);
+            packet.AddUint32(price, 1);
+            packet.AddUint32(price - Math.Min(price, listing.DelistPrice), 1);
+            return packet.ReturnFinalPacket();
+        }
+
         private static byte[] BuyResult(UInt32 listingId, byte slot, UInt32 goid, UInt32 descriptor, UInt32 price, UInt32 status)
         {
             PacketContent pak = new PacketContent();
