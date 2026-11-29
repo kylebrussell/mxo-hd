@@ -40,7 +40,7 @@ namespace hds
             {
                 if(explicitlyStopped||reapClaimed||!alive)return false;
                 lastUsedTime=LivenessNow;ingressGeneration++;
-                Interlocked.Exchange(ref lastIngressTick, Environment.TickCount64);
+                Volatile.Write(ref lastIngressTick, Environment.TickCount64);
                 return true;
             }
         }
@@ -404,14 +404,13 @@ namespace hds
             // Sends RAW MEssages
             SendRawMessages();
 
-            packet = RentFlushPacket();
-
             if (!TransportFence.TryEnter(outgoingEpoch, out bool prepFenceTaken)) { flushPending = true; return; }
             try
             {
             // Init encrypted Packet if we have MPM Messages
             if (messageQueue.RPCMessagesQueue.Count > 0 || messageQueue.ObjectMessagesQueue.Count > 0)
             {
+                packet = RentFlushPacket();
                 // we currently dont know if we send something out so we need to proove that in a way
                 messageQueue.PruneStaleReliableObjects(playerData.worldGeneration, outgoingEpoch);
                 if (messageQueue.ObjectMessagesQueue.Count > 0)
@@ -457,7 +456,6 @@ namespace hds
                                     if (nextSend > reliableOldestSend) reliableOldestSend = nextSend;
                                 }
                                 messageObjects.MarkObjectSent(nowTick);
-                                messageQueue.OnObjectMessageSentLocked(messageObjects);
                                 bool canAddThePak = packet.addObjectContent(messageObjects);
                                 if (canAddThePak == false)
                                 {
@@ -475,6 +473,7 @@ namespace hds
                             }
                         }
 
+                        messageQueue.ClearPendingMovementsMapLocked();
                         if (canSkipSent)
                         {
                             Volatile.Write(ref messageQueue.FirstUnsentObjectIndex, q.Count);
@@ -685,10 +684,8 @@ namespace hds
                                 if (dispatched) thePacket.RecordDispatchedObjectReceipts(messageQueue);
                                 if (dispatched && ScaleDiagnostics.Enabled)
                                 {
-                                    for (int mi = 0; mi < thePacket.RPCMessages.Count; mi++)
-                                        thePacket.RPCMessages[mi].RecordScaleFirstSend(false);
-                                    for (int mi = 0; mi < thePacket.ObjectMessages.Count; mi++)
-                                        thePacket.ObjectMessages[mi].RecordScaleFirstSend(true);
+                                    ScaleDiagnostics.RecordFirstSendBatch(thePacket.RPCMessages, false);
+                                    ScaleDiagnostics.RecordFirstSendBatch(thePacket.ObjectMessages, true);
                                 }
                             }
 
@@ -730,10 +727,8 @@ namespace hds
                             if (dispatched) thePacket.RecordDispatchedObjectReceipts(messageQueue);
                             if (dispatched && ScaleDiagnostics.Enabled)
                             {
-                                for (int mi = 0; mi < thePacket.RPCMessages.Count; mi++)
-                                    thePacket.RPCMessages[mi].RecordScaleFirstSend(false);
-                                for (int mi = 0; mi < thePacket.ObjectMessages.Count; mi++)
-                                    thePacket.ObjectMessages[mi].RecordScaleFirstSend(true);
+                                ScaleDiagnostics.RecordFirstSendBatch(thePacket.RPCMessages, false);
+                                ScaleDiagnostics.RecordFirstSendBatch(thePacket.ObjectMessages, true);
                             }
                         }
 

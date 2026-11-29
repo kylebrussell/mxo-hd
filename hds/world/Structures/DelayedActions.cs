@@ -29,6 +29,10 @@ namespace hds
 
         public static void After(double seconds, Action action)
         {
+            if (action == null)
+            {
+                return;
+            }
             if (seconds <= 0)
             {
                 action();
@@ -54,6 +58,10 @@ namespace hds
             try
             {
                 RunDue(Now());
+            }
+            catch (Exception ex)
+            {
+                Output.WriteLine("[TIMER] DelayedActions sweep failed: " + ex);
             }
             finally
             {

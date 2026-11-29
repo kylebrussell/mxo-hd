@@ -6,21 +6,17 @@ namespace hds{
 	public class TimeUtils{
 		
 		public static byte[] getUnixTime(){
-			TimeSpan ts = (DateTime.UtcNow - new DateTime(1970,1,1,0,0,0));
-			UInt32 unixTime = (UInt32)ts.TotalSeconds;
+			UInt32 unixTime = getUnixTimeUint32();
 			byte[] result = NumericalUtils.uint32ToByteArray(unixTime,1);
 			return result;
 		}
 		
 		public static UInt32 getUnixTimeUint32(){
-			TimeSpan ts = (DateTime.UtcNow - new DateTime(1970,1,1,0,0,0));
-			UInt32 unixTime = (UInt32)ts.TotalSeconds;
-			return unixTime;
+			return (UInt32)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 		}
 		
 		public static byte[] getCurrentTime(){
-			TimeSpan ts = (DateTime.UtcNow - new DateTime(1970,1,1,0,0,0));
-			UInt32 unixTime = (UInt32)ts.TotalSeconds;
+			UInt32 unixTime = getUnixTimeUint32();
 			byte[] result = NumericalUtils.uint32ToByteArray(unixTime,1);
 			return result;
 		}
@@ -47,8 +43,7 @@ namespace hds{
 
 		
 		public static byte[] getUnixTime(int seconds){
-			TimeSpan ts = (DateTime.UtcNow - new DateTime(1970,1,1,0,0,0));
-			UInt32 unixTime = (UInt32)(ts.TotalSeconds+seconds);
+			UInt32 unixTime = (UInt32)(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + seconds);
 			byte[] result = NumericalUtils.uint32ToByteArray(unixTime,1);
 			return result;
 		}
