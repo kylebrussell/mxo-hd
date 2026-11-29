@@ -1,0 +1,273 @@
+/**
+ * The HUD's model of the game, built only from server traffic the proxy forwards: the margin character data, RPCs
+ * (src/net/game.ts) and 03 view lists (creations from the proxy, attribute updates from src/net/attrs.ts).
+ */
+import type { ProxyClient, ProxyEvent } from '../net/client';
+import { parsePosition, findStateUpdates } from '../net/protocol';
+import { decodeMargin, marginRecords, ATTRIBUTE_NAMES, type MarginCharacter, type InventoryEntry, type AbilityEntry } from '../net/margin';
+import * as G from '../net/game';
+import { parseBuddy, parsePing, BUDDY_STATUS } from './social';
+import { SELF_VIEW_ATTRS, PLAYER_VIEW_ATTRS, NPC_VIEW_ATTRS, findAttributeUpdates, findViewDeletes, attrUint, hexAttrUint, hexAttrText, type AttrValues } from '../net/attrs';
+
+type V3 = [number, number, number];
+export type EntityKind = 'player' | 'npc' | 'object';
+export interface Entity {
+  view: number; spawn: number; goid: number; kind: EntityKind; name: string;
+  level?: number; health?: number; maxHealth?: number; isDead?: boolean; pos: V3 | null; seen: number; moved?: number;
+  attrs: Record<string, string>;
+}
+export interface ChatEntry { at: number; line: G.ChatLine; mine?: boolean }
+export interface MissionOffer { org: number; index: number; title: string; contact: number }
+export interface Mission {
+  txn: number; title: string; description?: string; accepted: boolean;
+  objectives: Map<number, { text: string; state: number }>; locations: Map<number, V3>;
+}
+
+export const PLAYER_GOID = 12;
+
+export class HudState {
+  margin: MarginCharacter | null = null;
+  marginTypes: { type: number; name: string; bytes: number }[] = [];
+  self = { view: 2, name: '', first: '', last: '', charId: 0, level: 0, health: 0, maxHealth: 0, is: 0, isMax: 0, factionId: 0, crewId: 0, teamId: 0, missionKey: 0, isDead: false, pos: null as V3 | null };
+  exp = 0; info = 0;
+  attributes = new Map<number, number>();
+  /** Ability bar: slot → ability (margin 06, then 80 b2 / 80 b3). */
+  loaded = new Map<number, { id: number; level: number }>();
+  known: AbilityEntry[] = [];
+  inventory = new Map<number, InventoryEntry>();
+  entities = new Map<number, Entity>();
+  target: number | null = null;
+  /** [s8social] A static NPC you clicked (a vendor: no server view, so not `target`); cleared by any `send.target`. */
+  staticTarget: { mxoId: number; name: string; pos: V3 } | null = null;
+  /** [s8social] Your ignore list (80 e1 / 80 e3, kept by the social model): lower-case handle → handle. */
+  ignored = new Map<string, string>();
+  chat: ChatEntry[] = [];
+  casting: { id: number; seconds: number; at: number } | null = null;
+  cooldowns = new Map<number, { until: number; seconds: number }>();
+  refusals: { at: number; ability: number; error: number }[] = [];
+  offers = new Map<number, { txn: number; contact: number; nameId: number; list: MissionOffer[]; done: boolean }>();
+  mission: Mission | null = null;
+  missionInfo: { txn: number; index: number; org: number; description: string } | null = null;
+  team: { teamId: number; name: string; leader: number; members: Map<number, string> } | null = null;
+  invites: { inviter: string; team: string; at: number }[] = [];
+  crew: { crewId: number; name: string; members: { charId: number; handle: string; online: boolean }[] } | null = null;
+  serverPos: { pos: V3; at: number } | null = null;
+  /** Buddy list (80 d7 / 80 de / 80 df / 80 db): handle → online. */
+  buddies = new Map<string, { online: boolean }>();
+  /** Round trips of the 81 4d echo: token → when it was sent; the last measured latency in ms. */
+  pings = new Map<number, number>();
+  latency: { ms: number; at: number } | null = null;
+  /** Counters for evidence: what the HUD decoded. */
+  stats = { rpcs: 0, decoded: 0, views: 0, selfUpdates: 0, otherUpdates: 0, deletes: 0, unknownOps: new Map<number, number>() };
+  version = 0;
+  /** [s8social] Chat lines pass every filter to be kept (the ignore list: the server leaves ignoring to the client). */
+  chatFilters: ((l: G.ChatLine) => boolean)[] = [];
+  private listeners = new Set<() => void>();
+  private pendingInfo: { txn: number; index: number; org: number } | null = null;
+
+  constructor(readonly client: ProxyClient) {
+    // anything that arrived before the HUD was mounted
+    for (const c of client.creations) this.onCreation(c);
+    for (const r of client.rpcs) if (r.src === 'self') this.onRpc(r.bytes, r.at);
+    client.on((e) => this.onEvent(e));
+  }
+
+  on(f: () => void) { this.listeners.add(f); return () => this.listeners.delete(f); }
+  changed() { this.version++; for (const f of this.listeners) f(); }
+
+  private onEvent(e: ProxyEvent) {
+    if (e.t === 'margin') this.onMargin(e as any);
+    else if (e.t === 'creation') this.onCreation(e);
+    else if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs[this.client.rpcs.length - 1]; this.onRpc(r.bytes, r.at); }
+    else if (e.t === 'view' && e.src === 'self') this.onView(this.client.views[this.client.views.length - 1].bytes);
+    else return;
+    this.changed();
+  }
+
+  onMargin(e: { charId: number; records?: { type: number; name: string; hex: string }[] }) {
+    const recs = marginRecords(e.records);
+    this.marginTypes = [...recs.values()].map((r) => ({ type: r.type, name: r.name, bytes: r.bytes.length }));
+    this.margin = decodeMargin(recs);
+    this.self.charId = e.charId;
+    this.loaded.clear();
+    for (const a of this.margin.loaded) this.loaded.set(a.slot, { id: a.id, level: a.level });
+    this.known = this.margin.known;
+    this.inventory.clear();
+    for (const i of this.margin.inventory) this.inventory.set(i.slot, i);
+    if (this.margin.background) { this.exp = this.margin.background.exp; this.info = this.margin.background.cash; }
+  }
+
+  onCreation(e: Extract<ProxyEvent, { t: 'creation' }>) {
+    if (e.src !== 'self') return;
+    const a = e.attrs;
+    if (e.view === 2) {
+      const s = this.self;
+      s.name = hexAttrText(a.CharacterName) ?? s.name;
+      s.first = hexAttrText(a.RealFirstName) ?? s.first;
+      s.last = hexAttrText(a.RealLastName) ?? s.last;
+      s.level = hexAttrUint(a.Level) ?? s.level;
+      s.health = hexAttrUint(a.Health) ?? s.health;
+      s.maxHealth = hexAttrUint(a.MaxHealth) ?? s.maxHealth;
+      s.is = hexAttrUint(a.InnerStrengthAvailable) ?? s.is;
+      s.isMax = hexAttrUint(a.InnerStrengthMax) ?? s.isMax;
+      s.factionId = hexAttrUint(a.FactionID) ?? s.factionId;
+      s.crewId = hexAttrUint(a.CrewID) ?? s.crewId;
+      s.charId = hexAttrUint(a.CharacterID) ?? s.charId;
+      s.pos = parsePosition(a.Position) ?? s.pos;
+      return;
+    }
+    const kind: EntityKind = e.goid === PLAYER_GOID ? 'player' : (a.Health !== undefined || a.NPCRank !== undefined || a.IsEnemy !== undefined) ? 'npc' : 'object';
+    this.entities.set(e.view, {
+      view: e.view, spawn: e.spawn, goid: e.goid, kind, name: e.name ?? hexAttrText(a.CharacterName) ?? `goid ${e.goid}`,
+      level: hexAttrUint(a.Level), health: hexAttrUint(a.Health), maxHealth: hexAttrUint(a.MaxHealth), isDead: hexAttrUint(a.IsDead) === 1,
+      pos: parsePosition(a.Position), seen: performance.now(), attrs: a,
+    });
+  }
+
+  /**
+   * [items] Own-view vitals from an update the world's view parser decoded (src/net/views.ts). The pattern search in
+   * onView only finds attribute-only updates (part mask 02); a jump reply carries state and attributes (mask 03), so
+   * a Hyper Jump's Inner Strength debit (100 → 80) reaches the HUD only this way.
+   */
+  onSelfAttrs(attrs: Record<string, Uint8Array | undefined>) {
+    const s = this.self, before = [s.health, s.maxHealth, s.is, s.isMax].join();
+    const n = (k: string, max: number) => { const v = attrUint(attrs[k]); return v !== undefined && v <= max ? v : undefined; };
+    s.is = n('InnerStrengthAvailable', 65000) ?? s.is;
+    s.isMax = n('InnerStrengthMax', 65000) ?? s.isMax;
+    s.health = n('Health', 65000) ?? s.health;
+    s.maxHealth = n('MaxHealth', 65000) || s.maxHealth;
+    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before) this.changed();
+  }
+
+  onView(section: Uint8Array) {
+    this.stats.views++;
+    const okVitals = (v: AttrValues) => {
+      const h = attrUint(v.get('Health')), m = attrUint(v.get('MaxHealth')), lvl = attrUint(v.get('Level'));
+      return (h === undefined || h <= 65000) && (m === undefined || m > 0) && (lvl === undefined || lvl <= 255);
+    };
+    for (const u of findAttributeUpdates(section, 2, 0x02, SELF_VIEW_ATTRS, okVitals)) {
+      this.stats.selfUpdates++;
+      const s = this.self, v = u.values;
+      s.health = attrUint(v.get('Health')) ?? s.health;
+      s.maxHealth = attrUint(v.get('MaxHealth')) ?? s.maxHealth;
+      s.is = attrUint(v.get('InnerStrengthAvailable')) ?? s.is;
+      s.isMax = attrUint(v.get('InnerStrengthMax')) ?? s.isMax;
+      s.level = attrUint(v.get('Level')) ?? s.level;
+      s.teamId = attrUint(v.get('MissionTeamID')) ?? s.teamId;
+      s.missionKey = attrUint(v.get('MissionKey')) ?? s.missionKey;
+      s.crewId = attrUint(v.get('CrewID')) ?? s.crewId;
+      s.factionId = attrUint(v.get('FactionID')) ?? s.factionId;
+      const dead = attrUint(v.get('IsDead'));
+      if (dead !== undefined) s.isDead = dead === 1;
+      else if (v.has('Health') && s.health > 0) s.isDead = false; // the respawn heal sets Health without IsDead
+    }
+    for (const [view, en] of this.entities) {
+      const ups = en.kind === 'npc' ? findAttributeUpdates(section, view, 0x04, NPC_VIEW_ATTRS, okVitals)
+        : en.kind === 'player' ? findAttributeUpdates(section, view, 0x02, PLAYER_VIEW_ATTRS, okVitals) : [];
+      for (const u of ups) {
+        this.stats.otherUpdates++;
+        en.health = attrUint(u.values.get('Health')) ?? en.health;
+        en.maxHealth = attrUint(u.values.get('MaxHealth')) ?? en.maxHealth;
+        en.level = attrUint(u.values.get('Level')) ?? en.level;
+        const dead = attrUint(u.values.get('IsDead'));
+        if (dead !== undefined) en.isDead = dead === 1;
+      }
+      const moves = findStateUpdates(section, view);
+      const last = moves[moves.length - 1];
+      if (last?.pos) { en.pos = last.pos; en.moved = performance.now(); }
+    }
+    for (const view of findViewDeletes(section)) {
+      if (view === 2 || !this.entities.has(view)) continue;
+      this.entities.delete(view);
+      this.stats.deletes++;
+      if (this.target === view) this.target = null;
+    }
+  }
+
+  onRpc(b: Uint8Array, at: number) {
+    this.stats.rpcs++;
+    const op = G.opcodeOf(b);
+    let ok = true;
+    switch (op) {
+      case 0x2e: { const l = G.parseChatLine(b); if (l) { if (!this.chatFilters.some((f) => !f(l))) this.chat.push({ at, line: l }); } else ok = false; break; }
+      case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: G.tellFailureText(r.status) } }); break; }
+      case 0x80e5: { const x = G.parseExp(b); if (x) this.exp = x.exp; break; }
+      case 0x80e6: { const x = G.parseExpGain(b); if (x) this.sys(`You gained ${x.gain} experience${x.type === 2 ? ' (mission)' : ''}.`, at); break; }
+      case 0x80e4: { const x = G.parseInfo(b); if (x) this.info = x.info; break; }
+      case 0x80e7: { if (b.length >= 10) this.info = Math.max(0, this.info + Number(new DataView(b.buffer, b.byteOffset).getBigInt64(2, true))); break; }
+      case 0x80b2: {
+        for (const r of G.parseAbilityLoad(b) ?? []) {
+          if (r.slot === G.HIDDEN_SLOT) { if (ATTRIBUTE_NAMES[r.id]) this.attributes.set(r.id, r.level); }
+          else this.loaded.set(r.slot, { id: r.id, level: r.level });
+        }
+        break;
+      }
+      case 0x80b3: { for (const id of G.parseAbilityUnload(b) ?? []) for (const [slot, a] of this.loaded) if (a.id === id) this.loaded.delete(slot); break; }
+      case 0x80ac: { const c = G.parseCastBar(b); if (c) this.casting = { ...c, at }; break; }
+      case 0x80bd: { const c = G.parseCooldown(b); if (c) { if (c.start) this.cooldowns.set(c.id, { until: at + c.seconds * 1000, seconds: c.seconds }); else this.cooldowns.delete(c.id); } break; }
+      case 0x80ba: { const r = G.parseRefusal(b); if (r) this.refusals.push({ at, ability: r.ability, error: r.error }); break; }
+      // Central storage adds (5e slot 00000000 value 00) and removes (5f slot 00) aren't bag items (src/ui/items).
+      case 0x5e: { const i = G.parseItemAdd(b); if (i && i.goid) this.inventory.set(i.slot, { slot: i.slot, goid: i.goid, count: i.count, purity: 0 }); break; }
+      case 0x5f: { const s = G.parseItemRemove(b); if (s !== null && b[3] !== 0) this.inventory.delete(s); break; }
+      case 0x65: {
+        const m = G.parseItemMove(b);
+        if (m) { const a = this.inventory.get(m.from), c = this.inventory.get(m.to); this.inventory.delete(m.from); this.inventory.delete(m.to);
+          if (a) this.inventory.set(m.to, { ...a, slot: m.to }); if (c) this.inventory.set(m.from, { ...c, slot: m.from }); }
+        break;
+      }
+      case 0x69: { const s = G.parseStackCount(b); const it = s && this.inventory.get(s.slot); if (s && it) it.count = s.count; break; }
+      case 0x8095: { const l = G.parseMissionList(b); if (l) this.offers.set(l.txn, { txn: l.txn, contact: l.contact, nameId: l.nameId, list: [], done: false }); break; }
+      case 0x8096: { const n = G.parseMissionName(b); const o = n && this.offers.get(n.txn); if (n && o) o.list.push({ org: n.org, index: n.index, title: n.title, contact: n.contact }); break; }
+      case 0x8097: { const t = G.parseMissionListEnd(b); const o = t !== null ? this.offers.get(t) : undefined; if (o) o.done = true; break; }
+      case 0x8099: { const i = G.parseMissionInfo(b); if (i && this.pendingInfo) this.missionInfo = { ...this.pendingInfo, description: i.description }; break; }
+      case 0x809c: {
+        const n = G.parseMissionSetName(b);
+        if (n) this.mission = { txn: this.pendingInfo?.txn ?? 0, title: n.title, accepted: true, description: this.missionInfo?.description, objectives: this.mission?.objectives ?? new Map(), locations: this.mission?.locations ?? new Map() };
+        break;
+      }
+      case 0x80a0: { const o = G.parseObjective(b); if (o) { this.mission ??= { txn: 0, title: '(mission)', accepted: true, objectives: new Map(), locations: new Map() }; this.mission.objectives.set(o.id, { text: o.text, state: o.state }); } break; }
+      case 0x809e: { const l = G.parseMissionLocation(b); if (l) { this.mission ??= { txn: 0, title: '(mission)', accepted: true, objectives: new Map(), locations: new Map() }; this.mission.locations.set(l.index, l.pos); } break; }
+      case 0x808d: {
+        const t = G.parseTeamCreate(b);
+        if (t && t.teamId) this.team = { teamId: t.teamId, name: t.name, leader: this.self.charId, members: this.team?.members ?? new Map([[this.self.charId, this.self.name]]) };
+        else if (t) this.sys('Team invite failed (no such player online).', at);
+        break;
+      }
+      case 0x808f: { const i = G.parseTeamInvite(b); if (i) { this.invites.push({ ...i, at }); this.sys(`${i.inviter} invites you to join a team.`, at); } break; }
+      case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.team = { teamId: j.teamId, name: j.name, leader: j.leader, members: new Map(j.members.map((m) => [m.charId, m.handle])) }; break; }
+      case 0x70: { const j = G.parseGroupJoin(b); if (j && j.type === 3) { this.team ??= { teamId: this.self.teamId, name: '', leader: this.self.charId, members: new Map([[this.self.charId, this.self.name]]) }; this.team.members.set(j.charId, j.handle); this.sys(`${j.handle} joined your team.`, at); } break; }
+      case 0x72: { const l = G.parseGroupLeave(b); if (l && l.type === 3 && this.team) { const h = this.team.members.get(l.charId); this.team.members.delete(l.charId); if (l.charId === this.self.charId) this.team = null; this.sys(`${h ?? 'A member'} left the team.`, at); } break; }
+      case 0x6f: { const h = G.readSized(b, 8); this.sys(`${h?.text ?? 'The player'} declined your invitation.`, at); break; }
+      case 0x8086: { const c = G.parseCrew(b); if (c) this.crew = c; break; }
+      case 0x8154: { const p = G.parseWhereAmI(b); if (p) this.serverPos = { pos: p, at }; break; }
+      case 0x80d7: case 0x80de: case 0x80df: case 0x80db: {
+        const e = parseBuddy(b);
+        if (!e) { ok = false; break; }
+        if (e.kind === 'status') {
+          if (e.status === BUDDY_STATUS.notFound) this.sys(`${e.handle}: no such player.`, at);
+          else this.buddies.set(e.handle, { online: e.status === BUDDY_STATUS.online || (this.buddies.get(e.handle)?.online ?? false) });
+          if (e.status === BUDDY_STATUS.added) this.sys(`${e.handle} was added to your buddy list.`, at);
+        } else if (e.kind === 'online') { this.buddies.set(e.handle, { online: true }); }
+        else if (e.kind === 'offline') { if (this.buddies.has(e.handle)) this.buddies.set(e.handle, { online: false }); }
+        else this.buddies.delete(e.handle);
+        break;
+      }
+      case 0x814d: {
+        const t = parsePing(b);
+        const sent = t !== null ? this.pings.get(t) : undefined;
+        if (sent === undefined) { ok = false; break; }
+        this.pings.delete(t!);
+        this.latency = { ms: at - sent, at };
+        break;
+      }
+      default: ok = false;
+    }
+    if (ok) this.stats.decoded++;
+    else this.stats.unknownOps.set(op, (this.stats.unknownOps.get(op) ?? 0) + 1);
+  }
+
+  sys(text: string, at = performance.now()) { this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text } }); }
+
+  /** Outgoing actions remember what they asked for, so the replies can be matched. */
+  noteMissionInfo(txn: number, index: number, org: number) { this.pendingInfo = { txn, index, org }; }
+}

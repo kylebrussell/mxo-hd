@@ -1,0 +1,86 @@
+.hud-layout-launch, .hud-layout-editor, .hud-layout-outline, .hud-layout-guides {
+  position: fixed;
+  z-index: 65;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: #edf8ee;
+}
+.hud-layout-launch {
+  right: 12px;
+  bottom: 12px;
+}
+.hud-layout-editor {
+  right: 12px;
+  bottom: 12px;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(76dvh, calc(100dvh - 24px));
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid #407256;
+  border-radius: 8px;
+  background: #10241b;
+  box-shadow: 0 10px 36px #0009;
+  z-index: 67;
+}
+.hud-layout-editor[hidden], .hud-layout-launch[hidden], .hud-layout-outline[hidden] { display: none; }
+.hud-layout-editor > header, .hud-layout-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.hud-layout-editor h2, .hud-layout-editor h3 { margin: 0; font-size: 14px; }
+.hud-layout-editor section { padding-block: 10px; border-bottom: 1px solid #315541; }
+.hud-layout-editor label { display: inline-flex; gap: 6px; align-items: center; }
+.hud-layout-editor .hud-layout-field { display: flex; width: 100%; margin: 6px 0; }
+.hud-layout-field select, .hud-layout-field input:not([type=checkbox]) { flex: 1; min-width: 0; }
+.hud-layout-row > .hud-layout-field { flex: 1; min-width: 0; }
+.hud-layout-editor textarea { box-sizing: border-box; width: 100%; margin-block: 6px; font: 12px monospace; }
+.hud-layout-editor.is-collapsed > :not(header) { display: none; }
+.hud-layout-editor button, .hud-layout-editor input:not([type=checkbox]), .hud-layout-editor select,
+.hud-layout-launch, .hud-layout-grip, .hud-layout-resize {
+  box-sizing: border-box;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font: inherit;
+  color: #edf8ee;
+  border: 1px solid #588269;
+  border-radius: 5px;
+  background: #1b3929;
+}
+.hud-layout-editor button, .hud-layout-launch { cursor: pointer; }
+.hud-layout-editor button:disabled { opacity: .45; cursor: default; }
+.hud-layout-editor button:hover:not(:disabled), .hud-layout-launch:hover { background: #29563c; }
+.hud-layout-editor :focus-visible, .hud-layout-launch:focus-visible, .hud-layout-grip:focus-visible,
+.hud-layout-resize:focus-visible { outline: 2px solid #e0ff86; outline-offset: 2px; }
+.hud-layout-editor output { display: block; min-height: 1.4em; color: #c3e4c9; padding-top: 5px; }
+.hud-layout-outline {
+  pointer-events: none;
+  box-sizing: border-box;
+  outline: 1px solid #8bd7a6a6;
+}
+.hud-layout-outline.is-selected { outline: 2px solid #e0ff86; z-index: 66; }
+.hud-layout-grip, .hud-layout-resize {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+.hud-layout-grip { top: 0; left: 0; cursor: move; white-space: nowrap; }
+.hud-layout-resize { right: 0; bottom: 0; cursor: nwse-resize; min-width: 30px; }
+.hud-layout-guide { position: fixed; background: #e0ff86; pointer-events: none; z-index: 66; }
+.hud-layout-guide.v { top: 0; bottom: 0; width: 1px; }
+.hud-layout-guide.h { left: 0; right: 0; height: 1px; }
+.hud-layout-shield { position: fixed; inset: 0; z-index: 64; pointer-events: auto; }
+.hud-layout-shield[hidden] { display: none; }
+.hud-layout-shield.shows-grid {
+  background-image: linear-gradient(#83d3a622 1px, transparent 1px), linear-gradient(90deg, #83d3a622 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.hud-frame-hidden { display: none !important; }
+@media (max-width: 500px) {
+  .hud-layout-editor { max-height: 47dvh; }
+  .hud-layout-editor button, .hud-layout-editor select, .hud-layout-grip, .hud-layout-resize { min-height: 36px; }
+}

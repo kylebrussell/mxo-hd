@@ -195,6 +195,7 @@ mxo-hd/
 │   └── RealClient/              # Real-client harness utilities
 ├── research/                    # Ability evidence, combat/world data extractors, packet dumps
 ├── scripts/                     # Smoke test, launcher patcher, cookbook exporter, load tests
+├── web/                         # Browser client (WebGPU + WebAssembly) and its .NET proxy; see web/README.md
 ├── docs/                        # 250+ architecture, protocol, QA, and system documents
 ├── docker-compose.yml           # MySQL Docker setup
 ├── Config.xml.dist              # Main configuration template
@@ -268,6 +269,7 @@ Static game objects (doors, vendors, NPCs, etc.), mission XMLs, navmeshes, recip
 | **Combat & Abilities** | [Combat Depth](docs/COMBAT-DEPTH.md) · [Combat Roadmap](docs/COMBAT-SYSTEM-ROADMAP.md) · [PvP & Duels](docs/PVP.md) · [Spy Stealth](docs/STEALTH.md) · [Coder Simulacra (Pets)](docs/CODER-PETS.md) |
 | **Missions & World** | [Missions](docs/MISSIONS.md) · [Mission Sweep](docs/MISSION-SWEEP.md) · [World Data & Networks](docs/WORLD-DATA.md) · [Hyper-Jump Records](docs/HYPERJUMP-RESOURCE-RECORDS.md) |
 | **Economy & Items** | [Vendor Economy](docs/VENDOR-ECONOMY.md) · [Secure Trade](docs/SECURE-TRADE.md) · [Code Crafting](docs/CRAFTING.md) · [Central Storage](docs/CENTRAL-STORAGE.md) |
+| **Browser Client** | [web/README.md](web/README.md) · [Feasibility](web/docs/FEASIBILITY.md) · [Networking](web/docs/NETWORKING.md) · [Progress](web/docs/PROGRESS.md) |
 | **Scale & Research** | [Movement & NPC Scale Testing](docs/SCALE-MOVEMENT.md) · [Packet Research Workflow](docs/PACKET-RESEARCH.md) |
 
 ---

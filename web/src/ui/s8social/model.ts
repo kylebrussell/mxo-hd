@@ -1,0 +1,256 @@
+/**
+ * Stage 8 lane C model: vendors, money, secure trade, crafting, crews, factions, team roles, the ignore list, chat
+ * rooms and paired emotes, built only from the server's RPCs (src/net/economy.ts, src/net/social.ts). The HUD's
+ * HudState (src/ui/state.ts) keeps what it already had: inventory, information (money), the team and chat lines.
+ */
+import type { ProxyClient, ProxyEvent } from '../../net/client';
+import * as G from '../../net/game';
+import * as E from '../../net/economy';
+import * as S from '../../net/social';
+
+export interface MoneyChange { at: number; delta: number; reason: number; total?: number }
+export interface TradeSide { info: number; items: { slot: number; goid: number; descriptor: number; quantity: number }[]; accepted: boolean }
+export interface Trade {
+  partner: string;
+  /** The partner's view (as targeted) when we started it. */
+  partnerView?: number;
+  mine: TradeSide;
+  theirs: TradeSide;
+  status: 'open' | 'complete' | 'cancelled' | 'aborted';
+  result?: { given: number; received: number; infoChange: number };
+  log: string[];
+}
+export interface Invite { kind: 'crew' | 'faction'; inviter: string; group: string; org?: number; at: number }
+
+export class SocialModel {
+  vendor: { items: number[]; pos: [number, number, number]; openedAt: number } | null = null;
+  /** The last sale the vendor can buy back (81 12 with appraise 0), cleared by a buy back (81 0f final byte 1). */
+  lastSale: { goid: number; descriptor: number; price: number } | null = null;
+  /** Appraisal quotes by goid (81 12 appraise 1). */
+  quotes = new Map<number, number>();
+  vendorLog: { at: number; kind: 'buy' | 'sell' | 'appraise' | 'buyback' | 'refused'; goid: number; price: number }[] = [];
+  money: MoneyChange[] = [];
+  trade: Trade | null = null;
+  /** The last finished trade, for the e2e and the summary line. */
+  lastTrade: Trade | null = null;
+  compile: { open: boolean; toolSlot: number | null; record?: number } = { open: false, toolSlot: null };
+  compileResults: { at: number; result: number; slot: number; item: number }[] = [];
+  learned: { goid: number; complexity: number }[] = [];
+  crew: S.CrewInfo | null = null;
+  faction: { factionId: number; name: string; alignment: number; master: number; money: number; crews: Extract<S.FactionRecord, { mode: 2 }>['crews'] } | null = null;
+  invites: Invite[] = [];
+  /** The team leader (75 03 moves it; the Stage 5 state keeps the members). */
+  teamLeader: number | null = null;
+  lootMode: number | null = null;
+  /** Your ignore list: lower-case handle → handle (80 e1 / 80 e3 and the stored list at login). */
+  ignored = new Map<string, string>();
+  rooms = new Map<string, { joined: boolean; topic?: string; occupants?: number }>();
+  roomFinds: { name: string; topic: string; occupants: number }[] = [];
+  who: { handle: string; level: number }[] = [];
+  emoteRequests: { emoteId: number; from: number; at: number }[] = [];
+  emoteAnswers: { result: number; emoteId: number; at: number }[] = [];
+  /** Group replies and refusals worth a chat line: the mount turns these into system lines. */
+  notices: { at: number; text: string }[] = [];
+  /** What the model decoded, for evidence. */
+  stats = { rpcs: 0, decoded: 0 };
+  version = 0;
+  private listeners = new Set<() => void>();
+  private off: () => void;
+
+  constructor(readonly client: ProxyClient, private self: () => { charId: number; name: string }) {
+    for (const r of client.rpcs) if (r.src === 'self') this.onRpc(r.bytes, r.at);
+    this.off = client.on((e: ProxyEvent) => {
+      if (e.t !== 'rpc' || e.src !== 'self') return;
+      const r = client.rpcs[client.rpcs.length - 1];
+      if (this.onRpc(r.bytes, r.at)) this.changed();
+    });
+  }
+  destroy() { this.off(); this.listeners.clear(); }
+  on(f: () => void) { this.listeners.add(f); return () => this.listeners.delete(f); }
+  changed() { this.version++; for (const f of this.listeners) f(); }
+  note(text: string, at = performance.now()) { this.notices.push({ at, text }); }
+
+  /** Returns true when the record was one of ours. */
+  onRpc(b: Uint8Array, at: number): boolean {
+    const op = G.opcodeOf(b);
+    this.stats.rpcs++;
+    const hit = this.decode(op, b, at);
+    if (hit) this.stats.decoded++;
+    return hit;
+  }
+
+  private decode(op: number, b: Uint8Array, at: number): boolean {
+    switch (op) {
+      // ---- money
+      case 0x80e7: { const d = E.parseInfoDelta(b); if (!d) return false; this.money.push({ at, delta: d.delta, reason: d.reason }); return true; }
+      case 0x80e4: { const x = G.parseInfo(b); if (!x) return false; const last = this.money[this.money.length - 1]; if (last && last.total === undefined && at - last.at < 2000) last.total = x.info; return true; }
+      // ---- vendors
+      case 0x810d: { const v = E.parseVendorOpen(b); if (!v) return false; this.vendor = { ...v, openedAt: at }; this.quotes.clear(); return true; }
+      case 0x810f: {
+        const a = E.parseVendorBuyAck(b); if (!a) return false;
+        this.vendorLog.push({ at, kind: a.buyback ? 'buyback' : 'buy', goid: a.goid, price: a.price });
+        if (a.buyback) this.lastSale = null;
+        return true;
+      }
+      case 0x8112: {
+        const s = E.parseVendorSellAck(b); if (!s) return false;
+        if (s.appraise) this.quotes.set(s.goid, s.price); else this.lastSale = { goid: s.goid, descriptor: s.descriptor, price: s.price };
+        this.vendorLog.push({ at, kind: s.appraise ? 'appraise' : 'sell', goid: s.goid, price: s.price });
+        return true;
+      }
+      case 0x8110: { const r = E.parseVendorRefusal(b); if (!r) return false; this.vendorLog.push({ at, kind: 'refused', goid: 0, price: 0 }); if (r.close) this.vendor = null; return true; }
+      // ---- trade
+      case 0x8183: {
+        const r = E.parseTradeRequestResult(b); if (!r) return false;
+        if (r.status !== 0) { this.note(`Trade refused: ${E.TRADE_REQUEST[r.status] ?? '0x' + r.status.toString(16)}.`, at); return true; }
+        this.trade = { partner: r.partner, mine: { info: r.info, items: [], accepted: false }, theirs: { info: 0, items: [], accepted: false }, status: 'open', log: [`request ok with ${r.partner}`] };
+        if (r.slot !== E.NO_SLOT) this.trade.mine.items.push({ slot: r.slot, goid: 0, descriptor: 0, quantity: r.quantity });
+        return true;
+      }
+      case 0x8184: {
+        const o = E.parseTradeOffered(b); if (!o) return false;
+        this.trade = { partner: o.partner, mine: { info: 0, items: [], accepted: false }, theirs: { info: o.info, items: [], accepted: false }, status: 'open', log: [`offered by ${o.partner}`] };
+        if (o.goid) this.trade.theirs.items.push({ slot: E.NO_SLOT, goid: o.goid, descriptor: o.descriptor, quantity: o.quantity });
+        this.note(`${o.partner} wants to trade with you.`, at);
+        return true;
+      }
+      case 0x8186: {
+        const c = E.parseTradeChanged(b); if (!c || !this.trade) return !!c;
+        const t = this.trade;
+        // Any change resets both accepts (the client's 81 86 handler does the same before applying it).
+        t.mine.accepted = t.theirs.accepted = false;
+        const side = c.yours ? t.mine : t.theirs;
+        if (c.info) side.info = Math.max(0, side.info + (c.add ? c.info : -c.info));
+        if (c.yours && c.slot !== E.NO_SLOT) {
+          if (c.add) side.items.push({ slot: c.slot, goid: 0, descriptor: 0, quantity: c.quantity });
+          else side.items = side.items.filter((i) => i.slot !== c.slot);
+        } else if (!c.yours && c.goid) {
+          if (c.add) side.items.push({ slot: E.NO_SLOT, goid: c.goid, descriptor: c.descriptor, quantity: c.quantity });
+          else { const i = side.items.findIndex((x) => x.goid === c.goid && x.quantity === c.quantity); if (i >= 0) side.items.splice(i, 1); }
+        }
+        t.log.push(`${c.add ? 'add' : 'remove'} ${c.yours ? 'mine' : 'theirs'} info ${c.info} slot ${c.slot} goid ${c.goid}`);
+        return true;
+      }
+      case 0x8187: {
+        const s = E.parseTradeStatus(b); if (!s) return false;
+        const t = this.trade;
+        if (!t) return true;
+        const S_ = E.TRADE_STATUS;
+        if (s.status === S_.youAccepted) t.mine.accepted = true;
+        else if (s.status === S_.theyAccepted) t.theirs.accepted = true;
+        else if (s.status === S_.youReset) t.mine.accepted = false;
+        else if (s.status === S_.theyReset) t.theirs.accepted = false;
+        else {
+          t.status = s.status === S_.complete ? 'complete' : s.status === S_.cancelled ? 'cancelled' : 'aborted';
+          t.result = { given: s.given, received: s.received, infoChange: s.infoChange };
+          this.lastTrade = t;
+          this.trade = null;
+          this.note(t.status === 'complete' ? `Trade with ${t.partner} complete: you gave ${s.given} item(s), received ${s.received}, information ${s.infoChange >= 0 ? '+' : ''}${s.infoChange}.` : `Trade with ${t.partner} ${t.status}.`, at);
+        }
+        t.log.push('status 0x' + s.status.toString(16));
+        return true;
+      }
+      // ---- crafting
+      case 0x80bc: {
+        const m = E.parseModifier(b); if (!m) return false;
+        if (m.ability === E.COMPILE.ability && m.stat === E.COMPILE.attribute) { this.compile.open = !m.off; this.compile.record = m.record; if (m.off) this.compile.toolSlot = null; return true; }
+        return false;
+      }
+      case 0x812f: { const r = E.parseCompileResult(b); if (!r) return false; this.compileResults.push({ at, ...r }); return true; }
+      case 0x8130: { const l = E.parseRecipeLearned(b); if (!l) return false; this.learned.push(l); return true; }
+      // ---- crews and factions
+      case 0x8086: { const c = S.parseCrewInfo(b); if (!c) return false; this.crew = c.crewId ? c : null; return true; }
+      case 0x8088: { const i = S.parseCrewInvite(b); if (!i) return false; this.invites.push({ kind: 'crew', inviter: i.inviter, group: i.crew, org: i.org, at }); this.note(`${i.inviter} invites you to join the crew ${i.crew}.`, at); return true; }
+      case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); this.note(`${i.inviter} invites your crew to join the faction ${i.faction}.`, at); return true; }
+      case 0x8085: {
+        const c = S.parseCrewCreated(b); if (!c) return false;
+        this.note(c.status === 0 ? `Crew ${c.name || ''} created.` : `The crew could not be created: ${S.GROUP_RESULT[c.status] ?? '0x' + c.status.toString(16)}.`, at);
+        return true;
+      }
+      case 0x8087: { const id = S.parseFirstMate(b); if (id === null) return false; if (this.crew) this.crew.firstMate = id; return true; }
+      case 0x7c: {
+        const f = S.parseFaction(b); if (!f) return false;
+        if (f.mode === 0) this.faction = null;
+        else {
+          this.faction ??= { factionId: f.factionId, name: '', alignment: 0, master: 0, money: 0, crews: [] };
+          this.faction.factionId = f.factionId;
+          if (f.mode === 1) Object.assign(this.faction, { name: f.name, alignment: f.alignment, master: f.master, money: f.money });
+          else this.faction.crews = f.crews;
+        }
+        return true;
+      }
+      case 0x7f: { const r = S.parseFactionRank(b); if (!r) return false; const c = this.faction?.crews.find((x) => x.crewId === r.crewId); if (c) c.rank = r.rank; return true; }
+      case 0x73: { const id = S.parseCrewRemoved(b); if (id === null) return false; if (this.faction) this.faction.crews = this.faction.crews.filter((c) => c.crewId !== id); return true; }
+      case 0x8081: { const r = S.parseRankRefused(b); if (!r) return false; this.note(`Rank change refused: ${S.GROUP_RESULT[r.status] ?? '0x' + r.status.toString(16)}.`, at); return true; }
+      case 0x79: {
+        const k = S.parseBank(b); if (!k) return false;
+        const target = k.type === 1 ? this.faction : this.crew;
+        if (target) target.money = Math.max(0, target.money + (k.deposit ? k.amount : -k.amount));
+        this.note(`${k.deposit ? 'Deposited' : 'Withdrew'} ${k.amount} information ${k.deposit ? 'into' : 'from'} the ${S.GROUP_NAME[k.type]} bank.`, at);
+        return true;
+      }
+      case 0x70: { const j = S.parseMemberJoined(b); if (!j) return false; if (j.type === 2 && this.crew && !this.crew.members.some((m) => m.charId === j.charId)) this.crew.members.push({ charId: j.charId, handle: j.handle, online: true }); return j.type === 2; }
+      case 0x72: {
+        const l = S.parseMemberLeft(b); if (!l) return false;
+        if (l.type === 2 && this.crew) { if (l.charId === this.self().charId) this.crew = null; else this.crew.members = this.crew.members.filter((m) => m.charId !== l.charId); }
+        if (l.type === 3 && l.charId === this.self().charId) this.teamLeader = null;
+        return l.type === 2;
+      }
+      case 0x75: {
+        const n = S.parseNewLeader(b); if (!n) return false;
+        if (n.type === 3) this.teamLeader = n.charId;
+        if (n.type === 2 && this.crew) { this.crew.captain = n.charId; if (this.crew.firstMate === n.charId) this.crew.firstMate = 0; }
+        this.note(`${n.type === 3 ? 'The team leader' : 'The crew captain'} is now ${this.handleOf(n.charId) ?? 'character ' + n.charId}.`, at);
+        return true;
+      }
+      case 0x77: {
+        const d = S.parseDisbanded(b); if (!d) return false;
+        if (d.type === 2) this.crew = null;
+        if (d.type === 1) this.faction = null;
+        if (d.type === 3) this.teamLeader = null;
+        this.note(`Your ${S.GROUP_NAME[d.type]} was disbanded.`, at);
+        return true;
+      }
+      case 0x6f: {
+        const a = S.parseGroupAnswer(b); if (!a) return false;
+        if (a.result) this.note(`${S.GROUP_NAME[a.type] ?? 'group'}: ${a.handle ? a.handle + ' — ' : ''}${S.GROUP_RESULT[a.result] ?? 'refused (0x' + a.result.toString(16) + ')'}.`, at);
+        return false; // the Stage 5 state prints its own decline line too
+      }
+      case 0x808d: { const t = G.parseTeamCreate(b); if (t?.teamId) this.teamLeader = this.self().charId; return false; }
+      case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.teamLeader = j.leader; return false; }
+      case 0x8090: { const m = S.parseLootMode(b); if (m === null) return false; this.lootMode = m; return true; }
+      // ---- ignore list, /who, rooms
+      case 0x80e1: case 0x80e3: {
+        const i = S.parseIgnore(b); if (!i) return false;
+        if (i.add && (i.status === S.IGNORE_STATUS.ok || i.status === S.IGNORE_STATUS.stored)) this.ignored.set(i.handle.toLowerCase(), i.handle);
+        else if (!i.add && i.status === S.IGNORE_STATUS.ok) this.ignored.delete(i.handle.toLowerCase());
+        if (i.status === S.IGNORE_STATUS.noSuchHandle) this.note(`${i.handle}: no such player.`, at);
+        else if (i.status !== S.IGNORE_STATUS.stored) this.note(i.add ? `You are now ignoring ${i.handle}.` : i.status === S.IGNORE_STATUS.ok ? `You are no longer ignoring ${i.handle}.` : `${i.handle} is not on your ignore list.`, at);
+        return true;
+      }
+      case 0x8153: { const w = S.parseWho(b); if (!w) return false; this.who = w.players; this.note(`${w.players.length} player(s) online: ${w.players.map((p) => `${p.handle} (${p.level})`).join(', ')}`, at); return true; }
+      case 0x81e3: { const f = S.parseRoomFound(b); if (!f) return false; this.roomFinds.push(f); this.note(`Room ${f.name}${f.topic ? ' — ' + f.topic : ''}: ${f.occupants} occupant(s)${f.isPrivate ? ', private' : ''}.`, at); return true; }
+      case 0x81e2: return true; // the count of 81 e3 rows that follow
+      case 0x81bf: { const r = S.parseRoomLineRefused(b); if (!r) return false; this.note('You are not in that room.', at); return true; }
+      // ---- emotes
+      case 0x31: { const r = S.parseEmoteRequest(b); if (!r) return false; this.emoteRequests.push({ ...r, at }); return true; }
+      case 0x32: { const a = S.parseEmoteAnswer(b); if (!a) return false; this.emoteAnswers.push({ ...a, at }); if (a.result !== 1) this.note(`Emote: ${S.EMOTE_ANSWER[a.result] ?? 'refused'}.`, at); return true; }
+    }
+    if (b[0] === 0x81 && b[1] >= 0xc0 && b[1] <= 0xe2) {
+      const r = S.parseRoomReply(b); if (!r) return false;
+      const room = S.bare(r.strings[r.strings.length - 1] ?? '');
+      const ok = r.status === S.ROOM_OK;
+      // 81 c3 <player off: 0 = you> <room off> <status> …: only your own entry joins you (others' entries are announced).
+      if (ok && r.op === 0xc3 && r.strings.length === 1) this.rooms.set(room.toLowerCase(), { joined: true });
+      if (ok && (r.op === 0xc8 || r.op === 0xca)) this.rooms.delete(room.toLowerCase());
+      const what: Record<number, string> = { 0xc1: 'created', 0xc3: 'joined', 0xc8: 'left', 0xca: 'destroyed' };
+      if (what[r.op] || !ok) this.note(ok ? `Room ${room}: ${what[r.op]}.` : `Room ${room || '(?)'}: refused (0x${r.status.toString(16)}).`, at);
+      return true;
+    }
+    return false;
+  }
+
+  handleOf(charId: number): string | undefined {
+    return this.crew?.members.find((m) => m.charId === charId)?.handle;
+  }
+}

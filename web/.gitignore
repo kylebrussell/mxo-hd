@@ -1,0 +1,23 @@
+node_modules/
+dist/
+public/wasm/
+.env.local
+*.log
+# never commit game assets or anything extracted from an install
+*.pkb
+*.ltb
+*.lta
+*.txa
+*.prop
+*.eprf
+*.sid
+*.metr
+*.mla
+
+# local copies of mxo-hd build output (never committed)
+.local/
+proxy/bin/
+proxy/obj/
+
+# parallel stage worktrees
+.worktrees/

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mxo-web · world viewer</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #panel { position: fixed; top: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 10px 12px; border: 1px solid #2a4; border-radius: 6px; max-width: 420px; }
+    #panel h1 { font-size: 13px; margin: 0 0 6px; color: #7f7; }
+    #panel label { display: inline-block; margin: 3px 8px 3px 0; }
+    #panel button, #panel select, #panel input { background: #102; color: #cfe; border: 1px solid #385; border-radius: 3px; font: inherit; padding: 2px 6px; }
+    #hud { position: fixed; top: 8px; right: 8px; background: rgba(0,0,0,.72); padding: 8px 10px; border: 1px solid #2a4; border-radius: 6px; white-space: pre; min-width: 260px; }
+    #log { margin-top: 6px; color: #9b9; white-space: pre-wrap; max-height: 140px; overflow: auto; }
+    .hint { color: #8a8; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <h1>mxo-web · streaming world viewer</h1>
+    <div>
+      <button id="pick">Choose MxO folder…</button>
+      <button id="dev" hidden>Use dev-server install</button>
+    </div>
+    <div>
+      <label>World <select id="world"></select></label>
+      <label>Start <select id="centre"></select></label>
+    </div>
+    <div>
+      <label>Quality <select id="quality"></select></label>
+      <button id="load" disabled>Load</button>
+      <button id="clear" title="Delete the locally cached, derived sector data (OPFS, this machine only)">Clear cache</button>
+    </div>
+    <div class="hint">Click the view to fly: mouse look, WASD, Space/C up/down, Shift fast, wheel = speed. Esc releases.</div>
+    <div id="log"></div>
+  </div>
+  <div id="hud">no world loaded</div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

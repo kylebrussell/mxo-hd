@@ -67,3 +67,34 @@ jobs:
         with:
           name: ability-audit-${{ github.sha }}
           path: artifacts/ability-audit/
+
+  web:
+    # The browser client in web/: typecheck plus the synthetic-fixture unit tests (no game install needed).
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Fail if game assets are tracked
+        working-directory: .
+        run: bash scripts/check-no-game-assets.sh
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

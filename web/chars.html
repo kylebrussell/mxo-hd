@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mxo-web · characters</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+    .box { position: fixed; background: rgba(0,0,0,.74); padding: 10px 12px; border: 1px solid #2a4; border-radius: 6px; }
+    #panel { top: 8px; left: 8px; width: 330px; max-height: calc(100vh - 40px); overflow: auto; }
+    #hud { top: 8px; right: 8px; white-space: pre; min-width: 280px; max-width: 420px; overflow: hidden; }
+    h1 { font-size: 13px; margin: 0 0 6px; color: #7f7; }
+    label { display: inline-block; margin: 3px 8px 3px 0; }
+    button, select, input { background: #102; color: #cfe; border: 1px solid #385; border-radius: 3px; font: inherit; padding: 2px 6px; }
+    input[type=number] { width: 44px; }
+    #clips { width: 100%; height: 170px; }
+    #rsi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 6px; margin-top: 4px; }
+    #rsi label { margin: 0; font-size: 11px; display: flex; justify-content: space-between; }
+    #log { margin-top: 6px; color: #9b9; white-space: pre-wrap; max-height: 120px; overflow: auto; font-size: 11px; }
+    .hint { color: #8a8; margin-top: 6px; font-size: 11px; }
+    fieldset { border: 1px solid #253; margin: 6px 0; padding: 4px 6px; }
+    legend { color: #7c7; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel" class="box">
+    <h1>mxo-web · characters (Stage 3)</h1>
+    <div><button id="pick">Choose MxO folder…</button> <button id="dev" hidden>Use dev-server install</button></div>
+    <fieldset><legend>Model</legend>
+      <label>Preset <select id="preset"></select></label>
+      <div><label>.moa rid <input id="moa" size="10" placeholder="58000989" /></label><button id="loadMoa">Load</button></div>
+      <div><label>RSI hex <input id="rsiHex" size="26" placeholder="13-byte RSIDescription" /></label><button id="loadHex">Load</button></div>
+      <div id="rsi"></div>
+      <button id="loadRsi">Build from RSI fields</button> <button id="lineup">Line-up</button>
+    </fieldset>
+    <fieldset><legend>Animation</legend>
+      <label>Speed <input id="speed" type="range" min="0" max="700" step="10" value="0" /> <span id="speedV">0</span></label>
+      <div><button data-speed="0">idle</button> <button data-speed="180">walk</button> <button data-speed="600">run</button>
+        <label><input id="loop" type="checkbox" /> loop clip</label> <label><input id="spin" type="checkbox" /> turntable</label></div>
+      <input id="filter" placeholder="filter clips (Stand_, Emote, Idle…)" style="width: 96%" />
+      <select id="clips" size="10"></select>
+      <div><button id="play">Play clip</button> <button id="stop">Back to locomotion</button></div>
+    </fieldset>
+    <div class="hint">Drag to orbit, wheel to zoom, right-drag to pan, H hides the panels. Assets load from your own install at runtime.</div>
+    <div id="log"></div>
+  </div>
+  <div id="hud" class="box">no model</div>
+  <script type="module" src="/src/chars.ts"></script>
+</body>
+</html>

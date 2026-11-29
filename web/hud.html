@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mxo-web HUD preview</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2420 linear-gradient(160deg, #2c3a33, #101613); color: #cfe; font: 12px ui-sans-serif, system-ui, sans-serif; }
+    #info { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); opacity: .5; text-align: center; }
+    .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
+  </style>
+</head>
+<body>
+  <div id="info">HUD preview with synthetic data.<br>F7 edits the layout · O options · K I P J M U windows<br>?hud=css runs without the install · ?scale=1.5 adjusts HUD scale</div>
+  <div id="ui"></div>
+  <script type="module" src="/src/hud-preview.ts"></script>
+</body>
+</html>
