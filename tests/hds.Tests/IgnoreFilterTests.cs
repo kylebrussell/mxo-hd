@@ -154,6 +154,47 @@ public class IgnoreFilterTests
         static byte[] Name(string handle) => BitConverter.GetBytes((ushort)4).Concat(Sized(handle)).ToArray();
     }
 
+    [Fact]
+    public void SelfIgnoreIsRefusedAndUnignoreRepliesWithCanonicalHandle()
+    {
+        var oldDb = IgnoreListHandler.Db;
+        var oldCanonical = IgnoreListHandler.CanonicalHandle;
+        WithPlayers((alice, bob, carol) =>
+        {
+            try
+            {
+                IgnoreListHandler.Db = new MemoryIgnoreDb();
+                IgnoreListHandler.CanonicalHandle = h =>
+                    string.Equals(h, "alice", StringComparison.OrdinalIgnoreCase) ? "Alice" :
+                    string.Equals(h, "carol", StringComparison.OrdinalIgnoreCase) ? "Carol" : null;
+
+                // Self-ignore must be refused with NoSuchPlayer and not mutate IgnoreFilter
+                IgnoreListHandler.ProcessAdd(carol, Name("SOE+MXO+Test+carol"));
+                Assert.False(IgnoreFilter.Ignores(carol, carol));
+                byte[] selfReply = Assert.Single(Rpcs(carol));
+                Assert.Equal(IgnoreListPackets.BuildAdded("SOE+MXO+Test+carol", IgnoreListPackets.NoSuchPlayer), selfReply);
+
+                // Lowercase add with foreign prefix canonicalizes to Prefix + "Alice"
+                IgnoreListHandler.ProcessAdd(carol, Name("SOE+MXO+Foreign+alice"));
+                Assert.True(IgnoreFilter.Ignores(carol, alice));
+                Assert.Equal("Alice", IgnoreFilter.FindStored(Carol, "ALICE"));
+
+                // Lowercase unignore replies with canonical Prefix + "Alice" (not lowercase)
+                IgnoreListHandler.ProcessRemove(carol, Name("SOE+MXO+Foreign+alice"));
+                Assert.False(IgnoreFilter.Ignores(carol, alice));
+                byte[] removeReply = Rpcs(carol).Last();
+                Assert.Equal(IgnoreListPackets.BuildRemoved(ChatAddress.Prefix + "Alice", IgnoreListPackets.Success), removeReply);
+            }
+            finally
+            {
+                IgnoreListHandler.Db = oldDb;
+                IgnoreListHandler.CanonicalHandle = oldCanonical;
+            }
+        });
+
+        static byte[] Name(string handle) => BitConverter.GetBytes((ushort)4).Concat(Sized(handle)).ToArray();
+    }
+
     private sealed class MemoryIgnoreDb : IgnoreListDb
     {
         private readonly HashSet<string> rows = new(StringComparer.OrdinalIgnoreCase);

@@ -141,8 +141,8 @@ server policy. [Room packet details](#chat-rooms-in-detail)
 |---|---|---|---|---|
 | `80 d6` | Add friend (BuddyName) | D, C 29 | handled: strips any world prefix, resolves canonical non-deleted handle, refuses self-add, filters `is_ignored=0`/`is_deleted=0`, and safely announces online/offline (`80 de`/`80 df`) for all charIds | medium |
 | `80 da` | Remove friend | D | handled | medium |
-| `80 e0` | Ignore a player (IgnoreName) | D, S | handled (new): `80 e1` | medium |
-| `80 e2` | Stop ignoring | D | handled (new): `80 e3` | medium |
+| `80 e0` | Ignore a player (IgnoreName) | D, S | handled: `80 e1`; strips any world prefix, resolves canonical non-deleted handle, refuses self-ignore, and blocks tells, duels, secure trades, and crew/faction invites | medium |
+| `80 e2` | Stop ignoring | D | handled: `80 e3`; strips any world prefix and replies with the stored canonical handle | medium |
 | `81 52` | `/who` (Filter) | D, C 9 | handled: retail `81 53` with relative CharacterName/FactionName offsets, TitleAbility discipline, level, team flag, case-insensitive filter, and 25-entry `TooMany` cap | medium |
 | `81 54` | `/whereami` | C 58 | handled | low |
 | `81 92` | Player details (CharacterID, CharacterName) | D, C 7 | handled | medium |
