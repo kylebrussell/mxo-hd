@@ -438,6 +438,7 @@ public static partial class Scenarios
         new Scenario("marketplace-archive-code", MarketplaceArchiveCode, StillNpcs),
         new Scenario("marketplace-listing-refusal", MarketplaceListingRefusal, StillNpcs),
         new Scenario("marketplace-nontradeable", MarketplaceNonTradeable, StillNpcs),
+        new Scenario("marketplace-checkout-refusal", MarketplaceCheckoutRefusal, StillNpcs),
         new Scenario("marketplace-selling-pages", MarketplaceSellingPages, StillNpcs),
         new Scenario("marketplace-browse-pages", MarketplaceBrowsePages, StillNpcs),
         new Scenario("marketplace-seller-in-loading-area", MarketplaceSellerInLoadingArea),
@@ -1252,6 +1253,7 @@ VALUES (9000,1001,1,0,NOW()),(9000,999999,0,0,NOW());");
 
         await Refused(poor, listing, "9a 02 00 0c");
         await Refused(full, listing, "ca 02 00 0c");
+        await full.WaitForTextAsync("Your inventory is full. Make room and try again.");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT is_sold FROM marketplace WHERE id={listing}"), "Refusals leave the listing available");
 
         buyer.SendRpc($"81 26 {Le(listing)} 07");

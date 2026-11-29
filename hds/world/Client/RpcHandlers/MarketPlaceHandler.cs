@@ -202,10 +202,16 @@ namespace hds{
             // Stock 81 27 treats ItemNotInMarketplace as unavailable and evicts the cached listing.
             uint clientStatus = nonTradeable ? MarketplacePackets.ItemNotInMarketplace : status;
             byte[] result = MarketplacePackets.BuyRefused(listingId, requestedSlot, clientStatus);
-            bool published = nonTradeable
-                ? publication.Publish(buyer, result,
-                    ServerPackets.BuildSystemChatMessage("This item cannot be bought on the marketplace.", "BROADCAST"))
-                : publication.Publish(buyer, result);
+            string notice = status switch
+            {
+                CentralStorage.InvalidItemType => "This item cannot be bought on the marketplace.",
+                MarketplacePackets.InventoryFull => "Your inventory is full. Make room and try again.",
+                CentralStorage.StorageFull => "Your Code Archive is full. Make room and try again.",
+                CentralStorage.InvalidTransaction => "Marketplace checkout could not be completed. Your items and information were kept.",
+                _ => null
+            };
+            bool published = notice == null ? publication.Publish(buyer, result) :
+                publication.Publish(buyer, result, ServerPackets.BuildSystemChatMessage(notice, "BROADCAST"));
             if (published) buyer.FlushQueue();
         }
     }
