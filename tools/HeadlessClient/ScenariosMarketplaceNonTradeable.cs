@@ -36,9 +36,10 @@ public static partial class Scenarios
     {
         await ClientActionEnterLoadingArea(buyer);
         var page = await RequestBrowsePageAsync(buyer, 0);
-        Check.Equal(55, page.Bytes.Length, "The legacy and control listings are in the stock Code Bit results");
-        Check.Equal(ProtectedMarketListing, BitConverter.ToUInt32(page.Bytes, 19), "The first row addresses the legacy listing");
-        Check.Equal(ControlMarketListing, BitConverter.ToUInt32(page.Bytes, 41), "The second row addresses the valid listing");
+        Check.Equal(33, page.Bytes.Length, "Only the valid listing is visible in the stock Code Bit results");
+        Check.Equal(ControlMarketListing, BitConverter.ToUInt32(page.Bytes, 19), "Browse skips the protected legacy listing");
+        Check.Equal(11, (await RequestBrowsePageAsync(buyer, 0, item: MarketProtectedTap)).Bytes.Length,
+            "An exact-class search cannot return a protected listing either");
 
         int start = buyer.World.RpcSnapshot().Count;
         buyer.SendRpc($"81 2b 46 43 42 30 {Le(200u)} 01 05 00 00 00 00 00");
@@ -47,8 +48,9 @@ public static partial class Scenarios
         Check.Equal(0L, await db.LongAsync($"SELECT COUNT(*) FROM marketplace WHERE charID={buyer.CharId}"),
             "The refused listing creates no row");
 
+        // A client can still have the row in a cached Browse page from before the filter.
         buyer.SendRpc($"81 26 {Le(ProtectedMarketListing)} 07");
-        await buyer.WaitForRpcAsync($"81 27 {Le(ProtectedMarketListing)} 07 {Le(0u)} {Le(0u)} {Le(0u)} a7 02 00 0c");
+        await buyer.WaitForRpcAsync($"81 27 {Le(ProtectedMarketListing)} 07 {Le(0u)} {Le(0u)} {Le(0u)} 98 02 00 0c");
         await buyer.WaitForTextAsync("This item cannot be bought on the marketplace.");
         Check.That(!buyer.World.RpcSnapshot().Skip(start).Any(rpc =>
             rpc.Bytes[0] is 0x5e or 0x5f || rpc.Bytes is [0x80, 0xe4 or 0xe7, ..]),
@@ -66,7 +68,13 @@ public static partial class Scenarios
         Check.Equal(800L, await Cash(seller), "The valid purchase credits exactly 300 Info");
         Check.Equal(1L, await Sold(ControlMarketListing), "The normal item sells once");
 
+        Check.Equal(11, (await RequestBrowsePageAsync(buyer, 0)).Bytes.Length,
+            "The protected listing stays hidden after the valid listing sells");
+
         await ClientActionEnterLoadingArea(seller);
+        seller.SendRpc("81 29 00 00 00 00 01");
+        await seller.WaitForRpcAsync($"81 2a 09 00 00 00 00 00 00 18 00 {Le(MarketProtectedTap)} {Le(0x0c000000u)} " +
+            $"{Le(ProtectedMarketListing)} {Le(200u)} {Le(6u)}");
         seller.SendRpc($"81 26 {Le(ProtectedMarketListing)} 07");
         await seller.WaitForRpcAsync($"5e 07 00 {Le(MarketProtectedTap)} 00 00 00 0c 01");
         await seller.WaitForRpcAsync($"81 27 {Le(ProtectedMarketListing)} 07 {Le(MarketProtectedTap)} 00 00 00 0c {Le(6u)} 00 00 00 00");

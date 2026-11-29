@@ -72,6 +72,18 @@ namespace hds.databases
             };
             string sql = "SELECT * FROM marketplace WHERE is_sold=0 AND category IN (@a,@b) AND price<=@max AND id>@after " +
                 "AND (@class=0 OR itemID=@class) AND (@instance=0 OR purity=@instance)";
+            var nonTradeable = DataMining.NonTradeableGoids;
+            if (nonTradeable.Count > 0)
+            {
+                var names = new string[nonTradeable.Count];
+                for (int i = 0; i < names.Length; i++)
+                {
+                    names[i] = "@blockedItem" + i;
+                    parameters.Add(names[i]);
+                    parameters.Add(nonTradeable[i]);
+                }
+                sql += " AND itemID NOT IN (" + string.Join(",", names) + ")";
+            }
             var excluded = search.BannedOrganizations.Distinct().ToArray();
             if (excluded.Length > 0)
             {
