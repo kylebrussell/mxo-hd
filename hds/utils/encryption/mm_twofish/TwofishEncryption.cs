@@ -38,6 +38,16 @@ namespace ManyMonkeys.Cryptography
 			IV[3] = BinaryPrimitives.ReadUInt32LittleEndian(iv.AsSpan(offset + 12, 4));
 		}
 
+		internal void EncryptBlocksCbc(byte[] iv, int ivOffset, byte[] inputBuffer, int inputOffset, byte[] outputBuffer, int outputOffset, int length)
+		{
+			EncryptBlocksCbc(iv.AsSpan(ivOffset, 16), inputBuffer.AsSpan(inputOffset, length), outputBuffer.AsSpan(outputOffset, length));
+		}
+
+		internal void DecryptBlocksCbc(byte[] iv, int ivOffset, byte[] inputBuffer, int inputOffset, byte[] outputBuffer, int outputOffset, int length)
+		{
+			DecryptBlocksCbc(iv.AsSpan(ivOffset, 16), inputBuffer.AsSpan(inputOffset, length), outputBuffer.AsSpan(outputOffset, length));
+		}
+
 		internal void EncryptBlocks(byte[] inputBuffer, int inputOffset, byte[] outputBuffer, int outputOffset, int length)
 		{
 			ReadOnlySpan<byte> src = inputBuffer.AsSpan(inputOffset, length);

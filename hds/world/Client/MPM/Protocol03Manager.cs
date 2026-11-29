@@ -14,12 +14,34 @@ namespace hds{
 		/// </summary>
 		public int parse(int _offset, ref byte[] packetData)
 		{
-			return ParseSection(packetData, _offset, ParseOwnView);
+			return ParseSlice(_offset, packetData, packetData?.Length ?? 0);
 		}
 
-		private static int ParseOwnView(byte[] packetData, int offset)
+		internal int ParseSlice(int _offset, byte[] packetData, int length)
 		{
-			return Store.currentClient.playerInstance.parseAutoView(ref packetData, offset);
+			int offset = _offset;
+			while (offset + 2 <= length)
+			{
+				UInt16 viewId = (UInt16)(packetData[offset] | (packetData[offset + 1] << 8));
+				offset += 2;
+
+				if (viewId == 0)
+				{
+					return offset;
+				}
+
+				if (viewId != 2)
+				{
+					byte[] slice = length == packetData.Length ? packetData : packetData.AsSpan(0, length).ToArray();
+					Output.WriteClientViewRequestLog("[03] Unknown client view " + viewId + ", skipping rest of packet: " +
+					                                 StringUtils.bytesToString_NS(slice));
+					return length;
+				}
+
+				offset = Store.currentClient.playerInstance.parseAutoView(packetData, offset, length);
+			}
+
+			return length;
 		}
 
 		/// <summary>

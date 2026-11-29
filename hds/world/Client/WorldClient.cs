@@ -63,6 +63,12 @@ namespace hds
         private List<SequencedMessage> flushExistingRpcBlock;
         private Stack<WorldPacket> flushPacketPool;
         private const int MaxPooledFlushPackets = 8;
+        private const int FlushBufferCapacity = 1536;
+        private const int DecryptScratchCapacity = 2048;
+        private byte[] flushWorkBuf;
+        private byte[] flushWireBuf;
+        // Accessed strictly under processLock.
+        private byte[] decryptScratch;
         private readonly MultiProtocolManager protocolManager;
         private readonly object processLock = new object();
         private readonly Queue<byte[]> receivedPackets = new Queue<byte[]>();
@@ -315,8 +321,8 @@ namespace hds
                 }
                 if (write < q.Count)
                 {
+                    Volatile.Write(ref messageQueue.FirstUnsentObjectIndex, 0);
                     q.RemoveRange(write, q.Count - write);
-                    messageQueue.FirstUnsentObjectIndex = 0;
                 }
             }
 
@@ -355,6 +361,10 @@ namespace hds
             }
             if (!force && !sent)
             {
+                if (!HasFlushableMessages())
+                {
+                    return;
+                }
                 long now = Environment.TickCount64;
                 if (now - lastFlushTick < FlushIntervalMs)
                 {
@@ -467,7 +477,7 @@ namespace hds
 
                         if (canSkipSent)
                         {
-                            messageQueue.FirstUnsentObjectIndex = q.Count;
+                            Volatile.Write(ref messageQueue.FirstUnsentObjectIndex, q.Count);
                         }
                     }
 
@@ -636,11 +646,16 @@ namespace hds
                     IWorldEncryption activeCypher = cypher;
                     if (activeCypher is WorldEncryption worldCrypto)
                     {
-                        // Zero-alloc pooled send path: serialize plaintext straight into workBuf[14..],
-                        // encrypt into a pooled wire buffer, dispatch synchronously, and return both buffers.
+                        // Zero-alloc send path: serialize plaintext straight into per-client workBuf[14..]
+                        // and encrypt into per-client wireBuf (falling back to ArrayPool only for oversized datagrams).
                         int maxPlain = thePacket.EstimateMaxPlaintextSize();
-                        byte[] workBuf = ArrayPool<byte>.Shared.Rent(14 + maxPlain + 16);
+                        int workNeeded = 14 + maxPlain + 16;
+                        bool rentedWork = workNeeded > FlushBufferCapacity;
+                        byte[] workBuf = rentedWork
+                            ? ArrayPool<byte>.Shared.Rent(workNeeded)
+                            : (flushWorkBuf ?? (flushWorkBuf = new byte[FlushBufferCapacity]));
                         byte[] wireBuf = null;
+                        bool rentedWire = false;
                         try
                         {
                             int payloadLen = thePacket.WriteFinalData(playerData, workBuf, 14);
@@ -651,8 +666,13 @@ namespace hds
                             bool transitioning = playerData.worldChangePending || (workBuf[14] & 0x40) != 0;
                             ushort receiptBits = transitioning ? playerData.getPss() : messageQueue.ClientReceipts.Bits;
                             ushort receiptSequence = transitioning ? playerData.getCseq() : messageQueue.ClientReceipts.Latest;
+                            int wireNeeded = WorldEncryption.ComputeWireLength(payloadLen);
+                            rentedWire = wireNeeded > FlushBufferCapacity;
+                            wireBuf = rentedWire
+                                ? ArrayPool<byte>.Shared.Rent(wireNeeded)
+                                : (flushWireBuf ?? (flushWireBuf = new byte[FlushBufferCapacity]));
                             worldCrypto.EncryptFromWorkBuffer(workBuf, payloadLen, receiptBits, receiptSequence,
-                                playerData.getSseq(), out wireBuf, out int wireLen);
+                                playerData.getSseq(), wireBuf, out int wireLen);
 
                             if ((thePacket.RPCMessages.Count > 0 && DropTest.ShouldDrop(++rpcPacketsSent)) ||
                                 DropTest.ShouldDropSseq(playerData.getSseq()))
@@ -684,8 +704,8 @@ namespace hds
                         }
                         finally
                         {
-                            if (wireBuf != null) ArrayPool<byte>.Shared.Return(wireBuf);
-                            ArrayPool<byte>.Shared.Return(workBuf);
+                            if (rentedWire && wireBuf != null) ArrayPool<byte>.Shared.Return(wireBuf);
+                            if (rentedWork) ArrayPool<byte>.Shared.Return(workBuf);
                         }
                     }
                     else
@@ -829,8 +849,9 @@ namespace hds
                     }
                     if (write < q.Count)
                     {
+                        Volatile.Write(ref messageQueue.FirstUnsentObjectIndex, 0);
                         q.RemoveRange(write, q.Count - write);
-                        messageQueue.FirstUnsentObjectIndex = firstUnsentWrite >= 0 ? firstUnsentWrite : write;
+                        Volatile.Write(ref messageQueue.FirstUnsentObjectIndex, firstUnsentWrite >= 0 ? firstUnsentWrite : write);
                     }
                 }
             }
@@ -871,7 +892,24 @@ namespace hds
 
         private byte[] DecryptReceivedPacketSlice(byte[] packet, int length)
         {
-            byte[] processedPacket;
+            if (!TryDecryptReceivedPacketSlice(packet, length, null, out byte[] processedPacket, out int processedLen))
+            {
+                return null;
+            }
+            if (processedPacket.Length == processedLen)
+            {
+                return processedPacket;
+            }
+            byte[] exact = new byte[processedLen];
+            Buffer.BlockCopy(processedPacket, 0, exact, 0, processedLen);
+            return exact;
+        }
+
+        private bool TryDecryptReceivedPacketSlice(byte[] packet, int length, byte[] scratch,
+            out byte[] processedPacket, out int processedLen)
+        {
+            processedPacket = null;
+            processedLen = 0;
             ushort pss;
             ushort cseq;
             ushort ackSeq;
@@ -879,9 +917,21 @@ namespace hds
             IWorldEncryption activeCypher = cypher;
             if (activeCypher is WorldEncryption worldCrypto)
             {
-                if (!worldCrypto.TryDecrypt(packet, length, out processedPacket, out pss, out cseq, out ackSeq, stripTimedHeader: true))
+                if (scratch != null && length >= 33 && scratch.Length >= length - 17)
                 {
-                    return null; // corrupt packet, already logged
+                    if (!worldCrypto.TryDecryptInto(packet, length, scratch, out processedLen, out pss, out cseq, out ackSeq, stripTimedHeader: true))
+                    {
+                        return false; // corrupt packet, already logged
+                    }
+                    processedPacket = scratch;
+                }
+                else
+                {
+                    if (!worldCrypto.TryDecrypt(packet, length, out processedPacket, out pss, out cseq, out ackSeq, stripTimedHeader: true))
+                    {
+                        return false; // corrupt packet, already logged
+                    }
+                    processedLen = processedPacket.Length;
                 }
             }
             else
@@ -895,7 +945,7 @@ namespace hds
                 ArrayList decValues = activeCypher.decrypt(exactPacket, length);
                 if (decValues == null)
                 {
-                    return null; // corrupt packet, already logged
+                    return false; // corrupt packet, already logged
                 }
                 processedPacket = (byte[])decValues[0];
                 pss = (UInt16)decValues[1];
@@ -909,6 +959,12 @@ namespace hds
                     ArrayUtils.copy(processedPacket, 5, temp, 1, processedPacket.Length - 4);
                     processedPacket = temp;
                 }
+                processedLen = processedPacket.Length;
+            }
+
+            if (processedLen <= 0)
+            {
+                return false;
             }
 
             // Fence reset before publishing its new envelope headers, not later in Parse.
@@ -943,7 +999,7 @@ namespace hds
             {
                 TransportFence.Exit(incomingFenceTaken);
             }
-            return processedPacket;
+            return true;
         }
 
         /// <summary>Per-client UDP ingress queue cap protecting against single-client packet floods.</summary>
@@ -1120,6 +1176,9 @@ namespace hds
             HasSubwaysCache = false;
             HasContactsCache = false;
             LastContactsTableRef = null;
+            flushWorkBuf = null;
+            flushWireBuf = null;
+            decryptScratch = null;
         }
 
         public void processPacket(byte[] packet)
@@ -1140,6 +1199,7 @@ namespace hds
                     bool encrypted = false;
 
                     byte[] processedPacket = null;
+                    int processedLen = 0;
                     if (length > 0)
                     {
                         if (packet[0] == 0x00)
@@ -1154,6 +1214,7 @@ namespace hds
                                 processedPacket = new byte[length];
                                 Buffer.BlockCopy(packet, 0, processedPacket, 0, length);
                             }
+                            processedLen = length;
                             if (Output.PacketLogsEnabled)
                             {
                                 Output.WritePacketLog(processedPacket, "CLIENT",
@@ -1165,23 +1226,29 @@ namespace hds
                         {
                             encrypted = true;
                             long decryptStart = Output.PacketLogsEnabled ? Stopwatch.GetTimestamp() : 0;
-                            processedPacket = DecryptReceivedPacketSlice(packet, length);
-                            if (processedPacket == null)
+                            byte[] scratch = decryptScratch ?? (decryptScratch = new byte[DecryptScratchCapacity]);
+                            if (!TryDecryptReceivedPacketSlice(packet, length, scratch, out processedPacket, out processedLen))
                             {
                                 return;
                             }
 
                             if (Output.PacketLogsEnabled)
                             {
-                                Output.WritePacketLog(this, processedPacket, "CLIENT",
+                                byte[] logged = processedPacket.Length == processedLen
+                                    ? processedPacket
+                                    : processedPacket.AsSpan(0, processedLen).ToArray();
+                                Output.WritePacketLog(this, logged, "CLIENT",
                                     playerData.getPss().ToString(), playerData.getCseq().ToString(), playerData.getACK().ToString(),
                                     Stopwatch.GetElapsedTime(decryptStart).TotalMilliseconds.ToString(), "DECRYPT");
                             }
                         }
 
                         using(MissionProxyIntroduction.Incoming(this,encrypted && (processedPacket[0]&0x40)==0))
-                            protocolManager.Parse(encrypted, processedPacket);
-                        FlushQueue();
+                            protocolManager.ParseSlice(encrypted, processedPacket, processedLen);
+                        if (HasFlushableMessages())
+                        {
+                            FlushQueue();
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -1208,9 +1275,26 @@ namespace hds
                     mq.RPCMessagesQueue.Count > 0);
         }
 
+        internal bool HasFlushableMessages()
+        {
+            MessageQueue mq = messageQueue;
+            if (mq == null) return false;
+            if (mq.ackOnlyCount > 0 || mq.rawMessages.Count > 0 || mq.RPCMessagesQueue.Count > 0)
+            {
+                return true;
+            }
+            int objCount = mq.ObjectMessagesQueue.Count;
+            if (objCount == 0) return false;
+            if (SequencedMessage.ObjectResendEnabled || Volatile.Read(ref mq.ReliableObjectCount) > 0)
+            {
+                return true;
+            }
+            return Volatile.Read(ref mq.FirstUnsentObjectIndex) != objCount;
+        }
+
         public void TickFlush()
         {
-            if (!flushPending && !HasPendingMessages())
+            if (!flushPending && !HasFlushableMessages())
             {
                 return;
             }
