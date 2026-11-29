@@ -392,6 +392,7 @@ public static partial class Scenarios
         new Scenario("email-atomic-status", EmailAtomicStatus, StillNpcs),
         new Scenario("email-respects-ignore-list", EmailRespectsIgnoreList, StillNpcs),
         new Scenario("email-read-status-recovery", EmailRecoversFromReadStatusFailure, StillNpcs),
+        new Scenario("email-long-read", EmailLongRead, StillNpcs),
         new Scenario("email-recipient-world", EmailValidatesRecipientWorld, StillNpcs),
         new Scenario("email-inbox-capacity", EmailInboxCapacity, StillNpcs),
         new Scenario("ignore-list-add-remove-and-relog", IgnoreListAddRemoveAndRelog),

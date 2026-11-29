@@ -166,7 +166,7 @@ namespace hds
                 host.Send(charId, MailPackets.BuildReadFailed(MailPackets.MessageNotFound));
                 return;
             }
-            host.Send(charId, MailPackets.BuildMessage(message));
+            host.Send(charId, MailPackets.BuildMessageRecords(message));
         }
 
         private MailMessage MarkRead(MailMessage message)
@@ -373,7 +373,7 @@ namespace hds
             // Take All disables the stock inbox. 81 fd reports the result, while 81 f3 redraws the
             // attachment grid from the message's current ItemList and re-enables the controls.
             if (message != null)
-                host.Send(character, MailPackets.BuildMessage(message));
+                host.Send(character, MailPackets.BuildMessageRecords(message));
         }
 
         /// <summary>Client 81 e5: send the mail and move any assets in one transaction.</summary>
