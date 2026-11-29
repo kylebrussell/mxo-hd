@@ -27,10 +27,24 @@ namespace hds
 
         public void processMood(ref byte[] packet)
         {
+            ApplyMood(Store.currentClient, packet);
+        }
+
+        internal static bool ApplyMood(WorldClient client, byte[] packet)
+        {
+            if (client?.playerData == null || client.playerInstance == null ||
+                packet == null || packet.Length != 1 ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA())
+            {
+                return false;
+            }
+
             byte moodByte = packet[0];
+            client.playerInstance.Demeanor.setValue(moodByte);
             ServerPackets server = new ServerPackets();
-            //ToDo: Announce to other Players (and find packet for it) and save this in playerObject for new players
-            server.sendMoodChange(Store.currentClient, moodByte);
+            server.sendMoodChange(client, moodByte);
+            PvpFlag.ToWatchers(client, ServerPackets.BuildMoodOtherUpdate(moodByte));
+            return true;
         }
 
         public void processEmote(ref byte[] packet)

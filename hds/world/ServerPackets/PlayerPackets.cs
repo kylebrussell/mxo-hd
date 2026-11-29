@@ -87,15 +87,28 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
+        /// <summary>
+        /// Own-view mood/demeanor update (<c>02 00 01 01 00 &lt;mood&gt;</c>): state update (01), flag 0x01
+        /// ([Action=0, Demeanor=mood]). Verified against retail captures (ProxyM2_m2_packets.log.txt:179143, 466954).
+        /// </summary>
+        public static byte[] BuildMoodSelfUpdate(byte moodByte)
+        {
+            return new byte[] { 0x02, 0x00, 0x01, 0x01, 0x00, moodByte };
+        }
+
+        /// <summary>
+        /// Other-player view mood/demeanor update body (<c>01 01 00 &lt;mood&gt;</c>) for <see cref="PvpFlag.ToWatchers"/>,
+        /// which prepends the viewer's 2-byte view ID. Verified against retail captures
+        /// (PacketsChillinginMaraNoticingSpawns.log.txt:33180, Recursion.log.txt:41330, Unknown.log.txt:65513).
+        /// </summary>
+        public static byte[] BuildMoodOtherUpdate(byte moodByte)
+        {
+            return new byte[] { 0x01, 0x01, 0x00, moodByte };
+        }
+
         public void sendMoodChange(WorldClient client, byte moodByte)
         {
-            // ToDo: should be more dynamic ? How to announce to another players ?
-            byte[] moodPak = { 0x02, 0x00, 0x01, 0x01, 0x00, moodByte, 0x00, 0x00 };
-            PacketContent pak = new PacketContent();
-            pak.AddUint16(2, 1);
-            pak.AddByte(0x02);
-            pak.AddByteArray(moodPak);
-            client.messageQueue.addObjectMessage(pak.ReturnFinalPacket(), false);
+            client.messageQueue.addObjectMessage(BuildMoodSelfUpdate(moodByte), false);
             client.FlushQueue();
         }
 

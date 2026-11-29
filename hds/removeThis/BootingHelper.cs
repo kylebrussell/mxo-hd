@@ -71,6 +71,7 @@ namespace hds
             client.playerInstance.YawInterval.enable(); //ROTATION
             client.playerInstance.OrganizationID.enable();
             if (client.playerInstance.AFK.getValue()[0] != 0) client.playerInstance.AFK.enable();
+            if (client.playerInstance.Demeanor.getValue()[0] != 0) client.playerInstance.Demeanor.enable();
 
             client.playerInstance.StealthAwareness.setValue(0x01); // TODO: See what's stealth awareness
             client.playerInstance.InnerStrengthAvailable.enable();
