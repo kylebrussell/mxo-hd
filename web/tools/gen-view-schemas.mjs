@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const hd = process.env.MXO_HD ?? join(import.meta.dirname, '..', '..', '..', '..', 'mxo-hd');
+const hd = process.env.MXO_HD ?? join(import.meta.dirname, '..', '..'); // the mxo-hd repository root (web/tools -> root)
 const hds = join(hd, 'hds');
 
 function readClass(path) {

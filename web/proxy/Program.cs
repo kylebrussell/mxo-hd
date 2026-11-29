@@ -49,7 +49,7 @@ public sealed record ProxyOptions(int Port, bool Dev, bool Observer, string Repo
         string webRoot = Path.GetFullPath(Path.Combine(vendor, "..", ".."));
         int port = int.TryParse(Environment.GetEnvironmentVariable("MXO_PROXY_PORT"), out int envPort) ? envPort : 5175;
         bool dev = true, observer = false, allowDefault = false, drop = false;
-        string repo = Path.GetFullPath(Path.Combine(webRoot, "..", "mxo-hd"));
+        string repo = Path.GetFullPath(Path.Combine(webRoot, ".."));   // web/ lives inside the mxo-hd repository
         string serverDll = Path.Combine(webRoot, ".local", "hds", "hds.dll");
         string? server = null;
         for (int i = 0; i < args.Length; i++)

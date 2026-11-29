@@ -1,7 +1,8 @@
-# mxo-web
+# mxo-web: the browser client
 
-Feasibility spike for a browser client (WebGPU + WebAssembly) for The Matrix Online emulator
-([mxo-hd](https://github.com/kylebrussell/mxo-hd)).
+A browser client (WebGPU + WebAssembly) for The Matrix Online, talking to this repository's emulator (`hds`)
+through a small .NET proxy. It started as a separate feasibility spike and was merged into mxo-hd under `web/` with
+its history. All commands below run from this `web/` folder.
 
 - [docs/FEASIBILITY.md](docs/FEASIBILITY.md): findings, measured performance, what's hard, architecture, roadmap
 - [docs/FORMATS.md](docs/FORMATS.md): archive, texture, mesh, material, world and sector formats
@@ -26,7 +27,7 @@ Optional: put `MXO_INSTALL=C:/path/to/MxO` in `.env.local` (gitignored). The dev
 `/install/` (localhost only, Range requests, read-only), and `?auto&world=tutorial&count=36` loads straight away.
 `npm run probe -- "" slums` parses a whole district from the install and prints statistics only.
 
-Playing (needs Docker's `mxo-hd-mysql` and a built mxo-hd next to this repo):
+Playing (needs Docker's `mxo-hd-mysql` and a Debug build of this repository's `hds` and `tools/HeadlessClient`):
 
 ```
 npm run proxy:vendor && npm run proxy:build

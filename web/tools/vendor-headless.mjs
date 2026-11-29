@@ -2,11 +2,11 @@
 // anything inside mxo-hd and doesn't lock files another session may rebuild:
 //   .local/headless  <- mxo-hd/tools/HeadlessClient/bin/Debug/net8.0  (protocol sessions + test harness, a library here)
 //   .local/hds       <- mxo-hd/hds/bin/Debug/net8.0                   (the server the dev proxy runs disposably)
-// Usage: node tools/vendor-headless.mjs [path/to/mxo-hd]   (build mxo-hd first if those folders are missing)
+// Usage (from web/): node tools/vendor-headless.mjs [path/to/mxo-hd]   (defaults to the enclosing repository; build it first)
 import { cpSync, existsSync, rmSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const repo = resolve(process.argv[2] ?? '../mxo-hd');
+const repo = resolve(process.argv[2] ?? '..'); // run from web/: the enclosing mxo-hd repository
 const pairs = [
   ['tools/HeadlessClient/bin/Debug/net8.0', '.local/headless', 'HeadlessClient.dll'],
   ['hds/bin/Debug/net8.0', '.local/hds', 'hds.dll'],

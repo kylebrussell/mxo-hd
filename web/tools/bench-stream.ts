@@ -12,7 +12,8 @@ import { DEFAULT_TIERS } from '../src/world/sector-build';
 import { bundleBytes } from '../src/world/bundle';
 import type { Job } from '../src/workers/protocol';
 
-const root = process.env.MXO_INSTALL ?? 'C:/Users/russe/Developer/mxo-client/MxO';
+const root = process.env.MXO_INSTALL;
+if (!root) { console.error('Set MXO_INSTALL to your MxO install folder.'); process.exit(1); }
 const world = process.argv[2] ?? 'slums';
 const max = Number(process.argv[3] ?? 1e9);
 const layers = (process.argv[4] ?? 'ext0,ext1,ext2,int,slod').split(',');
