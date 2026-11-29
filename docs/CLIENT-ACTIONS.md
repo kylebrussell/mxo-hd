@@ -580,6 +580,27 @@ append `!` to its final `END`, and save. Expect fragments of 300,
 `{"actor":"QAFriend","action":"profile-long-verify"}` checks all 620
 saved bytes. Relog and reopen the editor to check the displayed text.
 
+## Player details (`81 92` / `81 93`)
+
+Opening Info on another player (`viewdelveplayerinfo.cpp`) sends `81 92`
+with `CharacterID` (u32) and `CharacterName` (u16 offset 8, sized narrow
+string). The server replies with `81 93` (29-byte header: `CharacterID`,
+`HandleOffset=29`, `Status`, `FirstNameOffset`, `LastNameOffset`,
+`TraitID`, `Alignment` u8, `CrewNameOffset`, `FactionNameOffset`,
+`ConquestPoints`, followed by the sized Latin-1 strings in order) and
+`81 98` for the public background.
+
+`FactionNameOffset` follows the actual `CrewName` byte length (`crewNameOffset + crewBytes.Length + 3`,
+not the faction name's own length), `TraitID` carries the character's persisted `trait_id`
+(or legacy `299` when NULL), lookups ignore deleted rows and support `CharacterID`-only requests,
+and unknown/deleted targets return retail's `81 93` with `Status = 0x0c0001f6` (and no `81 98`).
+
+Use `player-details` at Mara Central `(17000,495,2300)` with `QAFriend`
+(`QACrew` + `QAFactionDetailsCheck`, trait 308, `Ada Vance`) and `QAOther`
+(`QALongCrewNameTest` + `QAFac`, trait 304, `Cole Mercer`). Target each
+peer and open radial > Info to confirm full name, distinct trait, crew,
+uncorrupted faction name, conquest points, and background.
+
 ## Buddy List write refusal
 
 The stock **/friend** and **Buddy List > Remove** requests are `80 d6` and
