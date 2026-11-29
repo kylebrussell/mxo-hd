@@ -54,6 +54,7 @@ public class IgnoreFilterTests
     private static void WithPlayers(Action<WorldClient, WorldClient, WorldClient> test)
     {
         var oldClient = Store.currentClient;
+        string oldWorld = ChatAddress.WorldName;
         WorldServer.Clients ??= new Dictionary<string, WorldClient>();
         var saved = new Dictionary<string, WorldClient>(WorldServer.Clients);
         var alice = Player(Alice, "Alice");
@@ -61,6 +62,7 @@ public class IgnoreFilterTests
         var carol = Player(Carol, "Carol");
         try
         {
+            ChatAddress.WorldName = "Test";
             WorldServer.Clients.Clear();
             WorldServer.Clients["a"] = alice;
             WorldServer.Clients["b"] = bob;
@@ -72,6 +74,7 @@ public class IgnoreFilterTests
         }
         finally
         {
+            ChatAddress.WorldName = oldWorld;
             IgnoreFilter.Load(Bob, null);
             IgnoreFilter.Load(Carol, null);
             WorldServer.Clients.Clear();

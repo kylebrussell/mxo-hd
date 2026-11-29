@@ -54,35 +54,47 @@ namespace hds
         {
             // 29 07 00 2e 00 00 <counter> 25 00 "SOE+MXO+Vector-Hostile+AfterWhoruNeo" 23 00 <text>
             // (mxopackets1_entilsar_enti_lastday2 21:45:22; the counter went 00, 01, 02 ... per tell).
+            WorldClient senderClient = Store.currentClient;
             string receiverHandleServerString;
             string receiverMessage;
-            if (rpcData.Length < 6 ||
+            if (senderClient == null || rpcData == null || rpcData.Length < 6 ||
                 !SocialRequests.TryReadSized(rpcData, (rpcData[0] | (rpcData[1] << 8)) - 1, out receiverHandleServerString) ||
                 !SocialRequests.TryReadSized(rpcData, (rpcData[2] | (rpcData[3] << 8)) - 1, out receiverMessage))
             {
                 return;
             }
 
+            if (string.IsNullOrEmpty(receiverMessage))
+            {
+                return;
+            }
+
             byte chatCounter = rpcData[5];
-            // The handle carries the "SOE+MXO+<server>+" prefix; whatever the server name, the handle follows the last '+'.
-            string cleanHandle = receiverHandleServerString.Substring(receiverHandleServerString.LastIndexOf('+') + 1);
+            // Validate the SOE+MXO+<world>+<handle> prefix against this server's world name so tells addressed to
+            // another world (e.g. "/tell Vector.QAFriend hi") do not leak to a same-named local player.
+            if (!MailPackets.TryLocalRecipient(receiverHandleServerString, ChatAddress.WorldName, out string cleanHandle))
+            {
+                SocialHandler.Send(senderClient, SocialPackets.TellResult(chatCounter, false));
+                return;
+            }
+
             WorldClient receiver = SocialHandler.FindOnlineByHandle(cleanHandle);
-            if (receiver != null && IgnoreFilter.Ignores(receiver, Store.currentClient))
+            if (receiver != null && receiver != senderClient && IgnoreFilter.Ignores(receiver, senderClient))
             {
                 // The chat service refused a tell to a player who ignores the sender (LTOBJSRV_SOECHAT_IGNORING).
-                SocialHandler.Send(Store.currentClient, SocialPackets.TellResult(chatCounter, IgnoreListPackets.Ignoring));
+                SocialHandler.Send(senderClient, SocialPackets.TellResult(chatCounter, IgnoreListPackets.Ignoring));
                 return;
             }
             if (receiver != null)
             {
-                string sender = ChatAddress.Of(SocialHandler.HandleOf(Store.currentClient));
+                string sender = ChatAddress.Of(SocialHandler.HandleOf(senderClient));
                 SocialHandler.Send(receiver, SocialPackets.ChatMessage(SocialPackets.ChatTell, 0, sender, receiverMessage));
-                if (receiver.playerInstance.AFK.getValue()[0] != 0)
-                    ClientActionsHandler.Notice(Store.currentClient, SocialHandler.HandleOf(receiver) + " is away.");
+                if (receiver != senderClient && receiver.playerInstance.AFK.getValue()[0] != 0)
+                    ClientActionsHandler.Notice(senderClient, SocialHandler.HandleOf(receiver) + " is away.");
             }
 
             // Retail answered every tell with 2c: delivered, or 41 when nobody had that handle.
-            SocialHandler.Send(Store.currentClient, SocialPackets.TellResult(chatCounter, receiver != null));
+            SocialHandler.Send(senderClient, SocialPackets.TellResult(chatCounter, receiver != null));
         }
     }
 }
