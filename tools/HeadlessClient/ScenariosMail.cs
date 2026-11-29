@@ -12,7 +12,7 @@ public static partial class Scenarios
     /// then the chunk array (00 &lt;u16 offset from the element&gt; each) and the chunked flags. A chunk left null here
     /// comes from 81 ab / 81 ac.
     /// </summary>
-    private static byte[] MailSend(string to, string subject, string body, bool oobChunked)
+    private static byte[] MailSend(string to, string subject, string body, bool oobChunked, bool bodyChunked = false)
     {
         string[] chunks = { to, subject, body };
         List<byte> record = new List<byte> { 0x81, 0xe5 };
@@ -23,12 +23,13 @@ public static partial class Scenarios
         record.AddRange(BitConverter.GetBytes((ushort)0x1e));     // ChunkStrings
         record.AddRange(BitConverter.GetBytes((ushort)0x18));     // AreChunked
         record.AddRange(Sized("PLAYER"));
-        record.AddRange(new byte[] { 4, 0, 0, 0, 0, (byte)(oobChunked ? 1 : 0) });
+        record.AddRange(new byte[] { 4, 0, 0, 0, (byte)(bodyChunked ? 1 : 0), (byte)(oobChunked ? 1 : 0) });
         record.AddRange(BitConverter.GetBytes((ushort)4));
         int elements = record.Count;
         record.AddRange(new byte[12]);
         for (int i = 0; i < chunks.Length; i++)
         {
+            if (i == 2 && bodyChunked) continue;
             int element = elements + i * 3;
             byte[] relative = BitConverter.GetBytes((ushort)(record.Count - element));
             record[element + 1] = relative[0];

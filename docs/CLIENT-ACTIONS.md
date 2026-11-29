@@ -354,6 +354,22 @@ Email, open **Long Parcel** and scroll from **LONG MAIL START** to
 grid clears and the body stays readable. Open **Short Note** and close
 the window.
 
+### Chunked mail sends
+
+The stock Compose window may send the body and out-of-band attachment
+list separately as `81 ab` and `81 ac` before `81 e5`. The server uses
+only the fields marked chunked in that final envelope. Each field must
+match its announced byte count and decode as UTF-8. The draft belongs
+to the current connection and world, expires after 30 seconds and is
+consumed by the next send attempt. An incomplete draft is refused before
+attachments, Info or inbox rows can change.
+
+Use `mail-chunked-draft` at Mara Central. In Phone > Email, open
+**Long Reply Check**, reply to QAFriend, and keep the quoted original.
+Add **Reply check** above it and send. If needed, close Your Mail to
+submit the queued send. The headless `mail-draft-verify` helper confirms
+the full reply, ending quote and unchanged bag and balances.
+
 ### Mail header pages
 
 The stock inbox opens with descending `81 ea`, 50 headers and

@@ -457,6 +457,8 @@ try
                     result = await NativeQa.Modes.BackgroundChunkedSaveMode.VerifyAsync(actor, database);
                 else if (fixtureMode is NativeQa.Modes.MailReadRecoveryMode && action is "mail-read-retry" or "mail-read-verify")
                     result = await NativeQa.Modes.MailReadRecoveryMode.CheckReadAsync(actor, database, action == "mail-read-retry");
+                else if (fixtureMode is NativeQa.Modes.MailChunkedDraftMode && action == "mail-draft-verify")
+                    result = await NativeQa.Modes.MailChunkedDraftMode.VerifyAsync(actor, database);
                 else if (fixtureMode is NativeQa.Modes.MailRecipientWorldMode && action is "mail-address-refused" or "mail-address-delivered")
                     result = await NativeQa.Modes.MailRecipientWorldMode.CheckDeliveryAsync(actor, database, action == "mail-address-delivered");
                 else if (fixtureMode is NativeQa.Modes.MailInboxCapacityMode && action is "mail-capacity-retry" or "mail-capacity-verify")

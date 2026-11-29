@@ -143,6 +143,7 @@ namespace hds
 		public readonly System.Collections.Generic.List<Mob> missionMobs = new System.Collections.Generic.List<Mob>();
         public StaticWorldObject activeCollector;
         internal BackgroundChunkUpload PendingBackground;
+        internal MailDraftUpload PendingMailDraft;
         public Vendor activeVendor;
         public int activeVendorGeneration;
 
