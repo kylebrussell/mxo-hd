@@ -398,8 +398,8 @@ public class WorldDbSafetyAndIgnoreCleanupTests
             var conn = connections[0];
             conn.NextReaderFactory = _ => new RecordingReader(new[]
             {
-                new object?[] { 10, "CrewAlpha", "CaptainA", 5, (short)1, (short)1, 1001 },
-                new object?[] { 11, "CrewBeta", "CaptainB", 5, (short)0, DBNull.Value, DBNull.Value }
+                new object?[] { 10, "CrewAlpha", "CaptainA", 5, (short)1, (short)1, 1001, (short)3 },
+                new object?[] { 11, "CrewBeta", "CaptainB", 5, (short)0, DBNull.Value, DBNull.Value, DBNull.Value }
             });
             db.CloseConnection();
 
@@ -407,8 +407,10 @@ public class WorldDbSafetyAndIgnoreCleanupTests
             Assert.Equal(2, crews.Count);
             Assert.Equal(1001u, crews[0].masterPlayerCharId);
             Assert.Equal((ushort)1, crews[0].masterIsOnline);
+            Assert.Equal((ushort)3, crews[0].org);
             Assert.Equal(0u, crews[1].masterPlayerCharId);
             Assert.Equal((ushort)0, crews[1].masterIsOnline);
+            Assert.Equal((ushort)0, crews[1].org);
             Assert.Single(conn.Executed); // No N+1 GetCharIdByHandle follow-up queries
         }
         finally

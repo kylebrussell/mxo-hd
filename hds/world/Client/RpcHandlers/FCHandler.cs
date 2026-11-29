@@ -12,12 +12,22 @@ namespace hds
     {
         public void ProcessLoadFactionName(ref byte[] packet)
         {
+            if (packet == null || packet.Length < 4 || Store.currentClient == null)
+            {
+                return;
+            }
 
-            PacketReader packetReader = new PacketReader(packet);
-            UInt32 factionId = packetReader.ReadUInt32(1);
+            UInt32 factionId = BitConverter.ToUInt32(packet, 0);
+            string factionName = string.Empty;
+            try
+            {
+                factionName = Store.dbManager.WorldDbHandler.GetFactionNameById(factionId) ?? string.Empty;
+            }
+            catch (DbException error)
+            {
+                Output.WriteDebugLog($"[FACTION] Name lookup failed factionId={factionId}: {error.Message}");
+            }
 
-            string factionName = Store.dbManager.WorldDbHandler.GetFactionNameById(factionId);
-            
             ServerPackets pak = new ServerPackets();
             pak.SendFactionName(Store.currentClient, factionId, factionName);
         }

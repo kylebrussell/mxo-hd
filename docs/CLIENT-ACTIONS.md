@@ -180,7 +180,7 @@ Open the stock inbox from Phone > Email. Retail also sent system mail for loot o
 | `71` | Leave a group (GroupType) | D, C 2 | handled | high |
 | `80 90` | Team loot mode | D, C 4 | handled | medium |
 | `7a` | Create a faction by inviting (InviteeName, FactionName) | D | handled | medium |
-| `80 f4` | Faction info (FactionID) | D, C 372 | handled | medium |
+| `80 f4` | Faction info (FactionID) | D, C 372 | handled: validates 4-byte ID, flushes `80 f5` name reply; `7c` faction summary carries real leading-crew alignment (`1`=Zion, `2`=Machine, `3`=Mero) and live captain online status | medium |
 | `77` | Disband (GroupType), from `viewflashtraffic.cpp` | D, C 1 | handled | medium |
 | `78` | Deposit to / withdraw from the group bank (GroupType, Amount, Deposit), `viewfactionstatus.cpp` | D, C 1 | handled | medium |
 | `72` | GroupType, PlayerID: boot a team member (team window Boot, 0x621c0c40) or remove a crew member (crew right-click "Remove"), each after a confirm dialog | D | handled (new): `72` to every member, the removed one included | medium |

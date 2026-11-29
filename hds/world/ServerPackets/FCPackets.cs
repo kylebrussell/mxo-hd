@@ -10,14 +10,25 @@ namespace hds
 {
     public partial class ServerPackets
     {
-        public void SendFactionName(WorldClient client, UInt32 factionID, string factionName)
+        internal static byte[] BuildFactionNamePacket(UInt32 factionID, string factionName)
         {
             PacketContent pak = new PacketContent();
             pak.AddUint16((UInt16) RPCResponseHeaders.SERVER_FACTION_NAME_RESPONSE, 0);
             pak.AddUint32(factionID, 1);
-            // Add 42 Bytes long faction name 
-            pak.AddStringWithFixedSized(factionName, 42);
-            Store.currentClient.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            // Fixed 42-byte + NUL faction name field
+            pak.AddStringWithFixedSized(factionName ?? string.Empty, 42);
+            return pak.ReturnFinalPacket();
+        }
+
+        public void SendFactionName(WorldClient client, UInt32 factionID, string factionName)
+        {
+            WorldClient target = client ?? Store.currentClient;
+            if (target == null)
+            {
+                return;
+            }
+            target.messageQueue.addRpcMessage(BuildFactionNamePacket(factionID, factionName));
+            target.FlushQueue();
         }
         
         public void SendCrewInfo(WorldClient client, Crew crew, List<CrewMember> members)
@@ -121,23 +132,31 @@ namespace hds
 
         public void SendFactionInfo(WorldClient client, Faction faction, bool sendToAllMembers)
         {
+            WorldClient target = client ?? Store.currentClient;
+            if (target == null || faction == null)
+            {
+                return;
+            }
+            ushort alignment = faction.alignment >= 1 && faction.alignment <= 3
+                ? faction.alignment
+                : Faction.ResolveAlignment(faction.crews);
             byte[] packet = BuildFactionInfoPacket(
-                Store.currentClient.playerData.getCharID(),
+                target.playerData.getCharID(),
                 faction.factionId,
-                FactionAlignmentDefault,
+                alignment,
                 faction.name,
                 faction.masterPlayerCharId,
                 faction.money);
 
             if (sendToAllMembers)
             {
-                Store.world.SendRPCToFactionMembers(faction.factionId, client, packet, true);
+                Store.world.SendRPCToFactionMembers(faction.factionId, target, packet, true);
             }
             else
             {
-                client.messageQueue.addRpcMessage(packet);
+                target.messageQueue.addRpcMessage(packet);
+                target.FlushQueue();
             }
-
         }
 
         // client.dll 62127650 reads the name offset at +1. The 7b handler 621ba2e0
@@ -194,14 +213,20 @@ namespace hds
 
         public void SendFactionCrews(WorldClient client, Faction faction, bool sendToAllMembers)
         {
-            byte[] packet = BuildFactionCrewsPacket(Store.currentClient.playerData.getCharID(), faction);
+            WorldClient target = client ?? Store.currentClient;
+            if (target == null || faction == null)
+            {
+                return;
+            }
+            byte[] packet = BuildFactionCrewsPacket(target.playerData.getCharID(), faction);
             if (sendToAllMembers)
             {
-                Store.world.SendRPCToFactionMembers(faction.factionId, client, packet, true);
+                Store.world.SendRPCToFactionMembers(faction.factionId, target, packet, true);
             }
             else
             {
-                client.messageQueue.addRpcMessage(packet);
+                target.messageQueue.addRpcMessage(packet);
+                target.FlushQueue();
             }
         }
 
