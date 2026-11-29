@@ -199,6 +199,20 @@ In `marketplace-listing-refusal`, retry the one-charge Lock Pick code at
 to go from 2,000 to 1,964, and one listing after reopen. De-listing
 returns the code and takes Info to 1,928.
 
+### Marketplace checkout refusals
+
+Checkout returns its correlated 81 27 result before a visible explanation
+when the bag or Code Archive is full or a purchase cannot be saved.
+The client handles insufficient Info and missing listings through its
+own mapped responses.
+
+The marketplace-checkout-refusal fixture adds a disclosed CHECK in its
+disposable database. The first Buy stages the delivery and both wallet
+writes, then the CHECK refuses the listing's final sold update. The
+listing and both wallets are kept. A normal purchase in the same
+window succeeds. The headless replay also lifts the CHECK and buys the
+original item once, at its original price.
+
 ### Marketplace restrictions for Datamine taps
 
 Marketplace listing checks the shipped non-tradeable flag on the locked

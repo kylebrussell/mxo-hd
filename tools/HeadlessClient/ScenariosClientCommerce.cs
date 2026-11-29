@@ -109,6 +109,7 @@ public static partial class Scenarios
         string buy = $"81 26 {Le(listing)} 07";
         full.SendRpc(buy);
         await full.WaitForRpcAsync($"81 27 {Le(listing)} 07 00 00 00 00 00 00 00 00 00 00 00 00 c8 02 00 0c");
+        await full.WaitForTextAsync("Your Code Archive is full. Make room and try again.");
         Check.Equal(2000L, await db.LongAsync($"SELECT cash FROM characters WHERE charId={full.CharId}"), "Archive-full refusal does not charge");
         Check.Equal(0L, await db.LongAsync($"SELECT is_sold FROM marketplace WHERE id={listing}"), "Refused listing stays available");
 
