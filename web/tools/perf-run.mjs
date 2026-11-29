@@ -5,9 +5,14 @@
  *
  *   node --experimental-websocket tools/perf-run.mjs --out <dir> --label <name> [--profile <dir>] [--fresh]
  *        [--url http://127.0.0.1:5181] [--query "stand=30"] [--trace] [--size 1600x900] [--chrome <path>]
+ *        [--dpr 2] [--throttle 4]
  *
  * --fresh deletes the profile directory first (cold: no OPFS derived cache, no HTTP cache). Without it a second run with
  * the same --profile is the warm load. The vite dev server and the game proxy must already be running.
+ *
+ * --size is the viewport in CSS pixels and --dpr its device pixel ratio (CDP Emulation.setDeviceMetricsOverride), so
+ * `--size 1536x1152 --dpr 2` renders 3072x2304 device pixels like a high-DPI laptop. --throttle N slows the page's main
+ * thread N times (CDP Emulation.setCPUThrottlingRate) to model a laptop CPU; workers and the GPU are not slowed.
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -22,6 +27,8 @@ const label = args.label ?? 'run';
 const profile = resolve(args.profile ?? join(out, 'chrome-profile'));
 const base = args.url ?? 'http://127.0.0.1:5181';
 const size = (args.size ?? '1600x900').split('x').map(Number);
+const dpr = Number(args.dpr ?? 1);
+const throttle = Number(args.throttle ?? 1);
 const chrome = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = Number(args.port ?? 9333);
 const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${args.query ? '&' + args.query : ''}`;
@@ -81,7 +88,8 @@ try {
     if (m.method === 'Log.entryAdded' && /warn|error/.test(m.params.entry.level) && consoleLines.length < 50) consoleLines.push(m.params.entry.text.slice(0, 400));
   });
   await c.send('Log.enable').catch(() => null);
-  await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
+  await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: dpr, mobile: false });
+  if (throttle > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: throttle });
   const traceChunks = [];
   let traceDone = null;
   if (args.trace) {
@@ -112,7 +120,7 @@ try {
     await done;
     writeFileSync(join(out, `${label}.trace.json`), JSON.stringify({ traceEvents: traceChunks }));
   }
-  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
+  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, dpr, throttle, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
   if (!result) { console.error(`${label}: no result in ${limit / 1000} s`); exitCode = 1; }
   else {
     const p = result.perf ?? {};

@@ -1587,6 +1587,7 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
         avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null,
+        render: renderer?.host ? { ...renderer.host.chain.stats, passes: undefined, dpr: devicePixelRatio, preset: renderer.settings.preset } : null,
         gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null };
     },
   };
@@ -2050,7 +2051,7 @@ function frame(now: number) {
   // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
   if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
   if (net.inWorld) perfMark('firstFrame');
-  perfWindow?.frame(now, performance.now() - fStart, renderer?.lastGpuMs ?? null, frameParts, renderer?.lastParts);
+  perfWindow?.frame(now, performance.now() - fStart, renderer?.lastGpuMs ?? null, frameParts, renderer?.lastParts, renderer?.host?.chain.stats.passes);
   requestAnimationFrame(frame);
 }
 let hudAt = -Infinity;
