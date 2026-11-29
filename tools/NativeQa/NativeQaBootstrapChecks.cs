@@ -100,7 +100,7 @@ public static class NativeQaBootstrapChecks
                     Modes.MissionGiveDragSlotMode or Modes.IgnoreListWriteRefusalMode or Modes.VendorAbilityBuyRefusalMode or
                     Modes.BuddyListWriteRefusalMode or Modes.BackgroundSaveResultMode or Modes.BackgroundChunkedSaveMode or
                     Modes.PlayerDetailsMode or Modes.PlayerMoodMode or Modes.WhoCommandMode or Modes.ShoutAreaChatMode or
-                    Modes.FactionInfoParityMode or Modes.BuddyListParityMode or Modes.GroupOnlineStatusMode or Modes.IgnoreListParityMode or Modes.StanceEmoteParityMode or Modes.TellRecipientParityMode or Modes.EmergencyJackoutParityMode or Modes.ServerSettingsParityMode or
+                    Modes.FactionInfoParityMode or Modes.BuddyListParityMode or Modes.GroupOnlineStatusMode or Modes.IgnoreListParityMode or Modes.StanceEmoteParityMode or Modes.TellRecipientParityMode or Modes.EmergencyJackoutParityMode or Modes.ServerSettingsParityMode or Modes.HardlineTeleportParityMode or
                     Modes.MailInboxCapacityMode or Modes.MarketplaceSellingPagesMode or Modes.MarketplaceBrowsePagesMode or
                     Modes.MarketplaceSaleNoticeMode or Modes.MarketplaceBagStacksMode)
             {

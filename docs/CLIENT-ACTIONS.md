@@ -66,10 +66,10 @@ The headless `startup-rpc-ack-grace` check holds the ACK at `1/01` for
 | `80 c7` | Interact with a dynamic object (Handle, ComponentOffset) | D, C 92 | handled | high |
 | `80 c8` | Interact with a static object (ObjID, ComponentOffset) | D, C 107 | handled | high |
 | `6c` | Hardline status for a district | D, C 348 | handled | high |
-| `81 8e` | Hardline teleport (From/To hardline and construct) | D, C 119 | handled | high |
+| `81 8e` | Hardline teleport (From/To hardline and construct) | D, C 119 | handled: validates life/world/combat/pending state, clears active jackout/stance/crafting, sets `worldChangePending` to reject duplicate resets, and sends clean `81 07` without debug modals | high |
 | `80 fc` | Leave the world (ExitType) | D, C 66 | handled: hardline quit (`00`), Loading Area (`01`), and 30 s emergency jackout (`02`) with exact retail animation/`AbandonedState` (`02 00 03 28 ... 10 01`), watcher animation, `2e 07` countdown/cancel notices (`0x2e000023`/`0x2e000025`), and cancellation on movement, booth use, death, or world reset | high |
 | `80 fe` | Exit finish: quit or go to the Loading Area | D, C 82 | handled | high |
-| `80 ff` | Leave the Loading Area by a hardline | D, C 48 | handled | high |
+| `80 ff` | Leave the Loading Area by a hardline | D, C 48 | handled: guards LA/pending state, sets `worldChangePending` before `81 07` so double-clicks cannot emit duplicate resets | high |
 | `81 4c` | Respawn after death | D, C 23 | handled | high |
 | `81 40` | Elevator floor | D, C 29 | handled | medium |
 | `81 41` | Elevator CurrentFloor: the client closes the panel when it decides the player left it (docs/MISSIONS.md) | D, U 7 | handled: clear active elevator selection; no teleport | low |

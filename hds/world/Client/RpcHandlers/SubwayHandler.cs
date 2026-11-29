@@ -209,7 +209,8 @@ namespace hds
         /// <summary>Client 81 3c: ride to the picked station.</summary>
         public static void OnPick(WorldClient client, byte[] rpcData)
         {
-            if (!SubwayPackets.TryParsePick(rpcData, out UInt16 world, out UInt16 network, out UInt16 connector))
+            if (!TeleportHandler.CanStartHardlineTeleport(client) ||
+                !SubwayPackets.TryParsePick(rpcData, out UInt16 world, out UInt16 network, out UInt16 connector))
             {
                 return;
             }
@@ -227,6 +228,12 @@ namespace hds
                 return;
             }
             Output.WriteDebugLog("[SUBWAY] " + SocialHandler.HandleOf(client) + " rides from " + ride.From.name + " to " + to.name);
+            TeleportHandler.CancelEmergencyJackout(client, notify: false);
+            EmoteHandler.ClearEmoteStance(client);
+            CraftingSession.End(client);
+            client.playerData.setOnWorld(false);
+            MissionPersistence.Save(client);
+            client.playerData.worldChangePending = true;
             MoveTo(client, to);
 
             // As a hardline teleport: the client unloads the world (81 07), answers 81 08, and loads the district again
