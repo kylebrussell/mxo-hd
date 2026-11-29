@@ -37,4 +37,9 @@ export function applyMobileDefaults(store: SettingsStore, dev = deviceInfo(), st
   return { preset: 'classic', uiScale };
 }
 
+/** Has this browser saved graphics settings (a player's choice, or an earlier first-run default)? */
+export function hasSavedSettings(storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): boolean {
+  try { return !!storage?.getItem(STORAGE_KEY); } catch { return false; }
+}
+
 function safeStorage() { try { return typeof localStorage !== 'undefined' ? localStorage : undefined; } catch { return undefined; } }

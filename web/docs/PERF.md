@@ -948,6 +948,64 @@ while running, with 66 hitches a minute.
   as before on anything up to 4K. Screenshot pairs are in the session's scratch folder (game textures, not in the
   repo).
 
+## Frame round 1b: hardware-aware first-run preset (2026-11-29)
+
+Everyone started on `high`. Now, on the first run (no saved graphics settings, no `?preset=`, not a phone or tablet:
+those keep their Classic default), the client picks the preset from the GPU (`src/render/gpu-class.ts`):
+
+- **Adapter class** from `requestAdapter().info` and `isFallbackAdapter`: software (SwiftShader, WARP), integrated
+  (Intel other than Arc, Apple, Qualcomm, ARM, an integrated name in the description), discrete (NVIDIA, Intel Arc) or
+  unknown (AMD: an APU and a Radeon card both report `amd` / `rdna-n`, and Chrome usually leaves the description empty).
+- **A GPU probe:** 16 full-screen passes at 1920x1080 (rgba16float, four filtered taps each), timed with timestamp
+  queries (else the wall time to `onSubmittedWorkDone`), best of five after a warm-up. Its score is megapixel-passes
+  per GPU ms. It runs in the background when the renderer is created, before login; it takes ~0.5–0.7 s of wall time
+  on this machine (mostly pipeline compile and readbacks), of which ~3 ms is GPU work.
+- **The choice:** each preset's GPU ms at the canvas's output size (with its resolution cap) is predicted from the
+  frame round 1 sweep, scaled by the calibration score over this GPU's score:
+  - per megapixel, the 7→33 MP slope (high 0.23, medium 0.18, low 0.07 ms/MP), the part that grows with pixels and
+    with a slower GPU's fill rate;
+  - plus the shadow cascades (high 0.25, medium 0.12, low 0.05 ms);
+  - the RTX's own fixed per-pass overheads (most of its frame below 7 MP) are left out: they don't carry over.
+
+  It takes the best of high, medium and low whose prediction is at most half the frame budget (8.3 ms at 60 fps:
+  busier scenes than Mara cost more, and dynamic resolution covers the rest). Never above high, so capable hardware
+  looks as before; never below low (classic draws MSAA 4x at native resolution, which a fill-bound GPU pays for).
+  A software adapter gets low without a probe; without a probe result an integrated GPU gets medium and anything
+  else high.
+- **Saved like a player's choice:** the preset is saved, so the next load keeps it without probing, and any change
+  the player makes wins from then on.
+- `&gpuprobe=1` probes and logs the choice without applying it (for runs with `?preset=`); `&gpuprobe=force` probes a
+  software adapter too.
+
+**Measured:**
+
+| GPU | Probe score | Probe GPU ms | Output | Predicted high / medium / low | First-run preset |
+|---|---:|---:|---|---:|---|
+| RTX 3080 Ti (calibration) | 60.9–61.8 (5 runs) | 0.54 | 1600x900 | 0.58 / 0.38 / 0.11 ms | high (as before) |
+| RTX 3080 Ti | 61.8 | 0.54 | 3072x2304 | 1.85 / 0.49 / 0.11 ms | high (as before) |
+| SwiftShader (software) | 0.0267 (forced) | 1,241 | 640x360 | — | low (was high) |
+
+- **SwiftShader as a check of the model** (a fill-bound device 2,300x slower than the RTX on the probe). Game GPU ms
+  at 640x360 standing at the Mara spawn, against the model's prediction from its score:
+
+| | High | Medium | Low | Classic |
+|---|---:|---:|---:|---:|
+| Measured | 239 ms | 171 ms | 70 ms | 214 ms |
+| Predicted | 691 ms | 368 ms | 151 ms | — |
+
+  The ordering holds and the model over-predicts by 2–3x, mostly through the shadow term (shadows are relatively
+  cheaper on SwiftShader than on the RTX). Over-predicting picks a lower preset than needed, which the player can
+  raise; the opposite would leave them under the frame budget. How it lands on real integrated GPUs isn't measured:
+  there's none on this machine. The thresholds and the formula are unit-tested (`tests/gpu-class.test.ts`); the
+  calibration constants are in `gpu-class.ts` with where each came from.
+- **Load:** the probe runs once per browser (the first run; afterwards the preset is saved). One warm pair with the
+  probe forced on every load (`&gpuprobe=1`, `P-*`, after a priming round): login → controllable 3,865 ms without,
+  4,329 ms with; select → controllable 1,066 vs 1,195 ms. One pair doesn't separate that from the spread of warm
+  loads; on a first run it would be paid once.
+- **What a player sees:** on this rig, nothing changes (high, as before). On a GPU whose probe predicts high over
+  8.3 ms at its screen size, the first run starts on medium (1080p cap, no SSAO, low shadows, shorter draw distance) or
+  low, and the graphics panel shows that preset selected.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they

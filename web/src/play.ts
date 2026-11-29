@@ -57,7 +57,8 @@ import { mountMusic } from './audio/music-host';
 import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
-import { applyMobileDefaults } from './platform/device';
+import { applyMobileDefaults, hasSavedSettings } from './platform/device';
+import { applyHardwarePreset } from './render/gpu-class';
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
@@ -163,7 +164,7 @@ const net = {
   /** How long the last select waited for the server to release the character (ms), and how many tries. */
   release: null as null | { ms: number; tries: number },
 };
-const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[] };
+const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[], gpuProbe: null as unknown };
 (window as any).mxoPlay = { state, cam, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
@@ -216,11 +217,23 @@ async function useInstall(fs: InstallFS) {
   if (!renderer) {
     // [platform] first run on a phone or tablet: Classic preset and a HUD scale that fits (src/platform/device.ts)
     const settings = new SettingsStore(undefined, params.get('preset'));
+    // docs/PERF.md "Hardware-aware defaults": no saved settings yet (read before anything below saves them)
+    const firstRun = !params.has('preset') && !hasSavedSettings();
     const mobile = params.has('preset') ? null : applyMobileDefaults(settings);
     if (mobile) log(`mobile device: first-run defaults ${mobile.preset} preset, HUD scale ${mobile.uiScale}`);
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
     renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
     log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+    // First run on a desktop or laptop: a preset that fits this GPU at this screen's resolution (render/gpu-class.ts).
+    // In the background (the probe is ~10-100 ms of GPU), done long before a world loads. &gpuprobe=1 measures and logs
+    // without applying (perf runs, which set ?preset=); &gpuprobe=force probes a software adapter too.
+    if ((firstRun && !mobile) || params.has('gpuprobe')) {
+      const r = renderer, px = Math.round(innerWidth * devicePixelRatio) * Math.round(innerHeight * devicePixelRatio);
+      void applyHardwarePreset(settings, r.device, r.adapter, px, firstRun && !mobile, params.get('gpuprobe') === 'force').then((c) => {
+        state.gpuProbe = c;
+        log(`graphics: ${c.class} GPU (${r.adapter.vendor || '?'} ${r.adapter.architecture || ''}), probe ${c.probe ? `${c.probe.score} MP/ms (${c.probe.ms} ms, ${c.probe.timing})` : 'n/a'}, ${firstRun && !mobile ? 'first-run preset' : 'would choose'} ${c.preset}: ${c.reason}`);
+      });
+    }
     // docs/PERF.md: &uncapped=1 (tools/perf-run.mjs --uncapped) holds the render scale, so real fps shows costs; &dd= sets
     // the draw distance (draw-distance measurements at 1x and 4x)
     if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
