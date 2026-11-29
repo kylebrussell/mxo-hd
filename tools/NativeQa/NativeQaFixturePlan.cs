@@ -22,7 +22,9 @@ public static class NativeQaFixturePlan
     };
         foreach(string key in NativeQaModes.EnvironmentKeys) environment.TryAdd(key,"");
         foreach(var pair in plan.EnvironmentOverrides) environment[pair.Key]=pair.Value;
-        if (endpoint != null) environment["MXO_BIND_ADDRESS"] = endpoint.Address.ToString();
+        environment["MXO_BIND_ADDRESS"] = (endpoint ?? NativeQaEndpoint.Primary).Address.ToString();
+        // Only the dedicated account-signup fixture opts in with its own loopback HTTP URL.
+        environment["MXO_SIGNUP_HTTP"] = "0";
         return environment;
     }
 }

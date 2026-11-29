@@ -45,6 +45,7 @@ public class WorldClientResetTests
         using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         using var sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        sender.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         Set(client, "flushLock", new object());
         Set(client, "<TransportFence>k__BackingField", fence);
         Set(client, "cypher", recorder);
@@ -142,6 +143,7 @@ public class WorldClientResetTests
         using var receiver=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
         receiver.Bind(new IPEndPoint(IPAddress.Loopback,0));
         using var sender=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
+        sender.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var client=(WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
         var fence=new WorldSendFence();var cipher=new RecordingCipher();
         Set(client,"flushLock",new object());Set(client,"<TransportFence>k__BackingField",fence);
@@ -186,6 +188,7 @@ public class WorldClientResetTests
     {
         using var receiver=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);receiver.Bind(new IPEndPoint(IPAddress.Loopback,0));
         using var sender=new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
+        sender.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var c=(WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));var fence=new WorldSendFence();var cipher=new RecordingCipher();
         Set(c,"flushLock",new object());Set(c,"<TransportFence>k__BackingField",fence);Set(c,"cypher",cipher);Set(c,"socket",sender);Set(c,"Remote",receiver.LocalEndPoint!);
         c.playerData=new ClientData();c.playerData.setDistrictId(1);c.playerData.setOnWorld(true);c.playerData.passives.Loaded[356]=50;c.messageQueue=new();c.viewMan=new();

@@ -35,6 +35,7 @@ public class RpcOrderedResendTests
         public Rig()
         {
             receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            sender.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             Set("flushLock", new object()); Set("<TransportFence>k__BackingField", new WorldSendFence());
             Set("cypher", Cipher); Set("socket", sender); Set("Remote", receiver.LocalEndPoint!);
             Client.playerData = new ClientData(); Client.playerData.setOnWorld(true);

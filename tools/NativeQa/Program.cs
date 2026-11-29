@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Security.Cryptography;
 using NativeQa;
 
-NativeQaEndpoint endpoint = NativeQaEndpoint.Parse("127.0.0.1");
+NativeQaEndpoint endpoint = NativeQaEndpoint.Primary;
 int bindArgument = Array.IndexOf(args, NativeQaEndpoint.BindOption);
 if (bindArgument >= 0)
 {
@@ -179,7 +179,7 @@ try
         missionFixturePath,
         testMobFixture: fixturePlan.TestMobFixture == null ? null : Path.Combine(root, "tools", "NativeQa", "Fixtures", fixturePlan.TestMobFixture),
         testCharacterUi: characterUi);
-    endpoint.RequireReady(server);
+    await endpoint.RequireReadyAsync(server);
     byte[] shieldAck = await NativeQaReadiness.BootstrapAsync(fixtureMode,
         new NativeQaBootstrapContext(qaRoot, helperNames, helpers, OwnedDatabase: database, ActualServer: server, RepositoryRoot: root));
     await File.WriteAllTextAsync(statePath, JsonSerializer.Serialize(fixturePlan.StateWithMetadata(new NativeQaFixtureState

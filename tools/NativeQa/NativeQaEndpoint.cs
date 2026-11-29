@@ -6,13 +6,17 @@ using hds;
 
 namespace NativeQa;
 
-public sealed record NativeQaEndpoint(IPAddress Address)
+public sealed record NativeQaEndpoint
 {
     public const string BindOption = "--bind-address";
+    public static NativeQaEndpoint Primary { get; } = new(IPAddress.Loopback);
+    public IPAddress Address { get; }
     public bool IsPrimary => Address.Equals(IPAddress.Loopback);
     public string Account => IsPrimary ? "CSR_AbilityQA" : "Codex_SecondQA";
     public ServerAddress Server => new(Address.ToString(), NetworkBind.DefaultAuthPort, NetworkBind.DefaultMarginPort,
         NetworkBind.DefaultWorldPort);
+
+    private NativeQaEndpoint(IPAddress address) => Address = address;
 
     public static NativeQaEndpoint Parse(string text)
     {
@@ -40,14 +44,34 @@ public sealed record NativeQaEndpoint(IPAddress Address)
             throw new IOException($"NativeQa UDP endpoint {Address}:{Server.WorldPort} is occupied.");
     }
 
-    public void RequireReady(ServerInstance server)
+    public Task RequireReadyAsync(ServerInstance server) => RequireReadyAsync(server, Server);
+
+    internal static async Task RequireReadyAsync(ServerInstance server, ServerAddress expected)
     {
+        IPAddress address = Parse(expected.Host).Address;
+        if (server.ConfiguredAddress != expected)
+            throw new IOException($"NativeQa was configured for {server.ConfiguredAddress} instead of {expected}.");
+
         var properties = IPGlobalProperties.GetIPGlobalProperties();
-        var tcp = properties.GetActiveTcpListeners();
-        var udp = properties.GetActiveUdpListeners();
-        bool listening = new[] { Server.AuthPort, Server.MarginPort }
-            .All(port => tcp.Contains(new IPEndPoint(Address, port))) && udp.Contains(new IPEndPoint(Address, Server.WorldPort));
-        if (server.HasExited || server.ConfiguredAddress != Server || !listening)
-            throw new IOException($"NativeQa did not start its stock listeners on {Address}.");
+        // World binds on its listener thread, which can run after the process prints its startup marker.
+        long deadline = Environment.TickCount64 + 5000;
+        while (!server.HasExited && Environment.TickCount64 < deadline)
+        {
+            var tcp = properties.GetActiveTcpListeners();
+            var udp = properties.GetActiveUdpListeners();
+            if (IsLoopbackListener(tcp, address, expected.AuthPort) && IsLoopbackListener(tcp, address, expected.MarginPort) &&
+                IsLoopbackListener(udp, address, expected.WorldPort))
+            {
+                Console.WriteLine($"NativeQa listeners verified: auth TCP {address}:{expected.AuthPort}, " +
+                    $"margin TCP {address}:{expected.MarginPort}, world UDP {address}:{expected.WorldPort}.");
+                return;
+            }
+            await Task.Delay(100);
+        }
+        throw new IOException($"NativeQa did not start all three loopback listeners on {address}.");
     }
+
+    private static bool IsLoopbackListener(IPEndPoint[] listeners, IPAddress address, int port) =>
+        listeners.Contains(new IPEndPoint(address, port)) && !listeners.Any(listener => listener.Port == port &&
+            (listener.Address.Equals(IPAddress.Any) || listener.Address.Equals(IPAddress.IPv6Any)));
 }

@@ -79,7 +79,7 @@ public static class AccountSignupFixture
             }
             string assemblySha = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(targetBin, "hds.dll"))));
             server = await ServerInstance.StartAsync(snapshot, database.Name, Environment(endpoint));
-            endpoint.RequireReady(server);
+            await endpoint.RequireReadyAsync(server);
 
             // The new account, through the real endpoint.
             using HttpClient http = new() { BaseAddress = new Uri(SignupUrl + "/"), Timeout = TimeSpan.FromSeconds(30) };

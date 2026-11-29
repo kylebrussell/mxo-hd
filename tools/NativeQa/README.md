@@ -22,6 +22,19 @@ Supported helper actions: `chat` (`text`), `cast` (`ability`, `target`), `ranged
 
 Close the real client and create an empty `stop` file for orderly shutdown. The finally block resets main CSR_Tester to Mara `(23828,495,13984)`, full health/IS, PvP off and mission 986 only, verifies the result in `stopped.json`, appends the handoff and releases the lock. Verify `stopped.json` and the absent lock before another native session. An unhandled process termination requires manually running the same reset through the test harness; do not assume cleanup ran.
 
+## Listener scope
+
+NativeQa uses IPv4 loopback for auth TCP 11000, margin TCP 10000 and
+world UDP 10000. The primary address is `127.0.0.1`. Bootstrap checks
+use the same address with allocated ports. Both paths check the actual
+listener table before reporting readiness and print the three endpoints.
+Only the separate account-signup fixture opens the loopback HTTP API.
+
+The overnight Windows Firewall notification events on November 28 pointed
+to the .NET test runner's `testhost.exe`. The console and UDP transport
+tests now bind their test sockets explicitly to loopback as well. This
+requires no firewall rule or other host setting.
+
 ## Parallel Windows fixture
 
 Run the second fixture with a fresh output directory and a separate IPv4 loopback address. The stock client keeps auth TCP 11000, margin TCP 10000 and world UDP 10000. A fixture on `127.0.0.2` can use those same ports while the primary fixture serves on `127.0.0.1`.
