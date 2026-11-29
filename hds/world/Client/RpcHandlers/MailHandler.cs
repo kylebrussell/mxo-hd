@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
-using System.Text;
 using hds.databases;
 using hds.shared;
 
@@ -41,19 +40,8 @@ namespace hds
         private readonly Func<IMailTransfer> beginTransfer;
         private readonly Func<string> serverName;
         private readonly Func<UInt32> clock;
-        private readonly object sync = new object();
-        private readonly Dictionary<UInt32, Dictionary<int, PendingChunk>> pending = new Dictionary<UInt32, Dictionary<int, PendingChunk>>();
-        private readonly Dictionary<UInt32, int> lastChunkIndex = new Dictionary<UInt32, int>();
-
         /// <summary>Lets mail to <see cref="BotHandle"/> come back as a reply, so one client can test receiving.</summary>
         public bool BotEnabled;
-
-        private class PendingChunk
-        {
-            public UInt32 TotalLength;
-            public List<byte> Bytes = new List<byte>();
-            public bool Complete => Bytes.Count >= TotalLength;
-        }
 
         public MailService(IMailStore store, IMailHost host, Func<IMailTransfer> beginTransfer, Func<string> serverName, Func<UInt32> clock = null)
         {
@@ -66,54 +54,6 @@ namespace hds
 
         public string AddressOf(UInt32 charId) => MailPackets.Address(serverName(), host.HandleOf(charId));
         private string SystemAddress => "soe+mxo+" + serverName() + "+" + SystemHandle;
-
-        /// <summary>Client 81 ab: a long chunk of the next request follows in 81 ac records.</summary>
-        public void OnChunkHeader(UInt32 charId, MailRequests.ChunkHeader header)
-        {
-            lock (sync)
-            {
-                if (!pending.TryGetValue(charId, out var chunks))
-                {
-                    pending[charId] = chunks = new Dictionary<int, PendingChunk>();
-                }
-                chunks[header.Index] = new PendingChunk { TotalLength = header.TotalLength };
-                lastChunkIndex[charId] = header.Index;
-            }
-        }
-
-        /// <summary>Client 81 ac: part of the chunk the last 81 ab announced.</summary>
-        public void OnChunk(UInt32 charId, byte[] bytes)
-        {
-            lock (sync)
-            {
-                if (pending.TryGetValue(charId, out var chunks) && lastChunkIndex.TryGetValue(charId, out int index) &&
-                    chunks.TryGetValue(index, out PendingChunk chunk))
-                {
-                    chunk.Bytes.AddRange(bytes);
-                }
-            }
-        }
-
-        private Dictionary<int, string> TakeChunks(UInt32 charId)
-        {
-            lock (sync)
-            {
-                Dictionary<int, string> done = new Dictionary<int, string>();
-                if (pending.TryGetValue(charId, out var chunks))
-                {
-                    foreach (var entry in chunks)
-                    {
-                        if (!entry.Value.Complete) continue;
-                        byte[] bytes = entry.Value.Bytes.ToArray();
-                        int length = Array.IndexOf(bytes, (byte)0);
-                        done[entry.Key] = Encoding.UTF8.GetString(bytes, 0, length >= 0 ? length : bytes.Length);
-                    }
-                    pending.Remove(charId);
-                    lastChunkIndex.Remove(charId);
-                }
-                return done;
-            }
-        }
 
         /// <summary>Client 81 ea: the inbox. Answer 81 eb, 81 ef, then one 81 ed per message (retail's order).</summary>
         public void OnHeaderRequest(UInt32 charId, MailRequests.HeaderRequest request)
@@ -385,19 +325,27 @@ namespace hds
         }
 
         /// <summary>Client 81 e5: send the mail and move any assets in one transaction.</summary>
-        public void OnSend(uint character, MailRequests.Send send)
-        {
-            Dictionary<int, string> chunked = TakeChunks(character);
-            string Chunk(int index) => send.IsChunked(index) || send.Chunk(index) == null
-                ? chunked.TryGetValue(index, out string text) ? text : send.Chunk(index) ?? ""
-                : send.Chunk(index);
+        public void OnSend(uint character, MailRequests.Send send) => OnSend(character, send, null);
 
-            string to = Chunk(0), subject = Chunk(1), body = Chunk(2);
-            MailOob.Outgoing oob = MailOob.ParseOutgoing(Chunk(3));
-            if (oob.Invalid || Enumerable.Range(0, 4).Any(index => send.IsChunked(index) && !chunked.ContainsKey(index)))
+        internal void OnSend(uint character, MailRequests.Send send, MailDraftUpload draft)
+        {
+            var fields = new string[MailDraftUpload.FieldCount];
+            for (int i = 0; i < fields.Length; i++)
             {
-                Notice(character, "The mail data was incomplete. Reopen the compose window and retry.");
-                host.Send(character, MailPackets.BuildSendResult(0, MailPackets.BadData));
+                if (!send.IsChunked(i))
+                    fields[i] = send.Chunk(i) ?? "";
+                else if (draft == null || !draft.TryRead(i, out fields[i]))
+                {
+                    OnMalformedSend(character);
+                    return;
+                }
+            }
+
+            string to = fields[0], subject = fields[1], body = fields[2];
+            MailOob.Outgoing oob = MailOob.ParseOutgoing(fields[3]);
+            if (oob.Invalid)
+            {
+                OnMalformedSend(character);
                 return;
             }
             var addresses = oob.Recipients.Count > 0 ? oob.Recipients.AsEnumerable()
@@ -538,7 +486,6 @@ namespace hds
 
         internal void OnMalformedSend(uint character)
         {
-            TakeChunks(character);
             Notice(character, "The mail data was incomplete. Reopen the compose window and retry.");
             host.Send(character, MailPackets.BuildSendResult(0, MailPackets.BadData));
         }
@@ -667,20 +614,33 @@ namespace hds
         public static void Handle(WorldClient client, int header, byte[] data)
         {
             UInt32 charId = CharId(client);
+            var player = client.playerData;
+            var draft = player.PendingMailDraft;
+            if (draft != null && !draft.IsCurrent(player.worldGeneration))
+                player.PendingMailDraft = draft = null;
             try
             {
                 switch (header)
                 {
                     case (int)RPCRequestHeader.CLIENT_LONG_STRING_HEADER:
-                        if (MailRequests.TryParseChunkHeader(data, out var chunkHeader)) Service.OnChunkHeader(charId, chunkHeader);
-                        else Unreadable("81 ab", data);
+                        if (MailRequests.TryParseChunkHeader(data, out var chunkHeader))
+                        {
+                            draft ??= player.PendingMailDraft = new MailDraftUpload(player.worldGeneration);
+                            draft.Begin(chunkHeader);
+                        }
+                        else
+                        {
+                            player.PendingMailDraft = null;
+                            Unreadable("81 ab", data);
+                        }
                         break;
                     case (int)RPCRequestHeader.CLIENT_LONG_STRING_CHUNK:
-                        if (MailRequests.TryParseChunk(data, out byte[] chunk)) Service.OnChunk(charId, chunk);
-                        else Unreadable("81 ac", data);
+                        if (!MailRequests.TryParseChunk(data, out byte[] chunk)) Unreadable("81 ac", data);
+                        draft?.Append(chunk);
                         break;
                     case (int)RPCRequestHeader.CLIENT_MAIL_SEND:
-                        if (MailRequests.TryParseSend(data, out var send)) Service.OnSend(charId, send);
+                        player.PendingMailDraft = null;
+                        if (MailRequests.TryParseSend(data, out var send)) Service.OnSend(charId, send, draft);
                         else Service.OnMalformedSend(charId);
                         break;
                     case (int)RPCRequestHeader.CLIENT_MAIL_GET_HEADERS:

@@ -183,11 +183,12 @@ public class MailTests
         var (mail, store, host) = NewService();
         Assert.True(MailRequests.TryParseChunkHeader(Rpc(RetailChunkHeader), out var header));
         Assert.True(MailRequests.TryParseChunk(Rpc(RetailChunk), out byte[] chunk));
-        mail.OnChunkHeader(1, header);
-        mail.OnChunk(1, chunk);
+        var draft = new MailDraftUpload(0);
+        draft.Begin(header);
+        draft.Append(chunk);
         Assert.True(MailRequests.TryParseSend(Rpc(RetailSend), out var send));
         send.Chunks[0] = "soe+mxo+Test+Bob";
-        mail.OnSend(1, send);
+        mail.OnSend(1, send, draft);
         Assert.Equal("RE: Receive Item Overflow", Assert.Single(store.List(2)).Subject);
     }
 
@@ -197,10 +198,11 @@ public class MailTests
         var (mail, store, host) = NewService();
         Assert.True(MailRequests.TryParseChunkHeader(Rpc(RetailChunkHeader), out var header));
         Assert.True(MailRequests.TryParseChunk(Rpc(RetailChunk), out byte[] chunk));
-        mail.OnChunkHeader(1, header);
-        mail.OnChunk(1, chunk);
+        var draft = new MailDraftUpload(0);
+        draft.Begin(header);
+        draft.Append(chunk);
         Assert.True(MailRequests.TryParseSend(Rpc(RetailSend), out var send));
-        mail.OnSend(1, send);
+        mail.OnSend(1, send, draft);
 
         List<string> records = host.Records(1);
         Assert.Equal("81e6000000004100000e", records[0]);
