@@ -45,6 +45,10 @@ namespace hds
             {
                 PvpMaxSafeLevel = safeLevel;
             }
+            if (UInt16.TryParse(Environment.GetEnvironmentVariable("MXO_FIXED_BINK_ID"), out UInt16 fixedBinkId))
+            {
+                FixedBinkIDOverride = fixedBinkId;
+            }
             RemoteProxySheet = CoderPets.NormalizeProxySheetOverride(Environment.GetEnvironmentVariable(RemoteProxySheetVariable));
             XmlNodeList uploadRequired = xDoc.GetElementsByTagName("HardlineUploadRequired");
             if (uploadRequired.Count > 0)
@@ -57,11 +61,27 @@ namespace hds
             {
                 if (eventNode.NodeType != XmlNodeType.Comment)
                 {
-                    events.Add(eventNode.Name, eventNode.InnerText);    
+                    events[eventNode.Name] = eventNode.InnerText;
                 }
-                
             }
+            ApplyEnvironmentEventOverrides(events, Environment.GetEnvironmentVariable("MXO_WORLD_EVENTS"));
 
+        }
+
+        public static void ApplyEnvironmentEventOverrides(Hashtable target, string spec)
+        {
+            if (target == null || string.IsNullOrWhiteSpace(spec))
+                return;
+
+            foreach (string entry in spec.Split(';'))
+            {
+                int sep = entry.IndexOf('=');
+                if (sep <= 0) continue;
+                string key = entry.Substring(0, sep).Trim();
+                if (key.Length == 0) continue;
+                string value = entry.Substring(sep + 1).Trim();
+                target[key] = value;
+            }
         }
 
         private static string ResolveConfigFile(string filename)

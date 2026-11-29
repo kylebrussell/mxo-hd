@@ -409,6 +409,11 @@ public static partial class Scenarios
         new Scenario("who-command", WhoCommand, StillNpcs),
         new Scenario("shout-area-chat", ShoutAreaChat, StillNpcs),
         new Scenario("tell-recipient-parity", TellRecipientParity, StillNpcs),
+        new Scenario("server-settings-parity", ServerSettingsParity, new Dictionary<string, string>(StillNpcs)
+        {
+            ["MXO_FIXED_BINK_ID"] = "32",
+            ["MXO_WORLD_EVENTS"] = ServerSettingsEnvEvents
+        }),
         new Scenario("faction-info-parity", FactionInfoParity, StillNpcs),
         new Scenario("buddy-list-parity", BuddyListParity, StillNpcs),
         new Scenario("group-online-status", GroupOnlineStatus, StillNpcs),

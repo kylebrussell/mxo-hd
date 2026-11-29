@@ -64,53 +64,82 @@ namespace hds
 
         }
 
+        /// <summary>
+        /// Retail RPC <c>3a</c> (<c>ConsoleString</c> + <c>Data</c> byte array):
+        /// <c>3a 05 00 &lt;dataOffset u16 LE&gt; &lt;keyLen+1 u16 LE&gt; &lt;key ASCII&gt; 00 &lt;dataLen u16 LE&gt; &lt;data&gt;</c>.
+        /// </summary>
+        public static byte[] BuildServerSettingBytes(string key, byte[] data)
+        {
+            key = key ?? string.Empty;
+            data = data ?? Array.Empty<byte>();
+            PacketContent pak = new PacketContent();
+            pak.AddHexBytes("3a0500");
+            pak.AddUint16((UInt16)(7 + key.Length + 1), 1);
+            pak.AddSizedTerminatedString(key);
+            pak.AddUint16((UInt16)data.Length, 1);
+            if (data.Length > 0)
+            {
+                pak.AddByteArray(data);
+            }
+            return pak.ReturnFinalPacket();
+        }
+
         public void SendServerSettingUInt(WorldClient client, string key, UInt32 value)
         {
             client.messageQueue.addRpcMessage(BuildServerSettingUInt(key, value));
         }
 
         /// <summary>
-        /// A numeric client setting: <c>3a 05 00 &lt;offset of the value u16&gt; &lt;key: length with the 0 u16, text, 0&gt;
+        /// A 32-bit numeric client setting: <c>3a 05 00 &lt;offset of the value u16&gt; &lt;key: length with the 0 u16, text, 0&gt;
         /// &lt;value: 04 00, u32&gt;</c>. Retail, at every world entry on its PvP server:
         /// <c>3a 05 00 11 00 0a 00 "PvPServer" 00 04 00 06 00 00 00</c> and
         /// <c>3a 05 00 17 00 10 00 "PvPMaxSafeLevel" 00 04 00 0f 00 00 00</c>.
-        /// This used to write one byte of the header (05), a length in place of the offset and the key without its 0;
-        /// nothing sent it with the default configuration.
         /// </summary>
         public static byte[] BuildServerSettingUInt(string key, UInt32 value)
         {
-            PacketContent pak = new PacketContent();
-            pak.AddHexBytes("3a0500");
-            pak.AddUint16((UInt16)(7 + key.Length + 1), 1);
-            pak.AddSizedTerminatedString(key);
-            pak.AddUint16(4, 1);
-            pak.AddUint32(value, 1);
-            return pak.ReturnFinalPacket();
+            return BuildServerSettingBytes(key, BitConverter.GetBytes(value));
         }
-        
+
+        public void SendServerSettingUInt16(WorldClient client, string key, UInt16 value)
+        {
+            client.messageQueue.addRpcMessage(BuildServerSettingUInt16(key, value));
+        }
+
+        /// <summary>
+        /// A 16-bit numeric client setting (e.g. retail <c>FixedBinkIDOverride</c>: 204 captures emit
+        /// <c>3a 05 00 1b 00 14 00 "FixedBinkIDOverride" 00 02 00 20 00</c>).
+        /// </summary>
+        public static byte[] BuildServerSettingUInt16(string key, UInt16 value)
+        {
+            return BuildServerSettingBytes(key, BitConverter.GetBytes(value));
+        }
+
         public void SendServerSettingCheckMotdMessage(WorldClient client, string key)
         {
-            PacketContent pak = new PacketContent();
-            pak.AddUint16((ushort)RPCResponseHeaders.SERVER_FEATURE_EVENT,0);
-            int fullLen = key.Length + 2 + 4;
-            pak.AddInt16((short)fullLen,1);
-            pak.AddSizedString(key);
-            pak.AddUint16(1,0);
-            pak.AddUint16(1,0);
-
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.messageQueue.addRpcMessage(BuildServerSettingUInt(key, 1));
         }
-        
+
+        /// <summary>
+        /// A string client setting (e.g. retail <c>WR_RezEvents</c> and <c>EventSlot*_Effect</c>):
+        /// empty values send an empty <c>Data</c> array (<c>00 00</c>), while non-empty values send
+        /// <c>&lt;len+1 u16 LE&gt; &lt;ASCII&gt; 00</c>.
+        /// </summary>
+        public static byte[] BuildServerSettingString(string key, string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return BuildServerSettingBytes(key, Array.Empty<byte>());
+            }
+
+            byte[] ascii = System.Text.Encoding.ASCII.GetBytes(value);
+            byte[] terminated = new byte[ascii.Length + 1];
+            Buffer.BlockCopy(ascii, 0, terminated, 0, ascii.Length);
+            return BuildServerSettingBytes(key, terminated);
+        }
+
         public void SendServerSettingString(WorldClient client, string key, string value)
         {
-            PacketContent pak = new PacketContent();
-            pak.AddUint16((ushort)RPCResponseHeaders.SERVER_FEATURE_EVENT,0);
-            int fullLen = key.Length + value.Length;
-            pak.AddInt16((short)fullLen,1);
-            pak.AddSizedString(key);
-            pak.AddSizedString(value);
-            
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.messageQueue.addRpcMessage(BuildServerSettingString(key, value));
         }
 
 
@@ -126,7 +155,7 @@ namespace hds
 
             if (Store.worldConfig.FixedBinkIDOverride > 0)
             {
-                SendServerSettingUInt(client, "FixedBinkIDOverride", Store.worldConfig.FixedBinkIDOverride );
+                SendServerSettingUInt16(client, "FixedBinkIDOverride", Store.worldConfig.FixedBinkIDOverride);
             }
             
             // Load Events
@@ -134,7 +163,7 @@ namespace hds
             {
                 foreach (DictionaryEntry eventItem in Store.worldConfig.events)
                 {
-                    SendServerSettingString(client, eventItem.Key.ToString(), eventItem.Value.ToString());
+                    SendServerSettingString(client, eventItem.Key?.ToString() ?? string.Empty, eventItem.Value?.ToString() ?? string.Empty);
                 }
             }
 
@@ -142,15 +171,22 @@ namespace hds
 
         }
 
-        public void createFlashTraffic(WorldClient client, string url)
+        /// <summary>
+        /// Retail <c>81 a9</c> (<c>SERVER_FLASH_TRAFFIC</c>; 182 captures): fixed header <c>00 00 07 00 05</c>
+        /// followed by a sized NUL-terminated ASCII URL (<c>&lt;len+1 u16 LE&gt; &lt;url&gt; 00</c>).
+        /// </summary>
+        public static byte[] BuildFlashTraffic(string url)
         {
             PacketContent pak = new PacketContent();
-            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_FLASH_TRAFFIC,0);
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_FLASH_TRAFFIC, 0);
             pak.AddHexBytes("0000070005");
-            pak.AddSizedString(url);
-            pak.AddByte(0);
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            pak.AddSizedTerminatedString(url ?? string.Empty);
+            return pak.ReturnFinalPacket();
+        }
 
+        public void createFlashTraffic(WorldClient client, string url)
+        {
+            client.messageQueue.addRpcMessage(BuildFlashTraffic(url));
         }
     }
 }
