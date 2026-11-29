@@ -231,6 +231,25 @@ Buying it leaves 200 Info, and the next search is empty. Headless QA
 covers the cached-row refusal and owner withdrawal. The Browse paging
 regression includes a hidden tap before the end of its first page.
 
+### Live Marketplace sale notice
+
+An online seller receives the stock `81 28` after a committed sale. The
+constructor at `0x62141d8d` allocates 22 bytes with five u32 fields:
+listing ID, class, descriptor, buying price and profit. The dispatcher at
+`0x6217a2b3` calls `0x621fc720`, which uses the listing ID to remove the
+matching row from the cached Marketplace lists and open panes. It does
+not use the price or profit to change Info. We fill profit with the sale
+price less the recorded posting fee and publish the actual wallet credit
+through the existing Info records. A rollback, stale retry, or owner
+de-list sends no sale notice.
+
+Use `marketplace-sale-notice` from the verified Mara Central booth
+(17000,495,2300). Enter Loading Area and open Marketplace > Selling. Keep
+Selling open and send `{"actor":"QAFriend","action":"market-buy"}` to the
+headless helper. Code Bit 2 (300 Info, listing 98001) should disappear and
+Code Bit 1 (200 Info) should stay. CSR has 800 Info and can de-list Code
+Bit 1 in the same window for 6, leaving 794.
+
 ### Marketplace bag ability codes
 
 The stock Sell path reads class 46 and its ability descriptor from the

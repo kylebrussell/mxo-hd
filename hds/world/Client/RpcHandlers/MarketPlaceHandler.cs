@@ -191,6 +191,7 @@ namespace hds{
             if (sellerPublication.Character == listing.SellerCharId &&
                 sellerPublication.PublishPurchase(seller, sellerCash, ServerPackets.BuildInfoDelta(purchase.Cost, reason),
                     ServerPackets.BuildInfoCurrent(sellerCash, reason),
+                    MarketplacePackets.SaleNotice(listing, purchase.Cost),
                     ServerPackets.BuildSystemChatMessage("Your marketplace item sold for " + purchase.Cost + " information.", "SYSTEM")))
                 seller.FlushQueue();
         }
