@@ -36,7 +36,7 @@ Remaining ignored requests now depend on unrecovered protocol purpose or backend
 | Request | Name / purpose | Evidence | Server today | Impact |
 |---|---|---|---|---|
 | `05` | Spawn ready: the client is ready for its own view | C 274 | handled | high |
-| `0c 01` | LoadingComplete, sent from `OnEnterWorld` with `80 be`, `3e` and `81 48` | D, C 181, U 212 | handled: retail answered nothing, now so does the server | low |
+| `0c 01` | LoadingComplete, sent from `OnEnterWorld` with `80 be`, `3e` and `81 48` | D, C 181, U 212 | handled: no standalone reply. Gates initial presentation, including the [offline mail reminder](#offline-mail-notices). | low |
 | `80 be` | No fields. Sent at world entry by the inventory/ability manager (0x629ea4e8, 0x621e2cf0) after it re-sends its slots. Retail answered nothing directly; the `80 bc` effect list followed in 102 of 181 cases, which is also sent at every world entry anyway. Guess: asks for the active effects | D, C 181, U 212 | ignored | low (guess) |
 | `3e` | Slot, Ability, IsSlot, IgnoreStyleUpdate. At world entry `6b 00 10 00 00 00 00` (147 times), `6b 85 00 ..` (37); also sent when picking a special move (caller has `CombatSpecialMove`). Guess: the combat style / special move in use | D, C 187, U 232 | handled: validated selection / own attribute39; a style becomes the active one (stats, special-move set, interlock exchanges). Producers: the toolbar dropdown slot's list, the toolbar window's construction (world entry), bag-slot moves. Using a style from the Actions window arrives as `80 b9 <style>` and switches the same way; see [COMBAT-STYLES.md](COMBAT-STYLES.md) | high |
 | `81 48` | No fields, from `viewplayer.cpp`. Retail answered `81 49` (FeatureArray, CharacterID, SubscriptionFeatures), mid-session too (luizoe_margins_Syntax packets 1296/1298) | D, C 184, U 237 | handled: structured bounded `81 49` (PR99 fixes native crash) | low |
@@ -332,7 +332,7 @@ All layouts are client.dll's; the values are retail's. Strings are `<u16 length 
 - The stock Take All action disables the inbox controls after sending `81 fc` (client.dll `0x620ca1b0`). The `81 fd` handler (`0x621f88b0`) displays the claim result. The `81 f3` handler (`0x621f92d0`) updates the cached message and calls the inbox to rebuild its attachment grid and re-enable controls (`0x620cba40`). The server now resends the owned message after the claim result, using the committed attachment list on success and the original list on refusal or rollback. The retained retail mail captures establish list and read behavior and contain no framed claim exchange.
 - Attached Info reaches the recipient on send, including when offline. The received message carries the item descriptors. The recipient's wallet reflects the Info credit.
 - Database errors return the send or claim result with a chat explanation. The headless `email-atomic-transfers` scenario forces a failed mail insert and a failed second bag insert. It checks rollback, retry, full-bag refusal and a repeated claim.
-- Reading a new or seen message marks it read. The new-mail notice is `81 ed` with Notification 1 to an online recipient. Nothing is said at login about mail that arrived while offline (no evidence of what retail did).
+- Reading a new or seen message marks it read. The new-mail notice is `81 ed` with Notification 1 to an online recipient. See [offline mail notices](#offline-mail-notices) for the login reminder.
 - No postage: the client has MailInfoCost and MailItemCost settings, whose values and use were not traced.
 - Not done: mail to several recipients with attachments (the client refuses it anyway), folders other than storing the name, and items forwarded to mail when the bag is full (`MailService.SystemMessage` and `Deliver` are there for it).
 
@@ -369,6 +369,22 @@ Use `mail-chunked-draft` at Mara Central. In Phone > Email, open
 Add **Reply check** above it and send. If needed, close Your Mail to
 submit the queued send. The headless `mail-draft-verify` helper confirms
 the full reply, ending quote and unchanged bag and balances.
+
+### Offline mail notices
+
+After the stock client sends its first in-world `0c 01`, the server
+uses the existing incoming-mail notice (`81 ed`, Notification 1) for
+the newest still-new saved message, excluding ignored senders. This
+is a local login policy built on the stock notice used for live mail.
+The reminder leaves all status and attachment data untouched. Another
+world entry on the same connection does not repeat it, and a live
+arrival during startup cannot announce the same row twice.
+
+Use `mail-offline-notice` on the Mara Central NAV stand
+(17000,495,2300). On login, check for one new-mail cue from QAFriend
+before opening Phone > Email. Email should show three rows. Open
+**While You Were Out**, then Close Email. Relog to the same fixture.
+The cue should be quiet and Email should still show all three rows.
 
 ### Mail header pages
 

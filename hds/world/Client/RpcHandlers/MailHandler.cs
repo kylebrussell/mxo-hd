@@ -18,6 +18,8 @@ namespace hds
         /// <summary>Queues records together before flushing to the online character.</summary>
         void Send(UInt32 charId, params byte[][] records);
 
+        void Notify(MailMessage message);
+
         bool IsDead(UInt32 charId);
 
         void PublishCash(UInt32 charId, UInt32 cash);
@@ -519,8 +521,10 @@ namespace hds
             Notify(message);
         }
 
-        private void Notify(MailMessage message) =>
-            host.Send(message.OwnerCharId, MailPackets.BuildHeader(message, false, true));
+        private void Notify(MailMessage message) => host.Notify(message);
+
+        internal MailMessage FindLoginNotice(uint charId, Func<string, bool> ignores) =>
+            store.ListNewHeaders(charId).FirstOrDefault(message => !ignores(MailPackets.HandleOf(message.Sender)));
     }
 
     /// <summary>The live world behind MailService.</summary>
@@ -548,6 +552,23 @@ namespace hds
                         client.messageQueue.addRpcMessage(record);
                 client.FlushQueue();
             }
+        }
+
+        public void Notify(MailMessage message)
+        {
+            WorldClient client = MailClient(message.OwnerCharId);
+            if (client == null) return;
+
+            var publication = new AbilityAcquisition.Publication(client);
+            lock (publication.Data.MailNotificationSync)
+            {
+                if (publication.Character != message.OwnerCharId || publication.Data.LoginMailNotice == message.Id ||
+                    !publication.Publish(client, MailPackets.BuildHeader(message, false, true))) return;
+                // A live delivery before readiness already lights the phone. Conversely, if readiness
+                // found this row after its commit, the matching live delivery must not announce it twice.
+                publication.Data.LoginMailNotice ??= 0;
+            }
+            client.FlushQueue();
         }
 
         public bool IsDead(UInt32 charId) => SocialHandler.FindOnlineByCharId(charId)?.playerData.isDead ?? false;
@@ -605,6 +626,38 @@ namespace hds
         }
 
         private static UInt32 CharId(WorldClient client) => client.playerData.getCharID();
+
+        internal static void LoadingComplete(WorldClient client, byte[] request)
+        {
+            if (request.Length != 1 || request[0] != 1) return;
+            var publication = new AbilityAcquisition.Publication(client);
+            var data = publication.Data;
+            if (publication.Character == 0 || !data.getOnWorld() || data.DistrictIsLA() || data.worldChangePending) return;
+
+            lock (data.MailNotificationSync)
+            {
+                if (data.LoginMailNotice.HasValue) return;
+                MailMessage message;
+                try
+                {
+                    message = Service.FindLoginNotice(publication.Character, handle => IgnoreFilter.Ignores(client, handle));
+                }
+                catch (DbException error)
+                {
+                    Output.WriteDebugLog($"[MAIL] Login notice unavailable char={publication.Character}: {error.Message}");
+                    return;
+                }
+                if (message == null)
+                {
+                    data.LoginMailNotice = 0;
+                    return;
+                }
+                if (!publication.Publish(client, MailPackets.BuildHeader(message, false, true))) return;
+                data.LoginMailNotice = message.Id;
+                Output.WriteDebugLog($"[MAIL] Login notice char={publication.Character} id={message.Id}");
+            }
+            client.FlushQueue();
+        }
 
         private static void Unreadable(string what, byte[] data)
         {
