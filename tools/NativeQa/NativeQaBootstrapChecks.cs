@@ -99,6 +99,7 @@ public static class NativeQaBootstrapChecks
                     Modes.MailRecipientWorldMode or Modes.MarketplaceListingRefusalMode or
                     Modes.MissionGiveDragSlotMode or Modes.IgnoreListWriteRefusalMode or Modes.VendorAbilityBuyRefusalMode or
                     Modes.BuddyListWriteRefusalMode or Modes.BackgroundSaveResultMode or Modes.BackgroundChunkedSaveMode or
+                    Modes.PlayerDetailsMode or
                     Modes.MailInboxCapacityMode or Modes.MarketplaceSellingPagesMode or Modes.MarketplaceBrowsePagesMode or
                     Modes.MarketplaceSaleNoticeMode or Modes.MarketplaceBagStacksMode)
             {

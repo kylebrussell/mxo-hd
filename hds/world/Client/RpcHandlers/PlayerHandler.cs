@@ -363,22 +363,76 @@ namespace hds
             new ServerPackets().SendLootAccepted(Store.currentClient);
         }
 
+        internal static bool TryParsePlayerDetailsRequest(byte[] rpcData, out UInt32 charId, out string handle)
+        {
+            charId = 0;
+            handle = "";
+            if (rpcData == null || rpcData.Length < 6)
+            {
+                return false;
+            }
+            charId = BitConverter.ToUInt32(rpcData, 0);
+            UInt16 nameOffset = BitConverter.ToUInt16(rpcData, 4);
+            if (nameOffset == 0)
+            {
+                return rpcData.Length == 6;
+            }
+            if (nameOffset != 8 || rpcData.Length < 8)
+            {
+                return false;
+            }
+            int size = BitConverter.ToUInt16(rpcData, 6);
+            if (size < 1 || rpcData.Length != 8 + size || rpcData[8 + size - 1] != 0)
+            {
+                return false;
+            }
+            ReadOnlySpan<byte> text = rpcData.AsSpan(8, size - 1);
+            if (text.Contains((byte)0))
+            {
+                return false;
+            }
+            handle = Encoding.Latin1.GetString(text);
+            return true;
+        }
+
         public void ProcessPlayerGetDetails(ref byte[] rpcData)
         {
-            PacketReader reader = new PacketReader(rpcData);
-            UInt32 unknownAlwaysZeroUint32 = reader.ReadUInt32(1);
-            UInt16 alwaysEightUint16 = reader.ReadUInt16(1);
-            string handle = reader.ReadSizedString();
-            
-            // Load Details from Database about the Handle
-            Hashtable charInfo = Store.dbManager.WorldDbHandler.GetCharInfoByHandle(handle);
-            if (charInfo.Count > 0)
+            WorldClient client = Store.currentClient;
+            if (!TryParsePlayerDetailsRequest(rpcData, out UInt32 charId, out string handle))
             {
-                ServerPackets packets = new ServerPackets();
-                packets.SendPlayerGetDetails(Store.currentClient, charInfo);
-                packets.SendPlayerBackground(Store.currentClient, charInfo);
+                Output.WriteDebugLog("[PLAYER DETAILS] Malformed 81 92 request ignored");
+                return;
             }
-            
+
+            Hashtable charInfo = null;
+            try
+            {
+                if (!string.IsNullOrEmpty(handle))
+                {
+                    charInfo = Store.dbManager.WorldDbHandler.GetCharInfoByHandle(handle);
+                }
+                else if (charId != 0)
+                {
+                    charInfo = Store.dbManager.WorldDbHandler.GetCharInfoById(charId);
+                }
+            }
+            catch (DbException error)
+            {
+                Output.WriteDebugLog($"[PLAYER DETAILS] Lookup failed charId={charId}: {error.Message}");
+                charInfo = null;
+            }
+
+            ServerPackets packets = new ServerPackets();
+            if (charInfo != null && charInfo.Count > 0)
+            {
+                packets.SendPlayerGetDetails(client, charInfo);
+                packets.SendPlayerBackground(client, charInfo);
+            }
+            else
+            {
+                client.messageQueue.addRpcMessage(ServerPackets.BuildPlayerDetailsNotFound(handle));
+            }
+            client.FlushQueue();
         }
         
         public void ProcessTargetChange(ref byte[] rpcData, WorldClient currentClient)

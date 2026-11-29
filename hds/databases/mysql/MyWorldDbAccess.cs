@@ -655,6 +655,36 @@ namespace hds.databases{
 				P("@flagged", flagged ? 1 : 0), P("@charId", charId));
 		}
 
+		private const string PlayerDetailsSelectSql =
+			"SELECT c.charId, c.handle, c.firstName, c.lastName, c.background, c.alignment, c.conquest_points, c.trait_id, " +
+			"f.name as faction_name, fc.crew_name as crew_name " +
+			"FROM characters c LEFT JOIN crews fc ON c.crewId=fc.id LEFT JOIN factions f ON c.factionId=f.id ";
+
+		private static void ReadPlayerDetailsRow(IDataRecord reader, Hashtable data)
+		{
+			data["charId"] = Convert.ToUInt32(reader.GetValue(0));
+			data["handle"] = reader.IsDBNull(1) ? "" : reader.GetString(1);
+			data["firstname"] = reader.IsDBNull(2) ? "" : reader.GetString(2);
+			data["lastname"] = reader.IsDBNull(3) ? "" : reader.GetString(3);
+			data["background"] = reader.IsDBNull(4) ? "" : reader.GetString(4);
+			data["alignment"] = reader.IsDBNull(5) ? (ushort)0 : (ushort)Convert.ToInt16(reader.GetValue(5));
+			data["conquest_points"] = reader.IsDBNull(6) ? 0u : unchecked((UInt32)Convert.ToInt32(reader.GetValue(6)));
+			if (!reader.IsDBNull(7))
+			{
+				data["trait_id"] = Convert.ToUInt32(reader.GetValue(7));
+			}
+			if (!reader.IsDBNull(8))
+			{
+				string factionName = reader.GetString(8);
+				if (!string.IsNullOrEmpty(factionName)) data["faction_name"] = factionName;
+			}
+			if (!reader.IsDBNull(9))
+			{
+				string crewName = reader.GetString(9);
+				if (!string.IsNullOrEmpty(crewName)) data["crew_name"] = crewName;
+			}
+		}
+
 		public Hashtable GetCharInfoByHandle(string handle)
 		{
 			Hashtable data = new Hashtable();
@@ -662,29 +692,29 @@ namespace hds.databases{
 			{
 				return data;
 			}
-			handle = handle.Substring(0, handle.Length - 1);
+			string normalized = handle.TrimEnd('\0').Trim();
+			if (normalized.Length == 0)
+			{
+				return data;
+			}
 			QueryRows(
-				"SELECT c.charId, c.firstName, c.lastName, c.background, c.alignment, c.conquest_points, f.name as faction_name, fc.crew_name as crew_name " +
-				"FROM characters c LEFT JOIN crews fc ON c.crewId=fc.id LEFT JOIN factions f ON c.factionId=f.id WHERE c.handle = @handle LIMIT 1",
-				reader =>
-				{
-					data.Add("charId", (UInt32)reader.GetInt32(0));
-					data.Add("firstname", reader.GetString(1));
-					data.Add("lastname", reader.GetString(2));
-					data.Add("background", reader.IsDBNull(3) ? "" : reader.GetString(3));
-					data.Add("alignment", (ushort)reader.GetInt16(4));
-					data.Add("conquest_points", (UInt32)reader.GetInt32(5));
-					if (!reader.IsDBNull(6))
-					{
-						data.Add("faction_name", reader.GetString(6));
-					}
-					if (!reader.IsDBNull(7))
-					{
-						data.Add("crew_name", reader.GetString(7));
-					}
-					data.Add("handle", handle);
-				},
-				P("@handle", handle.Trim()));
+				PlayerDetailsSelectSql + "WHERE c.handle = @handle AND c.is_deleted = 0 LIMIT 1",
+				reader => ReadPlayerDetailsRow(reader, data),
+				P("@handle", normalized));
+			return data;
+		}
+
+		public Hashtable GetCharInfoById(UInt32 charId)
+		{
+			Hashtable data = new Hashtable();
+			if (charId == 0)
+			{
+				return data;
+			}
+			QueryRows(
+				PlayerDetailsSelectSql + "WHERE c.charId = @charId AND c.is_deleted = 0 LIMIT 1",
+				reader => ReadPlayerDetailsRow(reader, data),
+				P("@charId", charId));
 			return data;
 		}
 

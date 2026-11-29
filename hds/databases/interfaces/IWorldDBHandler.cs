@@ -24,6 +24,7 @@ namespace hds.databases.interfaces{
         void SetOrgId(UInt32 charId, int orgId);
         void SetPvpFlag(UInt32 charId, bool flagged);
         Hashtable GetCharInfoByHandle(string handle);
+        Hashtable GetCharInfoById(UInt32 charId);
         UInt32 GetUserIdForCharId(byte[] charIdHex);
         string GetPathForDistrictKey(string key);
         void AddFriend(UInt32 charId, UInt32 friendId);

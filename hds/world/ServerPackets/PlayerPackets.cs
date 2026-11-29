@@ -506,58 +506,112 @@ namespace hds
             packet.AddByte(0);
         }
 
-        public void SendPlayerGetDetails(WorldClient client, Hashtable charData)
+        public const UInt32 PlayerDetailsNotFound = 0x0c0001f6;
+
+        public static byte[] BuildPlayerDetails(Hashtable charData)
         {
-            // ToDo: Research real packet and replace the content with it 
+            string handle = charData["handle"]?.ToString() ?? "";
+            string firstName = charData["firstname"]?.ToString() ?? "";
+            string lastName = charData["lastname"]?.ToString() ?? "";
+            string crewName = charData["crew_name"]?.ToString();
+            string factionName = charData["faction_name"]?.ToString();
+
+            byte[] handleBytes = Encoding.Latin1.GetBytes(handle);
+            byte[] firstNameBytes = Encoding.Latin1.GetBytes(firstName);
+            byte[] lastNameBytes = Encoding.Latin1.GetBytes(lastName);
+            byte[] crewNameBytes = string.IsNullOrEmpty(crewName) ? null : Encoding.Latin1.GetBytes(crewName);
+            byte[] factionNameBytes = string.IsNullOrEmpty(factionName) ? null : Encoding.Latin1.GetBytes(factionName);
+
             UInt16 handleOffset = 29;
-            UInt16 firstNameOffset = (ushort) (handleOffset + (charData["handle"].ToString().Length + 3));
-            UInt16 lastNameOffset = (ushort) (firstNameOffset + (charData["firstname"].ToString().Length + 3));
-            
+            UInt16 firstNameOffset = (UInt16)(handleOffset + handleBytes.Length + 3);
+            UInt16 lastNameOffset = (UInt16)(firstNameOffset + firstNameBytes.Length + 3);
+            UInt16 nextOffset = (UInt16)(lastNameOffset + lastNameBytes.Length + 3);
+
             UInt16 crewNameOffset = 0;
-            if (charData["crew_name"] != null)
+            if (crewNameBytes != null)
             {
-                crewNameOffset = (ushort) (lastNameOffset + (charData["lastname"].ToString().Length + 3));
+                crewNameOffset = nextOffset;
+                nextOffset = (UInt16)(crewNameOffset + crewNameBytes.Length + 3);
             }
-            
+
             UInt16 factionNameOffset = 0;
-            if (charData["faction_name"] != null)
+            if (factionNameBytes != null)
             {
-                if (crewNameOffset > 0)
+                factionNameOffset = nextOffset;
+            }
+
+            UInt32 charId = charData["charId"] != null ? Convert.ToUInt32(charData["charId"]) : 0u;
+            UInt32 traitId = CharacterPersonality.Legacy;
+            if (charData["trait_id"] != null)
+            {
+                UInt32 candidate = Convert.ToUInt32(charData["trait_id"]);
+                if (CharacterPersonality.Valid(candidate))
                 {
-                    factionNameOffset = (ushort) (crewNameOffset + (charData["faction_name"].ToString().Length + 3));    
-                }
-                else
-                {
-                    factionNameOffset = (ushort) (lastNameOffset + (charData["lastname"].ToString().Length + 3));
+                    traitId = candidate;
                 }
             }
+            byte alignment = charData["alignment"] != null ? unchecked((byte)Convert.ToInt32(charData["alignment"])) : (byte)0;
+            UInt32 conquestPoints = charData["conquest_points"] != null ? Convert.ToUInt32(charData["conquest_points"]) : 0u;
 
             PacketContent pak = new PacketContent();
-            pak.AddUint16((UInt16) RPCResponseHeaders.SERVER_PLAYER_GET_DETAILS, 0);
-            pak.AddUint32((UInt32)charData["charId"],1);
-            pak.AddUint16(handleOffset,1); // Offset to Handle which should ALWAYS be 29
-            pak.AddUint32(0,1); // Unknown UInt32 Zero
-            pak.AddUint16(firstNameOffset,1 );
-            pak.AddUint16(lastNameOffset,1 );
-            pak.AddUint32(300,1); // Character Trait ?
-            pak.AddUShort((ushort)charData["alignment"]);
-            pak.AddUint16(crewNameOffset,1);
-            pak.AddUint16(factionNameOffset,1);
-            pak.AddUint32((UInt32)charData["conquest_points"],1);
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_PLAYER_GET_DETAILS, 0);
+            pak.AddUint32(charId, 1);
+            pak.AddUint16(handleOffset, 1);
+            pak.AddUint32(0u, 1);
+            pak.AddUint16(firstNameOffset, 1);
+            pak.AddUint16(lastNameOffset, 1);
+            pak.AddUint32(traitId, 1);
+            pak.AddByte(alignment);
+            pak.AddUint16(crewNameOffset, 1);
+            pak.AddUint16(factionNameOffset, 1);
+            pak.AddUint32(conquestPoints, 1);
 
-            pak.AddSizedTerminatedString(charData["handle"].ToString());
-            pak.AddSizedTerminatedString(charData["firstname"].ToString());
-            pak.AddSizedTerminatedString(charData["lastname"].ToString());
-            if (crewNameOffset > 0)
+            AddSizedLatin1(pak, handleBytes);
+            AddSizedLatin1(pak, firstNameBytes);
+            AddSizedLatin1(pak, lastNameBytes);
+            if (crewNameBytes != null)
             {
-                pak.AddSizedTerminatedString(charData["crew_name"].ToString());
+                AddSizedLatin1(pak, crewNameBytes);
             }
-            
-            if (factionNameOffset > 0)
+            if (factionNameBytes != null)
             {
-                pak.AddSizedTerminatedString(charData["faction_name"].ToString());
+                AddSizedLatin1(pak, factionNameBytes);
             }
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            return pak.ReturnFinalPacket();
+        }
+
+        public static byte[] BuildPlayerDetailsNotFound(string requestedHandle)
+        {
+            byte[] handleBytes = Encoding.Latin1.GetBytes(requestedHandle ?? "");
+            PacketContent pak = new PacketContent();
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_PLAYER_GET_DETAILS, 0);
+            pak.AddUint32(0u, 1);
+            pak.AddUint16(29, 1);
+            pak.AddUint32(PlayerDetailsNotFound, 1);
+            pak.AddUint16(0, 1);
+            pak.AddUint16(0, 1);
+            pak.AddUint32(0x00001000u, 1);
+            pak.AddByte(0);
+            pak.AddUint16(0, 1);
+            pak.AddUint16(0, 1);
+            pak.AddUint32(0u, 1);
+            AddSizedLatin1(pak, handleBytes);
+            return pak.ReturnFinalPacket();
+        }
+
+        private static void AddSizedLatin1(PacketContent packet, byte[] bytes)
+        {
+            packet.AddUint16((UInt16)(bytes.Length + 1), 1);
+            if (bytes.Length > 0)
+            {
+                packet.AddByteArray(bytes);
+            }
+            packet.AddByte(0);
+        }
+
+        public void SendPlayerGetDetails(WorldClient client, Hashtable charData)
+        {
+            client.messageQueue.addRpcMessage(BuildPlayerDetails(charData));
         }
 
         public void SendPlayerBackground(WorldClient client, Hashtable charData)
