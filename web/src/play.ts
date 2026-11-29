@@ -25,7 +25,7 @@ import { Avatars } from './game/avatars';
 import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
-import { DirectoryHandleFS, HttpRangeFS, InstallFS } from './vfs';
+import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from './vfs';
 import { MxoWasm } from './wasm';
 import { loadWorldIndex, nearestSectors } from './world/district';
 import { World, openExecutor, type WorldOptions } from './world/world';
@@ -2131,7 +2131,10 @@ const installBase = params.get('assets') ?? '/install/';
 fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
   if (!(await gpuCheck).ok) return;
-  await useInstall(new HttpRangeFS(installBase));
+  // &hosted=<url>: the install's browser layout on that host (tools/host-install.ts): records and loose files whole and
+  // compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest
+  const hosted = params.get('hosted');
+  await useInstall(hosted ? await HostedFS.open(installBase, hosted) : new HttpRangeFS(installBase));
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {

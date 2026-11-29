@@ -26,6 +26,14 @@ export class AssetStore {
   async read(rid: number): Promise<Uint8Array> {
     const r = this.record(rid);
     let src: ByteSource;
+    // docs/PERF.md "Hosted load": a host that serves each record as a (compressed) file
+    const hosted = r.flags & REZ_FLAG_PACKED ? this.fs.readRecord?.(rid) : null;
+    if (hosted) {
+      const data = await hosted;
+      if (data.length !== r.size) throw new Error(`resource ${ridHex(rid)}: host sent ${data.length} bytes, rezmap says ${r.size}`);
+      this.bytesRead += data.length; this.reads++;
+      return data;
+    }
     if (r.flags & REZ_FLAG_PACKED) {
       const name = r.pack!;
       let p = this.packs.get(name);

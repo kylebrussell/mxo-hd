@@ -12,6 +12,11 @@ export interface InstallFS {
   readonly label: string;
   /** Open a file by its path relative to the MxO folder (forward slashes, case-insensitive). */
   open(path: string): Promise<ByteSource>;
+  /**
+   * docs/PERF.md "Hosted load": a packed rezmap record's bytes straight from a host that serves records as files
+   * (HostedFS). null: read it from its pack.
+   */
+  readRecord?(rid: number): Promise<Uint8Array> | null;
 }
 
 /** Browser: a FileSystemDirectoryHandle from showDirectoryPicker() or a dropped folder. */
@@ -85,11 +90,17 @@ export class HttpRangeFS implements InstallFS {
     return p;
   }
 
+  protected url(path: string): string { return this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/'); }
+
   async open(path: string): Promise<ByteSource> {
-    const url = this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+    const url = this.url(path);
     const head = await fetch(url, { method: 'HEAD' });
     if (!head.ok) throw new Error(`not found: ${path} (${head.status})`);
-    const size = Number(head.headers.get('content-length'));
+    return this.ranged(url, path, Number(head.headers.get('content-length')));
+  }
+
+  /** A file of known size read by byte ranges (small reads through the shared blocks). */
+  protected ranged(url: string, path: string, size: number): ByteSource {
     const fs = this, B = this.blockSize;
     return {
       size,
@@ -110,6 +121,86 @@ export class HttpRangeFS implements InstallFS {
         return out;
       },
     };
+  }
+}
+
+/** docs/PERF.md "Hosted load": the manifest of a hosted install layout (tools/host-install.ts writes it). */
+export interface HostedManifest {
+  version: 1;
+  /** Every install file (lower-case path) and its size: no HEAD request per file. */
+  files: Record<string, number>;
+  /** Loose files (not packmaps/) served whole and compressed under files/<path>. */
+  whole: string[];
+  /** Regions of packs served whole and compressed (e.g. the GOB inside gameobjects.pkb). */
+  extents: { path: string; start: number; end: number; file: string }[];
+  /** rezmap records served one per file under rec/<rid hex>. */
+  records: boolean;
+}
+
+/**
+ * docs/PERF.md "Hosted load": an install on a host laid out for the browser (tools/host-install.ts). What the client
+ * reads whole comes as whole files the host sends compressed (cacheable, never fetched twice, no over-read): each
+ * rezmap record, the loose files and known pack regions (the GOB). Anything else is a byte range of the raw install at
+ * `base`. Sizes come from the manifest, so opening a file costs no request.
+ */
+export class HostedFS extends HttpRangeFS {
+  private wholes = new Map<string, Promise<Uint8Array>>();
+  private wholeSet: Set<string>;
+  private constructor(base: string, readonly hosted: string, readonly manifest: HostedManifest) {
+    super(base);
+    this.wholeSet = new Set(manifest.whole);
+  }
+  get label(): string { return `hosted ${this.hosted}`; }
+
+  static async open(base: string, hosted: string): Promise<HostedFS> {
+    const h = hosted.replace(/\/*$/, '/');
+    const r = await fetch(h + 'files.json');
+    if (!r.ok) throw new Error(`hosted install: no ${h}files.json (${r.status})`);
+    return new HostedFS(base, h, await r.json());
+  }
+
+  /** One fetch per file, kept (the browser's HTTP cache shares it with the other workers). */
+  private whole(file: string): Promise<Uint8Array> {
+    let p = this.wholes.get(file);
+    if (!p) {
+      p = fetch(this.hosted + file.split('/').map(encodeURIComponent).join('/')).then(async (r) => {
+        if (!r.ok) throw new Error(`hosted: ${file} ${r.status}`);
+        return new Uint8Array(await r.arrayBuffer());
+      });
+      p.catch(() => this.wholes.delete(file));
+      this.wholes.set(file, p);
+    }
+    return p;
+  }
+
+  async open(path: string): Promise<ByteSource> {
+    const key = path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    const size = this.manifest.files[key];
+    if (size === undefined) throw new Error(`not found: ${path}`);
+    if (this.wholeSet.has(key)) {
+      const file = 'files/' + key;
+      return { size, read: async (o, n) => (await this.whole(file)).slice(o, o + n) };
+    }
+    const raw = this.ranged(this.url(path), path, size);
+    const ext = this.manifest.extents.filter((e) => e.path === key);
+    if (!ext.length) return raw;
+    return {
+      size,
+      read: async (o, n) => {
+        const e = ext.find((x) => o >= x.start && o + n <= x.end);
+        return e ? (await this.whole(e.file)).slice(o - e.start, o - e.start + n) : raw.read(o, n);
+      },
+    };
+  }
+
+  readRecord(rid: number): Promise<Uint8Array> | null {
+    if (!this.manifest.records) return null;
+    const file = 'rec/' + (rid >>> 0).toString(16).padStart(8, '0');
+    // not kept here: AssetStore callers keep what they parse, and the HTTP cache has the bytes
+    return fetch(this.hosted + file).then(async (r) => {
+      if (!r.ok) throw new Error(`hosted: ${file} ${r.status}`);
+      return new Uint8Array(await r.arrayBuffer());
+    });
   }
 }
 

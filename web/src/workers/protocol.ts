@@ -9,7 +9,7 @@ import type { DecodedTexture, SectorBundle } from '../world/bundle';
 import type { TierParams } from '../world/sector-build';
 
 /** How a worker opens the user's install (a FileSystemDirectoryHandle is structured-cloneable). */
-export type InstallSource = { kind: 'http'; base: string } | { kind: 'dir'; handle: FileSystemDirectoryHandle }
+export type InstallSource = { kind: 'http'; base: string; /** docs/PERF.md "Hosted load": a hosted layout (HostedFS) */ hosted?: string } | { kind: 'dir'; handle: FileSystemDirectoryHandle }
   /** [platform] files from <input webkitdirectory> (File objects clone to workers; src/platform/filelist-fs.ts). */
   | { kind: 'files'; entries: [string, File][] };
 

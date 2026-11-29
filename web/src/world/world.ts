@@ -24,7 +24,7 @@ import { otherDistricts } from './districts';
 import { FarAtlas } from './far-atlas';
 import { FLAT_STYLE } from './sector-build';
 import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
-import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
+import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
 import type { InstallSource, Job } from '../workers/protocol';
 import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
@@ -1196,6 +1196,7 @@ const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) *
 
 
 export function installSource(fs: InstallFS): InstallSource | null {
+  if (fs instanceof HostedFS) return { kind: 'http', base: new URL(fs.base, location.href).href, hosted: new URL(fs.hosted, location.href).href };
   if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
   if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
   if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };

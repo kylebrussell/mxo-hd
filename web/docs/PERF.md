@@ -1209,6 +1209,43 @@ request counts don't depend on the throttle.
   <prebuilt dir>`, `vite preview` on a free port, then `node --experimental-websocket tools/perf-run.mjs --cdn
   https://127.0.0.1:5490 [--derived] --rtt 50 --down 100 --up 20 --query "stand=3&run=0" [--fresh]`.
 
+### Step 2: the install's browser layout (`&hosted=<url>`)
+
+Byte ranges of the raw archives can't be compressed, cached or deduplicated by the browser. So the host also serves
+the install laid out for the browser, as whole files:
+
+- **`tools/host-install.ts`** (`npx vite-node tools/host-install.ts -- --out <dir> [--jobs 8] [--quality 5]`) writes:
+  - `rec/<rid hex>`: every packed rezmap record (117,939);
+  - `files/<lower-case path>`: every loose file outside packmaps/ (2,474: rezmap.ltb, the .metr worlds, …);
+  - `extent/gameobjects.gob`: the GOB region of gameobjects.pkb, which has no rezmap record (62 MB → 2.2 MB);
+  - `files.json`: every install file's size (no HEAD request per file) and what is above.
+- Each file is stored brotli-compressed as `<name>.br` when that saves at least 10%, else as is; the host sends `.br`
+  with `Content-Encoding: br` (`cdn-serve.mjs --hosted <dir>` does). Like the derived data it is the game's data, so
+  it lives outside the repository; the tool refuses an `--out` inside it.
+- **Size:** 2.47 GiB stored for the whole install (records 2,257 MiB, 77,091 of them compressed; loose files 273 MiB;
+  the GOB 2 MiB), against 5.57 GiB raw. Written in 644 s with 8 processes.
+- **The client:** `HostedFS` (src/vfs.ts) takes sizes from the manifest, reads loose files and the GOB extent whole
+  (once per file, shared with the other contexts by the HTTP cache) and gives `AssetStore.read(rid)` each record as its
+  own file (`InstallFS.readRecord`, size-checked against rezmap.ltb). Anything else is still a byte range of the raw
+  install. In these runs nothing was: the raw install saw one HEAD request (the page's install probe).
+
+**What the CDN sent** (100 Mbit/s, 50 ms RTT, medians of 2; `B` = step 1 with prebuilt data, `O` = this step;
+the byte and request counts don't depend on the worker throttle bug above):
+
+| | Step 1 | Step 2 | Factor | Master + harness |
+|---|---:|---:|---:|---:|
+| MiB before control, cold | 209.0 | 13.0 (10.0 install, 3.1 prebuilt) | 16x | 347.6 |
+| MiB until settled, cold | 734.4 | 80.2 | 9.2x | 1,020.7 |
+| Requests before control, cold | 326 | 485 | | 494 |
+| MiB before control, warm | 204.1 | 0.4 | 500x | 229.3 |
+| MiB until settled, warm | 402.8 | 0.3 | | 609.2 |
+| Requests until settled, warm | 508 | 6 | | 1,078 |
+
+- **Cold:** 485 requests before control, mostly records of a few KB to 400 KB (the largest: the GOB extent 2.2 MiB,
+  rezmap.ltb 0.8 MiB). Against master that is 27x fewer bytes before control and 12.7x fewer until settled.
+- **Warm:** everything comes from OPFS (derived data) and the HTTP cache (whole files): 3–8 requests in all.
+- **Timings:** these runs had the worker-throttle bug, so their timings aren't reported; they are being re-measured.
+
 ## Next
 
 1. Nav for the first sectors in a worker or cache (the last main-thread step before control, 0.2–0.3 s), and the

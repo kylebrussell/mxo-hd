@@ -21,6 +21,8 @@
  *                                  certificate by SPKI, resets and saves its request / byte counts)
  *   --derived                      also read the prebuilt derived data from <cdn>/derived/ (tools/prebuild.ts output,
  *                                  served by cdn-serve.mjs --derived <dir>)
+ *   --hosted                       read the install's browser layout from <cdn>/hosted/ (tools/host-install.ts output,
+ *                                  served by cdn-serve.mjs --hosted <dir>)
  *   --rtt <ms> --down <Mbit/s> [--up <Mbit/s>]   CDP network throttling on the page and every worker it starts
  *   --cpu <rate>                   CDP CPU throttling (4 = a quarter of this machine's speed), page and workers
  */
@@ -43,7 +45,7 @@ const throttle = Number(args.throttle ?? 1);
 const chrome = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = Number(args.port ?? 9333);
 const cdn = typeof args.cdn === 'string' ? args.cdn.replace(/\/+$/, '') : null;
-const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${cdn ? '&assets=' + encodeURIComponent(cdn + '/install/') : ''}${cdn && args.derived ? '&derived=' + encodeURIComponent(cdn + '/derived/') : ''}${args.query ? '&' + args.query : ''}`;
+const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${cdn ? '&assets=' + encodeURIComponent(cdn + '/install/') : ''}${cdn && args.derived ? '&derived=' + encodeURIComponent(cdn + '/derived/') : ''}${cdn && args.hosted ? '&hosted=' + encodeURIComponent(cdn + '/hosted/') : ''}${args.query ? '&' + args.query : ''}`;
 // the harness's own requests to the local CDN (stats) accept its self-signed certificate
 if (cdn) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const spki = cdn ? readFileSync(join(tmpdir(), 'mxo-web-perf', 'cert', 'spki.txt'), 'utf8').trim() : null;
