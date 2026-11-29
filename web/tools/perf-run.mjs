@@ -10,8 +10,10 @@
  * --fresh deletes the profile directory first (cold: no OPFS derived cache, no HTTP cache). Without it a second run with
  * the same --profile is the warm load. The vite dev server and the game proxy must already be running.
  *
- * --size is the viewport in CSS pixels and --dpr its device pixel ratio (CDP Emulation.setDeviceMetricsOverride), so
- * `--size 1536x1152 --dpr 2` renders 3072x2304 device pixels like a high-DPI laptop. --throttle N slows the page's main
+ * --size is the viewport in CSS pixels and --dpr its device pixel ratio, so `--size 1536x1152 --dpr 2` renders
+ * 3072x2304 device pixels like a high-DPI laptop. The ratio comes from Chrome's --force-device-scale-factor: an emulated
+ * one (Emulation.setDeviceMetricsOverride's deviceScaleFactor) changes devicePixelRatio but not ResizeObserver's
+ * device-pixel-content-box, so the canvas would stay at CSS size. --throttle N slows the page's main
  * thread N times (CDP Emulation.setCPUThrottlingRate) to model a laptop CPU; workers and the GPU are not slowed.
  */
 import { spawn } from 'node:child_process';
@@ -42,6 +44,7 @@ const proc = spawn(chrome, [
   '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist',
   '--enable-precise-memory-info',
+  ...(dpr !== 1 ? [`--force-device-scale-factor=${dpr}`] : []),
   // --uncapped: no vsync and no frame-rate limit, so frames run as fast as the CPU and GPU allow (real fps; draw-distance costs show)
   ...(args.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
   // --chromeflag <flag>: one more Chrome switch for an experiment (e.g. a Dawn feature)
@@ -88,7 +91,7 @@ try {
     if (m.method === 'Log.entryAdded' && /warn|error/.test(m.params.entry.level) && consoleLines.length < 50) consoleLines.push(m.params.entry.text.slice(0, 400));
   });
   await c.send('Log.enable').catch(() => null);
-  await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: dpr, mobile: false });
+  await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: dpr !== 1 ? 0 : 1, mobile: false });
   if (throttle > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: throttle });
   const traceChunks = [];
   let traceDone = null;

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Jitter, halton, jitterPhases, jitterProjection, jitterSequence, jitterToNdc } from '../src/render/post/jitter';
 import { DynamicResolution } from '../src/render/post/dynres';
-import { REFERENCE_ASPECT, horPlusFovY, horizontalFov, scaledSize } from '../src/render/post/view';
+import { REFERENCE_ASPECT, capSize, horPlusFovY, horizontalFov, scaledSize } from '../src/render/post/view';
 import {
-  PRESETS, PRESET_NAMES, STORAGE_KEY, SettingsStore, applyPreset, defaultSettings, deserialize, matchPreset, sanitize, serialize,
+  PRESETS, PRESET_NAMES, RESOLUTION_CAPS, STORAGE_KEY, SettingsStore, applyPreset, defaultSettings, deserialize, matchPreset, sanitize, serialize,
 } from '../src/render/settings';
 import { cascadeSplits, clipPlanesZ01, computeCascades, lightBasis, sliceSphere } from '../src/render/post/shadows';
 import { invert4 } from '../src/render/post/chain';
@@ -81,6 +81,17 @@ describe('Hor+ field of view', () => {
     expect(w).toBeLessThanOrEqual(8192); expect(w / h).toBeCloseTo(5120 / 1440, 2);
     expect(scaledSize(1, 1, 0.5)).toEqual([1, 1]);
   });
+  it('resolution cap keeps the aspect and stays under the pixel budget', () => {
+    expect(capSize(1600, 900, 8192, 0)).toEqual([1600, 900]);
+    expect(capSize(1600, 900, 8192, 1920 * 1080)).toEqual([1600, 900]); // under the cap: untouched
+    const [w, h] = capSize(3072, 2304, 8192, 1920 * 1080);
+    expect(w * h).toBeLessThanOrEqual(1920 * 1080);
+    expect(w * h).toBeGreaterThan(1920 * 1080 * 0.99);
+    expect(w / h).toBeCloseTo(3072 / 2304, 2);
+    expect(capSize(3840, 2160, 8192, 1920 * 1080)).toEqual([1920, 1080]);
+    expect(capSize(16000, 9000, 8192, 0)[0]).toBeLessThanOrEqual(8192);
+    expect(capSize(0, 0, 8192, 1280 * 720)).toEqual([1, 1]);
+  });
 });
 
 describe('dynamic resolution', () => {
@@ -137,6 +148,20 @@ describe('settings', () => {
     expect(PRESETS.remastered.aa).toBe('taa');
     expect(PRESETS.remastered.hdr && PRESETS.remastered.bloom && PRESETS.remastered.ssao).toBe(true);
     expect(PRESETS.remastered.shadows).toBe('high');
+    // resolution cap: classic and remastered native; low / medium / high at 720p / 1080p / 4K pixel counts
+    expect([PRESETS.classic.maxPixels, PRESETS.remastered.maxPixels]).toEqual([0, 0]);
+    expect([PRESETS.low.maxPixels, PRESETS.medium.maxPixels, PRESETS.high.maxPixels]).toEqual([1280 * 720, 1920 * 1080, 3840 * 2160]);
+    for (const p of PRESET_NAMES) expect(RESOLUTION_CAPS).toContain(PRESETS[p].maxPixels);
+  });
+  it('resolution cap: saved values outside the steps and settings saved before it existed', () => {
+    expect(sanitize({ maxPixels: 12345 }).maxPixels).toBe(defaultSettings().maxPixels);
+    expect(sanitize({ maxPixels: 0 }).maxPixels).toBe(0);
+    // settings saved before the cap: the saved preset's cap, so the preset still matches
+    const old = { ...defaultSettings('medium') } as Record<string, unknown>;
+    delete old.maxPixels;
+    const back = deserialize(JSON.stringify({ v: 1, preset: 'medium', settings: old }));
+    expect(back.preset).toBe('medium');
+    expect(back.settings.maxPixels).toBe(1920 * 1080);
   });
   it('round-trips through serialisation', () => {
     const s = { ...applyPreset(defaultSettings(), 'remastered'), fovDeg: 70, uiScale: 1.5, targetFps: 144 };

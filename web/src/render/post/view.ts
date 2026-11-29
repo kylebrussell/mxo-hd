@@ -31,6 +31,21 @@ export function scaledSize(width: number, height: number, scale: number, maxDim 
 }
 
 /**
+ * Output size for a canvas of `w` x `h` device pixels: within the GPU's texture limit, and with `maxPixels` > 0 scaled
+ * down (same aspect) to at most that many pixels (docs/PERF.md "High resolution").
+ */
+export function capSize(w: number, h: number, maxDim = 8192, maxPixels = 0): [number, number] {
+  w = Math.max(1, w); h = Math.max(1, h);
+  const over = Math.max(w / maxDim, h / maxDim);
+  if (over > 1) { w = Math.floor(w / over); h = Math.floor(h / over); }
+  if (maxPixels > 0 && w * h > maxPixels) {
+    const k = Math.sqrt(maxPixels / (w * h));
+    w = Math.max(1, Math.floor(w * k)); h = Math.max(1, Math.floor(h * k));
+  }
+  return [w, h];
+}
+
+/**
  * Keeps a canvas's backing store at exactly its displayed size in device pixels. Uses ResizeObserver's
  * device-pixel-content-box where available (exact at fractional DPRs such as 1.25 or 1.5, no blur, no per-frame
  * reallocation from rounding), else rounds clientWidth * devicePixelRatio. `maxDim` caps very large outputs
@@ -42,6 +57,11 @@ export class CanvasSizer {
   /** CSS size the last measurement was for: ResizeObserver only reports during rendering steps, which hidden or
    * throttled pages skip, so apply() re-measures when this changes. */
   private css: [number, number] = [0, 0];
+  /**
+   * Resolution cap (settings.maxPixels): at most this many output pixels, same aspect; 0 = none. The canvas's CSS size
+   * doesn't change, so the browser scales the smaller backing store up to the screen.
+   */
+  maxPixels = 0;
   constructor(readonly canvas: HTMLCanvasElement, private maxDim = 8192) {
     this.measureFallback();
     if (typeof ResizeObserver !== 'undefined') {
@@ -67,13 +87,7 @@ export class CanvasSizer {
     this.css = [this.canvas.clientWidth, this.canvas.clientHeight];
   }
   /** Output size in device pixels. */
-  get size(): [number, number] {
-    let [w, h] = this.want;
-    w = Math.max(1, w); h = Math.max(1, h);
-    const over = Math.max(w / this.maxDim, h / this.maxDim);
-    if (over > 1) { w = Math.floor(w / over); h = Math.floor(h / over); }
-    return [w, h];
-  }
+  get size(): [number, number] { return capSize(this.want[0], this.want[1], this.maxDim, this.maxPixels); }
   private applied = 0;
   apply(): boolean {
     // docs/PERF.md: with the observer running, the clientWidth check (a forced layout when the page changed) runs every

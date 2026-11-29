@@ -225,6 +225,7 @@ async function useInstall(fs: InstallFS) {
     // the draw distance (draw-distance measurements at 1x and 4x)
     if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
     if (params.has('dd')) renderer.settings.set({ drawDistance: Number(params.get('dd')) });
+    if (params.has('maxpx')) renderer.settings.set({ maxPixels: Number(params.get('maxpx')) }); // resolution cap A/B (0 = native)
     if (params.has('cull')) renderer.settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
     if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
     if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts

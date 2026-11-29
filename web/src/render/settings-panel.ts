@@ -64,6 +64,7 @@ type Field =
 
 const SECTIONS: [string, Field[]][] = [
   ['Resolution', [
+    { k: 'maxPixels', label: 'Resolution cap', type: 'select', options: [[0, 'Native'], [3840 * 2160, '4K (3840×2160)'], [2560 * 1440, '1440p (2560×1440)'], [1920 * 1080, '1080p (1920×1080)'], [1600 * 900, '900p (1600×900)'], [1280 * 720, '720p (1280×720)']] },
     { k: 'renderScale', label: 'Render scale', type: 'range', min: 0.5, max: 2, step: 0.05, fmt: (v) => Math.round(v * 100) + '%' },
     { k: 'dynamicResolution', label: 'Dynamic resolution', type: 'check' },
     { k: 'targetFps', label: 'Target frame rate', type: 'select', options: [[30, '30'], [60, '60'], [75, '75'], [90, '90'], [120, '120'], [144, '144'], [165, '165'], [240, '240']] },

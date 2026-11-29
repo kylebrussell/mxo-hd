@@ -5,7 +5,9 @@
  * Presets:
  *   classic     as close to the original client as practical: its lighting curve, fog and draw distance, no
  *               post effects; only native-resolution crispness, MSAA and better texture filtering are added.
- *   low/medium/high   scalable modern settings (medium is the laptop iGPU target with dynamic resolution).
+ *   low/medium/high   scalable modern settings (medium is the laptop iGPU target with dynamic resolution). Their
+ *               output is capped at 720p / 1080p / 4K pixel counts (maxPixels) so high-DPI screens don't multiply
+ *               the cost; classic and remastered render at native resolution.
  *   remastered  everything on: TAA upscaling + sharpening, HDR lighting with a filmic tonemapper, bloom, SSAO,
  *               cascaded sun shadows, longer draw distance, atmosphere, enhanced character shading.
  */
@@ -18,6 +20,12 @@ export type PresetName = 'classic' | 'low' | 'medium' | 'high' | 'remastered';
 export interface RenderSettings {
   /** Render resolution as a fraction of the output (device-pixel) resolution, 0.5–2. */
   renderScale: number;
+  /**
+   * Resolution cap (docs/PERF.md "High resolution"): the output (the canvas and the post chain's TAA, bloom and
+   * tonemap targets) holds at most this many pixels, and the browser scales the image up to the screen; the HUD stays at
+   * device resolution. 0 = native. One of RESOLUTION_CAPS.
+   */
+  maxPixels: number;
   /** Lower the render scale (down to minRenderScale) to hold targetFps. */
   dynamicResolution: boolean;
   targetFps: number;
@@ -102,8 +110,11 @@ export interface RenderSettings {
 
 export interface SavedSettings { preset: PresetName | 'custom'; settings: RenderSettings }
 
+/** The resolution cap's steps (settings.maxPixels): native, then the pixel counts of 4K, 1440p, 1080p, 900p, 720p. */
+export const RESOLUTION_CAPS = [0, 3840 * 2160, 2560 * 1440, 1920 * 1080, 1600 * 900, 1280 * 720] as const;
+
 const BASE: RenderSettings = {
-  renderScale: 1, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
+  renderScale: 1, maxPixels: 0, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
   aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
   shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, farGlow: false, skylineBake: false, skylineMeshes: false, buildingDetail: 1, hazeTint: 0, impostors: false, lodFade: false,
@@ -112,7 +123,7 @@ const BASE: RenderSettings = {
 
 /** Fields a preset sets; fovDeg, uiScale, targetFps and showStats are personal and survive preset changes. */
 export const PRESET_FIELDS = [
-  'renderScale', 'dynamicResolution', 'minRenderScale', 'sharpness', 'aa', 'anisotropy', 'hdr', 'tonemap', 'exposure',
+  'renderScale', 'maxPixels', 'dynamicResolution', 'minRenderScale', 'sharpness', 'aa', 'anisotropy', 'hdr', 'tonemap', 'exposure',
   'bloom', 'bloomIntensity', 'ssao', 'ssaoFull', 'shadows', 'drawDistance', 'atmosphere', 'enhancedCharacters',
   'shadowDecals', 'bumpMaps', 'props', 'gpuCulling', 'cityHorizon', 'otherDistricts', 'farTextures', 'farFacades', 'farGlow', 'skylineBake', 'skylineMeshes', 'buildingDetail', 'hazeTint', 'impostors', 'lodFade',
 ] as const satisfies readonly (keyof RenderSettings)[];
@@ -122,13 +133,13 @@ const pick = (s: RenderSettings): PresetValues => Object.fromEntries(PRESET_FIEL
 
 export const PRESETS: Record<PresetName, PresetValues> = {
   classic: pick({ ...BASE }),
-  low: pick({ ...BASE, renderScale: 0.75, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'fxaa', anisotropy: 4, drawDistance: 0.75 }),
+  low: pick({ ...BASE, renderScale: 0.75, maxPixels: 1280 * 720, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'fxaa', anisotropy: 4, drawDistance: 0.75 }),
   medium: pick({
-    ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'taa', anisotropy: 8,
+    ...BASE, renderScale: 1, maxPixels: 1920 * 1080, dynamicResolution: true, minRenderScale: 0.5, sharpness: 0.4, aa: 'taa', anisotropy: 8,
     hdr: true, tonemap: 'neutral', bloom: true, bloomIntensity: 0.4, shadows: 'low', drawDistance: 1.25,
   }),
   high: pick({
-    ...BASE, renderScale: 1, dynamicResolution: true, minRenderScale: 0.6, sharpness: 0.35, aa: 'taa', anisotropy: 16,
+    ...BASE, renderScale: 1, maxPixels: 3840 * 2160, dynamicResolution: true, minRenderScale: 0.6, sharpness: 0.35, aa: 'taa', anisotropy: 16,
     hdr: true, tonemap: 'neutral', bloom: true, ssao: true, shadows: 'medium', drawDistance: 1.5, atmosphere: true, enhancedCharacters: true,
   }),
   remastered: pick({
@@ -168,6 +179,7 @@ export function sanitize(x: unknown, base: RenderSettings = defaultSettings()): 
   const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
   const s: RenderSettings = {
     renderScale: num(o.renderScale, 0.5, 2, base.renderScale),
+    maxPixels: oneOf(o.maxPixels, RESOLUTION_CAPS, base.maxPixels as (typeof RESOLUTION_CAPS)[number]),
     dynamicResolution: bool(o.dynamicResolution, base.dynamicResolution),
     targetFps: num(o.targetFps, 30, 240, base.targetFps),
     minRenderScale: num(o.minRenderScale, 0.5, 1, base.minRenderScale),
