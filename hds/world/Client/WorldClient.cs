@@ -26,6 +26,7 @@ namespace hds
         private bool alive;
         private object livenessLock;
         private bool explicitlyStopped, reapClaimed, reapInProgress;
+        private volatile bool terminal;
         private long ingressGeneration;
         private long lastIngressTick = Environment.TickCount64;
         internal Func<uint> LivenessClock;
@@ -33,7 +34,7 @@ namespace hds
         private uint LivenessNow => LivenessClock==null?TimeUtils.getUnixTimeUint32():LivenessClock();
         internal (uint Last,long Generation,bool Claimed) IngressSnapshot
         {get {lock(LivenessSync)return(lastUsedTime,ingressGeneration,reapClaimed);}}
-        private bool Terminal {get {lock(LivenessSync)return explicitlyStopped||reapClaimed;}}
+        private bool Terminal => terminal;
         private bool NoteIngress()
         {
             lock(LivenessSync)
@@ -51,7 +52,7 @@ namespace hds
             {
                 if(reapClaimed){if(reapInProgress)return false;reapInProgress=true;return true;}
                 if(alive&&!explicitlyStopped&&(IsBot||unchecked(LivenessNow-lastUsedTime)<=30))return false;
-                reapClaimed=true;reapInProgress=true;alive=false;return true;
+                reapClaimed=true;terminal=true;reapInProgress=true;alive=false;return true;
             }
         }
         // Preserve the existing cleanup retry after a failure, while the endpoint stays terminal.
@@ -78,6 +79,7 @@ namespace hds
         private static readonly WaitCallback ProcessQueuedPacketsCallback = state => ((WorldClient)state).ProcessQueuedPackets();
         private readonly object flushLock = new object();
         internal WorldSendFence TransportFence { get; } = new WorldSendFence();
+        internal MissionProxyIntroduction.Holder MissionProxyHolder;
         private long lastFlushTick;
         private volatile bool flushPending;
         public const int FlushIntervalMs = 50;
@@ -1035,10 +1037,22 @@ namespace hds
         /// <summary>Zero-alloc pooled UDP ingress: owns <paramref name="packet"/> and returns it to <see cref="ArrayPool{T}.Shared"/>.</summary>
         internal void QueuePooledPacket(byte[] packet, int length)
         {
+            if (!TryQueuePooledPacket(packet, length) && packet != null)
+            {
+                ArrayPool<byte>.Shared.Return(packet);
+            }
+        }
+
+        /// <summary>
+        /// Attempts to accept a pooled UDP datagram in a single liveness check. Returns <c>true</c> if this
+        /// client took ownership of <paramref name="packet"/> (queued or dropped on overflow and returned to pool),
+        /// or <c>false</c> if the client is inactive/terminal and the caller retains ownership of <paramref name="packet"/>.
+        /// </summary>
+        internal bool TryQueuePooledPacket(byte[] packet, int length)
+        {
             if (!NoteIngress())
             {
-                if (packet != null) ArrayPool<byte>.Shared.Return(packet);
-                return;
+                return false;
             }
             bool droppedForOverflow = false;
             lock (receivedPackets)
@@ -1058,7 +1072,7 @@ namespace hds
                     receivedPacketLengths.Enqueue(length);
                     if (packetWorkerRunning)
                     {
-                        return;
+                        return true;
                     }
                     packetWorkerRunning = true;
                 }
@@ -1073,9 +1087,10 @@ namespace hds
                                      (playerData != null ? playerData.getCharID() : 0u) +
                                      " (queue limit " + MaxQueuedPackets + " reached, dropped=" + dropped + ")");
                 }
-                return;
+                return true;
             }
             ThreadPool.UnsafeQueueUserWorkItem(ProcessQueuedPacketsCallback, this);
+            return true;
         }
 
         private void ProcessQueuedPackets()
@@ -1174,6 +1189,7 @@ namespace hds
             flushWorkBuf = null;
             flushWireBuf = null;
             decryptScratch = null;
+            MissionProxyHolder = null;
         }
 
         public void processPacket(byte[] packet)
@@ -1316,7 +1332,7 @@ namespace hds
                 lock(LivenessSync)return alive&&!explicitlyStopped&&!reapClaimed&&
                     (IsBot||unchecked(LivenessNow-lastUsedTime)<=30);
             }
-            set {lock(LivenessSync){if(!value){alive=false;explicitlyStopped=true;}else if(!explicitlyStopped&&!reapClaimed)alive=true;}}
+            set {lock(LivenessSync){if(!value){alive=false;explicitlyStopped=true;terminal=true;}else if(!explicitlyStopped&&!reapClaimed)alive=true;}}
         }
     }
 }

@@ -3,6 +3,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 
@@ -307,38 +310,60 @@ namespace ManyMonkeys.Cryptography
 			uint[] s0 = sbox0, s1 = sbox1, s2 = sbox2, s3 = sbox3, sk = subKeys;
 			if (s0.Length < 256 || s1.Length < 256 || s2.Length < 256 || s3.Length < 256 || sk.Length < 40)
 				throw new InvalidOperationException("Twofish tables not initialized.");
+			int blockBytes = src.Length & ~15;
+			if (blockBytes == 0) return;
+			if (iv.Length < 16 || dst.Length < blockBytes)
+				throw new ArgumentException("Twofish CBC buffer too short.");
+
+			ref uint s0Ref = ref MemoryMarshal.GetArrayDataReference(s0);
+			ref uint s1Ref = ref MemoryMarshal.GetArrayDataReference(s1);
+			ref uint s2Ref = ref MemoryMarshal.GetArrayDataReference(s2);
+			ref uint s3Ref = ref MemoryMarshal.GetArrayDataReference(s3);
+			ref uint skRef = ref MemoryMarshal.GetArrayDataReference(sk);
 
 			uint iv0 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(0, 4));
 			uint iv1 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(4, 4));
 			uint iv2 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(8, 4));
 			uint iv3 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(12, 4));
 
-			uint sk0 = sk[0], sk1 = sk[1], sk2 = sk[2], sk3 = sk[3];
-			uint sk4 = sk[4], sk5 = sk[5], sk6 = sk[6], sk7 = sk[7];
+			uint sk0 = skRef, sk1 = Unsafe.Add(ref skRef, 1), sk2 = Unsafe.Add(ref skRef, 2), sk3 = Unsafe.Add(ref skRef, 3);
+			uint sk4 = Unsafe.Add(ref skRef, 4), sk5 = Unsafe.Add(ref skRef, 5), sk6 = Unsafe.Add(ref skRef, 6), sk7 = Unsafe.Add(ref skRef, 7);
 
-			int length = src.Length;
-			for (int pos = 0; pos + 16 <= length; pos += 16)
+			ref byte srcRef = ref MemoryMarshal.GetReference(src);
+			ref byte dstRef = ref MemoryMarshal.GetReference(dst);
+			bool le = BitConverter.IsLittleEndian;
+
+			for (int pos = 0; pos < blockBytes; pos += 16)
 			{
-				uint x0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4)) ^ sk0 ^ iv0;
-				uint x1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4)) ^ sk1 ^ iv1;
-				uint x2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4)) ^ sk2 ^ iv2;
-				uint x3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4)) ^ sk3 ^ iv3;
+				uint x0, x1, x2, x3;
+				if (le)
+				{
+					x0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos)) ^ sk0 ^ iv0;
+					x1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 4)) ^ sk1 ^ iv1;
+					x2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 8)) ^ sk2 ^ iv2;
+					x3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 12)) ^ sk3 ^ iv3;
+				}
+				else
+				{
+					x0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4)) ^ sk0 ^ iv0;
+					x1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4)) ^ sk1 ^ iv1;
+					x2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4)) ^ sk2 ^ iv2;
+					x3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4)) ^ sk3 ^ iv3;
+				}
 
 				for (int rk = 8; rk < 40; rk += 4)
 				{
-					uint t0 = s0[x0 & 0xFF] ^ s1[(x0 >> 8) & 0xFF] ^ s2[(x0 >> 16) & 0xFF] ^ s3[x0 >> 24];
-					uint t1 = s0[x1 >> 24] ^ s1[x1 & 0xFF] ^ s2[(x1 >> 8) & 0xFF] ^ s3[(x1 >> 16) & 0xFF];
+					uint t0 = Unsafe.Add(ref s0Ref, (int)(x0 & 0xFF)) ^ Unsafe.Add(ref s1Ref, (int)((x0 >> 8) & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x0 >> 16) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)(x0 >> 24));
+					uint t1 = Unsafe.Add(ref s0Ref, (int)(x1 >> 24)) ^ Unsafe.Add(ref s1Ref, (int)(x1 & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x1 >> 8) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)((x1 >> 16) & 0xFF));
 					uint sum = t0 + t1;
-					x3 = ((x3 << 1) | (x3 >> 31)) ^ (sum + t1 + sk[rk + 1]);
-					x2 ^= sum + sk[rk];
-					x2 = (x2 >> 1) | (x2 << 31);
+					x3 = BitOperations.RotateLeft(x3, 1) ^ (sum + t1 + Unsafe.Add(ref skRef, rk + 1));
+					x2 = BitOperations.RotateRight(x2 ^ (sum + Unsafe.Add(ref skRef, rk)), 1);
 
-					t0 = s0[x2 & 0xFF] ^ s1[(x2 >> 8) & 0xFF] ^ s2[(x2 >> 16) & 0xFF] ^ s3[x2 >> 24];
-					t1 = s0[x3 >> 24] ^ s1[x3 & 0xFF] ^ s2[(x3 >> 8) & 0xFF] ^ s3[(x3 >> 16) & 0xFF];
+					t0 = Unsafe.Add(ref s0Ref, (int)(x2 & 0xFF)) ^ Unsafe.Add(ref s1Ref, (int)((x2 >> 8) & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x2 >> 16) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)(x2 >> 24));
+					t1 = Unsafe.Add(ref s0Ref, (int)(x3 >> 24)) ^ Unsafe.Add(ref s1Ref, (int)(x3 & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x3 >> 8) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)((x3 >> 16) & 0xFF));
 					sum = t0 + t1;
-					x1 = ((x1 << 1) | (x1 >> 31)) ^ (sum + t1 + sk[rk + 3]);
-					x0 ^= sum + sk[rk + 2];
-					x0 = (x0 >> 1) | (x0 << 31);
+					x1 = BitOperations.RotateLeft(x1, 1) ^ (sum + t1 + Unsafe.Add(ref skRef, rk + 3));
+					x0 = BitOperations.RotateRight(x0 ^ (sum + Unsafe.Add(ref skRef, rk + 2)), 1);
 				}
 
 				iv0 = x2 ^ sk4;
@@ -346,10 +371,20 @@ namespace ManyMonkeys.Cryptography
 				iv2 = x0 ^ sk6;
 				iv3 = x1 ^ sk7;
 
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), iv0);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), iv1);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), iv2);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), iv3);
+				if (le)
+				{
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos), iv0);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 4), iv1);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 8), iv2);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 12), iv3);
+				}
+				else
+				{
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), iv0);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), iv1);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), iv2);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), iv3);
+				}
 			}
 		}
 
@@ -362,22 +397,46 @@ namespace ManyMonkeys.Cryptography
 			uint[] s0 = sbox0, s1 = sbox1, s2 = sbox2, s3 = sbox3, sk = subKeys;
 			if (s0.Length < 256 || s1.Length < 256 || s2.Length < 256 || s3.Length < 256 || sk.Length < 40)
 				throw new InvalidOperationException("Twofish tables not initialized.");
+			int blockBytes = src.Length & ~15;
+			if (blockBytes == 0) return;
+			if (iv.Length < 16 || dst.Length < blockBytes)
+				throw new ArgumentException("Twofish CBC buffer too short.");
+
+			ref uint s0Ref = ref MemoryMarshal.GetArrayDataReference(s0);
+			ref uint s1Ref = ref MemoryMarshal.GetArrayDataReference(s1);
+			ref uint s2Ref = ref MemoryMarshal.GetArrayDataReference(s2);
+			ref uint s3Ref = ref MemoryMarshal.GetArrayDataReference(s3);
+			ref uint skRef = ref MemoryMarshal.GetArrayDataReference(sk);
 
 			uint iv0 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(0, 4));
 			uint iv1 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(4, 4));
 			uint iv2 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(8, 4));
 			uint iv3 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(12, 4));
 
-			uint sk0 = sk[0], sk1 = sk[1], sk2 = sk[2], sk3 = sk[3];
-			uint sk4 = sk[4], sk5 = sk[5], sk6 = sk[6], sk7 = sk[7];
+			uint sk0 = skRef, sk1 = Unsafe.Add(ref skRef, 1), sk2 = Unsafe.Add(ref skRef, 2), sk3 = Unsafe.Add(ref skRef, 3);
+			uint sk4 = Unsafe.Add(ref skRef, 4), sk5 = Unsafe.Add(ref skRef, 5), sk6 = Unsafe.Add(ref skRef, 6), sk7 = Unsafe.Add(ref skRef, 7);
 
-			int length = src.Length;
-			for (int pos = 0; pos + 16 <= length; pos += 16)
+			ref byte srcRef = ref MemoryMarshal.GetReference(src);
+			ref byte dstRef = ref MemoryMarshal.GetReference(dst);
+			bool le = BitConverter.IsLittleEndian;
+
+			for (int pos = 0; pos < blockBytes; pos += 16)
 			{
-				uint c0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4));
-				uint c1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4));
-				uint c2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4));
-				uint c3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4));
+				uint c0, c1, c2, c3;
+				if (le)
+				{
+					c0 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos));
+					c1 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 4));
+					c2 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 8));
+					c3 = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref srcRef, pos + 12));
+				}
+				else
+				{
+					c0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4));
+					c1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4));
+					c2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4));
+					c3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4));
+				}
 
 				uint x0 = c0 ^ sk4;
 				uint x1 = c1 ^ sk5;
@@ -386,25 +445,33 @@ namespace ManyMonkeys.Cryptography
 
 				for (int rk = 38; rk >= 8; rk -= 4)
 				{
-					uint t0 = s0[x0 & 0xFF] ^ s1[(x0 >> 8) & 0xFF] ^ s2[(x0 >> 16) & 0xFF] ^ s3[x0 >> 24];
-					uint t1 = s0[x1 >> 24] ^ s1[x1 & 0xFF] ^ s2[(x1 >> 8) & 0xFF] ^ s3[(x1 >> 16) & 0xFF];
+					uint t0 = Unsafe.Add(ref s0Ref, (int)(x0 & 0xFF)) ^ Unsafe.Add(ref s1Ref, (int)((x0 >> 8) & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x0 >> 16) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)(x0 >> 24));
+					uint t1 = Unsafe.Add(ref s0Ref, (int)(x1 >> 24)) ^ Unsafe.Add(ref s1Ref, (int)(x1 & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x1 >> 8) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)((x1 >> 16) & 0xFF));
 					uint sum = t0 + t1;
-					x2 = ((x2 << 1) | (x2 >> 31)) ^ (sum + sk[rk]);
-					x3 ^= sum + t1 + sk[rk + 1];
-					x3 = (x3 >> 1) | (x3 << 31);
+					x2 = BitOperations.RotateLeft(x2, 1) ^ (sum + Unsafe.Add(ref skRef, rk));
+					x3 = BitOperations.RotateRight(x3 ^ (sum + t1 + Unsafe.Add(ref skRef, rk + 1)), 1);
 
-					t0 = s0[x2 & 0xFF] ^ s1[(x2 >> 8) & 0xFF] ^ s2[(x2 >> 16) & 0xFF] ^ s3[x2 >> 24];
-					t1 = s0[x3 >> 24] ^ s1[x3 & 0xFF] ^ s2[(x3 >> 8) & 0xFF] ^ s3[(x3 >> 16) & 0xFF];
+					t0 = Unsafe.Add(ref s0Ref, (int)(x2 & 0xFF)) ^ Unsafe.Add(ref s1Ref, (int)((x2 >> 8) & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x2 >> 16) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)(x2 >> 24));
+					t1 = Unsafe.Add(ref s0Ref, (int)(x3 >> 24)) ^ Unsafe.Add(ref s1Ref, (int)(x3 & 0xFF)) ^ Unsafe.Add(ref s2Ref, (int)((x3 >> 8) & 0xFF)) ^ Unsafe.Add(ref s3Ref, (int)((x3 >> 16) & 0xFF));
 					sum = t0 + t1;
-					x0 = ((x0 << 1) | (x0 >> 31)) ^ (sum + sk[rk - 2]);
-					x1 ^= sum + t1 + sk[rk - 1];
-					x1 = (x1 >> 1) | (x1 << 31);
+					x0 = BitOperations.RotateLeft(x0, 1) ^ (sum + Unsafe.Add(ref skRef, rk - 2));
+					x1 = BitOperations.RotateRight(x1 ^ (sum + t1 + Unsafe.Add(ref skRef, rk - 1)), 1);
 				}
 
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), x2 ^ sk0 ^ iv0);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), x3 ^ sk1 ^ iv1);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), x0 ^ sk2 ^ iv2);
-				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), x1 ^ sk3 ^ iv3);
+				if (le)
+				{
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos), x2 ^ sk0 ^ iv0);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 4), x3 ^ sk1 ^ iv1);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 8), x0 ^ sk2 ^ iv2);
+					Unsafe.WriteUnaligned(ref Unsafe.Add(ref dstRef, pos + 12), x1 ^ sk3 ^ iv3);
+				}
+				else
+				{
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), x2 ^ sk0 ^ iv0);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), x3 ^ sk1 ^ iv1);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), x0 ^ sk2 ^ iv2);
+					BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), x1 ^ sk3 ^ iv3);
+				}
 
 				iv0 = c0;
 				iv1 = c1;

@@ -352,44 +352,50 @@ namespace hds
 
                 if (TryReadIpv4EndpointKey(receivedAddress, out ulong ipv4Key, out uint ipv4Raw, out ushort port))
                 {
-                    if (!clientsByIpv4Endpoint.TryGetValue(ipv4Key, out currentClient) ||
-                        currentClient == null || !currentClient.Alive || currentClient.IngressSnapshot.Claimed)
+                    if (clientsByIpv4Endpoint.TryGetValue(ipv4Key, out currentClient) &&
+                        currentClient != null &&
+                        currentClient.TryQueuePooledPacket(pooledMessage, msgLen))
                     {
-                        if (currentClient != null)
-                        {
-                            clientsByIpv4Endpoint.Remove(ipv4Key);
-                        }
-                        EndPoint remote = new IPEndPoint(new IPAddress((long)ipv4Raw), port);
-                        currentClient = ResolveOrAdmitClient(registry, remote, out int activeCount);
-                        if (currentClient != null)
-                        {
-                            clientsByIpv4Endpoint[ipv4Key] = currentClient;
-                        }
-                        if (EndpointCacheCount > activeCount + EndpointCachePruneSlack)
-                        {
-                            PruneStaleEndpointCache();
-                        }
+                        handedOff = true;
+                        return;
+                    }
+                    if (currentClient != null)
+                    {
+                        clientsByIpv4Endpoint.Remove(ipv4Key);
+                    }
+                    EndPoint remote = new IPEndPoint(new IPAddress((long)ipv4Raw), port);
+                    currentClient = ResolveOrAdmitClient(registry, remote, out int activeCount);
+                    if (currentClient != null)
+                    {
+                        clientsByIpv4Endpoint[ipv4Key] = currentClient;
+                    }
+                    if (EndpointCacheCount > activeCount + EndpointCachePruneSlack)
+                    {
+                        PruneStaleEndpointCache();
                     }
                 }
                 else
                 {
                     EndPoint remote = udplistener.Create(receivedAddress);
-                    if (!clientsByEndpoint.TryGetValue(remote, out currentClient) ||
-                        currentClient == null || !currentClient.Alive || currentClient.IngressSnapshot.Claimed)
+                    if (clientsByEndpoint.TryGetValue(remote, out currentClient) &&
+                        currentClient != null &&
+                        currentClient.TryQueuePooledPacket(pooledMessage, msgLen))
                     {
-                        if (currentClient != null)
-                        {
-                            clientsByEndpoint.Remove(remote);
-                        }
-                        currentClient = ResolveOrAdmitClient(registry, remote, out int activeCount);
-                        if (currentClient != null)
-                        {
-                            clientsByEndpoint[remote] = currentClient;
-                        }
-                        if (EndpointCacheCount > activeCount + EndpointCachePruneSlack)
-                        {
-                            PruneStaleEndpointCache();
-                        }
+                        handedOff = true;
+                        return;
+                    }
+                    if (currentClient != null)
+                    {
+                        clientsByEndpoint.Remove(remote);
+                    }
+                    currentClient = ResolveOrAdmitClient(registry, remote, out int activeCount);
+                    if (currentClient != null)
+                    {
+                        clientsByEndpoint[remote] = currentClient;
+                    }
+                    if (EndpointCacheCount > activeCount + EndpointCachePruneSlack)
+                    {
+                        PruneStaleEndpointCache();
                     }
                 }
 
@@ -809,6 +815,21 @@ namespace hds
 
         internal void SendMovementUpdateToAllPlayers(in SelfViewUpdateValue state, UInt32 charId, UInt64 entityId)
         {
+            byte newFlags = (byte)(state.Flags & ~SelfViewUpdate.Flag20);
+            if (newFlags == 0) return;
+            bool hasAction = state.HasAction;
+            byte action = state.Action;
+            bool hasYaw = state.HasYaw;
+            byte yaw = state.Yaw;
+            bool hasPos = state.HasPosition;
+            uint pos0 = 0, pos1 = 0, pos2 = 0;
+            if (hasPos)
+            {
+                pos0 = BitConverter.SingleToUInt32Bits(state.X);
+                pos1 = BitConverter.SingleToUInt32Bits(state.Y);
+                pos2 = BitConverter.SingleToUInt32Bits(state.Z);
+            }
+
             WorldClient current = Store.currentClient;
             uint moverDistrict = current != null && current.playerData != null && current.playerData.getCharID() == charId
                 ? current.playerData.getDistrictId()
@@ -836,7 +857,7 @@ namespace hds
                         continue;
                     }
 
-                    client.messageQueue.AddOrCoalesceMovement(view.ViewID, in state);
+                    client.messageQueue.AddOrCoalesceMovement(view.ViewID, newFlags, hasAction, action, hasYaw, yaw, hasPos, pos0, pos1, pos2);
                     client.MarkFlushPending();
                 }
             }

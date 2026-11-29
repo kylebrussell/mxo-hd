@@ -1,6 +1,8 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace hds
 {
@@ -31,28 +33,48 @@ namespace hds
 		}
 
 		public UInt32 checksum(byte[] block, int offset, int length){
+			if (block == null) throw new ArgumentNullException(nameof(block));
+			if ((uint)offset > (uint)block.Length || (uint)length > (uint)(block.Length - offset))
+				throw new ArgumentOutOfRangeException(nameof(length));
+
 			uint crc = 0xFFFFFFFFu;
 			int i = offset;
 			int end = offset + length;
-			uint[] t0 = T0, t1 = T1, t2 = T2, t3 = T3, t4 = T4, t5 = T5, t6 = T6, t7 = T7;
-			ReadOnlySpan<byte> span = block;
+			ref uint t0Ref = ref MemoryMarshal.GetArrayDataReference(T0);
+			ref uint t1Ref = ref MemoryMarshal.GetArrayDataReference(T1);
+			ref uint t2Ref = ref MemoryMarshal.GetArrayDataReference(T2);
+			ref uint t3Ref = ref MemoryMarshal.GetArrayDataReference(T3);
+			ref uint t4Ref = ref MemoryMarshal.GetArrayDataReference(T4);
+			ref uint t5Ref = ref MemoryMarshal.GetArrayDataReference(T5);
+			ref uint t6Ref = ref MemoryMarshal.GetArrayDataReference(T6);
+			ref uint t7Ref = ref MemoryMarshal.GetArrayDataReference(T7);
+			ref byte bRef = ref MemoryMarshal.GetArrayDataReference(block);
+			bool le = BitConverter.IsLittleEndian;
 
 			while (i + 8 <= end){
-				uint lo = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i, 4)) ^ crc;
-				uint hi = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i + 4, 4));
-				crc = t7[lo & 0xFF] ^
-				      t6[(lo >> 8) & 0xFF] ^
-				      t5[(lo >> 16) & 0xFF] ^
-				      t4[lo >> 24] ^
-				      t3[hi & 0xFF] ^
-				      t2[(hi >> 8) & 0xFF] ^
-				      t1[(hi >> 16) & 0xFF] ^
-				      t0[hi >> 24];
+				uint lo, hi;
+				if (le){
+					lo = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref bRef, i)) ^ crc;
+					hi = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref bRef, i + 4));
+				}
+				else{
+					ReadOnlySpan<byte> span = block;
+					lo = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i, 4)) ^ crc;
+					hi = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i + 4, 4));
+				}
+				crc = Unsafe.Add(ref t7Ref, (int)(lo & 0xFF)) ^
+				      Unsafe.Add(ref t6Ref, (int)((lo >> 8) & 0xFF)) ^
+				      Unsafe.Add(ref t5Ref, (int)((lo >> 16) & 0xFF)) ^
+				      Unsafe.Add(ref t4Ref, (int)(lo >> 24)) ^
+				      Unsafe.Add(ref t3Ref, (int)(hi & 0xFF)) ^
+				      Unsafe.Add(ref t2Ref, (int)((hi >> 8) & 0xFF)) ^
+				      Unsafe.Add(ref t1Ref, (int)((hi >> 16) & 0xFF)) ^
+				      Unsafe.Add(ref t0Ref, (int)(hi >> 24));
 				i += 8;
 			}
 
 			while (i < end){
-				crc = (crc >> 8) ^ t0[(crc ^ block[i]) & 0xFF];
+				crc = (crc >> 8) ^ Unsafe.Add(ref t0Ref, (int)((crc ^ Unsafe.Add(ref bRef, i)) & 0xFF));
 				i++;
 			}
 			return crc ^ 0xFFFFFFFFu;

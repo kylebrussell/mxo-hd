@@ -47,17 +47,48 @@ namespace hds
     /// </summary>
     public static class SectorProperties
     {
+        private sealed class SectorSnapshot
+        {
+            public readonly Dictionary<(UInt16, UInt16), SectorInfo> BySector;
+            public readonly Dictionary<(UInt16, int, int), SectorInfo> ByCell;
+            public readonly Dictionary<int, List<SectorInfo>> ByContact;
+
+            public SectorSnapshot(
+                Dictionary<(UInt16, UInt16), SectorInfo> bySector,
+                Dictionary<(UInt16, int, int), SectorInfo> byCell,
+                Dictionary<int, List<SectorInfo>> byContact)
+            {
+                BySector = bySector;
+                ByCell = byCell;
+                ByContact = byContact;
+            }
+        }
+
         private const int Cell = 1000;
         private static readonly object loadLock = new object();
-        private static Dictionary<(UInt16, UInt16), SectorInfo> bySector;
-        private static Dictionary<(UInt16, int, int), SectorInfo> byCell;
-        private static Dictionary<int, List<SectorInfo>> byContact;
+        private static volatile SectorSnapshot snapshot;
+
+        private static SectorSnapshot EnsureLoaded()
+        {
+            SectorSnapshot s = snapshot;
+            if (s != null)
+            {
+                return s;
+            }
+            Load();
+            return snapshot;
+        }
 
         public static void Load(string path = null)
         {
+            if (path == null && snapshot != null)
+            {
+                return;
+            }
+
             lock (loadLock)
             {
-                if (bySector != null && path == null)
+                if (snapshot != null && path == null)
                 {
                     return;
                 }
@@ -69,9 +100,7 @@ namespace hds
                 if (!File.Exists(path))
                 {
                     Output.WriteLine("[WORLD] No sector properties at " + path);
-                    bySector = sectors;
-                    byCell = cells;
-                    byContact = contacts;
+                    snapshot = new SectorSnapshot(sectors, cells, contacts);
                     return;
                 }
 
@@ -135,25 +164,21 @@ namespace hds
                     }
                 }
 
-                bySector = sectors;
-                byCell = cells;
-                byContact = contacts;
+                snapshot = new SectorSnapshot(sectors, cells, contacts);
             }
         }
 
         /// <summary>A sector by its index (the static data's sector_id), or null.</summary>
         public static SectorInfo Get(UInt16 metrId, UInt16 sector)
         {
-            Load();
-            return bySector.TryGetValue((metrId, sector), out SectorInfo s) ? s : null;
+            return EnsureLoaded().BySector.TryGetValue((metrId, sector), out SectorInfo s) ? s : null;
         }
 
         /// <summary>The sector a world position falls in, or null outside every sector.</summary>
         public static SectorInfo At(UInt16 metrId, double x, double z)
         {
-            Load();
             int cx = (int)Math.Floor(x / Cell), cz = (int)Math.Floor(z / Cell);
-            return byCell.TryGetValue((metrId, cx, cz), out SectorInfo s) ? s : null;
+            return EnsureLoaded().ByCell.TryGetValue((metrId, cx, cz), out SectorInfo s) ? s : null;
         }
 
         /// <summary>The area level at a position (the sector's Level), or 0 where the data has none.</summary>
@@ -180,8 +205,7 @@ namespace hds
         /// <summary>The sectors marked with a neighbourhood contact (sponsors.xml id): where that contact belongs.</summary>
         public static IReadOnlyList<SectorInfo> SectorsOfContact(int contactId)
         {
-            Load();
-            return byContact.TryGetValue(contactId, out List<SectorInfo> list) ? list : (IReadOnlyList<SectorInfo>)Array.Empty<SectorInfo>();
+            return EnsureLoaded().ByContact.TryGetValue(contactId, out List<SectorInfo> list) ? list : (IReadOnlyList<SectorInfo>)Array.Empty<SectorInfo>();
         }
     }
 }
