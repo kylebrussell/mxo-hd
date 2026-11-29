@@ -144,6 +144,7 @@ public class MovementCoalescingTests
         using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         using var sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        sender.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 
         static void Set(WorldClient c, string field, object value) =>
             typeof(WorldClient).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(c, value);

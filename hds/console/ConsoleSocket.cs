@@ -13,15 +13,15 @@ namespace hds{
         private readonly int consoleport;
 
 
-        public ConsoleSocket() : this(NetworkBind.ConsolePort)
+        public ConsoleSocket() : this(NetworkBind.Address, NetworkBind.ConsolePort)
         {
         }
 
-        internal ConsoleSocket(int port){
+        internal ConsoleSocket(IPAddress address, int port){
 			this.consoleport = port;
 			this.mainThreadWorking = true;
 			 
-      		this.tcpListener = new TcpListener(NetworkBind.Address, consoleport);
+            this.tcpListener = new TcpListener(address, consoleport);
 			Output.WriteLine("[Console] Server console operating on port " + consoleport);
       		this.listenThread = new Thread(new ThreadStart(ListenForClients))
 			{
@@ -30,7 +30,7 @@ namespace hds{
 			};
 		}
 
-		internal int BoundPort => ((IPEndPoint)this.tcpListener.LocalEndpoint).Port;
+		internal IPEndPoint BoundEndpoint => (IPEndPoint)this.tcpListener.LocalEndpoint;
 		internal bool IsListenerAlive => this.listenThread.IsAlive;
 		
 		public void startServer(){

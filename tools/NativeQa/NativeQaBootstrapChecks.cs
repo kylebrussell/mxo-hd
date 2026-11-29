@@ -71,6 +71,7 @@ public static class NativeQaBootstrapChecks
         using var server = await ServerInstance.StartAsync(root, database.Name, IsolatedEnvironment(seedMode), plan.MissionFixture,
             testMobFixture: plan.TestMobFixture == null ? null : Path.Combine(root, "tools", "NativeQa", "Fixtures", plan.TestMobFixture),
             testCharacterUi: characterUi);
+        await NativeQaEndpoint.RequireReadyAsync(server, server.Address);
         string sourceAssembly = server.SourceAssembly, sourceHash = server.SourceAssemblySha256;
         string directory = Path.Combine(output, "server-" + server.ProcessId);
         Directory.CreateDirectory(directory);

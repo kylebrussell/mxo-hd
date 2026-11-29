@@ -12,6 +12,8 @@ public class NativeQaBootstrapChecksTests
         {
             var actual = NativeQaBootstrapChecks.IsolatedEnvironment(mode);
             var native = NativeQaFixturePlan.EnvironmentFor(mode);
+            Assert.Equal("127.0.0.1", actual["MXO_BIND_ADDRESS"]);
+            Assert.Equal("0", actual["MXO_SIGNUP_HTTP"]);
             foreach (var pair in native)
                 if (pair.Key is "MXO_AUTH_PORT" or "MXO_MARGIN_PORT" or "MXO_WORLD_PORT" or "MXO_CONSOLE_PORT")
                     Assert.DoesNotContain(pair.Key, actual.Keys);

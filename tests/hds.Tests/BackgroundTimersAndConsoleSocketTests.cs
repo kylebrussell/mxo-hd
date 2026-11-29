@@ -97,21 +97,23 @@ public class BackgroundTimersAndConsoleSocketTests
     [Fact]
     public void ConsoleSocketHandlesClientCommandAndStopsCleanlyWithoutThrowing()
     {
-        var console = new ConsoleSocket(0);
+        var console = new ConsoleSocket(IPAddress.Loopback, 0);
         console.startServer();
         try
         {
             // Wait briefly for the listener thread to bind the ephemeral port.
             var sw = Stopwatch.StartNew();
-            while (console.BoundPort == 0 && sw.ElapsedMilliseconds < 2000)
+            while (console.BoundEndpoint.Port == 0 && sw.ElapsedMilliseconds < 2000)
             {
                 Thread.Sleep(10);
             }
-            Assert.True(console.BoundPort > 0);
+            IPEndPoint endpoint = console.BoundEndpoint;
+            Assert.Equal(IPAddress.Loopback, endpoint.Address);
+            Assert.True(endpoint.Port > 0);
 
             using (var client = new TcpClient())
             {
-                client.Connect(IPAddress.Loopback, console.BoundPort);
+                client.Connect(endpoint);
                 using NetworkStream stream = client.GetStream();
                 stream.ReadTimeout = 2000;
                 stream.WriteTimeout = 2000;
