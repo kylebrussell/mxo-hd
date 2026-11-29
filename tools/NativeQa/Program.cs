@@ -459,6 +459,8 @@ try
                     result = await NativeQa.Modes.BackgroundChunkedSaveMode.VerifyAsync(actor, database);
                 else if (fixtureMode is NativeQa.Modes.PlayerMoodMode && action == "mood")
                     result = await NativeQa.Modes.PlayerMoodMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.ShoutAreaChatMode && action == "chat-check")
+                    result = await NativeQa.Modes.ShoutAreaChatMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.MailReadRecoveryMode && action is "mail-read-retry" or "mail-read-verify")
                     result = await NativeQa.Modes.MailReadRecoveryMode.CheckReadAsync(actor, database, action == "mail-read-retry");
                 else if (fixtureMode is NativeQa.Modes.MailChunkedDraftMode && action == "mail-draft-verify")

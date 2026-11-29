@@ -28,6 +28,7 @@ namespace hds
         public struct ChatLine
         {
             public byte Channel;
+            public bool IsShout;
             public string Text;
         }
 
@@ -89,6 +90,7 @@ namespace hds
             }
 
             line.Channel = rpcData[0];
+            line.IsShout = rpcData[1] != 0;
             int offset = rpcData[2] | (rpcData[3] << 8);
             return TryReadSized(rpcData, offset - 1, out line.Text);
         }
