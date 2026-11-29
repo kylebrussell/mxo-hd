@@ -235,25 +235,25 @@ namespace hds.databases{
 		public void AddFriend(UInt32 charId, UInt32 friendId)
 		{
 			NonQuery("INSERT INTO buddylist (charId, friendId, is_ignored) SELECT @charId, @friendId, 0 " +
-				"WHERE NOT EXISTS (SELECT 1 FROM buddylist WHERE charId = @charId AND friendId = @friendId)",
+				"WHERE NOT EXISTS (SELECT 1 FROM buddylist WHERE charId = @charId AND friendId = @friendId AND is_ignored = 0)",
 				P("@charId", charId), P("@friendId", friendId));
 		}
 
 		public void RemoveFriend(UInt32 charId, UInt32 friendId)
 		{
-			NonQuery("DELETE FROM buddylist WHERE charId = @charId AND friendId = @friendId",
+			NonQuery("DELETE FROM buddylist WHERE charId = @charId AND friendId = @friendId AND is_ignored = 0",
 				P("@charId", charId), P("@friendId", friendId));
 		}
 
 		public ArrayList FetchPlayersWhoAddedMeToBuddylist(UInt32 charId)
 		{
 			ArrayList friends = new ArrayList();
-			QueryRows("SELECT C.handle, C.charId, C.is_online, B.friendId FROM buddylist B LEFT JOIN characters C ON B.charId=C.charId WHERE B.friendId = @charId",
+			QueryRows("SELECT C.handle, C.is_online, B.friendId FROM buddylist B JOIN characters C ON B.charId=C.charId WHERE B.friendId = @charId AND B.is_ignored = 0 AND C.is_deleted = 0",
 				reader =>
 				{
 					Hashtable data = new Hashtable();
 					data.Add("handle", reader.GetString(0));
-					data.Add("online", reader.GetInt16(1));
+					data.Add("online", reader.IsDBNull(1) ? (short)0 : reader.GetInt16(1));
 					friends.Add(data);
 				},
 				P("@charId", charId));
@@ -263,12 +263,12 @@ namespace hds.databases{
 		public ArrayList FetchFriendList(UInt32 charId)
 		{
 			ArrayList friends = new ArrayList();
-			QueryRows("SELECT C.handle, C.is_online, B.friendId FROM buddylist B LEFT JOIN characters C ON B.friendId=C.charId WHERE B.charId = @charId",
+			QueryRows("SELECT C.handle, C.is_online, B.friendId FROM buddylist B JOIN characters C ON B.friendId=C.charId WHERE B.charId = @charId AND B.is_ignored = 0 AND C.is_deleted = 0",
 				reader =>
 				{
 					Hashtable data = new Hashtable();
 					data.Add("handle", reader.GetString(0));
-					data.Add("online", reader.GetInt16(1));
+					data.Add("online", reader.IsDBNull(1) ? (short)0 : reader.GetInt16(1));
 					friends.Add(data);
 				},
 				P("@charId", charId));

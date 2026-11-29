@@ -368,7 +368,9 @@ namespace hds
 
         public void SendPlayerFriendList(WorldClient client)
         {
-            ArrayList friends =  Store.dbManager.WorldDbHandler.FetchFriendList(Store.currentClient.playerData.getCharID());
+            WorldClient target = client ?? Store.currentClient;
+            if (target?.playerData == null) return;
+            ArrayList friends = Store.dbManager.WorldDbHandler.FetchFriendList(target.playerData.getCharID());
 
             // mxopackets1_entilsar_enti_lastday2 21:43:23: the list (3b = online, 3c = offline) and 80 de for
             // each online friend. Online is taken from the live client list; the DB flag goes stale after a crash.
