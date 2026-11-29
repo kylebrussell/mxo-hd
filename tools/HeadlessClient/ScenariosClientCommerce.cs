@@ -135,6 +135,6 @@ public static partial class Scenarios
             "Compiling consumes the bought code's only charge");
         Check.Equal(1L, await db.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={buyer.CharId} AND goid=4 AND slot BETWEEN 1 AND 96"),
             "Compile materializes one Lock Pick in the bag");
-        Check.Equal(880L, await db.LongAsync($"SELECT cash FROM characters WHERE charId={buyer.CharId}"), "Compile charges the shipped 120 Info price");
+        Check.Equal(900L, await db.LongAsync($"SELECT cash FROM characters WHERE charId={buyer.CharId}"), "Compile charges the displayed 100 Info quote");
     }
 }

@@ -19,7 +19,7 @@ public sealed class ClientActionFollowupsMode : NativeQaMode
         {
             "DELETE FROM inventory WHERE charId=110 AND slot BETWEEN 1 AND 96",
             $"INSERT INTO inventory(charId,goid,slot,count,purity) VALUES(110,613,3,1,0),(110,{HealthPill},5,2,0)",
-            $"UPDATE characters SET y={Y},rotation=128,cash=250 WHERE charId=110",
+            $"UPDATE characters SET y={Y},rotation=128,cash=200 WHERE charId=110",
             $"DELETE FROM char_abilities WHERE char_id=110 AND slot IN ({ArchiveSlot},{ArchiveSlot + 1})",
             $"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES(110,{ArchiveSlot},{CodeStorage.BaseValue(HealthPill)},1,0)," +
                 $"(110,{ArchiveSlot + 1},{CodeStorage.BaseValue(Revolver)},1,0)"
@@ -32,11 +32,11 @@ public sealed class ClientActionFollowupsMode : NativeQaMode
         allowManualHotbarSetup: true,
         readyMessages: new[]
         {
-            $"CSR starts at the Mara Central hardline {MaraCentral} arrival stand ({X},{Y},{Z}), facing the booth. Inventory page 1, bag slot 3 holds the tool and slot 5 holds two Health Pills. Info starts at 250.",
+            $"CSR starts at the Mara Central hardline {MaraCentral} arrival stand ({X},{Y},{Z}), facing the booth. Inventory page 1, bag slot 3 holds the tool and slot 5 holds two Health Pills. Info starts at 200.",
             "Open Inventory (I) and hotbar page 2. If the stock UI template is unavailable, drag Decompile Items from Actions > Abilities to slot 1 and right-click bag slot 3 > Add Item to Hotbar for a tool shortcut.",
-            "Press page 2 slot 1 (Decompile Items 276), then single-click the stack in bag slot 5. If the ability does not arm an inventory target, use the Item Decompiler hotbar shortcut and single-click the pill. Expect 81 31 14 01 00 00 05 03 01, [DECOMPILE] item=2399 skill=18 success=True and 81 2f success for the known recipe. After 10 seconds repeat to clear the stack. Info stays at 250.",
-            "For the archive retest, right-click the booth in front of CSR at (17000,400,2200), choose Loading Area and confirm. In Equipment > Code Archive, select Health Pill (slot 400) and Compile twice. Record the first 60 Item field. Expect 61 00 each time and [COMPILE60] Loading Area item=2399 cost=9, remaining 1 then 0, two pills added and Info 250 to 241 to 232.",
-            "Compile Revolver (slot 401) once for 120 Info and one charge. At 112 Info try again. Expect one remaining charge, no extra Revolver, Info still 112 and 61 04 if the client sends the request. The separate client-action-tutorial mode starts directly in the Tutorial."
+            "Press page 2 slot 1 (Decompile Items 276), then single-click the stack in bag slot 5. If the ability does not arm an inventory target, use the Item Decompiler hotbar shortcut and single-click the pill. Expect 81 31 14 01 00 00 05 03 01, [DECOMPILE] item=2399 skill=18 success=True and 81 2f success for the known recipe. After 10 seconds repeat to clear the stack. Info stays at 200.",
+            "For the archive retest, right-click the booth in front of CSR at (17000,400,2200), choose Loading Area and confirm. In Equipment > Code Archive, select Health Pill (slot 400) and Compile twice. Record the first 60 Item field. Expect 61 00 each time and [COMPILE60] Loading Area item=2399 cost=7, remaining 1 then 0, two pills added and Info 200 to 193 to 186.",
+            "Compile Revolver (slot 401) once for 100 Info and one charge. At 86 Info try again. Expect one remaining charge, no extra Revolver, Info still 86 and 61 04 if the client sends the request. The separate client-action-tutorial mode starts directly in the Tutorial."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)
@@ -95,7 +95,7 @@ public sealed class ClientActionFollowupsMode : NativeQaMode
         await actor.WaitForLoadingAreaAsync();
         actor.SendRpc("60 00 00 00 00 90 01 00 6b 00");
         await actor.WaitForRpcAsync("61 00");
-        Check.Equal(241L, await db.LongAsync("SELECT cash FROM characters WHERE charId=110"),
+        Check.Equal(193L, await db.LongAsync("SELECT cash FROM characters WHERE charId=110"),
             "The captured zero-Item request resolves the flagged Health Pill row");
         Check.Equal(0, actor.World.Problems.Count, "The booth radial route enters the Loading Area");
         return Array.Empty<byte>();

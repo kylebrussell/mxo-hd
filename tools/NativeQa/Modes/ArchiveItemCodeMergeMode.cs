@@ -16,7 +16,7 @@ public sealed class ArchiveItemCodeMergeMode : NativeQaMode
             "CSR starts at verified Mara Central booth 152 (17000,495,2300) with 500 Info. Right-click booth > Loading Area > confirm. Open Equipment > Code Archive. The three Health Pill 1.0 codes have 2, 3, and 4 charges in archive slots 400, 401 and 402.",
             "Left-drag the two-charge row onto the three-charge row. Expect 67 90 01 91 01 01, a 69 00 showing five charges in slot 401, and 5f 90 01 00. Info stays 500.",
             "Drag the remaining four-charge row onto the five-charge row. Expect 67 92 01 91 01 01, a 69 00 showing nine charges in slot 401, and 5f 92 01 00. Info stays 500.",
-            "Select the combined row and click Compile once. Expect 60 for slot 401, 69 00 for eight remaining charges, a Health Pill 1.0 in bag 1, 61 00, and 491 Info."
+            "Select the combined row and click Compile once. Expect 60 for slot 401, 69 00 for eight remaining charges, a Health Pill 1.0 in bag 1, 61 00, and 493 Info."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)

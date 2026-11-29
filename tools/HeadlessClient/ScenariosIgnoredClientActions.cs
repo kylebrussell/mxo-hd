@@ -120,6 +120,6 @@ public static partial class Scenarios
         await context.Database.ExecuteAsync($"DELETE FROM inventory WHERE charId={p.CharId} AND slot=96");
         p.SendRpc($"60 {Le(7458u)} 91 01 01 00 00");await p.WaitForRpcAsync("61 01");
         p.SendRpc($"60 {Le(7458u)} 91 01 00 00 00");await p.WaitForRpcAsync("5f 91 01 00");await p.WaitForRpcAsync("61 00");
-        Check.Equal(99880L,await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={p.CharId}"),"Known fragment compile charges script twelve-percent cost");
+        Check.Equal(99900L,await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={p.CharId}"),"Known fragment compile charges the ten-percent archive quote");
     }
 }

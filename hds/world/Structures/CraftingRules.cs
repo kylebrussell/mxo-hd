@@ -44,6 +44,14 @@ namespace hds
         // constants.Crafting.CompileCompileCostMultiplier = .12, client.dll 6269fd01..fd70.
         public static long InfoCost(Item item, int discount = 0) => (long)((item.Price ?? 1000) * .12 *
             (1 - Math.Clamp(discount, 0, 100) / 100.0));
+        // The stock Code Archive quote (6203fe29..6203fe65) converts unsigned VendorPrice
+        // to float32, multiplies by .10f in x87 precision, then truncates the product.
+        public static long LoadingAreaCompileCost(Item item)
+        {
+            float price = unchecked((uint)(item.Price ?? 1000));
+            return (long)((double)price * .10f);
+        }
+
         // WriteCodeTest checks the fractional price before debiting the whole-Info amount.
         public static (long Debit, long Required) WriterCost(Item item, int compileDiscount, int writerDiscount)
         {

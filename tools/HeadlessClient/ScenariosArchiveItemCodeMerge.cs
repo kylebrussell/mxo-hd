@@ -62,7 +62,7 @@ public static partial class Scenarios
         await actor.WaitForRpcAsync("5e 01 00 5f 09 00 00");
         await actor.WaitForRpcAsync("61 00");
         await HasOrdinaryCode(401, 8);
-        Check.Equal(491L, await Cash(), "The normal Compile debits nine Info");
+        Check.Equal(493L, await Cash(), "The Code Archive Compile debits the seven Info quote");
         Check.Equal(1L, await db.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={actor.CharId} AND goid={MergePill}"),
             "The merged code compiles to one physical pill");
         Check.Equal(0, actor.World.Problems.Count, "The archive updates and result records decode");

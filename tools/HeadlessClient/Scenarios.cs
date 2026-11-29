@@ -412,6 +412,7 @@ public static partial class Scenarios
         new Scenario("central-storage-atomic", AtomicCentralStorage, StillNpcs),
         new Scenario("central-storage-compile-item-code", CentralStorageCompileItemCode, StillNpcs),
         new Scenario("loading-area-compile-refusal", LoadingAreaCompileRefusal, StillNpcs),
+        new Scenario("archive-compile-quote", ArchiveCompileQuote, StillNpcs),
         new Scenario("archive-item-code-recycle", ArchiveItemCodeRecycle, StillNpcs),
         new Scenario("archive-item-code-merge", ArchiveItemCodeMerge, StillNpcs),
         new Scenario("archive-split-slots", ArchiveSplitSlots, StillNpcs),

@@ -147,10 +147,25 @@ code in slot 400. The refusal gives a Compile notice and keeps its two
 charges and the 500 Info balance. In the same window and session, move
 the Code Bit 1 stack from slot 401 as a control.
 In **Equipment > Code Archive**, each **Compile** makes one Lock Pick
-and costs 120 Info. The last compile removes the code. The headless
+and costs 100 Info. The last compile removes the code. The headless
 regression checks the cursor release for the captured Move request and
 for an occupied or full bag, then repeats Compile once after depletion
 to check that it cannot produce another item.
+
+## Loading Area Compile quote
+
+The stock Code Archive computes the quote from unsigned VendorPrice,
+defaults to 1,000 when VendorPrice is absent, then multiplies by the
+shipped `0.10f` and truncates (client.dll `6203fe29..6203fe65`).
+The emulator bills that quote for both archive formats. A Health Pill
+costs 7 and a Lock Pick costs 100. The retained retail captures contain
+no attributable Loading Area Compile debit. The in-world Code Compiler
+uses its own 12% rate with the in-world modifier.
+
+In `archive-compile-quote`, compile a Health Pill in the world for 9,
+then its other code in the archive for 7 and a marketplace-format Lock
+Pick for exactly the remaining 100. Both archive operations should
+finish in the same window.
 
 ## Recycle a Writer code
 
@@ -183,7 +198,7 @@ Use `archive-item-code-merge` at Mara Central booth 152
 Health Pill code onto the three-charge code, then drag the four-charge
 code onto the merged five-charge code. The final row holds nine charges
 and Info stays at 500. Compile once for eight remaining charges,
-one Health Pill and 491 Info. Headless QA also forces a destination
+one Health Pill and 493 Info. Headless QA also forces a destination
 write failure to verify that both code rows are kept.
 
 ## Tests
