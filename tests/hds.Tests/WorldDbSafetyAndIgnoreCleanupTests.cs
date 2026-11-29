@@ -520,4 +520,62 @@ public class WorldDbSafetyAndIgnoreCleanupTests
             IgnoreFilter.RemovePlayer(charIdB);
         }
     }
+
+    [Fact]
+    public void FetchBuddyQueries_ExcludeIgnoredAndDeletedAndReadOnlineAtColumn1()
+    {
+        var (db, connections) = CreateStubDb("db_buddy_queries");
+        try
+        {
+            MyWorldDbAccess.ClearThreadStateForTesting();
+            db.OpenConnection();
+            var conn = connections[0];
+            db.CloseConnection();
+
+            // FetchPlayersWhoAddedMeToBuddylist returns (handle, is_online, friendId)
+            conn.NextReaderFactory = _ => new RecordingReader(new object?[][]
+            {
+                new object?[] { "HighIdWatcher", (short)1, 50000u },
+                new object?[] { "NullOnlineWatcher", DBNull.Value, 50000u }
+            });
+
+            ArrayList watchers = db.FetchPlayersWhoAddedMeToBuddylist(50000u);
+            Assert.Equal(2, watchers.Count);
+            var w0 = Assert.IsType<Hashtable>(watchers[0]);
+            Assert.Equal("HighIdWatcher", w0["handle"]);
+            Assert.Equal((short)1, w0["online"]);
+            var w1 = Assert.IsType<Hashtable>(watchers[1]);
+            Assert.Equal("NullOnlineWatcher", w1["handle"]);
+            Assert.Equal((short)0, w1["online"]);
+
+            string watchersSql = conn.Executed[0].Sql;
+            Assert.Contains("SELECT C.handle, C.is_online", watchersSql);
+            Assert.Contains("B.is_ignored = 0", watchersSql);
+            Assert.Contains("C.is_deleted = 0", watchersSql);
+
+            // FetchFriendList returns (handle, is_online, friendId)
+            conn.NextReaderFactory = _ => new RecordingReader(new object?[][]
+            {
+                new object?[] { "QAFriend", (short)1, 111u }
+            });
+            ArrayList friends = db.FetchFriendList(110u);
+            Assert.Single(friends);
+            var f0 = Assert.IsType<Hashtable>(friends[0]);
+            Assert.Equal("QAFriend", f0["handle"]);
+            Assert.Equal((short)1, f0["online"]);
+
+            string friendsSql = conn.Executed[1].Sql;
+            Assert.Contains("B.is_ignored = 0", friendsSql);
+            Assert.Contains("C.is_deleted = 0", friendsSql);
+
+            // RemoveFriend scopes to non-ignored rows so ignore rows are preserved
+            db.RemoveFriend(110u, 111u);
+            string removeSql = conn.Executed[2].Sql;
+            Assert.Contains("is_ignored = 0", removeSql);
+        }
+        finally
+        {
+            MyWorldDbAccess.ClearThreadStateForTesting();
+        }
+    }
 }

@@ -625,7 +625,7 @@ namespace hds
         public void SendRPCToPlayerList(ArrayList players, byte[] data)
         {
             if (players == null || players.Count == 0) return;
-            HashSet<string> handles = new HashSet<string>(players.Count, StringComparer.Ordinal);
+            HashSet<string> handles = new HashSet<string>(players.Count, StringComparer.OrdinalIgnoreCase);
             foreach (Hashtable friend in players)
             {
                 object h = friend?["handle"];
@@ -639,7 +639,7 @@ namespace hds
                 for (int i = 0; i < recipients.Count; i++)
                 {
                     WorldClient client = recipients[i];
-                    if (client == null) continue;
+                    if (client == null || client.IsBot || client.playerData == null || client.playerInstance == null || !client.playerData.getOnWorld()) continue;
                     string handleRecipient =
                         StringUtils.charBytesToString_NZ(client.playerInstance.CharacterName.getValue());
                     if (handles.Contains(handleRecipient))

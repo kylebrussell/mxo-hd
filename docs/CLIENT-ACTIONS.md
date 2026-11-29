@@ -139,7 +139,7 @@ server policy. [Room packet details](#chat-rooms-in-detail)
 
 | Request | Name / purpose | Evidence | Server today | Impact |
 |---|---|---|---|---|
-| `80 d6` | Add friend (BuddyName) | D, C 29 | handled | medium |
+| `80 d6` | Add friend (BuddyName) | D, C 29 | handled: strips any world prefix, resolves canonical non-deleted handle, refuses self-add, filters `is_ignored=0`/`is_deleted=0`, and safely announces online/offline (`80 de`/`80 df`) for all charIds | medium |
 | `80 da` | Remove friend | D | handled | medium |
 | `80 e0` | Ignore a player (IgnoreName) | D, S | handled (new): `80 e1` | medium |
 | `80 e2` | Stop ignoring | D | handled (new): `80 e3` | medium |
