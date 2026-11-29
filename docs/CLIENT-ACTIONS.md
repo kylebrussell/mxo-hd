@@ -143,7 +143,7 @@ server policy. [Room packet details](#chat-rooms-in-detail)
 | `80 da` | Remove friend | D | handled | medium |
 | `80 e0` | Ignore a player (IgnoreName) | D, S | handled (new): `80 e1` | medium |
 | `80 e2` | Stop ignoring | D | handled (new): `80 e3` | medium |
-| `81 52` | `/who` (Filter) | D, C 9 | handled | medium |
+| `81 52` | `/who` (Filter) | D, C 9 | handled: retail `81 53` with relative CharacterName/FactionName offsets, TitleAbility discipline, level, team flag, case-insensitive filter, and 25-entry `TooMany` cap | medium |
 | `81 54` | `/whereami` | C 58 | handled | low |
 | `81 92` | Player details (CharacterID, CharacterName) | D, C 7 | handled | medium |
 | `81 94` | Get background (`vieweditbackground.cpp`) | D, C 1 | handled | low |

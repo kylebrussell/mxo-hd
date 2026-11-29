@@ -212,11 +212,23 @@ describe('ignore list, /who, rooms', () => {
     expect(S.parseIgnore(r.bytes())).toEqual({ add: true, status: S.IGNORE_STATUS.ok, handle: 'WebScout' });
   });
 
-  it('reads /who answers (ChatCommandPackets.SendWhoCMD)', () => {
-    const w = new W().u8(0x81).u8(0x53).u16(5).u8(0).u16(2).u8(0);
-    for (const lvl of [10, 12]) w.raw([0x3c, 0x01, 0x48, 0x01, 0xef, 0x01, 0x00, 0x00, lvl, 0x01, 0x00]);
-    sized(w, 'WebRunner'); sized(w, 'WebScout');
-    expect(S.parseWho(w.bytes())).toEqual({ players: [{ handle: 'WebRunner', level: 10 }, { handle: 'WebScout', level: 12 }] });
+  it('writes /who requests and reads retail /who answers (ChatCommandPackets.BuildWhoResponse)', () => {
+    expect(hex(S.whoRecord())).toBe('81 52 04 00 01 00 00');
+    expect(hex(S.whoRecord('mave'))).toBe('81 52 04 00 05 00 6d 61 76 65 00');
+    expect(S.parseWho(new Uint8Array([0x81, 0x53, 0x05, 0x00, 0x00, 0x00, 0x00]))).toEqual({ players: [], tooMany: false });
+    const w = new W().u8(0x81).u8(0x53).u16(5).u8(0).u16(2);
+    // Entry 0 at 7: handle at 29 (+22), faction at 41 (+34); Entry 1 at 18: handle at 44 (+26), faction at 55 (+37)
+    w.u8(0).u16(22).u16(34).u32(426).u8(10).u8(0);
+    w.u8(0).u16(26).u16(37).u32(383).u8(12).u8(1);
+    sized(w, 'WebRunner'); sized(w, '');
+    sized(w, 'WebScout'); sized(w, 'Opus Neo');
+    expect(S.parseWho(w.bytes())).toEqual({
+      tooMany: false,
+      players: [
+        { handle: 'WebRunner', faction: '', discipline: 426, level: 10, onTeam: false },
+        { handle: 'WebScout', faction: 'Opus Neo', discipline: 383, level: 12, onTeam: true },
+      ],
+    });
   });
 
   it('writes room requests and room lines; reads room lines from 2e', () => {

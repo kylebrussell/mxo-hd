@@ -85,7 +85,7 @@ export const COMMANDS: Command[] = [
     if (!name) { h.sys(h.str(0x0200014a) ?? 'To ignore or un-ignore someone, you must specify a name or have a player targeted.'); return; }
     h.rpc(S.ignoreRecord(name, true));
   } },
-  { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (_a, h) => h.rpc(S.whoRecord()) },
+  { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
   { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
   { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {
     if (/^stop/i.test(a.trim())) { h.rpc(S.duelRecord(0)); return; }

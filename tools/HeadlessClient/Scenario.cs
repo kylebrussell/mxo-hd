@@ -14,6 +14,7 @@ public sealed record CharacterSeed(string Handle)
     public string District { get; init; } = "slums";
     public int Info { get; init; } = 1000;
     public int Level { get; init; } = 10;
+    public uint Profession { get; init; } = 2;
     public int Experience { get; init; }
     public int Health { get; init; } = 500;
     public int MaxHealth { get; init; } = 500;
@@ -108,7 +109,7 @@ INSERT INTO characters (charId, userId, worldId, status, handle, firstName, last
     healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash,
     district, districtId, factionId, crewId, is_deleted, is_online, created)
   VALUES ({id}, {id}, 1, 0, '{seed.Handle}', 'First', 'Last', '', {seed.X}, {seed.Y}, {seed.Z}, {seed.Rotation},
-    {seed.Health}, {seed.MaxHealth}, {seed.InnerStrength}, {seed.MaxInnerStrength}, {seed.Level}, 2, {seed.Organization}, 0, 0, {seed.Experience}, {seed.Info},
+    {seed.Health}, {seed.MaxHealth}, {seed.InnerStrength}, {seed.MaxInnerStrength}, {seed.Level}, {seed.Profession}, {seed.Organization}, 0, 0, {seed.Experience}, {seed.Info},
     '{seed.District}', {seed.DistrictId}, {seed.FactionId}, {seed.CrewId}, 0, 0, NOW());
 CREATE TEMPORARY TABLE rsi_copy AS SELECT * FROM rsivalues WHERE charid = {TemplateCharacter};
 UPDATE rsi_copy SET charid = {id};
