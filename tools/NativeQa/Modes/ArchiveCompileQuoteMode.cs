@@ -15,9 +15,9 @@ public sealed class ArchiveCompileQuoteMode : NativeQaMode
         }, Array.Empty<string>(), environmentOverrides: new() { ["MXO_AGGRO"] = "0", ["MXO_MOB_WANDER"] = "0" },
         readyMessages: new[] {
             "CSR starts on verified NAV at the Mara Central booth 152 (17000,495,2300) with 116 Info. Inventory > bag 1 Code Compiler > right-click > Activate Item.",
-            "Select either one-charge Health Pill 1.0 code in the in-world Compiler. It should quote 9. Compile once in about 3 s: 61 00, one pill, 107 Info. Close the Compiler.",
-            "Booth radial > Loading Area > confirm. Open Equipment > Code Archive. Select the remaining Health Pill 1.0 code and check Cost 7. Compile once: 61 00, a second pill and exactly 100 Info.",
-            "In the same window, select the Lock Pick code and check Cost 100. Compile once: 61 00, one Lock Pick and 0 Info. Both archive codes disappear after their last charge."
+            "Select either one-charge Health Pill 1.0 code in the in-world Compiler. Record its quote and compile once in about 3 s: 61 00, one pill and a debit matching the quote. CSR native used 8 Info (116 to 108). Close the Compiler.",
+            "Booth radial > Loading Area > confirm. Open Equipment > Code Archive. Select the remaining Health Pill 1.0 code and check Cost 7. Compile once: 61 00, a second pill and 7 Info spent. CSR native had 101 Info left.",
+            "In the same window, select the Lock Pick code and check Cost 100. Compile once: 61 00, one Lock Pick and 100 Info spent. CSR native finished with 1 Info. Both archive codes disappear after their last charge."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)
@@ -31,7 +31,7 @@ public sealed class ArchiveCompileQuoteMode : NativeQaMode
             $"(slot=412 AND ability_id={CodeStorage.BaseValue(4)} AND level=0))"),
             "Two Writer-format pills and one marketplace-format Lock Pick are seeded");
         Check.Equal(116L, await db.LongAsync("SELECT cash FROM characters WHERE charId=110"),
-            "The three displayed prices total the fixture's balance");
+            "CSR starts with enough Info for all three compiles");
         if (context.StockProbe is { } player)
         {
             await player.EnterWorldAsync();

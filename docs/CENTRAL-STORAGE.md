@@ -162,10 +162,12 @@ costs 7 and a Lock Pick costs 100. The retained retail captures contain
 no attributable Loading Area Compile debit. The in-world Code Compiler
 uses its own 12% rate with the in-world modifier.
 
-In `archive-compile-quote`, compile a Health Pill in the world for 9,
-then its other code in the archive for 7 and a marketplace-format Lock
-Pick for exactly the remaining 100. Both archive operations should
-finish in the same window.
+In `archive-compile-quote`, compile a Health Pill in the world at its
+displayed quote, then its other code in the archive for 7 and a
+marketplace-format Lock Pick for 100. PR1329's stock run paid 8 in the
+world and finished with 1 Info. The headless control paid 9 in the
+world and exercised paying the final 100 exactly. Both archive
+operations completed in the same window.
 
 ## Recycle a Writer code
 

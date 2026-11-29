@@ -199,6 +199,20 @@ In `marketplace-listing-refusal`, retry the one-charge Lock Pick code at
 to go from 2,000 to 1,964, and one listing after reopen. De-listing
 returns the code and takes Info to 1,928.
 
+### Marketplace restrictions for Datamine taps
+
+Marketplace listing checks the shipped non-tradeable flag on the locked
+inventory row. Checkout also checks that flag before moving either wallet
+or delivering a previously listed tap to a buyer. The owner can withdraw
+the item for its recorded de-list fee. The stock 81 2c and 81 27 results
+release the pending operation on refusal.
+
+The marketplace-nontradeable fixture simulates a legacy tap listing at
+200 Info and offers a valid Code Bit 2 at 300 in the same Browse search.
+The tap purchase should keep CSR's 500 Info. The subsequent Code Bit
+purchase should give one bit and leave 200 Info. Headless QA also checks
+a refused listing and withdrawal by the original owner.
+
 ### Marketplace archive codes
 
 The marketplace uses the low seven bits of the captured class-46 descriptor

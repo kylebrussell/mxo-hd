@@ -437,6 +437,7 @@ public static partial class Scenarios
         new Scenario("marketplace-purchase", MarketplacePurchase),
         new Scenario("marketplace-archive-code", MarketplaceArchiveCode, StillNpcs),
         new Scenario("marketplace-listing-refusal", MarketplaceListingRefusal, StillNpcs),
+        new Scenario("marketplace-nontradeable", MarketplaceNonTradeable, StillNpcs),
         new Scenario("marketplace-selling-pages", MarketplaceSellingPages, StillNpcs),
         new Scenario("marketplace-browse-pages", MarketplaceBrowsePages, StillNpcs),
         new Scenario("marketplace-seller-in-loading-area", MarketplaceSellerInLoadingArea),

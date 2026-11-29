@@ -198,8 +198,12 @@ namespace hds{
             uint listingId, byte requestedSlot, uint status)
         {
             // The Loading Area purchase controls wait for the correlated 81 27 response.
-            if (publication.Publish(buyer, MarketplacePackets.BuyRefused(listingId, requestedSlot, status)))
-                buyer.FlushQueue();
+            byte[] result = MarketplacePackets.BuyRefused(listingId, requestedSlot, status);
+            bool published = status == CentralStorage.InvalidItemType
+                ? publication.Publish(buyer, result,
+                    ServerPackets.BuildSystemChatMessage("This item cannot be bought on the marketplace.", "BROADCAST"))
+                : publication.Publish(buyer, result);
+            if (published) buyer.FlushQueue();
         }
     }
 }

@@ -78,6 +78,8 @@ namespace hds.databases
                     }
                     else
                     {
+                        if (DataMining.IsNonTradeable(item))
+                            return "This item cannot be listed on the marketplace.";
                         if (item == 0 || (storedCount != 0 && storedCount != 1))
                             return "Only single bag items can be listed. Split the stack first.";
                         listing.GoId = item;
@@ -127,6 +129,9 @@ namespace hds.databases
             }
             if (listing.Sold) return new Purchase(MarketplacePackets.ItemNotInMarketplace);
             bool delist = listing.SellerCharId == buyer;
+            // Older listings can still be withdrawn by their owner.
+            if (!delist && DataMining.IsNonTradeable(listing.GoId))
+                return new Purchase(CentralStorage.InvalidItemType);
             uint cost = delist ? listing.DelistPrice : listing.Price;
             if (listing.IsArchiveCode && !canReceiveArchiveCode)
                 return new Purchase(CentralStorage.InvalidTransaction);
