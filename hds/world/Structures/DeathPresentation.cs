@@ -48,7 +48,11 @@ namespace hds
             x = (float)px; y = (float)py; z = (float)pz;
         }
 
-        public static void Corpse(WorldClient player) => Play(player, Prone, Idle, NoAbility);
+        public static void Corpse(WorldClient player)
+        {
+            EmoteHandler.ClearEmoteStance(player);
+            Play(player, Prone, Idle, NoAbility);
+        }
         public static void Stand(WorldClient player) => Play(player, Standing, Idle, NoAbility);
         public static void Resuscitate(WorldClient player, ushort ability, byte[] ownAlive, byte[] otherAlive) =>
             Play(player, Standing, Resurrect, ability, ownAlive, otherAlive);

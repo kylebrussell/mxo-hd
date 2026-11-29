@@ -90,7 +90,7 @@ The headless `startup-rpc-ack-grace` check holds the ACK at `1/01` for
 | `30` | Emote (EmoteID, TargetID): every emote; an interactive one (`/hug` and 16 more) asks the target | D, C 24 | handled: the player's own view, and now other players' views (new); a paired one sends `31` to the target (new) | medium |
 | `32` | Answer to a two-person emote request (Result, EmoteID, Partner, WaitTime, IsRequester); the server's `31` asks | D, C 8 | handled (new): `32` to the requester, then its accepted animation | medium |
 | `33` | Leave a stance (the current Stance): `/stand`, or moving out of one. Retail's `19` (249 times) was a stance the server imposed and never released | D, C 302 | handled (new): stance 0 to the own view and everyone else's | medium |
-| `34` | Enter a stance (Stance): `/sit` `0a`, `/dance` `11`..`15` | D, C 21 | handled (new): the stance to the own view and everyone else's, sitting with ConditionStateFlags 0x00200000 | medium |
+| `34` | Enter a stance (Stance): `/sit` `0a`, `/dance` `11`..`15` | D, C 21 | handled: the stance to the own view, existing observers, and late-arriving observers (`EmoteHandler.AfterSpawn`), sitting with ConditionStateFlags 0x00200000; dead/world-changing players and stealth-stance spoofs rejected | medium |
 | `35` | Mood (Demeanor) | D, C 8 | handled: own view `02 00 01 01 00 <mood>`, watching observers `<view> 01 01 00 <mood>`, and late-join Object12 `Demeanor` creation attribute | medium |
 | `2a` | `/afk` (Afk u8; `01` once) | D, S, C 1, U 1 | handled: own/observer/late-view AFK and tell feedback; session presence | low |
 | `3b` | No fields; `/targetdamage` string600000d3 dispatches62259838. Response/effect unknown; see CLIENT-ACTIONS-FOLLOWTHROUGH.md | D | ignored | low |
@@ -1073,7 +1073,8 @@ The rules are retail's flow; the checks are ours:
 **The server.**
 - `34` stores the stance and sends it to the own view and everyone else's. Sitting sets ConditionStateFlags 0x00200000 and sends it with the stance.
 - `33` sends stance 0 and clears the bit.
-- Not done: a player who comes into view later sees the sitter standing, because the view creation doesn't carry the stance; and the stance-site objects.
+- Late-arriving observers receive active non-stealth stances (such as `/sit` and `/dance`) immediately after view creation via `EmoteHandler.AfterSpawn`. World resets and death clear emote stances, dead players cannot emote or enter stances, and sitting/dancing players cannot initiate paired emotes.
+- Not done: the stance-site objects (such as benches).
 
 ### Dev helper
 

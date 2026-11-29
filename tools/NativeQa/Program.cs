@@ -467,6 +467,8 @@ try
                     result = await NativeQa.Modes.GroupOnlineStatusMode.SendActionAsync(actor, q, server.ConfiguredAddress, helpers);
                 else if (fixtureMode is NativeQa.Modes.IgnoreListParityMode && action == "ignore-parity")
                     result = await NativeQa.Modes.IgnoreListParityMode.SendActionAsync(actor, q, database);
+                else if (fixtureMode is NativeQa.Modes.StanceEmoteParityMode && action == "stance-parity")
+                    result = await NativeQa.Modes.StanceEmoteParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.MailReadRecoveryMode && action is "mail-read-retry" or "mail-read-verify")
                     result = await NativeQa.Modes.MailReadRecoveryMode.CheckReadAsync(actor, database, action == "mail-read-retry");
                 else if (fixtureMode is NativeQa.Modes.MailChunkedDraftMode && action == "mail-draft-verify")

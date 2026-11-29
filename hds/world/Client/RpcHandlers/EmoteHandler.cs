@@ -138,6 +138,12 @@ namespace hds
                 return;
             }
 
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending ||
+                !client.playerData.getOnWorld())
+            {
+                return;
+            }
+
             // The server's emote table keeps the wire bytes read big-endian (/clap 0d 00 00 3a is 0x0d00003a)
             byte action = DataLoader.getInstance().findEmoteByLongId(System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(emoteId));
             if (action == 0)
@@ -189,7 +195,10 @@ namespace hds
             {
                 refusal = ResultCannotReach;
             }
-            else if (Stance(target) != AnimationPackets.StanceStanding)
+            else if (requester.playerData.isDead || requester.playerData.duelDeath ||
+                     target.playerData.isDead || target.playerData.duelDeath ||
+                     Stance(requester) != AnimationPackets.StanceStanding ||
+                     Stance(target) != AnimationPackets.StanceStanding)
             {
                 refusal = ResultCannotPerform;
             }
@@ -299,10 +308,18 @@ namespace hds
         /// <summary>Client 34 &lt;stance&gt;: /sit (0a) and /dance (11..15) put the player in a stance.</summary>
         public static void ProcessStanceStart(WorldClient client, byte[] rpcData)
         {
-            if (rpcData.Length >= 1)
+            if (rpcData.Length < 1)
             {
-                SetStance(client, rpcData[0]);
+                return;
             }
+
+            byte stance = rpcData[0];
+            if (stance == AnimationPackets.StanceSneaking || stance == AnimationPackets.StanceInvisible)
+            {
+                return;
+            }
+
+            SetStance(client, stance);
         }
 
         /// <summary>Client 33 &lt;current stance&gt;: /stand, /sit again, or moving out of a stance. Back to standing; the
@@ -315,8 +332,11 @@ namespace hds
         /// <summary>The stance to the player's own view and everyone else's; sitting also sets ConditionStateFlags 0x00200000.</summary>
         internal static void SetStance(WorldClient client, byte stance, bool respectStealth = false, bool playAnimation = true)
         {
-            if (stance == AnimationPackets.StanceSitting &&
-                (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending)) return;
+            if (stance != AnimationPackets.StanceStanding &&
+                (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending))
+            {
+                return;
+            }
             bool wasSitting = client.playerData.stance == AnimationPackets.StanceSitting;
             bool sitting = stance == AnimationPackets.StanceSitting;
             client.playerData.stance = stance;
@@ -347,6 +367,45 @@ namespace hds
         {
             if (Stance(client) == AnimationPackets.StanceSitting)
                 SetStance(client, AnimationPackets.StanceStanding, playAnimation: false);
+        }
+
+        /// <summary>Clears any non-stealth stance (sitting, dancing, typing) on world reset or death.</summary>
+        internal static void ClearEmoteStance(WorldClient client)
+        {
+            byte stance = Stance(client);
+            if (stance != AnimationPackets.StanceStanding &&
+                stance != AnimationPackets.StanceSneaking &&
+                stance != AnimationPackets.StanceInvisible)
+            {
+                SetStance(client, AnimationPackets.StanceStanding, playAnimation: false);
+            }
+        }
+
+        /// <summary>Builds the late-observer view update for an active non-stealth stance (such as /sit or /dance),
+        /// or null when no replay is needed.</summary>
+        internal static byte[] LateSpawnStanceUpdate(WorldClient observer, WorldClient target, UInt16 viewId)
+        {
+            if (observer == null || target == null || observer.IsBot) return null;
+            if (DeathPresentation.IsCorpse(target) || Stealth.HiddenFrom(observer, target)) return null;
+            byte stance = Stance(target);
+            if (stance == AnimationPackets.StanceStanding ||
+                stance == AnimationPackets.StanceSneaking ||
+                stance == AnimationPackets.StanceInvisible)
+            {
+                return null;
+            }
+
+            return WorldServer.BuildViewUpdate(viewId, CurrentStanceUpdate(target));
+        }
+
+        /// <summary>Replays an active non-stealth stance (such as /sit or /dance) to a newly created observer view
+        /// because Object12 creation records do not carry the animation stance block.</summary>
+        internal static void AfterSpawn(WorldClient observer, WorldClient target, UInt16 viewId)
+        {
+            byte[] update = LateSpawnStanceUpdate(observer, target, viewId);
+            if (update == null) return;
+            observer.messageQueue.addObjectMessage(update, false);
+            observer.FlushQueue();
         }
 
         internal static byte[] CurrentStanceUpdate(WorldClient client) =>
