@@ -442,6 +442,9 @@ namespace hds
                 case (int) objectTypesDynamic.GET:
                     Mob getMob = InteractedMissionMob(interactedView);
                     Output.WriteDebugLog("[MISSION] Get from view " + interactedViewId + (getMob != null ? " (" + getMob.getName() + ")" : ""));
+                    if (getMob == null && interactedView != null && interactedView.spawnId == (numericObjectId >> 16) &&
+                        MissionTeamProgress.TryHelperGet(Store.currentClient, interactedView))
+                        break;
                     MissionRuntime.OnGet(Store.currentClient, getMob);
                     break;
 

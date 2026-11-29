@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using hds.shared;
 using hds.world.Structures;
 
 namespace hds
@@ -23,6 +24,47 @@ namespace hds
                 lock(data.missionMobs)if(data.missionMobs.Contains(mob))return owner;
             }
             return null;
+        }
+
+        /// <summary>A teammate's right-click Get (80 c7 ... 0d) on the team leader's mission NPC. clientrules.py ties the
+        /// mission to the team (subject.MissionTeam.MissionKey), so the goal is the holder's. The holder's progress owns
+        /// mission items and their checkpoint, so the item goes to the holder's backpack (ours: no capture shows team item
+        /// routing). Returns false when the view is not the holder's open Get, so the ordinary path still runs.</summary>
+        internal static bool TryHelperGet(WorldClient helper,ClientView view)
+        {
+            var data=helper?.playerData;
+            if(data==null||view==null||data.activeMission!=null||data.missionProgress!=null)return false;
+            var holder=MissionTeamHud.HolderFor(helper);
+            if(holder==null||data.getDistrictId()!=holder.playerData.getDistrictId())return false;
+            var owner=holder.playerData;
+            Mob npc=MissionRuntime.FindMissionMob(owner,view.entityId);
+            MissionObjective objective;
+            lock(owner.missionSync)objective=npc==null?null:owner.missionProgress?.FindOpen(MissionGoalType.Get,npc.missionNpcId);
+            if(objective==null)return false;
+
+            var previous=Store.currentClient;
+            bool done;
+            try
+            {
+                // Inventory and checkpoint code reads Store.currentClient (GetFirstNewSlot); it is the holder's bag.
+                Store.currentClient=holder;
+                MissionRuntime.OnGet(holder,npc);
+                lock(owner.missionSync)done=owner.missionProgress==null||owner.missionProgress.IsDone(objective.goal);
+            }
+            finally {Store.currentClient=previous;}
+
+            string holderName=MissionTeamHud.Handle(holder),helperName=MissionTeamHud.Handle(helper);
+            var packets=new ServerPackets();
+            if(done)
+            {
+                packets.sendSystemChatMessage(helper,"The mission item went to "+holderName+"'s backpack.","BROADCAST");
+                packets.sendSystemChatMessage(holder,helperName+" got the mission item for your team.","BROADCAST");
+                holder.FlushQueue();
+            }
+            else packets.sendSystemChatMessage(helper,holderName+"'s backpack has no room for the mission item.","BROADCAST");
+            helper.FlushQueue();
+            Output.WriteDebugLog($"[MISSION] Teammate {data.getCharID()} Get for holder {owner.getCharID()} goal {objective.goal} done={done}");
+            return true;
         }
     }
 }

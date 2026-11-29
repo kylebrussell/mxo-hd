@@ -253,7 +253,7 @@ Static game objects (doors, vendors, NPCs, etc.), mission XMLs, navmeshes, recip
 - **Remaining ability parity:** 5 abilities remain `partial`, 1 `missing`, and 6 `inaccessible` out of 561 ([docs/ABILITY-AUDIT.md](docs/ABILITY-AUDIT.md))
 - **Unrecovered / deferred client actions:** Hovercraft, faction constructs, `/time`, `/range`, and a small set of low-impact RPCs remain unimplemented ([docs/IGNORED-CLIENT-ACTIONS.md](docs/IGNORED-CLIENT-ACTIONS.md))
 - **Stealth line-of-sight approximation:** Uses navmesh floor-path sampling rather than full 3D collision raycasting ([docs/COMBAT-DEPTH.md](docs/COMBAT-DEPTH.md))
-- **Native QA still pending on a few headless-only flows:** Team helper HUD, Health Pill recipe writing from ingredients, and running NPC corner-chase retest ([docs/GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md))
+- **Native QA still pending on a few headless-only flows:** Teammate mission HUD and Get (`team-helper`), Health Pill recipe writing from ingredients, and running NPC corner-chase retest ([docs/GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md))
 - **Construct & world-data limits:** Zion Caves has no shipped static/nav data; several constructs have partial Loading Area return support; some legacy door positions retain parsing artifacts ([docs/WORLD-DATA.md](docs/WORLD-DATA.md))
 - **Hyper-Jump solver limits:** Resource records, timing, landing reports, and mid-flight redirects are handled, while full retail Super Jump trajectory/fee modifiers remain open ([docs/HYPERJUMP-RESOURCE-RECORDS.md](docs/HYPERJUMP-RESOURCE-RECORDS.md))
 - **CR1 client support:** Uses a namespace workaround that still needs refactoring

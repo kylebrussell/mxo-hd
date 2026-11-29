@@ -68,7 +68,9 @@ namespace hds
                     try
                     {
                         T result=action();Save(client);
-                        output.Commit();client.FlushQueue();return result;
+                        output.Commit();client.FlushQueue();
+                        MissionTeamHud.AfterCommit(client);
+                        return result;
                     }
                     catch(Exception ex)
                     {

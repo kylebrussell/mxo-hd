@@ -200,6 +200,7 @@ namespace hds
                 Send(client, left);
                 SetOwnGroupIds(client, null, null, 0);
             }
+            MissionTeamHud.RefreshMembers(before, client);
         }
 
         // ---- invites ------------------------------------------------------------------------------------------
@@ -455,6 +456,7 @@ namespace hds
             {
                 Send(FindOnlineByCharId(memberId), joined);
             }
+            MissionTeamHud.Refresh(invitee);
         }
 
         private static void JoinCrew(WorldClient invitee, WorldClient inviter, PendingInvite invite)
@@ -814,6 +816,7 @@ namespace hds
                             SetOwnGroupIds(member, null, null, 0);
                         }
                     }
+                    MissionTeamHud.RefreshMembers(team.MemberIds());
 
                     break;
                 }
@@ -1000,6 +1003,7 @@ namespace hds
                     {
                         SetOwnGroupIds(booted, null, null, 0);
                     }
+                    MissionTeamHud.RefreshMembers(before);
 
                     Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " boots " + target + " from " + team.Name);
                     break;
@@ -1098,6 +1102,7 @@ namespace hds
                     {
                         Send(FindOnlineByCharId(memberId), leader);
                     }
+                    MissionTeamHud.RefreshMembers(team.MemberIds());
 
                     Output.WriteDebugLog("[SOCIAL] " + team.Name + " is now led by " + target);
                     break;
