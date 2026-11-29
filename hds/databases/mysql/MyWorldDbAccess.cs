@@ -289,6 +289,7 @@ namespace hds.databases{
 				P("@factionId", factionId));
 
 			factionData.crews = GetCrewsForFaction(factionData.factionId);
+			factionData.alignment = Faction.ResolveAlignment(factionData.crews);
 			return factionData;
 		}
 
@@ -356,7 +357,7 @@ namespace hds.databases{
 		{
 			List<Crew> crews = new List<Crew>();
 			QueryRows(
-				"SELECT cr.id, cr.crew_name, cr.master_player_handle, cr.faction_id, cr.faction_rank, c.is_online, c.charId " +
+				"SELECT cr.id, cr.crew_name, cr.master_player_handle, cr.faction_id, cr.faction_rank, c.is_online, c.charId, cr.org " +
 				"FROM crews cr LEFT JOIN characters c ON cr.master_player_handle=c.handle WHERE cr.faction_id = @factionId",
 				reader =>
 				{
@@ -368,6 +369,7 @@ namespace hds.databases{
 					theCrew.factionRank = (ushort)reader.GetInt16(4);
 					theCrew.masterIsOnline = reader.IsDBNull(5) ? (ushort)0 : (ushort)reader.GetInt16(5);
 					theCrew.masterPlayerCharId = reader.IsDBNull(6) ? 0u : (UInt32)reader.GetInt32(6);
+					theCrew.org = (reader.FieldCount > 7 && !reader.IsDBNull(7)) ? (ushort)reader.GetInt16(7) : (ushort)0;
 					crews.Add(theCrew);
 				},
 				P("@factionId", factionID));

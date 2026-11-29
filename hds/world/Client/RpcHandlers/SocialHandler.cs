@@ -643,11 +643,26 @@ namespace hds
 
         internal static void SendFactionInfo(WorldClient client, UInt32 factionId)
         {
+            uint selfCharId = client.playerData.getCharID();
             Faction faction = Store.dbManager.WorldDbHandler.FetchFaction(factionId);
+            if (faction == null || faction.factionId == 0)
+            {
+                Send(client, ServerPackets.BuildEmptyFactionInfoPacket(selfCharId));
+                return;
+            }
             faction.masterPlayerCharId = Store.dbManager.WorldDbHandler.GetCharIdByHandle(faction.masterPlayerHandle);
-            Send(client, ServerPackets.BuildFactionInfoPacket(client.playerData.getCharID(), faction.factionId,
-                ServerPackets.FactionAlignmentDefault, faction.name, faction.masterPlayerCharId, faction.money));
-            Send(client, ServerPackets.BuildFactionCrewsPacket(client.playerData.getCharID(), faction));
+            foreach (Crew crew in faction.crews)
+            {
+                // The DB is_online flag goes stale after disconnects/crashes; live sessions are authoritative.
+                crew.masterIsOnline = (ushort)(crew.masterPlayerCharId != 0 &&
+                    (crew.masterPlayerCharId == selfCharId || FindOnlineByCharId(crew.masterPlayerCharId) != null) ? 1 : 0);
+            }
+            ushort alignment = faction.alignment >= 1 && faction.alignment <= 3
+                ? faction.alignment
+                : Faction.ResolveAlignment(faction.crews);
+            Send(client, ServerPackets.BuildFactionInfoPacket(selfCharId, faction.factionId,
+                alignment, faction.name, faction.masterPlayerCharId, faction.money));
+            Send(client, ServerPackets.BuildFactionCrewsPacket(selfCharId, faction));
         }
 
         // ---- leaving and disbanding ---------------------------------------------------------------------------

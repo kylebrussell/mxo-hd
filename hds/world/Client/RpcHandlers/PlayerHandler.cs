@@ -249,11 +249,7 @@ namespace hds
                 NumericalUtils.ByteArrayToUint32(client.playerInstance.FactionID.getValue(), 1);
             if (factionId > 0)
             {
-                Faction faction = Store.dbManager.WorldDbHandler.FetchFaction(factionId);
-                faction.masterPlayerCharId =
-                    Store.dbManager.WorldDbHandler.GetCharIdByHandle(faction.masterPlayerHandle);
-                pak.SendFactionInfo(client, faction, false);
-                pak.SendFactionCrews(client, faction, false);
+                SocialHandler.SendFactionInfo(client, factionId);
             }
             else if (!client.playerData.DistrictIsLA())
             {
