@@ -15,7 +15,8 @@ public static partial class Scenarios
                CEIL((900-10*n)*0.03),900-10*n,{seller},1,0,UNIX_TIMESTAMP()
         FROM listing
         UNION ALL SELECT {BrowseFirstId + 1},'30424346',7332,201326592,1,9,{seller},1,1,UNIX_TIMESTAMP()
-        UNION ALL SELECT {BrowseFirstId + 3},'744f5449',7332,201326592,1,8,{seller},2,0,UNIX_TIMESTAMP();
+        UNION ALL SELECT {BrowseFirstId + 3},'744f5449',7332,201326592,1,8,{seller},2,0,UNIX_TIMESTAMP()
+        UNION ALL SELECT {BrowseFirstId + 5},'30424346',47276,201326592,6,200,{seller},1,0,UNIX_TIMESTAMP();
         """;
 
     private static async Task MarketplaceBrowsePages(ScenarioContext context)

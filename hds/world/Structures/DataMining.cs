@@ -81,6 +81,11 @@ namespace hds
         public static Definition Find(ushort goid) => definitions.Value.TryGetValue(goid, out var d) ? d : null;
         public static bool IsLight(ushort goid) => goid != 606 && Find(goid)?.Size == 0;
         internal static bool IsNonTradeable(uint goid) => goid <= ushort.MaxValue && Find((ushort)goid)?.NonTradeable == true;
+
+        private static readonly Lazy<ushort[]> nonTradeableGoids = new Lazy<ushort[]>(() =>
+            definitions.Value.Values.Where(definition => definition.NonTradeable).Select(definition => definition.Goid).ToArray());
+
+        internal static IReadOnlyList<ushort> NonTradeableGoids => nonTradeableGoids.Value;
         public static bool InRange(Ground g, ushort district, double x, double y, double z, double range) =>
             g.District == district && Math.Abs(g.Y - y) <= 250 &&
             (g.X - x) * (g.X - x) + (g.Z - z) * (g.Z - z) <= range * range;

@@ -198,8 +198,11 @@ namespace hds{
             uint listingId, byte requestedSlot, uint status)
         {
             // The Loading Area purchase controls wait for the correlated 81 27 response.
-            byte[] result = MarketplacePackets.BuyRefused(listingId, requestedSlot, status);
-            bool published = status == CentralStorage.InvalidItemType
+            bool nonTradeable = status == CentralStorage.InvalidItemType;
+            // Stock 81 27 treats ItemNotInMarketplace as unavailable and evicts the cached listing.
+            uint clientStatus = nonTradeable ? MarketplacePackets.ItemNotInMarketplace : status;
+            byte[] result = MarketplacePackets.BuyRefused(listingId, requestedSlot, clientStatus);
+            bool published = nonTradeable
                 ? publication.Publish(buyer, result,
                     ServerPackets.BuildSystemChatMessage("This item cannot be bought on the marketplace.", "BROADCAST"))
                 : publication.Publish(buyer, result);

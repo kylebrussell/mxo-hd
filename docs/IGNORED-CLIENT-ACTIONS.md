@@ -204,14 +204,18 @@ returns the code and takes Info to 1,928.
 Marketplace listing checks the shipped non-tradeable flag on the locked
 inventory row. Checkout also checks that flag before moving either wallet
 or delivering a previously listed tap to a buyer. The owner can withdraw
-the item for its recorded de-list fee. The stock 81 2c and 81 27 results
-release the pending operation on refusal.
+the item for its recorded de-list fee. Browse filters protected items
+before counting the page. A purchase from a cached Browse row returns
+81 27 status 0x0c000298 and a chat explanation. The stock handler at
+62201dc9–62201e59 maps this status to its unavailable-item message and
+evicts the row. It uses the generic database-error message for
+0x0c0002a7, which PR1330's stock run displayed.
 
-The marketplace-nontradeable fixture simulates a legacy tap listing at
-200 Info and offers a valid Code Bit 2 at 300 in the same Browse search.
-The tap purchase should keep CSR's 500 Info. The subsequent Code Bit
-purchase should give one bit and leave 200 Info. Headless QA also checks
-a refused listing and withdrawal by the original owner.
+The marketplace-nontradeable fixture seeds a legacy tap listing at
+200 Info and a valid Code Bit 2 at 300. Browse shows only the bit.
+Buying it leaves 200 Info, and the next search is empty. Headless QA
+covers the cached-row refusal and owner withdrawal. The Browse paging
+regression includes a hidden tap before the end of its first page.
 
 ### Marketplace archive codes
 
