@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Disposable team-helper fixture, not production mission content: a teammate collects the leader's dossier. -->
+<mission id="399913" title="Team Helper Fixture" description="A teammate collects the holder's dossier."
+ plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="50" info="60">
+ <npc id="1" handle="Team Courier" type="FRIENDLY" x="23928" y="495" z="13984" rsi="a8060090"/>
+ <npc id="2" handle="Team Receiver" type="FRIENDLY" x="23978" y="495" z="13984" rsi="fc0e0004"/>
+ <phase leave="0">
+  <briefing>Team helper fixture. Collect the dossier and deliver it.</briefing>
+  <objective goal="1" text="Get the dossier from Team Courier" type="Get" npc="1" item="6799"/>
+  <objective goal="2" text="Give the dossier to Team Receiver" type="Give" npc="2" item="6799" after="1"/>
+ </phase>
+ <finish>Team helper fixture completed.</finish>
+</mission>

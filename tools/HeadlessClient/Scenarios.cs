@@ -427,6 +427,7 @@ public static partial class Scenarios
         new Scenario("team-invite-and-chat", TeamInviteAndChat),
         new Scenario("team-shared-mission-kill",TeamSharedMissionKill,new Dictionary<string,string>(StillNpcs)
             {["MXO_MOBS"]="world",["MXO_AGGRO"]="1",["MXO_MOB_WANDER"]="1"},"team-progress.xml"),
+        new Scenario("team-helper-mission-hud", TeamHelperMissionHud, StillNpcs, "team-helper.xml"),
         new Scenario("crew-invite-and-chat", CrewInviteAndChat),
         new Scenario("team-new-leader-and-boot", TeamNewLeaderAndBoot),
         new Scenario("socialbot-on-a-team", SocialBotOnATeam),

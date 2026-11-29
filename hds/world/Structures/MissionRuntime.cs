@@ -1136,39 +1136,56 @@ namespace hds
             }
         }
 
-        private static void SendPhase(WorldClient client, MissionProgress progress, bool provideItems = true, bool restoring = false)
+        private static byte[] BuildPhaseBriefing(WorldClient recipient, MissionProgress progress)
         {
             MissionPhase phase = progress.Phase;
-            ServerPackets packets = new ServerPackets();
-            if (!string.IsNullOrEmpty(phase.briefing))
+            if (phase == null || string.IsNullOrEmpty(phase.briefing)) return null;
+            string header = phase.briefingHeaderHex;
+            float[] areaA = phase.areaA, areaB = phase.areaB;
+            MissionSite site = progress.site;
+            if (site != null)
             {
-                string header = phase.briefingHeaderHex;
-                float[] areaA = phase.areaA, areaB = phase.areaB;
-                MissionSite site = progress.site;
-                if (site != null)
-                {
-                    // Retail's header carried the site's sector after 30 00 01 00 (Welcome: 405; The Internuncio: 1349, then 35)
-                    UInt16 sector = site.elevatorDoor.sectorID;
-                    header = header ?? "30000100" + ((byte)sector).ToString("x2") + ((byte)(sector >> 8)).ToString("x2") +
-                             "01000000000000003c00";
-                    // The area points are its street entrance, as retail's were
-                    var elevator=progress.ElevatorFor(site);
-                    areaA = elevator==null?new[] { (float)site.lobbyDoor.pos_x, (float)site.lobbyDoor.pos_y, (float)site.lobbyDoor.pos_z }:
-                        elevator.Lobby.Select(v=>(float)v).ToArray();
-                    areaB = areaA;
-                }
-
-                client.messageQueue.addRpcMessage(ServerPackets.BuildMissionBriefing(Fill(client, phase.briefing),
-                    header ?? "30000100000000000000000000003c00", areaA, areaB));
+                // Retail's header carried the site's sector after 30 00 01 00 (Welcome: 405; The Internuncio: 1349, then 35)
+                UInt16 sector = site.elevatorDoor.sectorID;
+                header = header ?? "30000100" + ((byte)sector).ToString("x2") + ((byte)(sector >> 8)).ToString("x2") +
+                         "01000000000000003c00";
+                // The area points are its street entrance, as retail's were
+                var elevator=progress.ElevatorFor(site);
+                areaA = elevator==null?new[] { (float)site.lobbyDoor.pos_x, (float)site.lobbyDoor.pos_y, (float)site.lobbyDoor.pos_z }:
+                    elevator.Lobby.Select(v=>(float)v).ToArray();
+                areaB = areaA;
             }
 
-            var street=MissionStreetGuidance.Project(client,progress);
+            return ServerPackets.BuildMissionBriefing(Fill(recipient, phase.briefing),
+                header ?? "30000100000000000000000000003c00", areaA, areaB);
+        }
+
+        private static MissionWaypoint SendPhaseWaypoints(WorldClient recipient, MissionProgress progress)
+        {
+            var street=MissionStreetGuidance.Project(recipient,progress);
             for (int i = 0; i < progress.waypoints.Count; i++)
             {
                 MissionWaypoint door = i==0&&street!=null?street:progress.waypoints[i];
-                client.messageQueue.addRpcMessage(ServerPackets.BuildMissionWaypoint(door.x, door.y, door.z, (byte)i, door.doorHex));
+                recipient.messageQueue.addRpcMessage(ServerPackets.BuildMissionWaypoint(door.x, door.y, door.z, (byte)i, door.doorHex));
             }
+            return street;
+        }
 
+        /// <summary>The holder's current briefing and waypoints on a teammate's HUD (MissionTeamHud). Reads the holder's
+        /// progress only: its street waypoint signature, items and goals are left alone.</summary>
+        internal static void SendTeamPhase(WorldClient teammate, MissionProgress progress)
+        {
+            byte[] briefing = BuildPhaseBriefing(teammate, progress);
+            if (briefing != null) teammate.messageQueue.addRpcMessage(briefing);
+            SendPhaseWaypoints(teammate, progress);
+        }
+
+        private static void SendPhase(WorldClient client, MissionProgress progress, bool provideItems = true, bool restoring = false)
+        {
+            byte[] briefing = BuildPhaseBriefing(client, progress);
+            if (briefing != null) client.messageQueue.addRpcMessage(briefing);
+
+            var street=SendPhaseWaypoints(client,progress);
             progress.streetShownWaypoint=MissionStreetGuidance.Signature(street);
             SendObjectives(client, progress, restoring);
 
@@ -1273,6 +1290,7 @@ namespace hds
             }
             client.playerData.completedMissions?.Add(mission.id);
             Output.WriteDebugLog("[MISSION] Completed '" + mission.title + "'");
+            MissionTeamHud.NoteCompleted(progress);
             End(client);
             client.FlushQueue();
         }
@@ -1326,7 +1344,7 @@ namespace hds
         }
 
         /// <summary>Retail's text named the player; the files say {player}.</summary>
-        private static string Fill(WorldClient client, string text)
+        internal static string Fill(WorldClient client, string text)
         {
             if (string.IsNullOrEmpty(text) || !text.Contains("{player}"))
             {
