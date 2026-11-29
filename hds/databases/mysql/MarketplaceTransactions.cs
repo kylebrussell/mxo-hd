@@ -80,11 +80,16 @@ namespace hds.databases
                     {
                         if (DataMining.IsNonTradeable(item))
                             return "This item cannot be listed on the marketplace.";
-                        if (item == 0 || (storedCount != 0 && storedCount != 1))
-                            return "Only single bag items can be listed. Split the stack first.";
+                        bool stackable = ItemStacks.IsStackable(item);
+                        if (item == 0 || storedCount < 0 || storedCount > (stackable ? ItemStacks.MaxStack : 1))
+                            return "This bag item has an invalid quantity. Your items were kept.";
                         listing.GoId = item;
                         uint descriptor = unchecked((uint)rows.GetInt32(2));
-                        listing.Descriptor = descriptor == 0 ? 0x0c000000 : descriptor;
+                        // Preserve the legacy single-item default. The retail Code Bit stack was untyped.
+                        listing.Descriptor = descriptor == 0 && storedCount <= 1 ? 0x0c000000 : descriptor;
+                        if (stackable)
+                            listing.Descriptor = (listing.Descriptor & 0xff00ffffu) |
+                                ((uint)ItemStacks.AmountByte((int)storedCount) << 16);
                         if (listing.IsArchiveCode) return "That bag item cannot be listed as an archive code.";
                         if (AbilityProgression.IsAbilityCode(item))
                         {
@@ -179,6 +184,13 @@ namespace hds.databases
             }
             else
             {
+                int bagCount = bagAbilityCode ? 1 : 0;
+                if (ItemStacks.IsStackable(listing.GoId))
+                {
+                    byte amount = (byte)(listing.Descriptor >> 16);
+                    if ((amount & 3) != 0) return new Purchase(CentralStorage.InvalidStorageItem);
+                    if (amount != 0) bagCount = (amount >> 2) + 1;
+                }
                 var occupied = ReadSlots(transaction, "SELECT slot FROM inventory WHERE charId=@character AND slot<=96 FOR UPDATE", buyer);
                 // Ability uploads use slots 1–96 even on characters whose client requests slot 0.
                 int firstSlot = bagAbilityCode ? 1 : 0;
@@ -192,7 +204,7 @@ namespace hds.databases
                     INSERT INTO inventory(charId,goid,slot,count,purity,created) VALUES(@character,@item,@slot,@count,@descriptor,NOW())
                     ", "@character", buyer, "@slot", slot,
                     "@item", bagAbilityCode ? listing.BagAbilityGoid : listing.GoId,
-                    "@count", bagAbilityCode ? 1 : 0, "@descriptor", bagAbilityCode ? 0 : unchecked((int)listing.Descriptor));
+                    "@count", bagCount, "@descriptor", bagAbilityCode ? 0 : unchecked((int)listing.Descriptor));
                 if (command.ExecuteNonQuery() != 1) return new Purchase(CentralStorage.InvalidTransaction);
             }
 

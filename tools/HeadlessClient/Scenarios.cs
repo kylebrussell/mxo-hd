@@ -438,6 +438,7 @@ public static partial class Scenarios
         new Scenario("marketplace-archive-code", MarketplaceArchiveCode, StillNpcs),
         new Scenario("marketplace-bag-ability-code", MarketplaceBagAbilityCode, StillNpcs),
         new Scenario("marketplace-sale-notice", MarketplaceSaleNotice, StillNpcs),
+        new Scenario("marketplace-bag-stacks", MarketplaceBagStacks, StillNpcs),
         new Scenario("marketplace-listing-refusal", MarketplaceListingRefusal, StillNpcs),
         new Scenario("marketplace-nontradeable", MarketplaceNonTradeable, StillNpcs),
         new Scenario("marketplace-checkout-refusal", MarketplaceCheckoutRefusal, StillNpcs),
