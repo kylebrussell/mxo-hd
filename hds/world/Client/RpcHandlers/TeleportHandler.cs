@@ -56,39 +56,53 @@ namespace hds
         /// spawned the player at the hardline, across districts too (actions_combat: Richland → Downtown →
         /// International).
         /// </summary>
+        internal static bool CanStartHardlineTeleport(WorldClient client)
+        {
+            if (client == null || client.playerData == null)
+                return false;
+            var data = client.playerData;
+            if (!data.getOnWorld() || data.DistrictIsLA() || data.isDead || data.duelDeath ||
+                data.worldChangePending || data.waitForRPCShutDown)
+                return false;
+            return !CombatManager.GetHandler(client).isCombatRunning;
+        }
+
         public void processHardlineTeleport(ref byte[] packet)
         {
-            if (packet.Length < 16)
+            WorldClient client = Store.currentClient;
+            if (packet == null || packet.Length < 16 || !CanStartHardlineTeleport(client))
             {
-                Output.WriteDebugLog("[HARDLINE] Teleport request too short");
+                Output.WriteDebugLog("[HARDLINE] Teleport request ignored (invalid state or too short)");
                 return;
             }
 
             uint sourceId=BitConverter.ToUInt32(packet,0), destinationId=BitConverter.ToUInt32(packet,8);
             if(sourceId==0 || sourceId>ushort.MaxValue ||
                 !HardlineRegistration.TryMap(BitConverter.ToUInt32(packet,4),out ushort sourceDIS) ||
-                sourceDIS!=Store.currentClient.playerData.getDistrictId() ||
+                sourceDIS!=client.playerData.getDistrictId() ||
                 HardlineNetwork.Get(sourceDIS,(ushort)sourceId)==null ||
-                !HardlineRegistration.Destination(Store.currentClient.playerData.getCharID(),BitConverter.ToUInt32(packet,12),destinationId,out ushort destDIS))return;
+                !HardlineRegistration.Destination(client.playerData.getCharID(),BitConverter.ToUInt32(packet,12),destinationId,out ushort destDIS))return;
             ushort sourceHL=(ushort)sourceId,destHL=(ushort)destinationId;
-            // This should do the magic - we just catch
-            CraftingSession.End(Store.currentClient);
-            MoveToHardline(Store.currentClient, destDIS, destHL);
-            Store.dbManager.WorldDbHandler.updateSourceHlForObjectTracking(sourceDIS, sourceHL,
-                Store.currentClient.playerData.lastClickedObjectId);
 
-#if DEBUG
-            ServerPackets serverPak = new ServerPackets();
-            serverPak.sendSystemChatMessage(Store.currentClient,
-                "User wants teleport from : HL ID: " + sourceHL.ToString() + " (DIS: " + sourceDIS.ToString() +
-                " ) TO HL ID: " + destHL.ToString() + " (DIS: " + destDIS.ToString() + ") ", "MODAL");
-#endif
+            CancelEmergencyJackout(client, notify: false);
+            EmoteHandler.ClearEmoteStance(client);
+            CraftingSession.End(client);
+            client.playerData.setOnWorld(false);
+            MissionPersistence.Save(client);
+            client.playerData.worldChangePending = true;
+
+            MoveToHardline(client, destDIS, destHL);
+            Store.dbManager.WorldDbHandler.updateSourceHlForObjectTracking(sourceDIS, sourceHL,
+                client.playerData.lastClickedObjectId);
+
+            Output.WriteDebugLog("[HARDLINE] Teleport from HL " + sourceHL + " (DIS " + sourceDIS +
+                ") to HL " + destHL + " (DIS " + destDIS + ")");
 
             // Tell client we want to unload the World
             PacketContent pak = new PacketContent();
             pak.AddUint16((UInt16) RPCResponseHeaders.SERVER_LOAD_RPC_RESET, 0);
-            Store.currentClient.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
-            Store.currentClient.FlushQueue();
+            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.FlushQueue();
         }
 
         public void processHardlineExitConfirm(ref byte[] packet)
@@ -390,18 +404,22 @@ namespace hds
         /// <summary>80 ff &lt;district u32&gt; &lt;hardline u32&gt;: the player picked a hardline in the Loading Area.</summary>
         public void ProcessLoadingAreaHardline(ref byte[] packet)
         {
-            if (packet.Length < 8 || !Store.currentClient.playerData.DistrictIsLA() || Store.currentClient.playerData.worldChangePending)
+            WorldClient client = Store.currentClient;
+            if (client == null || packet == null || packet.Length < 8 ||
+                !client.playerData.DistrictIsLA() || client.playerData.worldChangePending ||
+                client.playerData.waitForRPCShutDown)
             {
                 Output.WriteDebugLog("[LA] 80 ff ignored (not in the Loading Area or too short)");
                 return;
             }
 
-            if (!HardlineRegistration.Destination(Store.currentClient.playerData.getCharID(),BitConverter.ToUInt32(packet,0),BitConverter.ToUInt32(packet,4),out ushort district))return;
+            if (!HardlineRegistration.Destination(client.playerData.getCharID(),BitConverter.ToUInt32(packet,0),BitConverter.ToUInt32(packet,4),out ushort district))return;
             ushort hardline=(ushort)BitConverter.ToUInt32(packet,4);
             Output.WriteDebugLog("[LA] Leaving the Loading Area for district " + district + " hardline " + hardline);
 
-            MoveToHardline(Store.currentClient, district, hardline);
-            if (Store.currentClient.playerData.DistrictIsLA())
+            client.playerData.worldChangePending = true;
+            MoveToHardline(client, district, hardline);
+            if (client.playerData.DistrictIsLA())
             {
                 // Unknown hardline: updateLocationByHL found no row. Go back to the saved location instead of
                 // reloading the Loading Area forever.
@@ -411,8 +429,8 @@ namespace hds
 
             PacketContent pak = new PacketContent();
             pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_LOAD_RPC_RESET, 0);
-            Store.currentClient.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
-            Store.currentClient.FlushQueue();
+            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.FlushQueue();
         }
     }
 }
