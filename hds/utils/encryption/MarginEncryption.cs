@@ -30,15 +30,21 @@ namespace hds
 			tf.SetKey(TF_Key);
 		}
 
+		private MarginEncryption(byte[] sessionKey)
+		{
+			tf = new MxoTwofish();
+			crc32 = new Crc32();
+			TF_Key = sessionKey;
+			tf.SetKey(TF_Key);
+		}
+
 		/// <summary>
 		/// Margin's side of one login: a fresh random Twofish key. Margin sends it to the client under the account's RSA key
 		/// (CertConnectReply) and the world uses it for this character's UDP session (docs/ACCOUNTS.md).
 		/// </summary>
 		public static MarginEncryption ForNewSession()
 		{
-			var session = new MarginEncryption();
-			session.SetSessionKey(RandomNumberGenerator.GetBytes(16));
-			return session;
+			return new MarginEncryption(RandomNumberGenerator.GetBytes(16));
 		}
 
 		/// <summary>The client's side: use the key margin sent.</summary>

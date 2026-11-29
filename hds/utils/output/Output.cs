@@ -37,6 +37,7 @@ namespace hds
 		private static bool ProcessExitRegistered;
 
 		static int verbose = 0;
+		public static bool VerboseEnabled => verbose == 1;
 		// Environment-variable toggles to avoid per-packet disk I/O in production.
 		private static readonly bool EnablePacketLogs = GetEnvFlag("MXO_PACKET_LOG", false);
 		public static bool PacketLogsEnabled => EnablePacketLogs;

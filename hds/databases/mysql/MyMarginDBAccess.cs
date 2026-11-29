@@ -29,125 +29,228 @@ namespace hds.databases{
         }
 
 		private readonly string connectionString;
-		private DbParams dbParams;
 		
-		public MyMarginDBAccess(){
-
-            var config = Store.config;
-            dbParams = config.dbParams;
-			/* Params: Host, port, database, user, password */
-            connectionString = ("Server=" + config.dbParams.Host + ";" +
-                "Port=" + config.dbParams.Port + ";" +
-                "Database=" + config.dbParams.DatabaseName + ";" +
-                "User ID=" + config.dbParams.Username + ";" +
-                "Password=" + config.dbParams.Password + ";" +
-                "Pooling=true;");
-			
+		public MyMarginDBAccess() : this(MyAuthDBAccess.BuildConnectionString(Store.config.dbParams))
+		{
 		}
 
-		private MatrixDbContext CreateDbContext()
+		internal MyMarginDBAccess(string connectionString)
 		{
-			return MatrixDbContext.Create(dbParams);
+			this.connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
 		}
 
         public Character GetCharInfo(int charId)
         {
-	        using (MatrixDbContext dbContext = CreateDbContext())
+	        using (var connection = new MySqlConnection(connectionString))
 	        {
-		        return dbContext.Characters.AsNoTracking().SingleOrDefault(c => c.CharId == (ulong) charId);
+		        connection.Open();
+		        using (var cmd = connection.CreateCommand())
+		        {
+			        cmd.CommandText =
+				        "SELECT charId, userId, worldId, status, handle, firstName, lastName, background, " +
+				        "x, y, z, rotation, healthC, healthM, innerStrC, innerStrM, level, profession, trait_id, " +
+				        "alignment, pvpflag, conquest_points, exp, cash, repMero, repMachine, repNiobe, repEPN, " +
+				        "repCYPH, repGM, repZion, district, districtId, factionId, crewId, is_deleted, is_online, created " +
+				        "FROM characters WHERE charId = @charId LIMIT 2";
+			        cmd.Parameters.AddWithValue("@charId", (ulong)charId);
+			        using (var reader = cmd.ExecuteReader())
+			        {
+				        if (!reader.Read()) return null;
+				        var character = new Character
+				        {
+					        CharId = reader.GetUInt64(0),
+					        UserId = reader.GetUInt32(1),
+					        WorldId = reader.GetUInt16(2),
+					        Status = reader.GetByte(3),
+					        Handle = reader.IsDBNull(4) ? "" : reader.GetString(4),
+					        FirstName = reader.IsDBNull(5) ? "" : reader.GetString(5),
+					        LastName = reader.IsDBNull(6) ? "" : reader.GetString(6),
+					        Background = reader.IsDBNull(7) ? "" : reader.GetString(7),
+					        X = reader.GetFloat(8),
+					        Y = reader.GetFloat(9),
+					        Z = reader.GetFloat(10),
+					        Rotation = reader.GetInt32(11),
+					        HealthC = reader.GetInt32(12),
+					        HealthM = reader.GetInt32(13),
+					        InnerStrC = reader.GetInt32(14),
+					        InnerStrM = reader.GetInt32(15),
+					        Level = reader.GetInt32(16),
+					        Profession = reader.GetInt16(17),
+					        TraitId = reader.IsDBNull(18) ? (uint?)null : reader.GetUInt32(18),
+					        Alignment = reader.GetInt16(19),
+					        Pvpflag = reader.GetInt16(20),
+					        ConquestPoints = reader.GetInt32(21),
+					        Exp = reader.GetInt32(22),
+					        Cash = reader.GetInt32(23),
+					        RepMero = reader.GetInt32(24),
+					        RepMachine = reader.GetInt32(25),
+					        RepNiobe = reader.GetInt32(26),
+					        RepEpn = reader.GetInt32(27),
+					        RepCyph = reader.GetInt32(28),
+					        RepGm = reader.GetInt32(29),
+					        RepZion = reader.GetInt32(30),
+					        District = reader.IsDBNull(31) ? "" : reader.GetString(31),
+					        DistrictId = reader.GetUInt32(32),
+					        FactionId = reader.GetUInt32(33),
+					        CrewId = reader.GetUInt32(34),
+					        IsDeleted = reader.GetInt32(35),
+					        IsOnline = reader.GetSByte(36),
+					        Created = reader.IsDBNull(37) ? default : reader.GetDateTime(37)
+				        };
+				        if (reader.Read()) throw new InvalidOperationException("Multiple characters matched charId " + charId);
+				        return character;
+			        }
+		        }
 	        }
         }
 
         public Rsivalue LoadAppearance(int charId)
         {
-            using var dbContext = CreateDbContext();
-            return dbContext.Rsivalues.AsNoTracking().SingleOrDefault(rsi => rsi.Charid == charId);
+            using (var connection = new MySqlConnection(connectionString))
+            {
+                connection.Open();
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText =
+                        "SELECT charid, sex, body, hat, face, shirt, coat, pants, shoes, gloves, glasses, hair, " +
+                        "facialdetail, shirtcolor, pantscolor, coatcolor, shoecolor, glassescolor, haircolor, " +
+                        "skintone, tattoo, facialdetailcolor, leggins FROM rsivalues WHERE charid = @charId LIMIT 2";
+                    cmd.Parameters.AddWithValue("@charId", charId);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        if (!reader.Read()) return null;
+                        var rsi = new Rsivalue
+                        {
+                            Charid = reader.GetInt16(0),
+                            Sex = reader.GetInt16(1),
+                            Body = reader.GetInt16(2),
+                            Hat = reader.GetInt16(3),
+                            Face = reader.GetInt16(4),
+                            Shirt = reader.GetInt16(5),
+                            Coat = reader.GetInt16(6),
+                            Pants = reader.GetInt16(7),
+                            Shoes = reader.GetInt16(8),
+                            Gloves = reader.GetInt16(9),
+                            Glasses = reader.GetInt16(10),
+                            Hair = reader.GetInt16(11),
+                            Facialdetail = reader.GetInt16(12),
+                            Shirtcolor = reader.GetInt16(13),
+                            Pantscolor = reader.GetInt16(14),
+                            Coatcolor = reader.GetInt16(15),
+                            Shoecolor = reader.GetInt16(16),
+                            Glassescolor = reader.GetInt16(17),
+                            Haircolor = reader.GetInt16(18),
+                            Skintone = reader.GetInt16(19),
+                            Tattoo = reader.GetInt16(20),
+                            Facialdetailcolor = reader.GetInt16(21),
+                            Leggins = reader.GetInt16(22)
+                        };
+                        if (reader.Read()) throw new InvalidOperationException("Multiple rsivalues matched charId " + charId);
+                        return rsi;
+                    }
+                }
+            }
         }
 
         public List<MarginInventoryItem> LoadInventory(int charId)
         {
-	        using (MatrixDbContext dbContext = CreateDbContext())
+	        List<MarginInventoryItem> inventory = new List<MarginInventoryItem>();
+	        using (var connection = new MySqlConnection(connectionString))
 	        {
-		        var items = dbContext.Inventories.AsNoTracking().Where(i => i.CharId == (ulong) charId);
-		        List<MarginInventoryItem> Inventory = new List<MarginInventoryItem>();
-		        foreach (var inventoryItem in items)
+		        connection.Open();
+		        using (var cmd = connection.CreateCommand())
 		        {
-			        MarginInventoryItem item = new MarginInventoryItem();
-			        item.setItemID((uint) inventoryItem.Goid);
-			        item.setPurity((UInt16)inventoryItem.Purity);
-			        item.setAmount((UInt16)inventoryItem.Count);
-			        item.setSlot(inventoryItem.Slot);
-			        Inventory.Add(item);
+			        cmd.CommandText = "SELECT goid, purity, count, slot FROM inventory WHERE charId = @charId";
+			        cmd.Parameters.AddWithValue("@charId", (ulong)charId);
+			        using (var reader = cmd.ExecuteReader())
+			        {
+				        while (reader.Read())
+				        {
+					        MarginInventoryItem item = new MarginInventoryItem();
+					        item.setItemID(unchecked((uint)reader.GetInt64(0)));
+					        item.setPurity(unchecked((UInt16)reader.GetInt32(1)));
+					        item.setAmount(unchecked((UInt16)reader.GetInt32(2)));
+					        item.setSlot(reader.GetByte(3));
+					        inventory.Add(item);
+				        }
+			        }
 		        }
-
-		        return Inventory;
 	        }
+	        return inventory;
         }
 
         public string LoadAllHardlines()
         {
-	        using (MatrixDbContext dbContext = CreateDbContext())
+	        StringBuilder hexpacket = new StringBuilder(512);
+	        using (var connection = new MySqlConnection(connectionString))
 	        {
-		        var hardLines = dbContext.DataHardlines.AsNoTracking().ToList();
-
-		        StringBuilder hexpacket = new StringBuilder(hardLines.Count * 12);
-		        foreach (var hardline in hardLines)
+		        connection.Open();
+		        using (var cmd = connection.CreateCommand())
 		        {
-			        string districtHex =  StringUtils.bytesToString_NS(NumericalUtils.uint16ToByteArrayShort((UInt16)hardline.DistrictId));
-			        string hardlineHex = StringUtils.bytesToString_NS(NumericalUtils.uint16ToByteArray((UInt16)hardline.HardLineId,1));
-			        hexpacket.Append(districtHex).Append(hardlineHex).Append("0000");
+			        cmd.CommandText = "SELECT DistrictId, HardLineId FROM data_hardlines";
+			        using (var reader = cmd.ExecuteReader())
+			        {
+				        while (reader.Read())
+				        {
+					        UInt16 districtId = reader.GetUInt16(0);
+					        UInt16 hardLineId = reader.GetUInt16(1);
+					        string districtHex = StringUtils.bytesToString_NS(NumericalUtils.uint16ToByteArrayShort(districtId));
+					        string hardlineHex = StringUtils.bytesToString_NS(NumericalUtils.uint16ToByteArray(hardLineId, 1));
+					        hexpacket.Append(districtHex).Append(hardlineHex).Append("0000");
+				        }
+			        }
 		        }
-
-		        return hexpacket.ToString();
 	        }
+	        return hexpacket.ToString();
         }
 
         public List<MarginAbilityItem> LoadAbilities(int charId)
         {
-	        using (MatrixDbContext dbContext = CreateDbContext())
+	        List<MarginAbilityItem> abilities = new List<MarginAbilityItem>();
+	        using (var connection = new MySqlConnection(connectionString))
 	        {
-		        List<CharAbility> charAbilities =
-			        dbContext.CharAbilities.AsNoTracking()
-				        .Where(ca => ca.CharId == charId && ca.Slot < CharacterAttributes.FirstSlot)
-				        .OrderBy(ca => ca.Slot).ToList();
-
-		        List<MarginAbilityItem> abilities = new List<MarginAbilityItem>();
-		        foreach (var charAbility in charAbilities)
+		        connection.Open();
+		        using (var cmd = connection.CreateCommand())
 		        {
-			        MarginAbilityItem ability = new MarginAbilityItem();
-			        ability.setSlot((ushort) charAbility.Slot);
-			        ability.setAbilityID((Int32)charAbility.AbilityId);
-			        ability.setLevel((UInt16)charAbility.Level);
-			        ability.setLoaded(charAbility.IsLoaded);
-			        abilities.Add(ability);
+			        cmd.CommandText = "SELECT slot, ability_id, level, is_loaded FROM char_abilities WHERE char_id = @charId AND slot < @firstSlot ORDER BY slot";
+			        cmd.Parameters.AddWithValue("@charId", (uint)charId);
+			        cmd.Parameters.AddWithValue("@firstSlot", (int)CharacterAttributes.FirstSlot);
+			        using (var reader = cmd.ExecuteReader())
+			        {
+				        while (reader.Read())
+				        {
+					        MarginAbilityItem ability = new MarginAbilityItem();
+					        ability.setSlot(unchecked((ushort)reader.GetInt32(0)));
+					        ability.setAbilityID(unchecked((Int32)reader.GetInt64(1)));
+					        ability.setLevel(unchecked((UInt16)reader.GetUInt32(2)));
+					        ability.setLoaded(reader.GetBoolean(3));
+					        abilities.Add(ability);
+				        }
+			        }
 		        }
-
-		        return abilities;
 	        }
+	        return abilities;
         }
 
 
         public UInt32 getNewCharnameID(string handle, UInt32 userId)
         {
-	        using (MatrixDbContext dbContext = CreateDbContext())
+	        using (var connection = new MySqlConnection(connectionString))
 	        {
-		        var character =  dbContext.Characters.AsNoTracking().FirstOrDefault(c => c.Handle == handle && c.IsDeleted == 0);
-
-				int number=0;
-				if (character != null)
-				{
-					number = (int) character.CharId;
-				}
-
-				// It does exist... hence... invent a new one
-				if(number!=0){
-					return 0;
-				}
-            
-	            UInt32 charId = CreateNewCharacter(handle, userId,1);
-	            return charId;
+		        connection.Open();
+		        using (var cmd = connection.CreateCommand())
+		        {
+			        cmd.CommandText = "SELECT charId FROM characters WHERE handle = @handle AND is_deleted = 0 LIMIT 1";
+			        cmd.Parameters.AddWithValue("@handle", handle ?? "");
+			        object existing = cmd.ExecuteScalar();
+			        if (existing != null && existing != DBNull.Value && Convert.ToUInt64(existing) != 0)
+			        {
+				        return 0;
+			        }
+		        }
 	        }
-			
+
+	        return CreateNewCharacter(handle, userId, 1);
 		}
 		
         public UInt32 CreateNewCharacter(string handle,UInt32 userid,UInt32 worldId)=>ReserveCharacter(handle,userid,worldId);
@@ -222,12 +325,28 @@ namespace hds.databases{
 
         public Dictionary<byte, UInt16> LoadCharacterAttributes(int charId)
         {
-            using (MatrixDbContext dbContext = CreateDbContext())
+            var rows = new List<AttributeAllocation.Row>(5);
+            using (var connection = new MySqlConnection(connectionString))
             {
-                var slots=CharacterAttributes.All.Select(a=>(int)CharacterAttributes.SlotOf(a)).ToArray();
-                var rows=dbContext.CharAbilities.AsNoTracking().Where(ca=>ca.CharId==charId && slots.Contains(ca.Slot)).OrderBy(ca=>ca.Id).ToArray();
-                return AttributeAllocation.ReadValues(rows.Select(row=>new AttributeAllocation.Row(row.Id,row.Slot,row.AbilityId,row.Level)));
+                connection.Open();
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT id, slot, ability_id, level FROM char_abilities WHERE char_id = @charId AND slot IN (598,599,601,602,604) ORDER BY id";
+                    cmd.Parameters.AddWithValue("@charId", (uint)charId);
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            rows.Add(new AttributeAllocation.Row(
+                                reader.GetUInt32(0),
+                                reader.GetInt32(1),
+                                reader.GetInt64(2),
+                                reader.GetUInt32(3)));
+                        }
+                    }
+                }
             }
+            return AttributeAllocation.ReadValues(rows);
         }
 
         public void addAbility(Int32 abilityID, UInt16 slotID, UInt32 charID, UInt16 level, UInt16 is_loaded)
