@@ -654,32 +654,81 @@ namespace hds
 
         }
 
-        public void sendJackoutEffect(WorldClient client)
+        public const UInt32 JackoutStartedStringId = 0x2e000023u;
+        public const UInt32 JackoutCancelledStringId = 0x2e000025u;
+
+        /// <summary>
+        /// Retail own-view emergency jackout animation + AbandonedState=1 (34 bytes; proxy_027:4895 &amp;
+        /// while_jackout_process:690): <c>02 00 03 28 &lt;counter&gt; c0 00 74 00 10 &lt;pos 3xf32&gt; &lt;simMs u32&gt;
+        /// 80 80 80 80 80 80 10 01</c>.
+        /// </summary>
+        public static byte[] BuildJackoutEffect(byte counter, float x, float y, float z, UInt32 simMs)
         {
             PacketContent pak = new PacketContent();
+            pak.AddUint16(2, 1);
+            pak.AddByteArray(new byte[] { 0x03, 0x28, counter, 0xc0, 0x00, 0x74, 0x00, 0x10 });
+            pak.AddFloatLtVector3f(x, y, z);
+            pak.AddUint32(simMs, 1);
+            pak.AddByteArray(new byte[] { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x01 });
+            return pak.ReturnFinalPacket();
+        }
+
+        /// <summary>Other-view emergency jackout animation body for <see cref="PvpFlag.ToWatchers"/>.</summary>
+        public static byte[] BuildJackoutOtherEffect(byte counter, float x, float y, float z)
+        {
+            PacketContent pak = new PacketContent();
+            pak.AddByteArray(new byte[] { 0x01, 0x2a, counter, 0xc0, 0x00, 0x74, 0x00, 0x10, 0x00 });
+            pak.AddFloatLtVector3f(x, y, z);
+            return pak.ReturnFinalPacket();
+        }
+
+        /// <summary>
+        /// Retail own-view emergency jackout cancellation (11 bytes; while_jackout_process:1514):
+        /// clears Object12 self attribute 46 (<c>AbandonedState = 0</c>).
+        /// </summary>
+        public static byte[] BuildJackoutCancelSelf()
+        {
+            return new byte[] { 0x02, 0x00, 0x02, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00 };
+        }
+
+        /// <summary>
+        /// Retail localized system chat string-ID RPC (36 bytes; proxy_027:4898 &amp; while_jackout_process:690,1514):
+        /// <c>2e 07 00x11 &lt;stringId u32 LE&gt; 00x19</c>.
+        /// </summary>
+        public static byte[] BuildChatStringId(UInt32 stringId)
+        {
+            byte[] record = new byte[36];
+            record[0] = (byte)RPCResponseHeaders.SERVER_CHAT_MESSAGE_RESPONSE;
+            record[1] = 0x07;
+            BitConverter.GetBytes(stringId).CopyTo(record, 13);
+            return record;
+        }
+
+        public void sendJackoutEffect(WorldClient client)
+        {
             double x = 0; double y = 0; double z = 0;
             byte[] Ltvector3d = client.playerInstance.Position.getValue();
             NumericalUtils.LtVector3dToDoubles(Ltvector3d, ref x, ref y, ref z);
-            int rotation = (int)client.playerInstance.YawInterval.getValue()[0];
             float xPos = (float)x;
             float yPos = (float)y;
             float zPos = (float)z;
-            
-            pak.AddUint16(2,1); // ToDo: we should change this for other views ?
-            pak.AddHexBytes("032802C000740010");
-            pak.AddFloatLtVector3f(xPos,yPos,zPos);
-            pak.AddHexBytes("E93C991E8080808080801001000000"); // ToDo: analyze it more ?
+
+            byte counter = ++client.playerData.emoteCounter;
+            UInt32 simMs = (UInt32)(TimeUtils.GetSimTimeSeconds() * 1000);
             client.playerData.isJackoutInProgress = true;
-            client.messageQueue.addObjectMessage(pak.ReturnFinalPacket(),false);
+            client.messageQueue.addObjectMessage(BuildJackoutEffect(counter, xPos, yPos, zPos, simMs), false);
+            client.messageQueue.addRpcMessage(BuildChatStringId(JackoutStartedStringId));
+            client.FlushQueue();
+            PvpFlag.ToWatchers(client, BuildJackoutOtherEffect(counter, xPos, yPos, zPos));
         }
-        
 
         public void sendExitGame(WorldClient client)
         {
             PacketContent pak = new PacketContent();
-            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_JACKOUT_FINISH,0);
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_JACKOUT_FINISH, 0);
             pak.AddHexBytes("000000000000");
             client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.FlushQueue();
         }
 
 

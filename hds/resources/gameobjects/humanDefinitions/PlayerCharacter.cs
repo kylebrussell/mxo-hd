@@ -84,6 +84,8 @@ namespace hds
 					// Retail closes the Writer on an accepted position change, before the client sends 81 1a.
 					if (client.playerData.craftingSession != null && !Position.EqualsVector3d(state.X, state.Y, state.Z))
 						CraftingSession.End(client);
+					if (client.playerData.isJackoutInProgress && !Position.EqualsVector3d(state.X, state.Y, state.Z))
+						TeleportHandler.CancelEmergencyJackout(client, notify: true);
 					Position.SetVector3d(state.X, state.Y, state.Z);
                     MovementSampleQa.Record(client, state.X, state.Y, state.Z);
                     MissionProxyIntroduction.AcceptedPosition(Store.currentClient,state.X,state.Y,state.Z);
