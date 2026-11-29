@@ -231,6 +231,26 @@ Buying it leaves 200 Info, and the next search is empty. Headless QA
 covers the cached-row refusal and owner withdrawal. The Browse paging
 regression includes a hidden tap before the end of its first page.
 
+### Marketplace bag stacks
+
+A retained retail Code Bit 8 purchase (luizoe_recursion1, 09:37:36,
+July 30, 2009) has `5e 44 00 ab 1c 00 00 00 00 4c 00 01` and an
+`81 27` with the same descriptor. The buyer paid 20,000 Info for all
+20 bits. The stock Selling sender at `0x6204439d` supplies the bag slot
+and total asking price, with no separate quantity field.
+
+`81 2b` now escrows the whole stack for supported stackable items.
+The persisted listing amount byte is `(count - 1) * 4`. A purchase or
+de-list decodes it into the delivered inventory row in the same
+transaction as the wallet and sale changes. An invalid bag quantity is
+refused without incurring any fee.
+
+Use `marketplace-bag-stacks` from the Mara Central booth
+(17000,495,2300). In Loading Area list the bag 5 stack of 20 Code Bit 8
+for 20,000, then de-list it. The two 600 fees leave 48,800 Info. Buy the
+remaining stack of nine at 9,000 under Codes > Code Fragments > Code
+Bit. The bag should contain both stacks and 39,800 Info.
+
 ### Live Marketplace sale notice
 
 An online seller receives the stock `81 28` after a committed sale. The
