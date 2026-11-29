@@ -81,12 +81,15 @@ namespace hds
 				if (state.HasPosition)
 				{
 					WorldClient client = Store.currentClient;
+					bool moved = !Position.EqualsVector3d(state.X, state.Y, state.Z);
 					// Retail closes the Writer on an accepted position change, before the client sends 81 1a.
-					if (client.playerData.craftingSession != null && !Position.EqualsVector3d(state.X, state.Y, state.Z))
+					if (client.playerData.craftingSession != null && moved)
 						CraftingSession.End(client);
-					if (client.playerData.isJackoutInProgress && !Position.EqualsVector3d(state.X, state.Y, state.Z))
+					if (client.playerData.isJackoutInProgress && moved)
 						TeleportHandler.CancelEmergencyJackout(client, notify: true);
 					Position.SetVector3d(state.X, state.Y, state.Z);
+					if (moved)
+						TradeHandler.OnPositionChanged(client);
                     MovementSampleQa.Record(client, state.X, state.Y, state.Z);
                     MissionProxyIntroduction.AcceptedPosition(Store.currentClient,state.X,state.Y,state.Z);
 				}
