@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using hds.shared;
 
@@ -93,6 +93,10 @@ namespace hds
 
         public void processHardlineExitConfirm(ref byte[] packet)
         {
+            WorldClient client = Store.currentClient;
+            if (client == null || packet == null || packet.Length < 1)
+                return;
+
             ServerPackets packets = new ServerPackets();
             switch (packet[0])
             {
@@ -100,25 +104,50 @@ namespace hds
                     // Jack out at a hardline (after the 80 fb ... 00 prompt): retail sent 80 fd 00 00 00 00 00 00
                     // 0-1 s later in all 13 captured hardline jack-outs, no 30 s wait; the client then quits
                     // with 80 fe 00.
+                    CancelEmergencyJackout(client, notify: false);
                     Output.WriteDebugLog("[HARDLINE] Jack out at a hardline");
-                    packets.sendExitGame(Store.currentClient);
-                    Store.currentClient.FlushQueue();
+                    packets.sendExitGame(client);
                     break;
 
                 case 0x01:
                     // "Exit to Loading Area": retail answered 80 fd ... 01 00, the client confirmed with 80 fe 01
                     // and only then was the Loading Area loaded (see processGameFinish).
+                    CancelEmergencyJackout(client, notify: false);
                     Output.WriteDebugLog("[LA] Exit to the Loading Area requested at a hardline");
-                    Store.currentClient.messageQueue.addRpcMessage(ServerPackets.BuildJackoutToLoadingArea());
-                    Store.currentClient.FlushQueue();
+                    client.messageQueue.addRpcMessage(ServerPackets.BuildJackoutToLoadingArea());
+                    client.FlushQueue();
                     break;
 
                 case 0x02:
-                    Store.currentClient.playerData.isJackoutInProgress = true;
-                    Store.currentClient.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
-                    packets.sendJackoutEffect(Store.currentClient);
+                    if (!client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                        client.playerData.isDead || client.playerData.duelDeath ||
+                        client.playerData.worldChangePending || client.playerData.isJackoutInProgress)
+                        return;
+                    client.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
+                    packets.sendJackoutEffect(client);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Cancels an in-progress 30 s emergency jack-out. When <paramref name="notify"/> is true, sends the
+        /// retail own-view clear (<c>AbandonedState = 0</c>) and localized cancellation notice (<c>0x2e000025</c>).
+        /// </summary>
+        public static bool CancelEmergencyJackout(WorldClient client, bool notify = true)
+        {
+            if (client == null || client.playerData == null || !client.playerData.isJackoutInProgress)
+                return false;
+
+            client.playerData.isJackoutInProgress = false;
+            client.playerData.jackoutStartTime = 0;
+
+            if (notify && !client.IsBot && client.Alive && client.playerData.getOnWorld())
+            {
+                client.messageQueue.addObjectMessage(ServerPackets.BuildJackoutCancelSelf(), false);
+                client.messageQueue.addRpcMessage(ServerPackets.BuildChatStringId(ServerPackets.JackoutCancelledStringId));
+                client.FlushQueue();
+            }
+            return true;
         }
 
         /// <summary>Seconds between the jack-out request (80 fc 02) and the server's 80 fd finish in retail.</summary>
@@ -131,8 +160,13 @@ namespace hds
 
         public void processHardlineExitRequest()
         {
+            WorldClient client = Store.currentClient;
+            if (client == null || !client.playerData.getOnWorld() || client.playerData.isJackoutInProgress)
+                return;
+
+            client.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
             ServerPackets packets = new ServerPackets();
-            packets.sendJackoutEffect(Store.currentClient);
+            packets.sendJackoutEffect(client);
         }
 
         /// <summary>
@@ -141,6 +175,7 @@ namespace hds
         /// </summary>
         public static void ProcessBoothAction(WorldClient client, byte action, StaticWorldObject booth)
         {
+            CancelEmergencyJackout(client, notify: true);
             UInt16 district = (UInt16)client.playerData.getDistrictId();
             UInt16 hardline = NearestHardline(district, booth.pos_x, booth.pos_z);
             Output.WriteDebugLog("[HARDLINE] Booth " + booth.mxoStaticId + " action " + action + " -> hardline " + hardline +
@@ -312,6 +347,7 @@ namespace hds
         /// </summary>
         public static void GoToLoadingArea(WorldClient client)
         {
+            CancelEmergencyJackout(client, notify: false);
             SaveNearestHardlineAsLocation(client);
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);

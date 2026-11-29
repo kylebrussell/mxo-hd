@@ -51,6 +51,7 @@ namespace hds
         public static void Corpse(WorldClient player)
         {
             EmoteHandler.ClearEmoteStance(player);
+            TeleportHandler.CancelEmergencyJackout(player, notify: true);
             Play(player, Prone, Idle, NoAbility);
         }
         public static void Stand(WorldClient player) => Play(player, Standing, Idle, NoAbility);

@@ -81,6 +81,7 @@ namespace hds{
                 PosterBoxFloorProbe.Clear(resetClient);
                 AbilityAuras.Clear(resetClient, announce: false);
                 EmoteHandler.ClearEmoteStance(resetClient);
+                TeleportHandler.CancelEmergencyJackout(resetClient, notify: false);
                 resetClient.playerData.setOnWorld(false);
                 if (!resetClient.TransportFence.ApplyReset(resetEpoch, () =>
                 {
