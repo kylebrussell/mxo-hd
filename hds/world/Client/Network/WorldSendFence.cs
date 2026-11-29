@@ -10,7 +10,7 @@ internal sealed class WorldSendFence
     private long epoch;
     private bool resetPending;
 
-    public long Capture() { lock (sync) return epoch; }
+    public long Capture() => Interlocked.Read(ref epoch);
     // Observation only, not serialized execution. Read the epoch on both sides
     // so an entire reset/resume between reads cannot validate an older lifetime.
     public bool IsCurrent(long expected) => Interlocked.Read(ref epoch)==expected &&
@@ -41,7 +41,7 @@ internal sealed class WorldSendFence
     {
         lock (sync)
         {
-            if (reset) { epoch++; resetPending = true; }
+            if (reset) { Interlocked.Increment(ref epoch); Volatile.Write(ref resetPending, true); }
             publish();
         }
     }
@@ -50,7 +50,7 @@ internal sealed class WorldSendFence
     {
         lockTaken = false;
         Monitor.Enter(sync, ref lockTaken);
-        if (reset) { epoch++; resetPending = true; }
+        if (reset) { Interlocked.Increment(ref epoch); Volatile.Write(ref resetPending, true); }
     }
     public void Exit(bool lockTaken)
     {
@@ -67,7 +67,7 @@ internal sealed class WorldSendFence
     }
     public void Resume(long expected)
     {
-        lock (sync) if (expected == epoch) resetPending = false;
+        lock (sync) if (expected == epoch) Volatile.Write(ref resetPending, false);
     }
 }
 

@@ -357,8 +357,18 @@ namespace hds
             if (differentFloor && rejectUnmappedHeightDifference) return false;
             if (!Locate(district, x, y, z, out _) || !Locate(district, tx, ty, tz, out _)) return true;
             if (differentFloor) return false;
-            return SampleSightPath(x,y,z,tx,ty,tz,(sx,sy,sz) =>
-                Locate(district,sx,sy,sz,out var loc) && Math.Abs(loc.floorY-(sy-95)) <= 100);
+            double dx = tx - x, dy = ty - y, dz = tz - z;
+            int steps = Math.Max(1, (int)Math.Ceiling(Math.Sqrt(dx * dx + dz * dz) / 25));
+            for (int i = 1; i < steps; i++)
+            {
+                double f = (double)i / steps;
+                double sy = y + dy * f;
+                if (!Locate(district, x + dx * f, sy, z + dz * f, out var loc) || Math.Abs(loc.floorY - (sy - 95)) > 100)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         internal static bool SampleSightPath(double x,double y,double z,double tx,double ty,double tz,Func<double,double,double,bool> covered)

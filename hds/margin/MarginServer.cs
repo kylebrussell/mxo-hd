@@ -146,6 +146,16 @@ namespace hds
                     Output.WriteLine("Margin listener stopped unexpectedly.");
                     break;
                 }
+                catch (Exception ex)
+                {
+                    if (!mainThreadWorking)
+                    {
+                        break;
+                    }
+
+                    Output.WriteLine("Margin listener unexpected error: " + ex.Message);
+                    continue;
+                }
 
                 if (!mainThreadWorking)
                 {

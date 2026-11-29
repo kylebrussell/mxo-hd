@@ -526,7 +526,17 @@ namespace hds
                 pos2 = BinaryPrimitives.ReadUInt32LittleEndian(posSpan.Slice(8, 4));
             }
 
-            AddOrCoalesceMovementCore(viewId, newFlags, state.Action, state.Yaw, hasPos, pos0, pos1, pos2);
+            AddOrCoalesceMovementCore(
+                viewId,
+                newFlags,
+                state.Action.HasValue,
+                state.Action ?? 0,
+                state.Yaw.HasValue,
+                state.Yaw ?? 0,
+                hasPos,
+                pos0,
+                pos1,
+                pos2);
         }
 
         /// <summary>Zero-allocation overload reading float coordinate bits directly from <see cref="SelfViewUpdate"/>.</summary>
@@ -545,7 +555,17 @@ namespace hds
                 pos2 = BitConverter.SingleToUInt32Bits(state.Z);
             }
 
-            AddOrCoalesceMovementCore(viewId, newFlags, state.Action, state.Yaw, hasPos, pos0, pos1, pos2);
+            AddOrCoalesceMovementCore(
+                viewId,
+                newFlags,
+                state.Action.HasValue,
+                state.Action ?? 0,
+                state.Yaw.HasValue,
+                state.Yaw ?? 0,
+                hasPos,
+                pos0,
+                pos1,
+                pos2);
         }
 
         /// <summary>Zero-allocation overload reading movement fields directly from value-type <see cref="SelfViewUpdateValue"/>.</summary>
@@ -566,15 +586,24 @@ namespace hds
             AddOrCoalesceMovementCore(
                 viewId,
                 newFlags,
-                state.HasAction ? (byte?)state.Action : null,
-                state.HasYaw ? (byte?)state.Yaw : null,
+                state.HasAction,
+                state.Action,
+                state.HasYaw,
+                state.Yaw,
                 hasPos,
                 pos0,
                 pos1,
                 pos2);
         }
 
-        private void AddOrCoalesceMovementCore(ushort viewId, byte newFlags, byte? action, byte? yaw, bool hasPos, uint pos0, uint pos1, uint pos2)
+        /// <summary>Fast broadcast overload using movement flags and IEEE-754 coordinate bits precomputed once per broadcast.</summary>
+        internal void AddOrCoalesceMovement(ushort viewId, byte newFlags, bool hasAction, byte action, bool hasYaw, byte yaw, bool hasPos, uint pos0, uint pos1, uint pos2)
+        {
+            if (newFlags == 0) return;
+            AddOrCoalesceMovementCore(viewId, newFlags, hasAction, action, hasYaw, yaw, hasPos, pos0, pos1, pos2);
+        }
+
+        private void AddOrCoalesceMovementCore(ushort viewId, byte newFlags, bool hasAction, byte action, bool hasYaw, byte yaw, bool hasPos, uint pos0, uint pos1, uint pos2)
         {
             lock (ObjectMessagesQueue.SyncRoot)
             {
@@ -587,8 +616,8 @@ namespace hds
                 if (pendingMovementByView.TryGetValue(viewId, out SequencedMessage existing) && !existing.isSent)
                 {
                     existing.MovementFlags = (byte)(existing.MovementFlags | newFlags);
-                    if (action.HasValue) existing.MovementAction = action.Value;
-                    if (yaw.HasValue) existing.MovementYaw = yaw.Value;
+                    if (hasAction) existing.MovementAction = action;
+                    if (hasYaw) existing.MovementYaw = yaw;
                     if (hasPos)
                     {
                         existing.MovementPos0 = pos0;
@@ -603,7 +632,7 @@ namespace hds
                 if (movementPool != null && movementPool.Count > 0)
                 {
                     message = movementPool.Pop();
-                    message.ResetForMovement(viewId, newFlags, action ?? 0, yaw ?? 0, pos0, pos1, pos2);
+                    message.ResetForMovement(viewId, newFlags, hasAction ? action : (byte)0, hasYaw ? yaw : (byte)0, pos0, pos1, pos2);
                 }
                 else
                 {
@@ -611,8 +640,8 @@ namespace hds
                     {
                         MovementViewId = viewId,
                         MovementFlags = newFlags,
-                        MovementAction = action ?? 0,
-                        MovementYaw = yaw ?? 0,
+                        MovementAction = hasAction ? action : (byte)0,
+                        MovementYaw = hasYaw ? yaw : (byte)0,
                         MovementPos0 = pos0,
                         MovementPos1 = pos1,
                         MovementPos2 = pos2

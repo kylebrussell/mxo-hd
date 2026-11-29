@@ -7,10 +7,11 @@ namespace hds
     public static class MovementSampleQa
     {
         public const string Mode = "MXO_MOVE_SAMPLE_QA";
+        private static readonly bool Enabled = Environment.GetEnvironmentVariable(Mode) == "1";
 
         internal static void Record(WorldClient client, float x, float y, float z)
         {
-            if (Environment.GetEnvironmentVariable(Mode) != "1")
+            if (!Enabled)
                 return;
 
             var data = client.playerData;
