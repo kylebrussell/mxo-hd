@@ -84,7 +84,7 @@ The headless `startup-rpc-ack-grace` check holds the ACK at `1/01` for
 
 | Request | Name / purpose | Evidence | Server today | Impact |
 |---|---|---|---|---|
-| `28` | Chat line (ChatType, bShout, Text, RoomName, ChatHandle). ChatType 18 would be a room line (`/room`, which the client doesn't register) | D, C 1052 | handled; room lines (new) go to everyone in the room, as `2e` type 18 | high |
+| `28` | Chat line (ChatType, bShout, Text, RoomName, ChatHandle). ChatType 18 would be a room line (`/room`, which the client doesn't register) | D, C 1052 | handled; `bShout` is preserved on `2e` (`2e 10 01`), area/emote lines are scoped to same-district nearby listeners (`<= 50 m`), shouts reach the whole district, and room lines go to everyone in the room as `2e` type 18 | high |
 | `28` type `0x20` | Free-text emote: `/e`, `/em` and `/emote` (string ids `2e00000c`..`e`; command switch case `0x62257495` builds the `28` with ChatType `0x20`) | D | handled: no group routing, so it is relayed to other players as `2e` type `0x20`, like an area line | low |
 | `29` | Tell (TargetName, Text, bEchoOnly, ChatHandle) | D, C 81 | handled | high |
 | `30` | Emote (EmoteID, TargetID): every emote; an interactive one (`/hug` and 16 more) asks the target | D, C 24 | handled: the player's own view, and now other players' views (new); a paired one sends `31` to the target (new) | medium |

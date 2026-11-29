@@ -42,12 +42,9 @@ namespace hds
                 }
                 else
                 {
-                    // Not a Param - lets distribute the Message throw our Area
+                    // Area say (28 10 00), shout (28 10 01), or free-text emote (28 20 00).
                     ServerPackets pak = new ServerPackets();
-                    pak.SendChatMessage(Store.currentClient, text, Store.currentClient.playerData.getCharID(), StringUtils.charBytesToString_NZ(Store.currentClient.playerInstance.CharacterName.getValue()), typeId);
-                    // ToDo: Send the ChatMessage to the Scope of Players
-
-                    
+                    pak.SendChatMessage(Store.currentClient, text, Store.currentClient.playerData.getCharID(), StringUtils.charBytesToString_NZ(Store.currentClient.playerInstance.CharacterName.getValue()), typeId, line.IsShout);
                 }
             }
 
