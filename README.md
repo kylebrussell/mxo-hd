@@ -1,49 +1,45 @@
 # Hardline Dreams - Matrix Online Server Emulator
 
-**A modernized .NET 8.0 implementation of the Matrix Online server emulator**
-
-[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
-[![License](https://img.shields.io/badge/license-Check%20repo-blue)](LICENSE)
+**An actively developed, .NET 8.0 Matrix Online (7.6005) server emulator**
 
 ---
 
 ## About This Project
 
-This is a **modernized fork** of the [Hardline Dreams](https://github.com/hdneo/mxo-hd) Matrix Online server emulator, updated for current development practices and cross-platform compatibility.
+This is an actively maintained, modernized fork of the [Hardline Dreams](https://github.com/hdneo/mxo-hd) Matrix Online server emulator, rebuilt for cross-platform .NET 8.0 development, real **7.6005** client compatibility, broad gameplay parity, and automated testing.
 
-**What is Matrix Online?** The Matrix Online (MxO) was an MMORPG set in the Matrix universe that ran from 2005-2009. This server emulator aims to preserve and recreate the game experience.
+**What is Matrix Online?** The Matrix Online (MxO) was an MMORPG set in the Matrix universe that ran from 2005–2009. This server emulator aims to preserve and recreate the game experience using retail packet captures, client data analysis, and live verification against the stock client.
 
-### Why This Fork?
+### Highlights
 
-The original Hardline Dreams project laid excellent groundwork but hasn't been actively maintained since ~2020. This fork brings the codebase into 2024+ with:
+- ✅ **.NET 8.0 LTS & Cross-Platform** — Build and run on macOS, Linux, and Windows with standard `dotnet` CLI tooling and Docker MySQL
+- ✅ **Real 7.6005 Client Support** — Verified end-to-end against the stock 7.6005 client with a launcher key-patching script and setup guide
+- ✅ **Broad Gameplay Parity** — 543 of 561 audited abilities marked `done`, 469 mission XMLs, PvP & duels, crafting, central storage, vendors/marketplace/trade, subways, hardlines, and full social systems
+- ✅ **Hardened Account & Auth Layer** — PBKDF2-HMAC-SHA256 password storage, per-account RSA keys, per-login session keys, login throttling, and stock-launcher refusal dialogs
+- ✅ **Automated Verification & Scale Testing** — 3,700+ unit tests in CI, 200+ headless protocol scenarios, native QA fixture harness, and authenticated load testing to 200 concurrent moving clients
 
-- ✅ **.NET 8.0 LTS** - Upgraded from .NET Core 3.1 (now EOL)
-- ✅ **Cross-platform** - Build and run on macOS, Linux, and Windows
-- ✅ **Docker support** - One-command MySQL database setup
-- ✅ **Modern tooling** - Works with Rider, VS Code, Visual Studio 2022+
-- ✅ **CLI workflow** - Use standard `dotnet` commands
-- ✅ **Better documentation** - Comprehensive setup guides for all platforms
+---
 
 ## Quick Start
 
 ### Prerequisites
 
 - [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) or later
-- MySQL 8.0 (or use Docker - see below)
-- Matrix Online client (CR2 or CR1)
+- MySQL 8.0 (or Docker — see below)
+- Matrix Online client (`7.6005` / CR2; legacy CR1 code paths also exist)
 
-### Option 1: Docker Setup (Recommended for macOS/Linux)
+### Option 1: Docker Smoke Setup (Recommended for macOS/Linux)
 
 ```bash
 # Clone the repository
 git clone https://github.com/kylebrussell/mxo-hd.git
 cd mxo-hd
 
-# Start MySQL, build, test, and verify the server reaches ready state
+# Start MySQL, restore, build, run unit tests, and verify server readiness
 scripts/smoke-local.sh
 ```
 
-**See the detailed [macOS Setup Guide](docs/SETUP-macOS.md) for complete instructions.**
+**See the [macOS Setup Guide](docs/SETUP-macOS.md) for complete platform instructions.**
 
 ### Option 2: Manual Setup
 
@@ -62,10 +58,11 @@ mysql -u mxo -p reality_hd < SQL/reality_hd.sql
 **2. Configure and build:**
 ```bash
 cp Config.xml.dist Config.xml
-# Edit Config.xml with your database settings
+cp WorldConfig.xml.dist WorldConfig.xml
+# Edit Config.xml and WorldConfig.xml with your database and world settings
 
-dotnet restore
-dotnet build
+dotnet restore hds.sln
+dotnet build hds.sln
 ```
 
 **3. Run the server:**
@@ -73,67 +70,91 @@ dotnet build
 dotnet run --project "hds/Hardline Dreams MxO server.csproj"
 ```
 
-**Success!** When you see `"I am running :D"`, the server is ready.
+When the server finishes booting and prints its ready banner (`Im'running :D`), the Auth, Margin, and World listeners are active.
+
+---
 
 ## Current Features & State
 
-This emulator is a **work-in-progress** and implements partial functionality of the original Matrix Online game.
+This emulator is an ongoing preservation effort with broad playable coverage across core MxO systems. Many flows are **native-verified** against the real 7.6005 client; see [docs/GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md) for the live verification ledger.
 
 ### Implemented Features
 
-| Feature | Status | Notes |
-|---------|--------|-------|
-| **Authentication** | ✅ Working | Login server functional |
-| **Character Creation/Selection** | ✅ Working | Margin server operational |
-| **Multi-player Support** | ⚠️ Partial | Players can see each other, chat works |
-| **Hardlines (Teleportation)** | ✅ Working | Teleporting between locations works well |
-| **Movement & Navigation** | ✅ Working | Basic player movement |
-| **Inventory System** | ⚠️ Partial | Can equip items, stackables need work |
-| **Ability System** | ⚠️ Partial | Loadout changes work, some bugs with multiple abilities |
-| **Vendors** | ⚠️ Partial | Buying deducts decoded prices, selling needs packet-format research |
-| **Combat System** | ✅ Working | Melee & ranged combat, tactics, death/respawn, loot |
-| **NPCs/Mobs** | ✅ Working | Spawn, move, fight back, die, drop loot |
-| **Doors & Static Objects** | ⚠️ Partial | Can open doors (requires data files) |
-| **Mission System** | 🚧 Early stage | Basic framework only |
-| **Crews & Factions** | 🚧 Early stage | Creation works, management incomplete |
-| **Hyperjump** | ⚠️ Needs work | Implemented but height calculations are off |
-| **Friend List** | ⚠️ Untested | Code exists, needs testing |
+| System | Status | Notes |
+|---|---|---|
+| **Auth & Accounts** | ✅ Working | Login, signup service, PBKDF2-HMAC-SHA256 hashing (auto-migrating legacy MD5), per-account RSA & per-login session keys, lockout throttling, and stock-launcher refusal dialogs ([ACCOUNTS.md](docs/ACCOUNTS.md)) |
+| **Character Creation & Selection** | ✅ Working | Margin server operational, personality/appearance support, tutorial handoff to Richland |
+| **Abilities** | ✅ Working | **543 of 561** abilities marked `done` in [ABILITY-PARITY.csv](docs/ABILITY-PARITY.csv) (5 partial, 6 cosmetic, 6 inaccessible, 1 missing); includes combat styles, buffs/debuffs, Spy stealth/detection ([STEALTH.md](docs/STEALTH.md)), and Coder simulacra/pets ([CODER-PETS.md](docs/CODER-PETS.md)) |
+| **Combat System (PvE & PvP)** | ✅ Working | Melee interlock & ranged combat, tactics, Inner Strength, named special-move choreography, Determination mitigation, stealth openers, shared multi-attacker NPC combat, death/resurrection, and loot ([COMBAT-DEPTH.md](docs/COMBAT-DEPTH.md)) |
+| **PvP & Duels** | ✅ Working | Native-verified PvP flagging (`/pvp`, PvP zones, org rules), interlock & ranged PvP fights, and full duel lifecycle (challenge, accept/decline, surrender, defeat, reconstruction) ([PVP.md](docs/PVP.md)) |
+| **Missions** | ✅ Working | **469 mission XMLs** (`data/missions/`) covering Zion, Machines, and Merovingian story chains plus generated interior missions with navmesh-validated placement, elevators, escorts, late arrivals, and persistence ([MISSIONS.md](docs/MISSIONS.md)) |
+| **Vendors, Marketplace & Trade** | ✅ Working | Native-verified vendor buy, sell, appraise, buyback, and recycle (41,788 `VendorPrice` rows, atomic SQL transactions; [VENDOR-ECONOMY.md](docs/VENDOR-ECONOMY.md)), Marketplace search/list/buy, and player-to-player **Secure Trade** ([SECURE-TRADE.md](docs/SECURE-TRADE.md)) |
+| **Inventory, Crafting & Central Storage** | ✅ Working | Equipment, stack splitting/merging/consumption, **Code Crafting** (38,663 cookbook recipes, Code Writer, Decompile, Compile), hardline Code Storage upload, and Loading Area **Central Storage** ([CRAFTING.md](docs/CRAFTING.md), [CENTRAL-STORAGE.md](docs/CENTRAL-STORAGE.md)) |
+| **Travel (Hardlines, Subways, Hyper-Jump)** | ✅ Working | Complete `.hdl` hardline network & Loading Area reconstruction, native-verified **Subways** (44 connectors / 11 lines), and repaired **Hyper-Jump** resource, timing, landing, and mid-flight redirect handling ([WORLD-DATA.md](docs/WORLD-DATA.md), [HYPERJUMP-RESOURCE-RECORDS.md](docs/HYPERJUMP-RESOURCE-RECORDS.md)) |
+| **Social (Teams, Crews, Factions, Mail)** | ✅ Working | Native-verified Teams, Crews (recruit/ranks/First Mate/chat), Factions (founding/ranks/`/fc` chat), paired emotes (`/hug`, etc.), in-game Email, Ignore list, and AFK presence ([GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md)) |
+| **World & NPCs** | ✅ Working | Deduplicated ambient city population (~5,560 NPCs from 13,141 source rows), retail-calibrated chase/wander speeds, 4,288 `.metr` sectors across 19 worlds, and smoke-loaded static/nav data across 14 construct maps ([WORLD-DATA.md](docs/WORLD-DATA.md)) |
+| **Client Protocol Coverage** | ✅ Broad | **120 handled / 14 partial / 0 wrong** out of 166 tracked 7.6005 client actions (19 never sent by 7.6005, 13 low-impact/deferred), reliable ordered RPC resends, and stock world-reset receipts ([CLIENT-ACTIONS.md](docs/CLIENT-ACTIONS.md)) |
+| **Performance & Scale** | ✅ Tested | Spatial grids, lock-free broadcast snapshots, indexed views, and per-pass visibility optimizations — verified passing at **200 concurrent authenticated dense moving clients** with 0 ping timeouts ([SCALE-MOVEMENT.md](docs/SCALE-MOVEMENT.md)) |
 
-### Combat System Details
+### Combat, Ability & PvP Highlights
 
-The combat system has been significantly overhauled with a complete rewrite:
+- **Interlock & Ranged Combat** — Bidirectional melee and firearm combat with optimal range falloff, Rock-Paper-Scissors tactics (Speed/Power/Grab), Inner Strength drain/recovery, and 100+ visual FX
+- **Ability Depth** — 543/561 audited abilities done across Martial Artist, Operative/Spy, and Hacker/Coder trees, including Spy stealth/detection contests, Coder simulacra/pets (Remote Proxy, Logic/Patch Daemons, orders, buffs, Detonate/Drain), Determination debuff mitigation, and named special-move choreography
+- **PvP & Duels** — Client-rule-aligned opponent eligibility (`PvPServer` modes, safe levels, org rules, PvP zones), `/pvp` flagging, full duel flow, and death/resurrection presentation
+- **Shared Multi-Attacker NPCs** — Multiple players can engage the same NPC with shared health, retaliation cadence, and single-claim death/loot/XP accounting
 
-- **Bidirectional Combat** - Players attack mobs, mobs fight back with damage calculations
-- **Melee & Ranged** - Both close combat and gun combat fully functional
-- **Distance-Based Damage** - Ranged attacks have optimal range (5-30m) with falloff
-- **Combat Tactics** - Rock-paper-scissors system (Speed/Power/Grab) affects damage
-- **Inner Strength** - IS drains during combat and when changing tactics
-- **Death & Respawn** - Both player and mob death handled; respawn via hardline
-- **Loot System** - Mobs drop money based on level when killed
-- **Visual FX** - 100+ combat effects with hit animations from multiple angles
-
-See [docs/COMBAT-SYSTEM-ROADMAP.md](docs/COMBAT-SYSTEM-ROADMAP.md) for technical details.
+See [docs/ABILITY-AUDIT.md](docs/ABILITY-AUDIT.md), [docs/COMBAT-DEPTH.md](docs/COMBAT-DEPTH.md), [docs/COMBAT-SYSTEM-ROADMAP.md](docs/COMBAT-SYSTEM-ROADMAP.md), and [docs/PVP.md](docs/PVP.md) for technical details.
 
 ### Technical Architecture
 
-**Server Components:**
-- **Auth Server** (Port 10000) - Handles login authentication
-- **Margin Server** (Port 10001) - Character selection and creation
-- **World Server** (Port 10002) - Main game world
+**Server Components & Default Ports** (see [NetworkBind.cs](hds/utils/NetworkBind.cs)):
+- **Auth Server** — TCP `11000` (override: `MXO_AUTH_PORT`) — Login authentication, key exchange, and account lookup
+- **Margin Server** — TCP `10000` (override: `MXO_MARGIN_PORT`) — Character selection, creation, and initial loadout/recipe blocks
+- **World Server** — UDP `10000` (override: `MXO_WORLD_PORT`) — Main game world, reliable RPCs, views, combat, and missions
+- **Console Socket** — TCP `55557` (override: `MXO_CONSOLE_PORT`) — Server management socket
+- **Bind Address** — All interfaces by default (override: `MXO_BIND_ADDRESS`, e.g., `127.0.0.1` for local play)
 
-**Key Features:**
-- Entity/View system with internal entity IDs for static and dynamic objects
-- Message queue system for RPC and object-related messages with resend until ACK
-- Encryption interface for flexibility (currently using EnigmaLib)
-- Support for CR1 and CR2 client versions
+**Core Systems:**
+- Entity/View system with spatial indices and indexed per-player view lists for static and dynamic objects
+- Reliable ordered RPC resend queue (`MessageQueue`) with ACK tracking and stock world-reset receipt handling
+- Pluggable encryption layer (Twofish/RSA auth + per-login session keys for margin and world)
+- Automated CI ability audit and packet-research pipelines
+
+---
+
+## Client Setup (7.6005)
+
+Connecting the real Matrix Online **7.6005** client requires two adjustments (detailed step-by-step in [docs/CLIENT-SETUP-PLAN.md](docs/CLIENT-SETUP-PLAN.md)):
+
+1. **Patch `launcher.exe` with this server's RSA root key:**
+   ```bash
+   python3 scripts/patch-client-launcher.py /path/to/MxO/launcher.exe
+   ```
+   Back up the stock `launcher.exe` and replace it with the generated `launcher_hd.exe` (keep the filename `launcher.exe`).
+2. **Point the client at the local server in `autoexec.cfg`** (not `useropts.cfg`, which the temp copy cannot resolve by relative path):
+   ```ini
+   UseLaunchPad = 0
+   AuthServerDNSName = "localauth.mxoemu.info"
+   MarginServerDNSSuffix = ".local.mxoemu.info"
+   ```
+   Public DNS already resolves `localauth.mxoemu.info` and `*.local.mxoemu.info` to `127.0.0.1` for same-machine play; add hosts-file entries only when connecting from another machine or VM.
+3. **Launch the client** with:
+   ```text
+   launcher.exe -nopatch -noeula
+   ```
+   *(Never pass `-clone` directly; the launcher spawns its own cloned copy.)*
+
+See [docs/CLIENT-SETUP-PLAN.md](docs/CLIENT-SETUP-PLAN.md) for Windows/VM notes, troubleshooting, and optional local dev flags (`MXO_PACKET_LOG=1`, `MXO_DEV_ANY_PASSWORD=1`).
+
+---
 
 ## In-Game Commands
 
-Once connected to the server, you can use these admin commands (prefix with `?`):
+Admin and developer chat commands use the `?` prefix. Most developer/QA shortcuts are **disabled by default** and require starting the server with `MXO_DEV_COMMANDS=1` (and restricted GM inspection RPCs require `MXO_GM_CHARACTER_IDS=<charIds>`).
 
 | Command | Description | Example |
-|---------|-------------|---------|
-| `?org <OrgId>` | Change organization/alignment (0-3) | `?org 1` |
+|---|---|---|
+| `?org <OrgId>` | Change organization/alignment (0–3) | `?org 1` |
 | `?rep <OrgName> <Amount>` | Set faction reputation | `?rep zion 120` |
 | `?gotopos X Y Z` | Teleport to coordinates | `?gotopos 100 50 200` |
 | `?spawngameobject <GoId>` | Spawn a game object at your location | `?spawngameobject 1234` |
@@ -142,102 +163,114 @@ Once connected to the server, you can use these admin commands (prefix with `?`)
 | `?playanim <animId>` | Play an animation | `?playanim 42` |
 | `?spawndatanode` | Spawn a data node | `?spawndatanode` |
 
-## Development
+Additional dev-only commands (`MXO_DEV_COMMANDS=1`) such as `?additem`, `?compile`, `?pet`, `?tradebot`, `?tp`, `?stuck`, `?sector`, and `?clientactions` are available for local QA and documented in their respective subsystem docs under `docs/`.
 
-### IDEs & Tools
+---
 
-- **JetBrains Rider** - Excellent C# IDE with full cross-platform support
-- **Visual Studio Code** - With C# Dev Kit extension
-- **Visual Studio 2022** - Windows/Mac
+## Development & Testing
 
 ### Project Structure
 
-```
+```text
 mxo-hd/
-├── hds/                          # Main server source
-│   ├── auth/                     # Authentication server
-│   ├── margin/                   # Character selection server
-│   ├── world/                    # Game world server
-│   ├── databases/                # Database access layer
-│   └── ...
-├── SQL/                          # Database schema
-├── docs/                         # Documentation
-│   ├── SETUP-macOS.md           # macOS setup guide
-│   ├── SETUP.MD                 # General setup
+├── .github/workflows/           # GitHub Actions CI (build, unit tests, ability audit bundle)
+├── hds/                         # Main server source
+│   ├── accounts/                # Password hashing, signup, throttling, per-account keys
+│   ├── auth/                    # Authentication server (TCP 11000)
+│   ├── margin/                  # Character selection server (TCP 10000)
+│   ├── world/                   # Game world server (UDP 10000), RPC handlers, combat, missions
+│   └── databases/               # MySQL / EF data access layer
+├── data/                        # Tracked world data: 469 mission XMLs, navmesh, NPCs, recipes,
+│                                # hardlines, subways, sector properties, vendor prices, statics
+├── SQL/                         # MySQL database schema (reality_hd.sql)
+├── tests/
+│   └── hds.Tests/               # 559 unit test files (3,700+ test methods)
+├── tools/
+│   ├── HeadlessClient/          # 211 automated protocol scenarios & --mission-sweep
+│   ├── NativeQa/                # 663 disposable fixture modes for real 7.6005 client QA
+│   ├── LoadTest/                # Authenticated idle/moving/world-NPC scale test harness
+│   ├── AbilityAudit/            # Executable ability coverage inventory generator
+│   ├── PacketResearch/          # Packet corpus & RPC map analyzer
+│   ├── NpcCatalog/              # NPC catalog tooling
+│   └── RealClient/              # Real-client harness utilities
+├── research/                    # Ability evidence, combat/world data extractors, packet dumps
+├── scripts/                     # Smoke test, launcher patcher, cookbook exporter, load tests
+├── docs/                        # 250+ architecture, protocol, QA, and system documents
 ├── docker-compose.yml           # MySQL Docker setup
-└── Config.xml.dist              # Configuration template
+├── Config.xml.dist              # Main configuration template
+└── WorldConfig.xml.dist         # World configuration template
 ```
 
-### Building for Different Configurations
+### Building & Running Verification Suites
 
 ```bash
-# Debug build (default)
-dotnet build
+# Build the full solution (Debug or Release)
+dotnet build hds.sln
+dotnet build hds.sln -c Release
 
-# Release build
-dotnet build -c Release
-
-# Clean build
-dotnet clean && dotnet build
-
-# Run tests (if any)
-dotnet test
+# Run the unit test suite (3,700+ tests)
+dotnet test hds.sln
 
 # Full local smoke test with Docker MySQL
 scripts/smoke-local.sh
 
-# Lightweight UDP load test against a running world server
+# Run authenticated scale load test (see docs/SCALE-MOVEMENT.md)
 scripts/load-test.sh --clients 50 --messages 20
+
+# Generate a fresh local ability audit report (see docs/ABILITY-AUDIT.md)
+dotnet run --project tools/AbilityAudit
+python3 research/abilities/build_audit.py --output-dir artifacts/ability-audit
 ```
 
 ### Contributing
 
-This fork is actively maintained by Kyle Russell. Please open issues and pull requests against this repository.
+This fork is actively maintained by Kyle Russell. Issues and pull requests are welcome! Areas where help is especially valuable:
 
-Contributions are welcome! This is a preservation and modernization effort. Areas that need work:
-
-- **Mission system** - Needs major development
-- **Vendor system** - Selling items still needs packet-format research
-- **Combat abilities** - Wire special abilities to combat system
-- **Combat animations** - Sync attack animations with damage timing
-- **Testing** - Many features are untested
-- **Documentation** - Always can be improved
-- **Client compatibility** - Both CR1 and CR2 client support
+- **Remaining ability parity** — Closing the last 5 partial abilities and remaining edge cases ([docs/ABILITY-AUDIT.md](docs/ABILITY-AUDIT.md))
+- **Unrecovered protocol actions** — Researching remaining ignored/partial RPCs such as hovercraft and faction constructs ([docs/IGNORED-CLIENT-ACTIONS.md](docs/IGNORED-CLIENT-ACTIONS.md))
+- **Native 7.6005 QA** — Verifying remaining `headless-only` paths in the real client ([docs/GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md))
+- **Construct worlds & collision geometry** — Completing Loading Area integration on construct maps and improving line-of-sight beyond the navmesh floor approximation
+- **CR1 client compatibility** — Cleaning up legacy CR1 namespace workarounds
 
 **To contribute:**
 1. Fork this repository
 2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
+3. Make your changes and add/update tests
+4. Run `dotnet test hds.sln` and relevant headless/native checks
 5. Submit a pull request
 
-## Client Setup
-
-You'll need a Matrix Online client to connect. Detailed client configuration is beyond this README's scope, but generally:
-
-1. **Edit your hosts file** to point MxO domains to `127.0.0.1`
-2. **Configure useropts.cfg** with your server settings
-3. Ensure you have a **compatible client** (CR2 or CR1)
-
-See community resources at [mxoemu.com](http://www.mxoemu.com) for client setup guides.
+---
 
 ## About the Data Files
 
-Static game objects (doors, vendors, NPCs, etc.) are stored in tracked CSV files under `data/`. These were parsed using a tool called **Cortana** (created before Windows 10 commandeered the name!).
+Static game objects (doors, vendors, NPCs, etc.), mission XMLs, navmeshes, recipes, hardline/subway networks, and sector properties are stored under `data/`. Historical static-object exports originated from **Cortana** ([hdneo/cortana-python](https://github.com/hdneo/cortana-python)), supplemented by client-file extractors under `research/` and `scripts/` (for `.metr`, `.hdl`, `Cookbook.cbb`, `goprops`, and `ILDB` animation resources).
 
-**Note:** Some object positions may be incorrect due to parsing bugs. The parser is available at: https://github.com/hdneo/cortana-python
+---
 
-## Known Issues
+## Known Issues & Remaining Gaps
 
-- **Stackable items** in inventory don't work properly
-- **Hyperjump height calculations** are off
-- **Vendor selling** is not implemented
-- **Vendor selling** needs packet-format research
-- **Vendor buy/sell prices** use decoded MxOEmu `goprops` `VendorPrice` data with a default fallback
-- **Packet research workflow** is documented in [docs/PACKET-RESEARCH.md](docs/PACKET-RESEARCH.md)
-- **Some door positions** are incorrect (parsing artifacts)
-- **CR1 client support** uses a workaround with namespaces (needs refactoring)
-- **Combat animations** not yet synced with damage timing
+- **Remaining ability parity:** 5 abilities remain `partial`, 1 `missing`, and 6 `inaccessible` out of 561 ([docs/ABILITY-AUDIT.md](docs/ABILITY-AUDIT.md))
+- **Unrecovered / deferred client actions:** Hovercraft, faction constructs, `/time`, `/range`, and a small set of low-impact RPCs remain unimplemented ([docs/IGNORED-CLIENT-ACTIONS.md](docs/IGNORED-CLIENT-ACTIONS.md))
+- **Stealth line-of-sight approximation:** Uses navmesh floor-path sampling rather than full 3D collision raycasting ([docs/COMBAT-DEPTH.md](docs/COMBAT-DEPTH.md))
+- **Native QA still pending on a few headless-only flows:** Team helper HUD, Health Pill recipe writing from ingredients, and running NPC corner-chase retest ([docs/GAMEPLAY-BREADTH.md](docs/GAMEPLAY-BREADTH.md))
+- **Construct & world-data limits:** Zion Caves has no shipped static/nav data; several constructs have partial Loading Area return support; some legacy door positions retain parsing artifacts ([docs/WORLD-DATA.md](docs/WORLD-DATA.md))
+- **Hyper-Jump solver limits:** Resource records, timing, landing reports, and mid-flight redirects are handled, while full retail Super Jump trajectory/fee modifiers remain open ([docs/HYPERJUMP-RESOURCE-RECORDS.md](docs/HYPERJUMP-RESOURCE-RECORDS.md))
+- **CR1 client support:** Uses a namespace workaround that still needs refactoring
+
+---
+
+## Documentation Index
+
+| Area | Documents |
+|---|---|
+| **Setup & Hosting** | [macOS Setup](docs/SETUP-macOS.md) · [General Setup](docs/SETUP.MD) · [Real 7.6005 Client Setup](docs/CLIENT-SETUP-PLAN.md) · [Accounts & Security](docs/ACCOUNTS.md) |
+| **Status & Verification** | [Gameplay Breadth Ledger](docs/GAMEPLAY-BREADTH.md) · [Ability Audit](docs/ABILITY-AUDIT.md) · [Client Actions Matrix](docs/CLIENT-ACTIONS.md) · [Remaining Ignored Actions](docs/IGNORED-CLIENT-ACTIONS.md) |
+| **Combat & Abilities** | [Combat Depth](docs/COMBAT-DEPTH.md) · [Combat Roadmap](docs/COMBAT-SYSTEM-ROADMAP.md) · [PvP & Duels](docs/PVP.md) · [Spy Stealth](docs/STEALTH.md) · [Coder Simulacra (Pets)](docs/CODER-PETS.md) |
+| **Missions & World** | [Missions](docs/MISSIONS.md) · [Mission Sweep](docs/MISSION-SWEEP.md) · [World Data & Networks](docs/WORLD-DATA.md) · [Hyper-Jump Records](docs/HYPERJUMP-RESOURCE-RECORDS.md) |
+| **Economy & Items** | [Vendor Economy](docs/VENDOR-ECONOMY.md) · [Secure Trade](docs/SECURE-TRADE.md) · [Code Crafting](docs/CRAFTING.md) · [Central Storage](docs/CENTRAL-STORAGE.md) |
+| **Scale & Research** | [Movement & NPC Scale Testing](docs/SCALE-MOVEMENT.md) · [Packet Research Workflow](docs/PACKET-RESEARCH.md) |
+
+---
 
 ## Credits & Acknowledgments
 
@@ -246,25 +279,19 @@ Static game objects (doors, vendors, NPCs, etc.) are stored in tracked CSV files
 - **Community Website:** http://www.mxoemu.com
 
 ### Special Thanks
-- **Rajkosto** (mxoemu.info) - Foundational work on encryption, GoProps, and core server logic
-- **Morpheus** (Hardline Dreams) - Research, packet analysis, and the Cortana parsing tool
-- **Draxxx** - Provided working client files (2014)
-- **MxOSource** - Mission XML files and resources
-- **The MxO Community** - Ongoing support, motivation, and packet research
+- **Rajkosto** (mxoemu.info) — Foundational work on encryption, GoProps, and core server logic
+- **Morpheus** (Hardline Dreams) — Research, packet analysis, and the Cortana parsing tool
+- **Draxxx** — Provided working client files (2014)
+- **MxOSource** — Mission XML files and resources
+- **The MxO Community** — Ongoing support, packet captures, and preservation research
 
-### This Modernization Fork
-- Upgraded to .NET 8.0 and modern tooling
-- Added Docker support and cross-platform documentation
-- Updated package dependencies and fixed breaking API changes
-- Cleaned up build artifacts and improved project structure
+---
 
 ## License
 
-Please check the repository for license information. This is a fan preservation project for a discontinued game.
+Please check the [LICENSE](LICENSE) file in this repository for license information. This is a fan preservation project for a discontinued game.
 
 ## Resources
-
-- [Current ability audit, historical snapshot and review artifacts](docs/ABILITY-AUDIT.md)
 
 - **This Fork:** https://github.com/kylebrussell/mxo-hd
 - **Original Project:** https://github.com/hdneo/mxo-hd
