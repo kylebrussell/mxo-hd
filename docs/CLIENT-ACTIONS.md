@@ -354,6 +354,23 @@ Email, open **Long Parcel** and scroll from **LONG MAIL START** to
 grid clears and the body stays readable. Open **Short Note** and close
 the window.
 
+### Mail header pages
+
+The stock inbox opens with descending `81 ea`, 50 headers and
+StartTime `0x7ffffffe`. Its older-message control (event `MlIX` at
+`0x620cc2ad`) follows the same send path without resetting the time.
+At `0x621f7d07` it sends the oldest timestamp seen minus one. The server
+therefore includes the requested second on descending pages and keeps all
+rows at the final timestamp together, even if that makes the batch larger
+than 50. Header IDs break timestamp ties. The last `81 ed` in each batch
+clears the More flag so the window finishes drawing that batch.
+
+Use `mail-header-pages` at Mara Central (17000,495,2300). Open
+Phone > Email. The first batch has 51 of 53 notes, including all three
+**Same Second** rows. Use the inbox's older-message control to fetch
+**Next Second** and **Oldest Note**. Open **Oldest Note** and check
+**The last row opens.**
+
 ### Mail inbox capacity
 
 Player mail uses the server's advertised 300-message cap. The client
