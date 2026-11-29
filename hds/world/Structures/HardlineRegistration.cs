@@ -37,8 +37,21 @@ namespace hds
         {return Destination(logical,hid,m=>Known(character,m),out map);}
         public static bool Destination(uint logical,uint hid,Func<ushort,IEnumerable<ushort>> known,out ushort map)
         {map=0;return hid>0 && hid<=ushort.MaxValue && TryMap(logical,out map) && known(map).Contains((ushort)hid);}
+        private static volatile byte[] allKnownCache;
         public static byte[] KnownCache(uint character)
-        {return Cache(map=>Known(character,map));}
+        {
+            if (Store.worldConfig != null && !Store.worldConfig.HardlineUploadRequired)
+            {
+                byte[] cached = allKnownCache;
+                if (cached == null)
+                {
+                    cached = Cache(map => HardlineNetwork.Ids(map));
+                    allKnownCache = cached;
+                }
+                return cached;
+            }
+            return Cache(map=>Known(character,map));
+        }
         public static byte[] Cache(Func<ushort,IEnumerable<ushort>> known)
         {
             using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream))

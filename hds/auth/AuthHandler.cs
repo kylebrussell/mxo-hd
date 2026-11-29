@@ -214,8 +214,11 @@ namespace hds.auth
             md5edChallenge = md5.digest(challenge); // Rajko said this
 
             // Never log the client's Twofish key: it decrypts the password in the next packet.
-            Output.OptWriteLine(" --> MD5(challenge): " + StringUtils.bytesToString(md5edChallenge));
-            Output.OptWriteLine(" --> Twofished(challenge): " + StringUtils.bytesToString(criptedChallenge));
+            if (Output.VerboseEnabled)
+            {
+                Output.OptWriteLine(" --> MD5(challenge): " + StringUtils.bytesToString(md5edChallenge));
+                Output.OptWriteLine(" --> Twofished(challenge): " + StringUtils.bytesToString(criptedChallenge));
+            }
 
             // Copy the encrypted thing to the global variable "Challenge"
             ArrayUtils.copy(criptedChallenge, 0, challenge, 0, 16);
@@ -227,15 +230,22 @@ namespace hds.auth
             // Set WorldList username
             wl.setUsername(StringUtils.charBytesToString(nameB));
 
-            Output.OptWriteLine("-> User login: " + wl.getUsername());
+            if (Output.VerboseEnabled)
+            {
+                Output.OptWriteLine("-> User login: " + wl.getUsername());
+            }
 
             PacketContent packetContent = new PacketContent();
             packetContent.AddByte(0x11);
             packetContent.AddByte((byte) AuthOpcode.AS_AuthChallenge);
             packetContent.AddByteArray(criptedChallenge);
 
-            Output.OptWriteLine("Auth Request Response: " + StringUtils.bytesToString(packetContent.ReturnFinalPacket()));
-            authClientSession.SendAsync(packetContent.ReturnFinalPacket());
+            byte[] responseBytes = packetContent.ReturnFinalPacket();
+            if (Output.VerboseEnabled)
+            {
+                Output.OptWriteLine("Auth Request Response: " + StringUtils.bytesToString(responseBytes));
+            }
+            authClientSession.SendAsync(responseBytes);
         }
 
         public void ProcessHandleAuthChallenge_Response(PacketReader reader)

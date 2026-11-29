@@ -55,12 +55,7 @@ namespace hds.databases{
 		public MyWorldDbAccess(){
             var config = Store.config;
 			/* Params: Host, port, database, user, password */
-            connectionString = ("Server=" + config.dbParams.Host + ";" +
-                "Port=" + config.dbParams.Port + ";" +
-                "Database=" + config.dbParams.DatabaseName + ";" +
-                "User ID=" + config.dbParams.Username + ";" +
-                "Password=" + config.dbParams.Password + ";" +
-                "Pooling=true;");
+            connectionString = MyAuthDBAccess.BuildConnectionString(config.dbParams);
             connectionFactory = cs => new MySqlConnection(cs);
 		}
 
@@ -753,13 +748,24 @@ namespace hds.databases{
 			
 			int rotation =client.playerInstance.YawInterval.getValue()[0];
 
+			bool savePosition = !client.playerData.DistrictIsLA();
+			bool saveRsiHint;
+			lock (client.playerData.rsiSync)
+			{
+				saveRsiHint = client.playerData.ShouldSaveRsiLocked(client.playerData.getRsiValues());
+			}
+			if (!savePosition && !saveRsiHint)
+			{
+				return;
+			}
+
 			using (var connection = new MySqlConnection(connectionString))
 			{
 				connection.Open();
 
 				// The Loading Area (location 0x385) is a waiting room between death and a hardline: it doesn't fit the
 				// tinyint districtId column and isn't a place to log back in to, so keep the last real location.
-				if (!client.playerData.DistrictIsLA())
+				if (savePosition)
 				{
 					using (var posCmd = connection.CreateCommand())
 					{
@@ -774,22 +780,27 @@ namespace hds.databases{
 					}
 				}
 
-				// Serialize the legacy whole-RSI save with a pill's persistence and in-memory update.
+				// Serialize the legacy whole-RSI save with a pill's persistence and in-memory update;
+				// skip the 23-parameter rsivalues UPDATE when all 22 values are unchanged since the last save.
 				lock (client.playerData.rsiSync)
 				{
 					int[] rsiValues = client.playerData.getRsiValues();
-					using (var rsiCmd = connection.CreateCommand())
+					if (client.playerData.ShouldSaveRsiLocked(rsiValues))
 					{
-						rsiCmd.CommandText = "UPDATE rsivalues SET sex=@p0,body=@p1,hat=@p2,face=@p3,shirt=@p4,coat=@p5,pants=@p6,shoes=@p7," +
-						                     "gloves=@p8,glasses=@p9,hair=@p10,facialdetail=@p11,shirtcolor=@p12,pantscolor=@p13,coatcolor=@p14," +
-						                     "shoecolor=@p15,glassescolor=@p16,haircolor=@p17,skintone=@p18,tattoo=@p19,facialdetailcolor=@p20,leggins=@p21 " +
-						                     "WHERE charId=@charId";
-						for (int i = 0; i < 22; i++)
+						using (var rsiCmd = connection.CreateCommand())
 						{
-							rsiCmd.Parameters.AddWithValue("@p" + i, rsiValues[i]);
+							rsiCmd.CommandText = "UPDATE rsivalues SET sex=@p0,body=@p1,hat=@p2,face=@p3,shirt=@p4,coat=@p5,pants=@p6,shoes=@p7," +
+							                     "gloves=@p8,glasses=@p9,hair=@p10,facialdetail=@p11,shirtcolor=@p12,pantscolor=@p13,coatcolor=@p14," +
+							                     "shoecolor=@p15,glassescolor=@p16,haircolor=@p17,skintone=@p18,tattoo=@p19,facialdetailcolor=@p20,leggins=@p21 " +
+							                     "WHERE charId=@charId";
+							for (int i = 0; i < 22; i++)
+							{
+								rsiCmd.Parameters.AddWithValue("@p" + i, rsiValues[i]);
+							}
+							rsiCmd.Parameters.AddWithValue("@charId", charID);
+							rsiCmd.ExecuteNonQuery();
+							client.playerData.MarkRsiSavedLocked(rsiValues);
 						}
-						rsiCmd.Parameters.AddWithValue("@charId", charID);
-						rsiCmd.ExecuteNonQuery();
 					}
 				}
 			}

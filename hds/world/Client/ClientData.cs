@@ -93,6 +93,31 @@ namespace hds
         // Archive publication shares the gate used by delayed casts and crafting sessions.
         public readonly object craftingSync = new object();
         internal readonly object rsiSync = new object();
+        private int[] lastSavedRsiValues;
+
+        internal bool ShouldSaveRsiLocked(int[] current)
+        {
+            if (current == null || current.Length < 22) return false;
+            int[] saved = lastSavedRsiValues;
+            if (saved == null || saved.Length < 22) return true;
+            for (int i = 0; i < 22; i++)
+            {
+                if (saved[i] != current[i]) return true;
+            }
+            return false;
+        }
+
+        internal void MarkRsiSavedLocked(int[] saved)
+        {
+            if (saved == null || saved.Length < 22) return;
+            int[] snapshot = lastSavedRsiValues;
+            if (snapshot == null || snapshot.Length < 22)
+            {
+                snapshot = new int[22];
+                lastSavedRsiValues = snapshot;
+            }
+            Array.Copy(saved, 0, snapshot, 0, 22);
+        }
         public CraftingSession.State craftingSession;
         public float deathPenalty = 1;
         public double deathPenaltyAt, deathPenaltySentAt;

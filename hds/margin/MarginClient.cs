@@ -344,11 +344,15 @@ namespace hds{
 	            pak.AddByteArray(new byte[]{0x00, 0x00});
             }
 
-            if (opcode == QaCharacterUi.DataType)
-                Output.WriteDebugLog($"[MARGIN SERVER RESPONSE] character UI chunk {numCharacterReplies}, {data.Length} bytes");
-            else
-                Output.WriteDebugLog("[MARGIN SERVER RESPONSE] for OPCODE " + opcode + " : " + StringUtils.bytesToString(pak.ReturnFinalPacket()));
-            byte[] encryptedResponse = marginEncr.encrypt(pak.ReturnFinalPacket());
+            byte[] finalPacket = pak.ReturnFinalPacket();
+            if (Output.DebugLogsEnabled)
+            {
+                if (opcode == QaCharacterUi.DataType)
+                    Output.WriteDebugLog($"[MARGIN SERVER RESPONSE] character UI chunk {numCharacterReplies}, {data.Length} bytes");
+                else
+                    Output.WriteDebugLog("[MARGIN SERVER RESPONSE] for OPCODE " + opcode + " : " + StringUtils.bytesToString(finalPacket));
+            }
+            byte[] encryptedResponse = marginEncr.encrypt(finalPacket);
             sendTCPVariableLenPacket(encryptedResponse, client);
         }
 
@@ -573,7 +577,6 @@ namespace hds{
             {   
                 Int32 finalAblityID = ability.getAbilityID() + ability.getLevel();
              
-                string debugAbility = StringUtils.bytesToString(NumericalUtils.int32ToByteArray(finalAblityID, 1));
                 din.append(NumericalUtils.uint16ToByteArray(ability.getSlot(),1)); // slot
                 din.append(NumericalUtils.int32ToByteArray(finalAblityID, 1));
             }
