@@ -17,6 +17,9 @@ namespace hds.databases
         /// <summary>The owner's messages, newest first.</summary>
         List<MailMessage> List(UInt32 ownerCharId);
 
+        /// <summary>Saved new-message headers only, newest first.</summary>
+        List<MailMessage> ListNewHeaders(uint ownerCharId);
+
         MailMessage Get(UInt32 ownerCharId, UInt32 id);
 
         /// <summary>Saves status and folder. Attachment changes belong to the transfer transaction.</summary>
@@ -52,6 +55,15 @@ namespace hds.databases
             lock (sync)
             {
                 return messages.Where(m => m.OwnerCharId == ownerCharId)
+                    .OrderByDescending(m => m.SentTime).ThenByDescending(m => m.Id).Select(m => m.Copy()).ToList();
+            }
+        }
+
+        public List<MailMessage> ListNewHeaders(uint ownerCharId)
+        {
+            lock (sync)
+            {
+                return messages.Where(m => m.OwnerCharId == ownerCharId && m.Status == MailPackets.StatusNew)
                     .OrderByDescending(m => m.SentTime).ThenByDescending(m => m.Id).Select(m => m.Copy()).ToList();
             }
         }
@@ -217,7 +229,7 @@ namespace hds.databases
             return items;
         }
 
-        private static MailMessage Read(IDataRecord r)
+        private static MailMessage ReadHeader(IDataRecord r)
         {
             return new MailMessage
             {
@@ -228,10 +240,16 @@ namespace hds.databases
                 Category = Convert.ToString(r["category"]),
                 SentTime = Convert.ToUInt32(r["sentTime"]),
                 Status = Convert.ToUInt32(r["status"]),
-                Subject = Convert.ToString(r["subject"]),
-                Body = Convert.ToString(r["body"]),
-                Items = ParseItems(Convert.ToString(r["items"]))
+                Subject = Convert.ToString(r["subject"])
             };
+        }
+
+        private static MailMessage Read(IDataRecord record)
+        {
+            var message = ReadHeader(record);
+            message.Body = Convert.ToString(record["body"]);
+            message.Items = ParseItems(Convert.ToString(record["items"]));
+            return message;
         }
 
         /// <summary>A character's handle, or null.</summary>
@@ -243,6 +261,18 @@ namespace hds.databases
                 object value = cmd.ExecuteScalar();
                 return value == null || value is DBNull ? null : Convert.ToString(value);
             }
+        }
+
+        public List<MailMessage> ListNewHeaders(uint ownerCharId)
+        {
+            var result = new List<MailMessage>();
+            using var conn = Open();
+            using var cmd = Cmd(conn, "SELECT id, ownerCharId, sender, folder, category, sentTime, status, subject " +
+                "FROM mail WHERE ownerCharId=@owner AND status=@new ORDER BY sentTime DESC, id DESC",
+                "@owner", ownerCharId, "@new", MailPackets.StatusNew);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) result.Add(ReadHeader(reader));
+            return result;
         }
 
         public UInt32 Add(MailMessage message)

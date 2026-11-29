@@ -126,6 +126,7 @@ public class MailTests
             list.AddRange(records);
         }
         public bool IsDead(UInt32 charId) => false;
+        public void Notify(MailMessage message) => Send(message.OwnerCharId, MailPackets.BuildHeader(message, false, true));
         public void PublishCash(uint charId, uint cash) { }
         public long ReadCash(uint charId) => Info.GetValueOrDefault(charId, -1);
         public void SetCash(uint charId, uint cash) => Info[charId] = cash;

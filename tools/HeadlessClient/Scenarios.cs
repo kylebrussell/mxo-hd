@@ -395,6 +395,7 @@ public static partial class Scenarios
         new Scenario("email-long-read", EmailLongRead, StillNpcs),
         new Scenario("email-header-pages", EmailHeaderPages, StillNpcs),
         new Scenario("email-chunked-drafts", EmailChunkedDrafts, StillNpcs),
+        new Scenario("email-offline-notice", EmailOfflineNotice, StillNpcs),
         new Scenario("email-recipient-world", EmailValidatesRecipientWorld, StillNpcs),
         new Scenario("email-inbox-capacity", EmailInboxCapacity, StillNpcs),
         new Scenario("ignore-list-add-remove-and-relog", IgnoreListAddRemoveAndRelog),

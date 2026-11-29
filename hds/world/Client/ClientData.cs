@@ -144,6 +144,9 @@ namespace hds
         public StaticWorldObject activeCollector;
         internal BackgroundChunkUpload PendingBackground;
         internal MailDraftUpload PendingMailDraft;
+        internal readonly object MailNotificationSync = new object();
+        // Null until the first reminder check or live notification. Nonzero is a reminder's message ID.
+        internal uint? LoginMailNotice;
         public Vendor activeVendor;
         public int activeVendorGeneration;
 
