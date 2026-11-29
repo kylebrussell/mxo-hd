@@ -4,6 +4,7 @@ namespace hds
 	public class Protocol04Manager
 	{
 		private byte[] buffer;
+		private int bufferLength;
 		private int offset;
 		private RpcManager rpcManager;
 		private readonly RpcReceiveWindow receiveWindow = new RpcReceiveWindow();
@@ -20,17 +21,21 @@ namespace hds
 		
 		
 		public int parse(int _offset, ref byte[] packetData){
-			
-			if (packetData == null || _offset < 0 || _offset >= packetData.Length){
-				return packetData != null ? packetData.Length : 0;
+			return ParseSlice(_offset, packetData, packetData != null ? packetData.Length : 0);
+		}
+
+		internal int ParseSlice(int _offset, byte[] packetData, int length){
+			if (packetData == null || length <= 0 || length > packetData.Length || _offset < 0 || _offset >= length){
+				return length > 0 ? length : 0;
 			}
 
 			buffer = packetData;
+			bufferLength = length;
 			offset = _offset;
 			// See what we are dealing with:
 			int rpcBlocks = buffer[offset++];
 			
-			for (int i = 0; i < rpcBlocks && offset < buffer.Length; i++){
+			for (int i = 0; i < rpcBlocks && offset < bufferLength; i++){
 				if (!parseRpcBlock()){
 					break;
 				}
@@ -41,8 +46,8 @@ namespace hds
 		}
 
         private bool parseRpcBlock(){
-            if (offset + 3 > buffer.Length){
-                offset = buffer.Length;
+            if (offset + 3 > bufferLength){
+                offset = bufferLength;
                 return false;
             }
 
@@ -59,33 +64,33 @@ namespace hds
         }
 
         private bool parseRpc(UInt16 sequence){
-            if (offset >= buffer.Length){
+            if (offset >= bufferLength){
                 return false;
             }
 
             int length = buffer[offset++];
             if (length >= 0x80){ //2 bytes as size
-                if (offset >= buffer.Length){
+                if (offset >= bufferLength){
                     return false;
                 }
                 length = ((length - 0x80) << 8) + buffer[offset++];
             }
 
-            if (offset >= buffer.Length){
+            if (offset >= bufferLength){
                 return false;
             }
             int header = buffer[offset++];
             length--; //discount 1 byte for the header
             if (header >= 0x80){ //2 bytes as size
-                if (offset >= buffer.Length){
+                if (offset >= bufferLength){
                     return false;
                 }
                 header = ((header - 0x80) << 8) + buffer[offset++];
                 length--; // discount another byte for the header (2nd byte)
             }
 
-            if (length < 0 || offset + length > buffer.Length){
-                offset = buffer.Length;
+            if (length < 0 || offset + length > bufferLength){
+                offset = bufferLength;
                 return false;
             }
 

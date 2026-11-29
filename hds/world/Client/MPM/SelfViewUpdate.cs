@@ -225,11 +225,14 @@ namespace hds
         /// Produces identical validation and field values to <see cref="TryParse(byte[], int, out SelfViewEntry, out string)"/>
         /// without allocating <see cref="SelfViewEntry"/> or <see cref="SelfViewUpdate"/> heap objects.
         /// </summary>
-        internal static bool TryParseValue(byte[] buffer, int offset, out SelfViewEntryValue entry, out string failure)
+        internal static bool TryParseValue(byte[] buffer, int offset, out SelfViewEntryValue entry, out string failure) =>
+            TryParseValue(buffer, offset, buffer?.Length ?? 0, out entry, out failure);
+
+        internal static bool TryParseValue(byte[] buffer, int offset, int endOffset, out SelfViewEntryValue entry, out string failure)
         {
             entry = default;
             failure = null;
-            if (buffer == null || offset < 0 || offset >= buffer.Length)
+            if (buffer == null || endOffset < 0 || endOffset > buffer.Length || offset < 0 || offset >= endOffset)
             {
                 failure = "no data";
                 return false;
@@ -248,9 +251,9 @@ namespace hds
 
             if ((subView & PartState) != 0)
             {
-                if (!SelfViewUpdateValue.TryParse(buffer, pos, out state))
+                if (!SelfViewUpdateValue.TryParse(buffer, pos, endOffset, out state))
                 {
-                    failure = "state flags " + (pos < buffer.Length ? buffer[pos].ToString("x2") : "missing");
+                    failure = "state flags " + (pos < endOffset ? buffer[pos].ToString("x2") : "missing");
                     return false;
                 }
                 hasState = true;
@@ -261,14 +264,14 @@ namespace hds
             byte[] firstName = null;
             if ((subView & PartNames) != 0)
             {
-                if (pos >= buffer.Length || buffer[pos] != NamesFlags)
+                if (pos >= endOffset || buffer[pos] != NamesFlags)
                 {
-                    failure = "name flags " + (pos < buffer.Length ? buffer[pos].ToString("x2") : "missing");
+                    failure = "name flags " + (pos < endOffset ? buffer[pos].ToString("x2") : "missing");
                     return false;
                 }
                 pos++;
-                lastName = ReadPrefixed(buffer, ref pos);
-                firstName = lastName == null ? null : ReadPrefixed(buffer, ref pos);
+                lastName = ReadPrefixed(buffer, ref pos, endOffset);
+                firstName = lastName == null ? null : ReadPrefixed(buffer, ref pos, endOffset);
                 if (firstName == null)
                 {
                     failure = "names cut short";
@@ -276,9 +279,9 @@ namespace hds
                 }
             }
 
-            if (pos != buffer.Length)
+            if (pos != endOffset)
             {
-                if (pos + 2 > buffer.Length)
+                if (pos + 2 > endOffset)
                 {
                     failure = "trailing byte after entry";
                     return false;
@@ -295,14 +298,16 @@ namespace hds
             return true;
         }
 
-        private static byte[] ReadPrefixed(byte[] buffer, ref int pos)
+        private static byte[] ReadPrefixed(byte[] buffer, ref int pos) => ReadPrefixed(buffer, ref pos, buffer.Length);
+
+        private static byte[] ReadPrefixed(byte[] buffer, ref int pos, int endOffset)
         {
-            if (pos >= buffer.Length)
+            if (pos >= endOffset)
             {
                 return null;
             }
             int length = buffer[pos];
-            if (pos + 1 + length > buffer.Length)
+            if (pos + 1 + length > endOffset)
             {
                 return null;
             }
@@ -344,10 +349,13 @@ namespace hds
 
         private static bool FitsWorldUnit(double coordinate) => coordinate >= int.MinValue && coordinate <= int.MaxValue;
 
-        public static bool TryParse(byte[] buffer, int offset, out SelfViewUpdateValue update)
+        public static bool TryParse(byte[] buffer, int offset, out SelfViewUpdateValue update) =>
+            TryParse(buffer, offset, buffer?.Length ?? 0, out update);
+
+        public static bool TryParse(byte[] buffer, int offset, int endOffset, out SelfViewUpdateValue update)
         {
             update = default;
-            if (buffer == null || offset < 0 || offset >= buffer.Length)
+            if (buffer == null || endOffset < 0 || endOffset > buffer.Length || offset < 0 || offset >= endOffset)
             {
                 return false;
             }
@@ -361,7 +369,7 @@ namespace hds
             int pos = offset + 1;
             if ((flags & SelfViewUpdate.Flag20) != 0)
             {
-                if (pos + 1 > buffer.Length) return false;
+                if (pos + 1 > endOffset) return false;
                 pos++;
             }
 
@@ -369,7 +377,7 @@ namespace hds
             byte action = 0;
             if ((flags & SelfViewUpdate.FlagAction) != 0)
             {
-                if (pos + 1 > buffer.Length) return false;
+                if (pos + 1 > endOffset) return false;
                 hasAction = true;
                 action = buffer[pos++];
             }
@@ -378,7 +386,7 @@ namespace hds
             byte yaw = 0;
             if ((flags & SelfViewUpdate.FlagYaw) != 0)
             {
-                if (pos + 1 > buffer.Length) return false;
+                if (pos + 1 > endOffset) return false;
                 hasYaw = true;
                 yaw = buffer[pos++];
             }
@@ -387,7 +395,7 @@ namespace hds
             float x = 0f, y = 0f, z = 0f;
             if ((flags & SelfViewUpdate.FlagPosition) != 0)
             {
-                if (pos + 12 > buffer.Length) return false;
+                if (pos + 12 > endOffset) return false;
                 ReadOnlySpan<byte> span = buffer.AsSpan(pos, 12);
                 x = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(0, 4));
                 y = BinaryPrimitives.ReadSingleLittleEndian(span.Slice(4, 4));

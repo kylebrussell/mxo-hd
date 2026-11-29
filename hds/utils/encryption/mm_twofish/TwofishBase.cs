@@ -1,6 +1,7 @@
 //#define		FEISTEL	 
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 
@@ -295,6 +296,121 @@ namespace ManyMonkeys.Cryptography
 				IV[3] = out3;
 			}
 			x0 = out0; x1 = out1; x2 = out2; x3 = out3;
+		}
+
+		/// <summary>
+		/// Stateless, thread-safe CBC encryption using local register IV state (does not mutate <see cref="IV"/>).
+		/// Safe to invoke concurrently across threads once <see cref="reKey"/> has finished.
+		/// </summary>
+		protected void EncryptBlocksCbc(ReadOnlySpan<byte> iv, ReadOnlySpan<byte> src, Span<byte> dst)
+		{
+			uint[] s0 = sbox0, s1 = sbox1, s2 = sbox2, s3 = sbox3, sk = subKeys;
+			if (s0.Length < 256 || s1.Length < 256 || s2.Length < 256 || s3.Length < 256 || sk.Length < 40)
+				throw new InvalidOperationException("Twofish tables not initialized.");
+
+			uint iv0 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(0, 4));
+			uint iv1 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(4, 4));
+			uint iv2 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(8, 4));
+			uint iv3 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(12, 4));
+
+			uint sk0 = sk[0], sk1 = sk[1], sk2 = sk[2], sk3 = sk[3];
+			uint sk4 = sk[4], sk5 = sk[5], sk6 = sk[6], sk7 = sk[7];
+
+			int length = src.Length;
+			for (int pos = 0; pos + 16 <= length; pos += 16)
+			{
+				uint x0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4)) ^ sk0 ^ iv0;
+				uint x1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4)) ^ sk1 ^ iv1;
+				uint x2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4)) ^ sk2 ^ iv2;
+				uint x3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4)) ^ sk3 ^ iv3;
+
+				for (int rk = 8; rk < 40; rk += 4)
+				{
+					uint t0 = s0[x0 & 0xFF] ^ s1[(x0 >> 8) & 0xFF] ^ s2[(x0 >> 16) & 0xFF] ^ s3[x0 >> 24];
+					uint t1 = s0[x1 >> 24] ^ s1[x1 & 0xFF] ^ s2[(x1 >> 8) & 0xFF] ^ s3[(x1 >> 16) & 0xFF];
+					uint sum = t0 + t1;
+					x3 = ((x3 << 1) | (x3 >> 31)) ^ (sum + t1 + sk[rk + 1]);
+					x2 ^= sum + sk[rk];
+					x2 = (x2 >> 1) | (x2 << 31);
+
+					t0 = s0[x2 & 0xFF] ^ s1[(x2 >> 8) & 0xFF] ^ s2[(x2 >> 16) & 0xFF] ^ s3[x2 >> 24];
+					t1 = s0[x3 >> 24] ^ s1[x3 & 0xFF] ^ s2[(x3 >> 8) & 0xFF] ^ s3[(x3 >> 16) & 0xFF];
+					sum = t0 + t1;
+					x1 = ((x1 << 1) | (x1 >> 31)) ^ (sum + t1 + sk[rk + 3]);
+					x0 ^= sum + sk[rk + 2];
+					x0 = (x0 >> 1) | (x0 << 31);
+				}
+
+				iv0 = x2 ^ sk4;
+				iv1 = x3 ^ sk5;
+				iv2 = x0 ^ sk6;
+				iv3 = x1 ^ sk7;
+
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), iv0);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), iv1);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), iv2);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), iv3);
+			}
+		}
+
+		/// <summary>
+		/// Stateless, thread-safe CBC decryption using local register IV state (does not mutate <see cref="IV"/>).
+		/// Safe to invoke concurrently across threads once <see cref="reKey"/> has finished.
+		/// </summary>
+		protected void DecryptBlocksCbc(ReadOnlySpan<byte> iv, ReadOnlySpan<byte> src, Span<byte> dst)
+		{
+			uint[] s0 = sbox0, s1 = sbox1, s2 = sbox2, s3 = sbox3, sk = subKeys;
+			if (s0.Length < 256 || s1.Length < 256 || s2.Length < 256 || s3.Length < 256 || sk.Length < 40)
+				throw new InvalidOperationException("Twofish tables not initialized.");
+
+			uint iv0 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(0, 4));
+			uint iv1 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(4, 4));
+			uint iv2 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(8, 4));
+			uint iv3 = BinaryPrimitives.ReadUInt32LittleEndian(iv.Slice(12, 4));
+
+			uint sk0 = sk[0], sk1 = sk[1], sk2 = sk[2], sk3 = sk[3];
+			uint sk4 = sk[4], sk5 = sk[5], sk6 = sk[6], sk7 = sk[7];
+
+			int length = src.Length;
+			for (int pos = 0; pos + 16 <= length; pos += 16)
+			{
+				uint c0 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos, 4));
+				uint c1 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 4, 4));
+				uint c2 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 8, 4));
+				uint c3 = BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(pos + 12, 4));
+
+				uint x0 = c0 ^ sk4;
+				uint x1 = c1 ^ sk5;
+				uint x2 = c2 ^ sk6;
+				uint x3 = c3 ^ sk7;
+
+				for (int rk = 38; rk >= 8; rk -= 4)
+				{
+					uint t0 = s0[x0 & 0xFF] ^ s1[(x0 >> 8) & 0xFF] ^ s2[(x0 >> 16) & 0xFF] ^ s3[x0 >> 24];
+					uint t1 = s0[x1 >> 24] ^ s1[x1 & 0xFF] ^ s2[(x1 >> 8) & 0xFF] ^ s3[(x1 >> 16) & 0xFF];
+					uint sum = t0 + t1;
+					x2 = ((x2 << 1) | (x2 >> 31)) ^ (sum + sk[rk]);
+					x3 ^= sum + t1 + sk[rk + 1];
+					x3 = (x3 >> 1) | (x3 << 31);
+
+					t0 = s0[x2 & 0xFF] ^ s1[(x2 >> 8) & 0xFF] ^ s2[(x2 >> 16) & 0xFF] ^ s3[x2 >> 24];
+					t1 = s0[x3 >> 24] ^ s1[x3 & 0xFF] ^ s2[(x3 >> 8) & 0xFF] ^ s3[(x3 >> 16) & 0xFF];
+					sum = t0 + t1;
+					x0 = ((x0 << 1) | (x0 >> 31)) ^ (sum + sk[rk - 2]);
+					x1 ^= sum + t1 + sk[rk - 1];
+					x1 = (x1 >> 1) | (x1 << 31);
+				}
+
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos, 4), x2 ^ sk0 ^ iv0);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 4, 4), x3 ^ sk1 ^ iv1);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 8, 4), x0 ^ sk2 ^ iv2);
+				BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(pos + 12, 4), x1 ^ sk3 ^ iv3);
+
+				iv0 = c0;
+				iv1 = c1;
+				iv2 = c2;
+				iv3 = c3;
+			}
 		}
 
 		protected void blockDecrypt(ref uint[] x)

@@ -41,16 +41,20 @@ namespace hds
 		/// the other players, and returns the offset after the entry. When the entry can't be walked it
 		/// returns the packet length, so nothing after it is misread.
 		/// </summary>
-		public int parseAutoView(ref byte[] buffer, int _offset)
+		public int parseAutoView(ref byte[] buffer, int _offset) =>
+			parseAutoView(buffer, _offset, buffer?.Length ?? 0);
+
+		internal int parseAutoView(byte[] buffer, int _offset, int endOffset)
 		{
-			if (!SelfViewEntry.TryParseValue(buffer, _offset, out SelfViewEntryValue entry, out string failure))
+			if (!SelfViewEntry.TryParseValue(buffer, _offset, endOffset, out SelfViewEntryValue entry, out string failure))
 			{
-				byte[] rest = new byte[Math.Max(0, buffer.Length - _offset)];
-				ArrayUtils.copy(buffer, _offset, rest, 0, rest.Length);
+				int rem = Math.Max(0, endOffset - _offset);
+				byte[] rest = new byte[rem];
+				if (rem > 0) ArrayUtils.copy(buffer, _offset, rest, 0, rem);
 				// Not forwarded: without knowing where the update ends, the other players would get the rest of
 				// this packet (including the client's RPCs) as view data.
 				Output.WriteClientViewRequestLog("[03] Self view not parsed (" + failure + "): " + StringUtils.bytesToString_NS(rest));
-				return buffer.Length;
+				return endOffset;
 			}
 
 			if (entry.HasState)

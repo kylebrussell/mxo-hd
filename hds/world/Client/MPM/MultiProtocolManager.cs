@@ -30,14 +30,13 @@ namespace hds{
 			Store.currentClient.messageQueue.addRawMessage(packetData);
 		}
 		
-		private void ParseContent(ref byte[] packetData){
+		private void ParseContent(byte[] packetData, int length){
 
-			if (packetData == null || packetData.Length == 0)
+			if (packetData == null || length <= 0 || length > packetData.Length)
 			{
 				return;
 			}
 
-			buffer = null;
 			buffer = packetData;
 			offset = 0; //initialize to initial byte
 			
@@ -63,7 +62,7 @@ namespace hds{
 
             if (hasSimTime)
             {
-                if (offset + 4 > packetData.Length) return;
+                if (offset + 4 > length) return;
                 float simTime = BinaryPrimitives.ReadSingleLittleEndian(packetData.AsSpan(offset, 4));
                 offset += 4;
                 Store.currentClient.playerData.setClientSimTime(simTime);
@@ -113,13 +112,13 @@ namespace hds{
             }
 
 
-			if (packetData.Length > 1 && isAck)
+			if (length > 1 && isAck)
 			{
 				//Not just ACK nor Resetting
 
-				if (offset < packetData.Length && packetData[offset] == 0x05)
+				if (offset < length && packetData[offset] == 0x05)
 				{
-					offset = offset + 4 <= packetData.Length ? offset + 4 : packetData.Length;
+					offset = offset + 4 <= length ? offset + 4 : length;
 					Output.writeToLogForConsole("Its a 05 Packet");
 					Store.currentClient.messageQueue.ackOnlyCount = Store.currentClient.messageQueue.ackOnlyCount + 1;
 					Store.currentClient.FlushQueue();
@@ -127,15 +126,15 @@ namespace hds{
 
 				}
 
-				if (offset < packetData.Length && packetData[offset] == 0x03)
+				if (offset < length && packetData[offset] == 0x03)
 				{
 					// Is a 03 packet
 					offset++;
-					offset = man03.parse(offset, ref buffer);
+					offset = man03.ParseSlice(offset, buffer, length);
 				}
 
 
-				if (offset < packetData.Length)
+				if (offset < length)
 				{
 					// There is no more info if we'r out of offset
 
@@ -143,7 +142,7 @@ namespace hds{
 					{
 						// Is a 04 packet
 						offset++;
-						offset = man04.parse(offset, ref buffer);
+						offset = man04.ParseSlice(offset, buffer, length);
 					}
 				}
 
@@ -166,38 +165,39 @@ namespace hds{
 	
 		
 		public void Parse(bool encryptedPacket,byte[] packetData){
-					
-	        // This should be needed for handle the init unencrypted packet
-            // after init packet are send we need to set it to true
-            // else it resends the unencrypted packet 
-            // 
+            if (packetData == null) return;
+            ParseSlice(encryptedPacket, packetData, packetData.Length);
+		}
 
-            // UDP Session is not established and packet is not encrypted - only a verified >=15-byte init is accepted.
-            if (!Store.currentClient.playerData.getUDPSEssionEstablished() && !encryptedPacket){
-	            Output.WriteUnencryptedPacketLog(packetData,"CLIENT");
-	            if (packetData.Length >= 15)
-	            {
-		            var tempIniHelper = new PlayerHandler();
-		            if (!tempIniHelper.processInitUDPSession(ref packetData))
-		            {
-			            return;
-		            }
-		            Store.currentClient.playerData.setUDPSessionEstablished(true);
-		            Store.currentClient.playerData.setPss(0x00);
-		            QueueWorldSetup(tempIniHelper, attributesFirst: false);
-	            }
-	            return;
-            }
+		internal void ParseSlice(bool encryptedPacket, byte[] packetData, int length){
+            if (packetData == null || length <= 0 || length > packetData.Length) return;
 
             if (!encryptedPacket){
-	            Output.WriteUnencryptedPacketLog(packetData,"CLIENT");
-                ParsePlainContent(ref packetData);
+                byte[] plain = packetData.Length == length ? packetData : packetData.AsSpan(0, length).ToArray();
+                // UDP Session is not established and packet is not encrypted - only a verified >=15-byte init is accepted.
+                if (!Store.currentClient.playerData.getUDPSEssionEstablished()){
+                    Output.WriteUnencryptedPacketLog(plain,"CLIENT");
+                    if (plain.Length >= 15)
+                    {
+                        var tempIniHelper = new PlayerHandler();
+                        if (!tempIniHelper.processInitUDPSession(ref plain))
+                        {
+                            return;
+                        }
+                        Store.currentClient.playerData.setUDPSessionEstablished(true);
+                        Store.currentClient.playerData.setPss(0x00);
+                        QueueWorldSetup(tempIniHelper, attributesFirst: false);
+                    }
+                    return;
+                }
+
+                Output.WriteUnencryptedPacketLog(plain,"CLIENT");
+                ParsePlainContent(ref plain);
                 return;
             }
 
-			// Parse encrypted
-            ParseContent(ref packetData);
-
+            // Parse encrypted directly from caller-provided buffer slice (zero allocation).
+            ParseContent(packetData, length);
 		}
 
         private static void QueueWorldSetup(PlayerHandler handler, bool attributesFirst)
