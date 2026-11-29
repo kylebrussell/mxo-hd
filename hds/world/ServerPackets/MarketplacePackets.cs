@@ -27,6 +27,12 @@ namespace hds
             OrdinaryItemCode.Valid(Descriptor & ~127u, (int)(Descriptor & 127u));
         internal uint ArchiveGoid => Descriptor >> 7;
         internal int ArchiveCharges => (int)(Descriptor & 127u);
+
+        // Ability codes are stored by GOID, but the client receives a class-46 bag item.
+        internal bool IsBagAbilityCode => AbilityAcquisition.Genuine(GoId);
+        internal uint BagAbilityGoid => GoId & ~1023u;
+        internal uint WireGoid => IsBagAbilityCode ? AbilityProgression.AbilityCodeItem : GoId;
+        internal uint WireDescriptor => IsBagAbilityCode ? AbilityProgression.AbilityCodeValue(BagAbilityGoid) : Descriptor;
     }
 
     /// <summary>
@@ -60,8 +66,8 @@ namespace hds
             packet.AddUint16((ushort)(22 * listings.Count), 1);
             foreach (MarketListing listing in listings)
             {
-                packet.AddUint32(listing.GoId, 1);
-                packet.AddUint32(listing.Descriptor, 1);
+                packet.AddUint32(listing.WireGoid, 1);
+                packet.AddUint32(listing.WireDescriptor, 1);
                 packet.AddUint32(listing.Id, 1);
                 packet.AddUint32(listing.Price, 1);
                 packet.AddByte(listing.SellerRep);
@@ -85,8 +91,8 @@ namespace hds
             packet.AddUint16((ushort)(24 * listings.Count), 1);
             foreach (MarketListing listing in listings)
             {
-                packet.AddUint32(listing.GoId, 1);
-                packet.AddUint32(listing.Descriptor, 1);
+                packet.AddUint32(listing.WireGoid, 1);
+                packet.AddUint32(listing.WireDescriptor, 1);
                 packet.AddUint32(listing.Id, 1);
                 packet.AddUint32(listing.Price, 1);
                 packet.AddUint32(listing.DelistPrice, 1);
@@ -97,7 +103,7 @@ namespace hds
 
         /// <summary>81 2c: listing result with the source container, slot, client UI data and status.</summary>
         public static byte[] Listed(MarketListing listing, byte container, UInt16 slot, uint clientUiData = 0) =>
-            PlaceResult(listing.Id, listing.GoId, listing.Descriptor, listing.Price, listing.DelistPrice, container, slot, clientUiData, 0);
+            PlaceResult(listing.Id, listing.WireGoid, listing.WireDescriptor, listing.Price, listing.DelistPrice, container, slot, clientUiData, 0);
 
         public static byte[] PlaceRefused(MarketplaceRequests.Placement request, uint status) =>
             PlaceResult(0, 0, 0, 0, 0, request.Container, request.Slot, request.ClientUiData, status);
@@ -121,7 +127,7 @@ namespace hds
 
         /// <summary>81 27: purchase result. Listing id, slot, goid, descriptor, price and Status (0 for success).</summary>
         public static byte[] Bought(MarketListing listing, byte slot, uint? charged = null) =>
-            BuyResult(listing.Id, slot, listing.GoId, listing.Descriptor, charged ?? listing.Price, 0);
+            BuyResult(listing.Id, slot, listing.WireGoid, listing.WireDescriptor, charged ?? listing.Price, 0);
 
         public static byte[] BuyRefused(UInt32 listingId, byte requestedSlot, UInt32 status) =>
             BuyResult(listingId, requestedSlot, 0, 0, 0, status);

@@ -172,6 +172,7 @@ namespace hds{
             byte amount = (byte)(listing.Descriptor >> 16);
             byte type = (byte)(listing.Descriptor >> 24);
             byte[] delivery = listing.IsArchiveCode ? CodeStorage.BuildAdd(purchase.Slot, listing.ArchiveGoid, listing.ArchiveCharges)
+                : listing.IsBagAbilityCode ? ServerPackets.BuildAbilityCodeAdd(purchase.Slot, listing.BagAbilityGoid)
                 : ServerPackets.BuildInventoryItemAdd(purchase.Slot, listing.GoId, amount, type);
             const uint reason = MarketplacePackets.InfoReasonMarketplace;
             byte replySlot = listing.IsArchiveCode ? requestedSlot : (byte)purchase.Slot;

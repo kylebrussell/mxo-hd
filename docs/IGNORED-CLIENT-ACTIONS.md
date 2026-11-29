@@ -231,6 +231,20 @@ Buying it leaves 200 Info, and the next search is empty. Headless QA
 covers the cached-row refusal and owner withdrawal. The Browse paging
 regression includes a hidden tap before the end of its first page.
 
+### Marketplace bag ability codes
+
+The stock Sell path reads class 46 and its ability descriptor from the
+selected bag slot (client.dll 620442e1 through 62044316). Marketplace
+List, Selling, Browse and Buy now publish that class and the rank-1
+descriptor for genuine ability codes. Stored listings retain their
+ability GOIDs, so existing listings use the same wire format. Buy and
+De-list return one usable code in an uploadable bag slot, using the same
+encoding as vendor purchases.
+
+The marketplace-bag-ability-code fixture lists a seeded Hyper-Dodge
+code, de-lists it, and buys a second one. The headless path also uploads
+the purchased code and checks the single known rank-1 entry.
+
 ### Marketplace archive codes
 
 The marketplace uses the low seven bits of the captured class-46 descriptor

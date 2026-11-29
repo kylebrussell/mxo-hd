@@ -86,6 +86,16 @@ namespace hds.databases
                         uint descriptor = unchecked((uint)rows.GetInt32(2));
                         listing.Descriptor = descriptor == 0 ? 0x0c000000 : descriptor;
                         if (listing.IsArchiveCode) return "That bag item cannot be listed as an archive code.";
+                        if (AbilityProgression.IsAbilityCode(item))
+                        {
+                            var abilityItem = CraftingRules.Find(listing.BagAbilityGoid);
+                            if (!listing.IsBagAbilityCode || request.Slot == 0 || abilityItem == null || abilityItem.Category == 0 ||
+                                !MarketplaceRequests.SameCategory(listing.Category, abilityItem.Category))
+                                return "Only owned ability codes in their own category can be listed.";
+                            listing.Category |= 0x80000000u;
+                            listing.GoId = listing.BagAbilityGoid;
+                            listing.Descriptor = listing.WireDescriptor;
+                        }
                     }
                     if (rows.Read()) return "That marketplace source slot is ambiguous.";
                 }
@@ -144,6 +154,10 @@ namespace hds.databases
             if (!delist && (sellerBalance < 0 || sellerBalance + cost > int.MaxValue))
                 return new Purchase(CentralStorage.InvalidTransaction);
 
+            bool bagAbilityCode = listing.IsBagAbilityCode;
+            if (AbilityProgression.IsAbilityCode(listing.GoId) && !bagAbilityCode)
+                return new Purchase(CentralStorage.InvalidStorageItem);
+
             ushort slot;
             if (listing.IsArchiveCode)
             {
@@ -166,13 +180,19 @@ namespace hds.databases
             else
             {
                 var occupied = ReadSlots(transaction, "SELECT slot FROM inventory WHERE charId=@character AND slot<=96 FOR UPDATE", buyer);
-                int free = requestedSlot <= MyWorldDbAccess.LastBagSlot && !occupied.Contains(requestedSlot) ? requestedSlot
-                    : Enumerable.Range(0, MyWorldDbAccess.LastBagSlot + 1).FirstOrDefault(candidate => !occupied.Contains(candidate), -1);
+                // Ability uploads use slots 1–96 even on characters whose client requests slot 0.
+                int firstSlot = bagAbilityCode ? 1 : 0;
+                int free = requestedSlot >= firstSlot && requestedSlot <= MyWorldDbAccess.LastBagSlot && !occupied.Contains(requestedSlot)
+                    ? requestedSlot
+                    : Enumerable.Range(firstSlot, MyWorldDbAccess.LastBagSlot - firstSlot + 1)
+                        .FirstOrDefault(candidate => !occupied.Contains(candidate), -1);
                 if (free < 0) return new Purchase(MarketplacePackets.InventoryFull);
                 slot = (ushort)free;
                 using var command = TransactionCommand(transaction, @"
-                    INSERT INTO inventory(charId,goid,slot,count,purity,created) VALUES(@character,@item,@slot,0,@descriptor,NOW())
-                    ", "@character", buyer, "@slot", slot, "@item", listing.GoId, "@descriptor", unchecked((int)listing.Descriptor));
+                    INSERT INTO inventory(charId,goid,slot,count,purity,created) VALUES(@character,@item,@slot,@count,@descriptor,NOW())
+                    ", "@character", buyer, "@slot", slot,
+                    "@item", bagAbilityCode ? listing.BagAbilityGoid : listing.GoId,
+                    "@count", bagAbilityCode ? 1 : 0, "@descriptor", bagAbilityCode ? 0 : unchecked((int)listing.Descriptor));
                 if (command.ExecuteNonQuery() != 1) return new Purchase(CentralStorage.InvalidTransaction);
             }
 
