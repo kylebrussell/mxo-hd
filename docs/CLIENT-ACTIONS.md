@@ -336,6 +336,24 @@ All layouts are client.dll's; the values are retail's. Strings are `<u16 length 
 - No postage: the client has MailInfoCost and MailItemCost settings, whose values and use were not traced.
 - Not done: mail to several recipients with attachments (the client refuses it anyway), folders other than storing the name, and items forwarded to mail when the bag is full (`MailService.SystemMessage` and `Deliver` are there for it).
 
+### Long mail bodies
+
+A message body over 300 UTF-8 bytes is sent as the stock long-string
+header `81 ab`, consecutive `81 ac` fragments, and the normal
+`81 f3` detail record. The inbound dispatcher at `0x621755a2` sends
+long-string records to the chunk store. The body branch at
+`0x621f7277` reads wide/multi slot 1 when the body flag is set.
+The fragment consumer at `0x6258fdf2` decodes UTF-8 per fragment,
+so the server splits at character boundaries. Short mail still uses the
+inline form. The same body encoding is used when the attachment grid
+refreshes after a claim.
+
+Use `mail-long-read` from Mara Central (17000,495,2300). In Phone >
+Email, open **Long Parcel** and scroll from **LONG MAIL START** to
+**LONG MAIL END**. Take All to claim one Health Pill. The attachment
+grid clears and the body stays readable. Open **Short Note** and close
+the window.
+
 ### Mail inbox capacity
 
 Player mail uses the server's advertised 300-message cap. The client

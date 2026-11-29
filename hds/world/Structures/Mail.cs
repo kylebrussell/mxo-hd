@@ -148,17 +148,45 @@ namespace hds
         /// <c>81 f3</c> (0x6214b610, size 0x19): the header fields to +14 More, then +15 ChunkStrings and +17 AreChunked
         /// (array offsets). Retail's chunks: subject, body, and the out-of-band XML with the attachments.
         /// </summary>
-        public static byte[] BuildMessage(MailMessage message)
+        public static byte[] BuildMessage(MailMessage message) => BuildMessage(message, false);
+
+        private static byte[] BuildMessage(MailMessage message, bool chunkBody)
         {
             MailRecord r = new MailRecord(0xf3);
             int sender = r.Offset(), folder = r.Offset(), category = r.Offset();
             r.U32(message.Id).U32(message.SentTime).U32(message.Status).U8(0);
             int chunks = r.Offset(), chunked = r.Offset();
             r.String(sender, message.Sender).String(folder, message.Folder).String(category, message.Category);
-            string[] strings = { message.Subject, message.Body, MailOob.BuildReceived(message.Items) };
-            r.Bytes(chunked, new byte[strings.Length]);
+            string[] strings = { message.Subject, chunkBody ? null : message.Body, MailOob.BuildReceived(message.Items) };
+            r.Bytes(chunked, new byte[] { 0, chunkBody ? (byte)1 : (byte)0, 0 });
             r.Strings(chunks, strings);
             return r.ToArray();
+        }
+
+        internal static byte[][] BuildMessageRecords(MailMessage message)
+        {
+            const int chunkBytes = 300;
+            if (Encoding.UTF8.GetByteCount(message.Body ?? "") <= chunkBytes)
+                return new[] { BuildMessage(message) };
+
+            byte[] body = Encoding.UTF8.GetBytes(message.Body);
+            var records = new List<byte[]>
+            {
+                // The stock 81 f3 body looks up wide/multi chunk index 1.
+                new MailRecord(0xab).U32((uint)body.Length).U32(chunkBytes).U8(1).U8(1).U8(1).ToArray()
+            };
+            for (int start = 0; start < body.Length;)
+            {
+                int end = Math.Min(start + chunkBytes, body.Length);
+                // The client UTF-8 decodes each 81 ac independently.
+                while (end < body.Length && (body[end] & 0xc0) == 0x80) end--;
+                var chunk = new MailRecord(0xac);
+                int offset = chunk.Offset();
+                records.Add(chunk.Bytes(offset, body.AsSpan(start, end - start).ToArray()).ToArray());
+                start = end;
+            }
+            records.Add(BuildMessage(message, true));
+            return records.ToArray();
         }
 
         /// <summary><c>81 f2 &lt;Status u32&gt;</c>: a message could not be read. Retail sent nothing else on success.</summary>
