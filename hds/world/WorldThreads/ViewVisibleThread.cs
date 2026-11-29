@@ -29,6 +29,7 @@ namespace hds
         internal struct MobEntry
         {
             public Mob Mob;
+            public ulong EntityId;
             public float X;
             public float Z;
             public ushort District;
@@ -243,7 +244,8 @@ namespace hds
                     mob.ResetVisibilityDirtyQueued();
                     mob.VisibilityCacheIndex = i;
                     mob.WorldCacheGeneration = gen;
-                    ByEntity[mob.getEntityId()] = mob;
+                    ulong entityId = mob.getEntityId();
+                    ByEntity[entityId] = mob;
                     float x = (float)mob.getXPos();
                     float z = (float)mob.getZPos();
                     ushort district = mob.getDistrict();
@@ -254,6 +256,7 @@ namespace hds
                     entries[i] = new MobEntry
                     {
                         Mob = mob,
+                        EntityId = entityId,
                         X = x,
                         Z = z,
                         District = district,
@@ -1089,7 +1092,7 @@ namespace hds
                         if (sameNonIntroducible)
                         {
                             int pos = nonIntroducibleMobs.Count;
-                            if (pos >= expectedNonIntroCount || lastNonIntroducible[pos] != e.Mob.getEntityId())
+                            if (pos >= expectedNonIntroCount || lastNonIntroducible[pos] != e.EntityId)
                             {
                                 sameNonIntroducible = false;
                             }
@@ -1102,7 +1105,7 @@ namespace hds
                     if (sameIntroducible)
                     {
                         int pos = introducibleMobs.Count;
-                        if (pos >= expectedIntroCount || lastIntroducible[pos] != e.Mob.getEntityId())
+                        if (pos >= expectedIntroCount || lastIntroducible[pos] != e.EntityId)
                         {
                             sameIntroducible = false;
                         }

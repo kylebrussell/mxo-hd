@@ -658,6 +658,15 @@ namespace hds
             }
         }
 
+        /// <summary>Called under ObjectMessagesQueue.SyncRoot after FlushQueue marks every queued object message sent.</summary>
+        internal void ClearPendingMovementsMapLocked()
+        {
+            if (pendingMovementByView.Count > 0)
+            {
+                pendingMovementByView.Clear();
+            }
+        }
+
         internal void ClearPendingMovement(ushort viewId)
         {
             lock (ObjectMessagesQueue.SyncRoot)

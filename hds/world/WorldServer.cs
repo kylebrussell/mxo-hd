@@ -273,6 +273,15 @@ namespace hds
                 {
                     return; // The socket closed while a receive was waiting.
                 }
+                catch (Exception ex)
+                {
+                    if (stopping)
+                    {
+                        return;
+                    }
+                    Output.WriteLine("[WORLD] Unexpected UDP receive error: " + ex);
+                    continue;
+                }
 
                 if (msgLen <= 0)
                 {

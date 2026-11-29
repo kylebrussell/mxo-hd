@@ -24,6 +24,23 @@ namespace hds
         public static double ElapsedMs(long start)=>Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         public static void FirstSend(long start,bool objectMessage)
         { if(start==0||!Enabled)return;lock(gate)(objectMessage?objects:rpc).Record(ElapsedMs(start)); }
+        internal static void RecordFirstSendBatch(List<SequencedMessage> messages,bool objectMessage)
+        {
+            if(!Enabled||messages==null||messages.Count==0)return;
+            long now=Stopwatch.GetTimestamp();
+            lock(gate)
+            {
+                ScaleHistogram target=objectMessage?objects:rpc;
+                for(int i=0;i<messages.Count;i++)
+                {
+                    if(messages[i].TryClaimScaleFirstSend(out long enqueued))
+                    {
+                        double ms=Stopwatch.GetElapsedTime(enqueued,now).TotalMilliseconds;
+                        target.Record(ms<0?0:ms);
+                    }
+                }
+            }
+        }
         /// <summary>Records the stage of a visibility pass that began at <paramref name="start"/> and returns the next stage's start.</summary>
         public static long Stage(string name,long start)
         {
@@ -79,7 +96,15 @@ namespace hds
         public static IReadOnlyList<double> Bounds {get;}=Array.AsReadOnly(bounds);
         private readonly long[] bins=new long[bounds.Length+1];private long count;private double sum,max;
         public void Record(double ms)
-        {if(!double.IsFinite(ms)||ms<0)throw new ArgumentOutOfRangeException(nameof(ms));int at=Array.FindIndex(bounds,b=>ms<=b);bins[at<0?bounds.Length:at]++;count++;sum+=ms;max=Math.Max(max,ms);}
+        {
+            if(!double.IsFinite(ms)||ms<0)throw new ArgumentOutOfRangeException(nameof(ms));
+            int at=bounds.Length;
+            for(int i=0;i<bounds.Length;i++)
+            {
+                if(ms<=bounds[i]){at=i;break;}
+            }
+            bins[at]++;count++;sum+=ms;if(ms>max)max=ms;
+        }
         public void Merge(ScaleMetric metric)
         {
             if(metric==null||(metric.Count==0&&(metric.SumMs!=0||metric.MaxMs.HasValue))||!double.IsFinite(metric.SumMs)||metric.SumMs<0||(metric.Count>0&&(!metric.MaxMs.HasValue||!double.IsFinite(metric.MaxMs.Value)||metric.MaxMs.Value<0||metric.MaxMs.Value*metric.Count+1e-6*Math.Max(1,metric.SumMs)<metric.SumMs))||metric.Bins==null||metric.Bins.Length!=bins.Length||metric.Count<0||metric.Bins.Any(v=>v<0)||metric.Bins.Sum()!=metric.Count)throw new ArgumentException("Invalid histogram");

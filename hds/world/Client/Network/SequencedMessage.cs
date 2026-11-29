@@ -14,8 +14,19 @@ namespace hds
         private int scaleFirstSent;
         public void RecordScaleFirstSend(bool objectMessage)
         {
-            if(scaleEnqueued!=0 && System.Threading.Interlocked.Exchange(ref scaleFirstSent,1)==0)
-                ScaleDiagnostics.FirstSend(scaleEnqueued,objectMessage);
+            if (TryClaimScaleFirstSend(out long enqueued))
+                ScaleDiagnostics.FirstSend(enqueued, objectMessage);
+        }
+        internal bool TryClaimScaleFirstSend(out long enqueued)
+        {
+            long s = scaleEnqueued;
+            if (s != 0 && System.Threading.Interlocked.Exchange(ref scaleFirstSent, 1) == 0)
+            {
+                enqueued = s;
+                return true;
+            }
+            enqueued = 0;
+            return false;
         }
         internal ObjectMessageReceipt ObjectReceipt;
         internal SequencedMessage TimedViewWithRpc;
