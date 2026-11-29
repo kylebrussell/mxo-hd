@@ -127,19 +127,27 @@ namespace hds
             if (request.StartTime != 0)
             {
                 wanted = request.Descending
-                    ? wanted.Where(m => m.SentTime < request.StartTime)
+                    // The stock More button already subtracts one from the oldest displayed timestamp.
+                    ? wanted.Where(m => m.SentTime <= request.StartTime)
                     : wanted.Where(m => m.SentTime > request.StartTime);
             }
-            wanted = request.Descending
+            var ordered = (request.Descending
                 ? wanted.OrderByDescending(m => m.SentTime).ThenByDescending(m => m.Id)
-                : wanted.OrderBy(m => m.SentTime).ThenBy(m => m.Id);
-            List<MailMessage> page = (request.MaxHeaders > 0 ? wanted.Take((int)request.MaxHeaders) : wanted).ToList();
+                : wanted.OrderBy(m => m.SentTime).ThenBy(m => m.Id)).ToList();
+            int take = request.MaxHeaders == 0 ? ordered.Count : (int)Math.Min(request.MaxHeaders, (uint)ordered.Count);
+            // A descending cursor contains only a timestamp. Once the client moves on, it cannot
+            // request the rest of the last second, so keep that group on the same page.
+            if (request.Descending && take > 0)
+            {
+                uint boundary = ordered[take - 1].SentTime;
+                while (take < ordered.Count && ordered[take].SentTime == boundary) take++;
+            }
 
             host.Send(charId, MailPackets.BuildInboxLimit());
             host.Send(charId, MailPackets.BuildListEnd(AddressOf(charId), (UInt32)all.Count));
-            for (int i = 0; i < page.Count; i++)
+            for (int i = 0; i < take; i++)
             {
-                host.Send(charId, MailPackets.BuildHeader(page[i], i < page.Count - 1, false));
+                host.Send(charId, MailPackets.BuildHeader(ordered[i], i < take - 1, false));
             }
         }
 

@@ -94,7 +94,8 @@ public static class NativeQaBootstrapChecks
                     Modes.AtomicCrewAdmissionMode or Modes.AtomicCrewDisbandMode or Modes.AtomicCrewLeaveMode or
                     Modes.AtomicFactionLeaveMode or Modes.AtomicFactionRankMode or Modes.FactionDemoteStockMode or
                     Modes.AtomicCrewFirstMateMode or Modes.MailAtomicStatusMode or Modes.MailIgnoreSenderMode or
-                    Modes.MailReadRecoveryMode or Modes.MailLongReadMode or Modes.MailRecipientWorldMode or Modes.MarketplaceListingRefusalMode or
+                    Modes.MailReadRecoveryMode or Modes.MailLongReadMode or Modes.MailHeaderPagesMode or
+                    Modes.MailRecipientWorldMode or Modes.MarketplaceListingRefusalMode or
                     Modes.MissionGiveDragSlotMode or Modes.IgnoreListWriteRefusalMode or Modes.VendorAbilityBuyRefusalMode or
                     Modes.BuddyListWriteRefusalMode or Modes.BackgroundSaveResultMode or Modes.BackgroundChunkedSaveMode or
                     Modes.MailInboxCapacityMode or Modes.MarketplaceSellingPagesMode or Modes.MarketplaceBrowsePagesMode or
