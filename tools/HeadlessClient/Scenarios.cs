@@ -408,6 +408,7 @@ public static partial class Scenarios
         new Scenario("player-mood", PlayerMood, StillNpcs),
         new Scenario("who-command", WhoCommand, StillNpcs),
         new Scenario("shout-area-chat", ShoutAreaChat, StillNpcs),
+        new Scenario("tell-recipient-parity", TellRecipientParity, StillNpcs),
         new Scenario("faction-info-parity", FactionInfoParity, StillNpcs),
         new Scenario("buddy-list-parity", BuddyListParity, StillNpcs),
         new Scenario("group-online-status", GroupOnlineStatus, StillNpcs),
