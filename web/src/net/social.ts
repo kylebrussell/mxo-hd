@@ -91,8 +91,8 @@ export const factionNameRequest = (factionId: number) => cat([0x80, 0xf4], u32(f
 /** Client 80 e0 ignore / 80 e2 unignore (IgnoreListHandler 49-54): `80 e0 <name off u16 = 4> <sized name>`. */
 export const ignoreRecord = (handle: string, add = true) => cat([0x80, add ? 0xe0 : 0xe2], u16(4), sized(handle));
 
-/** Client 81 52 /who (CommandHandler). */
-export const whoRecord = () => new Uint8Array([0x81, 0x52]);
+/** Client 81 52 /who (CommandHandler): `81 52 04 00 <sized filter>`. */
+export const whoRecord = (filter = '') => cat([0x81, 0x52], u16(4), sized(filter));
 /** Client 2a /afk (ClientActionsHandler.Afk): `2a <0|1>`. */
 export const afkRecord = (on: boolean) => new Uint8Array([0x2a, on ? 1 : 0]);
 /** Client 50 duel challenge (DuelHandler 110-177): `50 <target handle u32>`; 0 = /duel stop. */
@@ -275,25 +275,41 @@ export function parseIgnore(rec: Uint8Array): { add: boolean; status: number; ha
   return { add: rec[1] === 0xe1, status: v.getUint32(4, true), handle: bare(readSized(rec, v.getUint16(2, true))?.text ?? '') };
 }
 
+export interface WhoPlayer {
+  handle: string;
+  faction: string;
+  discipline: number;
+  level: number;
+  onTeam: boolean;
+}
+
 /**
- * Server 81 53 /who (ChatCommandPackets 13-43): `81 53 05 00 00 <count u16> 00`, then per player an 11-byte entry
- * (`3c 01 48 01 ef 01 00 00 <level u8> 01 00`, partly placeholder), then the sized handles.
+ * Server 81 53 /who (ChatCommandPackets.BuildWhoResponse): `81 53 05 00 <tooMany u8> <count u16>`, then per player
+ * an 11-byte entry (`00 <nameRelOff u16> <factionRelOff u16> <discipline u32> <level u8> <onTeam u8>`), followed by
+ * sized NUL-terminated character and faction strings.
  */
-export function parseWho(rec: Uint8Array): { players: { handle: string; level: number }[] } | null {
-  if (rec[0] !== 0x81 || rec[1] !== 0x53 || rec.length < 8) return null;
+export function parseWho(rec: Uint8Array): { players: WhoPlayer[]; tooMany: boolean } | null {
+  if (rec[0] !== 0x81 || rec[1] !== 0x53 || rec.length < 7) return null;
   const v = dv(rec);
-  const n = v.getUint16(5, true);
-  const levels: number[] = [];
-  let o = 8;
-  for (let i = 0; i < n && o + 11 <= rec.length; i++, o += 11) levels.push(rec[o + 8]);
-  const players: { handle: string; level: number }[] = [];
+  const arrOff = v.getUint16(2, true);
+  if (arrOff + 2 > rec.length) return null;
+  const tooMany = rec[4] !== 0;
+  const n = v.getUint16(arrOff, true);
+  const tableStart = arrOff + 2;
+  const players: WhoPlayer[] = [];
   for (let i = 0; i < n; i++) {
-    const s = readSized(rec, o);
-    if (!s) break;
-    players.push({ handle: s.text, level: levels[i] ?? 0 });
-    o = s.end;
+    const entryStart = tableStart + i * 11;
+    if (entryStart + 11 > rec.length) break;
+    const nameOff = v.getUint16(entryStart + 1, true);
+    const factionOff = v.getUint16(entryStart + 3, true);
+    const discipline = v.getUint32(entryStart + 5, true);
+    const level = rec[entryStart + 9];
+    const onTeam = rec[entryStart + 10] !== 0;
+    const handle = nameOff ? (readSized(rec, entryStart + nameOff)?.text ?? '') : '';
+    const faction = factionOff ? (readSized(rec, entryStart + factionOff)?.text ?? '') : '';
+    players.push({ handle, faction, discipline, level, onTeam });
   }
-  return { players };
+  return { players, tooMany };
 }
 
 // ---------------------------------------------------------------- emotes and stances (EmoteHandler, AnimationPackets)
