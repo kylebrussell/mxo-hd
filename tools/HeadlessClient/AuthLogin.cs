@@ -130,13 +130,20 @@ public static class AuthLogin
         twofish.SetIV(encryptedChallenge);
         twofish.Decrypt(encryptedExponent, privateExponent);
 
-        // Characters: u16 count, 14 bytes each (id at 3), then the names as u16 size (with NUL) and bytes
+        // Characters: u16 count, 14 bytes each (relative name offset at 1, id at 3), then the names as u16 size (with NUL) and bytes
         int count = BitConverter.ToUInt16(reply, charData);
         int cursor = charData + 2 + count * 14;
         List<CharacterEntry> characters = new();
         for (int i = 0; i < count; i++)
         {
-            uint charId = BitConverter.ToUInt32(reply, charData + 2 + i * 14 + 3);
+            int entryStart = charData + 2 + i * 14;
+            int nameOffset = BitConverter.ToUInt16(reply, entryStart + 1);
+            int expectedOffset = cursor - entryStart;
+            if (nameOffset != expectedOffset)
+            {
+                throw new InvalidDataException($"Character {i} name offset {nameOffset} does not point to handle at +{expectedOffset}");
+            }
+            uint charId = BitConverter.ToUInt32(reply, entryStart + 3);
             int size = BitConverter.ToUInt16(reply, cursor);
             characters.Add(new CharacterEntry(Encoding.ASCII.GetString(reply, cursor + 2, size - 1), charId));
             cursor += 2 + size;

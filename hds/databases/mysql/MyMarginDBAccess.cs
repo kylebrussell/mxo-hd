@@ -341,7 +341,7 @@ namespace hds.databases{
                                 reader.GetUInt32(0),
                                 reader.GetInt32(1),
                                 reader.GetInt64(2),
-                                reader.GetInt64(3)));
+                                reader.GetUInt32(3)));
                         }
                     }
                 }

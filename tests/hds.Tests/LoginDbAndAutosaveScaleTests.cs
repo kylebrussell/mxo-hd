@@ -116,4 +116,29 @@ public class LoginDbAndAutosaveScaleTests
         Assert.False(authDb.FetchWorldList(ref wl));
         Assert.False(wl.getExistance());
     }
+
+    [Fact]
+    public void CharacterPackRequiresTotalCharsBeforeAddingToEmitValidRelativeNameOffsets()
+    {
+        var single = new CharacterPack();
+        single.setTotalChars(1);
+        single.addCharacter("CSR_Tester", 110, 0, 1);
+        byte[] singleBytes = single.getByteContents();
+        Assert.Equal((ushort)1, BitConverter.ToUInt16(singleBytes, 0));
+        // Entry 0 starts at offset 2; relative name offset at +1 must point to byte 16 (+14 from entry start).
+        Assert.Equal((ushort)14, BitConverter.ToUInt16(singleBytes, 2 + 1));
+        Assert.Equal(110u, BitConverter.ToUInt32(singleBytes, 2 + 3));
+        Assert.Equal((ushort)("CSR_Tester".Length + 1), BitConverter.ToUInt16(singleBytes, 2 + 14));
+
+        var multi = new CharacterPack();
+        multi.setTotalChars(2);
+        multi.addCharacter("Alpha", 10, 0, 1);
+        multi.addCharacter("BetaTwo", 20, 0, 1);
+        byte[] multiBytes = multi.getByteContents();
+        Assert.Equal((ushort)2, BitConverter.ToUInt16(multiBytes, 0));
+        // Entry 0 starts at 2 -> names start at 2 + 28 = 30 (+28).
+        Assert.Equal((ushort)28, BitConverter.ToUInt16(multiBytes, 2 + 1));
+        // Entry 1 starts at 16 -> "Alpha" takes 2 + 5 + 1 = 8 bytes -> "BetaTwo" starts at 38 (+22 from 16).
+        Assert.Equal((ushort)22, BitConverter.ToUInt16(multiBytes, 16 + 1));
+    }
 }

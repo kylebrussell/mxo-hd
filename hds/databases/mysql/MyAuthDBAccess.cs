@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using hds.databases.interfaces;
 using hds.shared;
 using MySqlConnector;
@@ -138,7 +139,7 @@ namespace hds.databases
                     wl.setUserID((int)foundUserId);
                     wl.setTimeCreated((int)dateTimeCreated);
 
-                    int totalChars = 0;
+                    var characters = new List<(string Handle, int CharId, byte Status, ushort WorldId)>(4);
                     using (var charCmd = connection.CreateCommand())
                     {
                         charCmd.CommandText = "SELECT handle, charId, status, worldId FROM characters WHERE userId = @userId AND is_deleted = 0";
@@ -151,12 +152,19 @@ namespace hds.databases
                                 int charId = (int)reader.GetUInt64(1);
                                 byte status = reader.GetByte(2);
                                 ushort worldId = reader.GetUInt16(3);
-                                wl.getCharPack().addCharacter(handle, charId, status, worldId);
-                                totalChars++;
+                                characters.Add((handle, charId, status, worldId));
                             }
                         }
                     }
-                    wl.getCharPack().setTotalChars(totalChars);
+
+                    // CharacterPack.addCharacter computes each handle's relative wire offset from totalChars,
+                    // so setTotalChars must be called before adding any characters.
+                    wl.getCharPack().setTotalChars(characters.Count);
+                    for (int i = 0; i < characters.Count; i++)
+                    {
+                        var character = characters[i];
+                        wl.getCharPack().addCharacter(character.Handle, character.CharId, character.Status, character.WorldId);
+                    }
 
                     using (var worldCmd = connection.CreateCommand())
                     {
