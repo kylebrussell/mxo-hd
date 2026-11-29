@@ -1,0 +1,196 @@
+/**
+ * The HUD's model and actions, shared by both views (the .uia view in src/ui/uia/*, and the CSS fallback in css.ts):
+ * HudState (server traffic), GameData (install names/icons/maps), the client RPCs, and helpers the panels need.
+ */
+import type { AssetStore } from '../assets';
+import type { ProxyClient } from '../net/client';
+import * as G from '../net/game';
+import { HudState, type Entity } from './state';
+import { GameData, type Named } from './data';
+import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
+import { ignoreRecord } from '../net/social';
+
+/** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
+export const BLOCKING_STRING = 0x02000148;
+export const BLOCKING_TEXT = 'You are currently blocking communication with this user. Check your ignore list or your chat options.';
+import type { SettingsStore } from '../render/settings';
+import type { PostChain } from '../render/post/chain';
+
+type V3 = [number, number, number];
+export interface HudGame {
+  /** The install (names, icons, maps); optional. */
+  store?: AssetStore;
+  /** Your feet position as the client holds it (what it sends the server), or null before the spawn. */
+  position(): V3 | null;
+  /** Camera yaw in radians (0 = +Z, increasing towards +X). */
+  yaw(): number;
+  /** The opponent in an observed two-person interlock, when the server has supplied both fighters. */
+  opponent?(view: number): number | undefined;
+  /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
+  settings?: SettingsStore;
+  /** The post chain, for the graphics panel's frame-time readout. */
+  chain?: () => PostChain | undefined;
+}
+
+export type WindowName = 'abilities' | 'inventory' | 'team' | 'missions' | 'map' | 'character';
+export const WINDOWS: [WindowName, string, string][] = [
+  ['abilities', 'Abilities', 'K'], ['inventory', 'Inventory', 'I'], ['team', 'Team / Crew', 'P'],
+  ['missions', 'Missions', 'J'], ['map', 'Map', 'M'], ['character', 'Character', 'U'],
+];
+
+export interface HudSend {
+  chat(text: string, channel?: number): void; tell(handle: string, text: string): void; target(view: number | null): void;
+  cast(id: number): void; load(id: number, level: number, slot: number): void; unload(id: number, slot: number): void;
+  missions(org: number): void; missionInfo(txn: number, index: number, org: number): void; acceptMission(): void;
+  invite(handle: string): void; answerInvite(inviter: string, accept: boolean): void; useItem(slot: number): void; moveItem(from: number, to: number): void;
+  whereAmI(): void; respawn(): void; leaveTeam(): void;
+  addBuddy(handle: string): void; removeBuddy(handle: string): void;
+  /** [s8social] Buddy List > Ignore > Un-Ignore: 80 e2 (the stock client has no /ignorex command). */
+  unignore(handle: string): void;
+  /** Sends the 81 4d echo; the reply sets state.latency. */
+  ping(): void;
+}
+
+export const CHANNEL_OF: Record<string, number> = { area: G.CHANNEL.area, say: G.CHANNEL.area, team: G.CHANNEL.team, crew: G.CHANNEL.crew, faction: G.CHANNEL.faction };
+export const CHANNEL_NAME: Record<number, string> = { [G.CHANNEL.area]: 'area', [G.CHANNEL.team]: 'team', [G.CHANNEL.crew]: 'crew', [G.CHANNEL.faction]: 'faction', [G.CHANNEL.tell]: 'tell', [G.CHANNEL.emote]: 'emote' };
+
+export interface HudCore {
+  client: ProxyClient;
+  game: HudGame;
+  state: HudState;
+  data: GameData;
+  send: HudSend;
+  /** Name/icon lookups are async: returns what is known now and re-renders (`onChange`) when the rest arrives. */
+  named(kind: 'ability' | 'item', id: number): Named;
+  /** A system line given as a client string id: the install's text with its parameter, else the id. */
+  clientString(id: number, param: string): string;
+  nearby(): (Entity & { d: number })[];
+  /** The bar shows the loaded abilities that can be cast (passives are loaded too); first ten by slot. */
+  barAbilities(): [number, { id: number; level: number }][];
+  /** Parses one line typed into a chat input (commands, tells, channel prefixes) and sends it. */
+  submitChat(text: string, channel: string): void;
+  /** [s8social] Other modules' slash commands, asked first: return true when the line was handled. */
+  commands: ((text: string, channel: string) => boolean)[];
+  /** Called (batched to one frame) whenever state or install data changed. */
+  onChange(f: () => void): () => void;
+  destroy(): void;
+}
+
+export function createCore(client: ProxyClient, game: HudGame): HudCore {
+  const state = new HudState(client);
+  const listeners = new Set<() => void>();
+  let queued = false;
+  const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; for (const f of listeners) f(); }); } };
+  const names = new Map<string, Named>();
+  const data = new GameData(() => game.store, () => { names.clear(); schedule(); });
+  const named = (kind: 'ability' | 'item', id: number): Named => {
+    const k = kind + id;
+    const hit = names.get(k);
+    if (hit) return hit;
+    const fallback = { name: `${kind} ${id}` };
+    names.set(k, fallback);
+    (kind === 'ability' ? data.ability(id) : data.item(id)).then((n) => { names.set(k, n); schedule(); });
+    return fallback;
+  };
+  const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
+  let txn = 1;
+  let tellCounter = 0;
+  let pingToken = (Math.random() * 0x7fffffff) >>> 0;
+
+  const send: HudSend = {
+    chat(text, channel = G.CHANNEL.area) {
+      rpc(G.chatTo(channel, text));
+      if (!text.startsWith('?')) state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: channel, channel: CHANNEL_NAME[channel] ?? 'area', charId: state.self.charId, from: state.self.name || 'You', text } });
+      else state.chat.push({ at: performance.now(), mine: true, line: { kind: 'system', type: 0, channel: 'self', charId: 0, from: null, text: '> ' + text } });
+      state.changed();
+    },
+    tell(handle, text) {
+      // [s8social] A tell to someone you ignore stays here, with the stock client's own line (stringtable 0x02000148).
+      if (state.ignored.has(handle.toLowerCase())) { state.sys(data.str(BLOCKING_STRING) ?? BLOCKING_TEXT); state.changed(); return; }
+      rpc(G.tellTo(handle, text, tellCounter++ & 0xff));
+      state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: G.CHANNEL.tell, channel: 'tell', charId: 0, from: `to ${handle}`, text } });
+      state.changed();
+    },
+    target(view) {
+      state.staticTarget = null; // [s8social]
+      const en = view == null ? undefined : state.entities.get(view);
+      state.target = en ? en.view : null;
+      rpc(G.targetRecord(en ? en.view : 0, en ? en.spawn : 0));
+      state.changed();
+    },
+    cast(id) {
+      const en = state.target != null ? state.entities.get(state.target) : undefined;
+      rpc(G.abilityCastRecord(id, en ? en.view : 2, en ? en.spawn : 0));
+      data.ability(id).then((n) => { state.chat.push({ at: performance.now(), line: { kind: 'system', type: 0, channel: 'ability', charId: 0, from: null, text: `You use ${n.name}${en ? ' on ' + en.name : ''}.` } }); state.changed(); });
+    },
+    respawn() { rpc(G.respawnRecord()); },
+    load(id, level, slot) { rpc(G.abilityLoadRecord([{ slot, id, level }])); },
+    unload(id, slot) { rpc(G.abilityLoadRecord([{ slot, id, level: 0 }], true)); },
+    missions(org) { rpc(G.missionRequestRecord(txn++, org)); },
+    missionInfo(t, index, org) { state.noteMissionInfo(t, index, org); rpc(G.missionInfoRecord(t, index)); },
+    acceptMission() { if (state.missionInfo) rpc(G.missionAcceptRecord(state.missionInfo.txn)); },
+    invite(handle) { rpc(G.teamInviteRecord(handle)); state.sys(`You invite ${handle} to a team.`); state.changed(); },
+    answerInvite(inviter, accept) { rpc(G.inviteAnswerRecord(inviter, accept)); state.invites = state.invites.filter((i) => i.inviter !== inviter); state.changed(); },
+    useItem(slot) { rpc(G.useItemRecord(slot)); },
+    moveItem(from, to) { rpc(G.itemMoveRecord(from, to)); },
+    whereAmI() { rpc(G.whereAmIRecord()); },
+    leaveTeam() { rpc(G.leaveGroupRecord(3)); },
+    addBuddy(handle) { rpc(buddyAddRecord(handle)); },
+    removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); state.buddies.delete(handle); state.changed(); },
+    unignore(handle) { rpc(ignoreRecord(handle, false)); },
+    ping() {
+      if (!client.open) return;
+      const now = performance.now();
+      for (const [t, at] of state.pings) if (now - at > 30000) state.pings.delete(t);
+      const token = (pingToken = (pingToken + 1) >>> 0);
+      state.pings.set(token, now);
+      rpc(pingRecord(token));
+    },
+  };
+
+  function clientString(id: number, param: string) {
+    const t = data.str(id);
+    if (!t) return `[client string 0x${id.toString(16)}]${param ? ' ' + param : ''}`;
+    return param ? (/%s|%1|\{0\}/.test(t) ? t.replace(/%s|%1|\{0\}/, param) : `${t} ${param}`) : t;
+  }
+
+  function nearby(): (Entity & { d: number })[] {
+    const f = game.position();
+    return [...state.entities.values()]
+      .filter((e) => e.kind !== 'object' || e.name !== `goid ${e.goid}`)
+      .map((e) => ({ ...e, d: f && e.pos ? Math.hypot(e.pos[0] - f[0], e.pos[2] - f[2]) / 100 : Infinity }))
+      .sort((a, b) => a.d - b.d);
+  }
+
+  const barAbilities = () => [...state.loaded.entries()].sort((a, b) => a[0] - b[0]).slice(0, 10);
+
+  const commands: ((text: string, channel: string) => boolean)[] = [];
+  function submitChat(raw: string, channel: string) {
+    const text = raw.trim();
+    if (!text) return;
+    for (const f of commands) if (f(text, channel)) return;
+    const tell = /^\/(?:t|tell)\s+(\S+)\s+(.+)$/i.exec(text);
+    const grp = /^\/(team|crew|faction|say)\s+(.+)$/i.exec(text);
+    if (tell) send.tell(tell[1], tell[2]);
+    else if (grp) send.chat(grp[2], CHANNEL_OF[grp[1].toLowerCase()]);
+    else if (/^\/where/i.test(text)) send.whereAmI();
+    else if (/^\/invite\s+(\S+)/i.test(text)) send.invite(text.split(/\s+/)[1]);
+    else send.chat(text, CHANNEL_OF[channel] ?? G.CHANNEL.area);
+  }
+
+  // The server's refusals (80 ba) become chat lines with the ability's name and reason.
+  let refusalsShown = state.refusals.length;
+  const offRefusals = state.on(() => {
+    for (; refusalsShown < state.refusals.length; refusalsShown++) {
+      const r = state.refusals[refusalsShown];
+      data.ability(r.ability).then((n) => { state.chat.push({ at: r.at, line: { kind: 'system', type: 0, channel: 'modal', charId: 0, from: null, text: `${n.name}: refused (${G.REFUSAL[r.error] ?? 'error ' + r.error}).` } }); schedule(); });
+    }
+  });
+  const offState = state.on(schedule);
+
+  return {
+    client, game, state, data, send, named, clientString, nearby, barAbilities, submitChat, commands,
+    onChange(f) { listeners.add(f); return () => listeners.delete(f); },
+    destroy() { offState(); offRefusals(); listeners.clear(); },
+  };
+}

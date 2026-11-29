@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mxo-web · play</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #panel { position: fixed; top: 8px; left: 8px; background: rgba(0,0,0,.75); padding: 10px 12px; border: 1px solid #2a4; border-radius: 6px; width: 430px; }
+    #panel h1 { font-size: 13px; margin: 0 0 6px; color: #7f7; }
+    #panel label { display: inline-block; margin: 3px 8px 3px 0; }
+    #panel button, #panel input { background: #102; color: #cfe; border: 1px solid #385; border-radius: 3px; font: inherit; padding: 2px 6px; }
+    #chars button { margin: 3px 6px 3px 0; }
+    #chars .create { margin-top: 4px; } #chars select { background: #102; color: #cfe; border: 1px solid #385; font: inherit; }
+    #hud { pointer-events: none; position: fixed; top: 8px; right: 8px; background: rgba(0,0,0,.75); padding: 8px 10px; border: 1px solid #2a4; border-radius: 6px; white-space: pre; min-width: 300px; max-width: 46vw; overflow: hidden; }
+    #hud .ok { color: #7f7; } #hud .warn { color: #fc6; }
+    #log { margin-top: 6px; color: #9b9; white-space: pre-wrap; max-height: 260px; overflow: auto; }
+    .hint { color: #8a8; margin-top: 6px; }
+    /* [render] HUD scale (graphics settings, F10): the DOM HUD scales on its own, crisp at any DPR and render scale */
+    .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="plates"></div>
+  <div id="panel">
+    <h1>mxo-web · play: proxy → mxo-hd → world</h1>
+    <div>
+      <button id="pick">Choose MxO folder…</button>
+      <span id="install">install: none</span>
+    </div>
+    <div>
+      <label>Proxy <input id="url" size="26" /></label>
+    </div>
+    <div>
+      <label>User <input id="user" size="10" value="webrunner" /></label>
+      <label>Pass <input id="pass" type="password" size="8" value="x" /></label>
+      <button id="login">Log in</button>
+    </div>
+    <div id="chars"></div>
+    <div>
+      <label>Sectors <input id="count" type="number" min="1" max="600" value="49" style="width:4em" /></label>
+      <button id="ask" disabled>Ask server (?sector)</button>
+      <button id="save" disabled>?save + DB</button>
+      <button id="jackout" disabled>Jack out</button>
+      <button id="logout" disabled>Log out</button>
+    </div>
+    <div class="hint">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person, E use (doors, hardline booths, elevator panels). Esc releases.</div>
+    <div id="log"></div>
+  </div>
+  <div id="hud">not connected</div>
+  <div id="ui"></div>
+  <script type="module" src="/src/play.ts"></script>
+</body>
+</html>

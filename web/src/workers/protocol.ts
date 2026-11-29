@@ -1,0 +1,58 @@
+/**
+ * Messages between the main thread and the asset workers. Every job is a request with an id; the reply carries the
+ * same id and transfers its typed arrays (no copies).
+ */
+import type { SectorInfo } from '../formats/metr';
+import type { Tsec } from '../formats/sky';
+import type { StaticMesh } from '../formats/mesh';
+import type { DecodedTexture, SectorBundle } from '../world/bundle';
+import type { TierParams } from '../world/sector-build';
+
+/** How a worker opens the user's install (a FileSystemDirectoryHandle is structured-cloneable). */
+export type InstallSource = { kind: 'http'; base: string } | { kind: 'dir'; handle: FileSystemDirectoryHandle }
+  /** [platform] files from <input webkitdirectory> (File objects clone to workers; src/platform/filelist-fs.ts). */
+  | { kind: 'files'; entries: [string, File][] };
+
+export interface InitOptions {
+  source: InstallSource;
+  supportsBC: boolean;
+  /** Use the local OPFS cache of derived data (main decides; workers fall back silently if OPFS is missing). */
+  cache: boolean;
+}
+
+export type Job =
+  | { type: 'ext'; sector: SectorInfo; tier: number; params: TierParams; metr: string }
+  /** Interiors near `centre` (a camera cell); `cell` names it for the cache. */
+  | { type: 'int'; sector: SectorInfo; lightmaps: boolean; metr: string; centre: [number, number, number]; radius: number; vradius: number; cell: string }
+  | { type: 'slod'; sector: SectorInfo; rid: number; metr: string }
+  | { type: 'textures'; rids: number[] }
+  | { type: 'lightmaps'; keys: string[] }
+  /** Sector path (lower case) -> .slod rid, for the given paths, from rezmap.lta. */
+  | { type: 'slodIndex'; paths: string[] }
+  | { type: 'sky'; env: string }
+  /** [lod] Raw get / put in the derived-data cache (far-LOD atlases made on the main thread's GPU). */
+  | { type: 'cacheGet'; key: string }
+  | { type: 'cachePut'; key: string; bytes: Uint8Array }
+  /** [lod] One HLOD cluster: these sectors' silhouettes merged (and moved by `place`, another district); cached as `key`. */
+  | { type: 'hlod'; metr: string; id: number; key: string; sectors: { info: SectorInfo; rid: number }[]; place?: { x: number; z: number; yaw: number } }
+  /** docs/PERF.md: the near ring around a spawn as one cache file (cached bundles and textures), read in one go. */
+  | { type: 'ringRead'; key: string }
+  /** Writes the ring file from the cache entries of these exterior bundles and textures. */
+  | { type: 'ringWrite'; key: string; metr: string; sectors: { index: number; tier: number; params: TierParams }[]; textures: number[] };
+
+export interface SkyAssets {
+  tsecRid: number;
+  tsec: Tsec | null;
+  meshes: Record<string, StaticMesh | null>;
+}
+
+export type JobResult =
+  | { type: 'bundle'; bundle: SectorBundle }
+  | { type: 'textures'; textures: DecodedTexture[] }
+  | { type: 'slodIndex'; index: [string, number][] }
+  | { type: 'sky'; sky: SkyAssets }
+  | { type: 'blob'; bytes: Uint8Array | null }
+  | { type: 'ring'; bundles: SectorBundle[]; textures: DecodedTexture[]; written?: number };
+
+export type ToWorker = { id: number; init: InitOptions } | { id: number; job: Job };
+export type FromWorker = { id: number; ok: true; result?: JobResult } | { id: number; ok: false; error: string };

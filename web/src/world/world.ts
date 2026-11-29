@@ -1,0 +1,1219 @@
+/**
+ * A streaming world: sectors of a .metr load and unload around the camera, built in asset workers and uploaded
+ * GPU-ready. The one API the client needs:
+ *
+ *   const world = await World.create(renderer, fs, metrPath, { env: 'bluesky2', quality: 'medium' });
+ *   await world.ready(spawnPos);           // optional: wait until the neighbourhood is resident
+ *   // each frame:
+ *   world.update(camera.pos);              // streaming decisions + uploads (budgeted)
+ *   renderer.render(camera, canvas);       // the world (and its sky) draw as renderer drawables
+ *   world.dispose();                       // frees GPU memory and workers
+ *
+ * Per sector there are three layers (bundle.ts): exterior at a detail tier, interiors, and the far-LOD silhouette.
+ * Which ones are wanted follows quality.ts. Old content stays visible until its replacement and its textures are
+ * resident, so nothing pops to holes. CPU copies are dropped as soon as the buffers are written.
+ */
+import type { SectorInfo } from '../formats/metr';
+import { parseMetr } from '../formats/metr';
+import { AssetStore } from '../assets';
+import { aabbVisible } from '../render/math';
+import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
+import { GpuCuller } from '../render/cull/gpu-cull';
+import { clusterOf, placeBundle, type Placement } from './hlod';
+import { otherDistricts } from './districts';
+import { FarAtlas } from './far-atlas';
+import { FLAT_STYLE } from './sector-build';
+import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
+import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
+import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
+import type { InstallSource, Job } from '../workers/protocol';
+import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
+import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from './quality';
+import { DEFAULT_TIERS, TierParams, bundleTextures } from './sector-build';
+import { Sky } from './sky';
+import { MxoWasm } from '../wasm';
+import { FileListFS } from '../platform/filelist-fs';
+
+export interface WorldOptions {
+  /** Environment name from RPC 06 (e.g. 'bluesky2'), a tsec rid in hex, or '' for the default sky. */
+  env?: string;
+  quality?: string | Partial<Quality>;
+  /** Local OPFS cache of built sectors (default on). */
+  cache?: boolean;
+  /** Asset workers (default: hardwareConcurrency - 1, 2..6). */
+  workers?: number;
+  /** Disable workers (runs jobs on the main thread). */
+  inThread?: boolean;
+  /**
+   * docs/PERF.md: a pool made once for the install (openExecutor) instead of one per world. Its workers have already read
+   * the rezmap and the material libraries, and their prefab caches carry over. The world doesn't dispose it.
+   */
+  executor?: Executor;
+  /** The page's AssetStore over the same install (saves reading and parsing rezmap.ltb again). */
+  store?: AssetStore;
+  /** The world's sectors when the caller has parsed the .metr already. */
+  infos?: SectorInfo[];
+  log?: (s: string) => void;
+}
+
+interface GpuBatch extends BundleBatch {
+  /** Undefined while the pipeline compiles (the bundle stays staged until then). */
+  pipeline?: GPURenderPipeline;
+  blended: boolean;
+  centre: [number, number, number];
+  /** [render] the batch's render style (shadow casters need alpha test) */
+  desc: StyleDesc;
+  /** Its shadow-caster pipeline (fixed by layout and style). */
+  caster?: GPURenderPipeline;
+  mg?: GPUBindGroup; mgOk?: boolean; mgEpoch?: number; mgVer?: number;
+  lg?: GPUBindGroup; lgOk?: boolean; lgEpoch?: number; lgVer?: number;
+}
+
+interface GpuBundle {
+  layer: Layer;
+  tier: number;
+  /** What was asked for: the tier for 'ext', the camera cell for 'int'. */
+  variant: string;
+  vbuf?: GPUBuffer; ibuf?: GPUBuffer; lvbuf?: GPUBuffer; libuf?: GPUBuffer;
+  batches: GpuBatch[];
+  bytes: number;
+  keys: (number | string)[];
+  min: number[]; max: number[];
+  triangles: number;
+  /** Uploaded, waiting for its textures before replacing what is shown. */
+  stagedAt?: number;
+  /** Pipelines still compiling. */
+  compiling?: number;
+  /** docs/PERF.md: the opaque batches recorded as a render bundle for the scene pass, and what it was recorded against. */
+  rb?: RecordedBundle;
+  /** The same per shadow cascade (depth only, caster pipelines). */
+  sb?: (RecordedBundle | undefined)[];
+  /** Blended and decal batches: drawn per frame (sorted / after the ground), not in the bundle. */
+  special?: GpuBatch[];
+  /** [lod] Cross-fade: when it started fading in (ms), and its fade uniform. */
+  fadeIn?: number;
+  fadeBuf?: GPUBuffer; fadeGroup?: GPUBindGroup;
+  /** [lod] First GPU-culling record of its batches (one per batch, in batch order), when culling is on. */
+  slot0?: number;
+  cullCount?: number;
+}
+
+interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
+
+/** [lod] How far the fog ends with the city to the horizon on (world units; ~4 km). */
+export const HORIZON = 400000;
+/** [lod] The far-LOD silhouettes' style: the flat one, but textured (the cluster atlas) and lit. */
+const FAR_STYLE = { ...FLAT_STYLE, flat: false, far: true };
+/** [lod] ... with the window glow added unlit (settings.farGlow). */
+const FAR_GLOW_STYLE = { ...FAR_STYLE, farGlow: true };
+const CLUSTER_SIDE = 4;
+/** [lod] Cross-fade length (ms). */
+const FADE_MS = 500;
+/** Far tiers fetched at once for background bakes. */
+const BG_BAKES = 3;
+/** With the other districts shown: far enough for International (~11 km off in district-offsets.json). */
+export const HORIZON_OTHERS = 1400000;
+/** [lod] Skyline stand-ins per other district (settings.skylineMeshes): its sectors with the tallest buildings. */
+const LANDMARKS = 24;
+
+interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
+
+interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
+
+interface SectorState {
+  info: SectorInfo;
+  d: number;
+  ext: LayerState; int: LayerState; slod: LayerState;
+  extWant: number; intWant: string | null; slodWant: boolean;
+  /** [lod] Bundles fading out (cross-fade); `keep`: still the sector's (a silhouette under an exterior), not destroyed. */
+  outs?: { g: GpuBundle; start: number; keep: boolean }[];
+}
+
+export interface WorldStats {
+  sectors: number;
+  resident: { ext: number[]; int: number; slod: number };
+  pending: number; queued: number; running: number;
+  triangles: number; drawCalls: number;
+  gpuBytes: number; bufferBytes: number; textureBytes: number; textures: number;
+  built: number; cached: number; buildMsAvg: number;
+  /** Request -> visible latency of recent loads (ms). */
+  latency: { p50: number; p95: number; max: number; n: number };
+  uploadMsLastFrame: number; updateMs: number;
+  nearMissing: number;
+}
+
+const TEX_BATCH = 12;
+/** Interior streaming cell (world units) and storey height, and the vertical window around the camera. */
+const INTERIOR_CELL = 1500;
+const INTERIOR_STOREY = 400;
+const INTERIOR_VRADIUS = 1200;
+const STAGE_TIMEOUT_MS = 2500;
+
+export class World implements Drawable {
+  readonly order = 0;
+  sectors: SectorState[] = [];
+  sky?: Sky;
+  q: Quality;
+  tiers: TierParams[];
+  private exec!: Executor;
+  private camera: [number, number, number] = [0, 0, 0];
+  private lastPlan: [number, number, number] = [Infinity, 0, 0];
+  private lastPlanAt = 0;
+  private readyBundles: { s: SectorState; b: SectorBundle; at: number; variant: string }[] = [];
+  private readyTextures: DecodedTexture[] = [];
+  private texRequested = new Set<number | string>();
+  private texWant = new Map<number | string, number>(); // key -> best priority
+  private slodRids = new Map<number, number>();
+  private blendedList: { b: GpuBatch; g: GpuBundle; d: number }[] = [];
+  /** [world8] prop shadow decals of the visible bundles, drawn after the opaque geometry */
+  private decalList: { b: GpuBatch; g: GpuBundle }[] = [];
+  /** [world8] decal batches / triangles drawn last frame (checks) */
+  decalStats = { batches: 0, triangles: 0 };
+  private latencies: number[] = [];
+  private built = 0; private cachedN = 0; private buildMs = 0;
+  private lastUploadMs = 0; private lastUpdateMs = 0;
+  private drawn = { drawCalls: 0, triangles: 0 };
+  /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
+  useBundles = true;
+  /** docs/PERF.md: read / write the near-ring cache file in ready() (false: the sectors load one by one). */
+  useRing = true;
+  /** [lod] GPU frustum + Hi-Z occlusion culling of the batches (settings.gpuCulling); made when first switched on. */
+  culler: GpuCuller | null = null;
+  private culling = false;
+  /** [lod] Hi-Z occlusion on top of the frustum test (false: frustum only; &occlusion=0). */
+  occlusion = true;
+  private lastEye: number[] | null = null;
+  private lastFwd: number[] | null = null;
+  /**
+   * [lod] HLOD clusters of this district (settings.cityHorizon): each the merged silhouettes of CLUSTER x CLUSTER
+   * sectors, drawn when all of it lies past the far exterior tier (its sectors then draw nothing of their own).
+   */
+  clusters: Cluster[] = [];
+  private clusterOfSector = new Map<number, Cluster>();
+  private horizon = false;
+  /** [lod] Scenery from elsewhere (other districts' clusters, src/world/districts.ts): drawn past everything, never streamed. */
+  readonly scenery: GpuBundle[] = [];
+  /** [lod] Textured far LOD (settings.farTextures): the per-cluster top-down atlases and what waits to be baked. */
+  far: FarAtlas | null = null;
+  private farOn = false;
+  /** [lod] Façades on the silhouettes' walls (settings.farFacades): the silhouettes are made with it. */
+  private facOn = false;
+  /** [lod] Window glow on the silhouettes (settings.farGlow). */
+  private glowOn = false;
+  /** [lod] The skyline bake (settings.skylineBake): far atlases for the other districts' silhouettes. */
+  private skyOn = false;
+  private otherFar: { metr: string; place: Placement; infos: SectorInfo[]; withSlod: Set<number>; far: FarAtlas }[] = [];
+  /** [lod] Real-mesh skyline stand-ins (settings.skylineMeshes): the other districts' tallest sectors, as built. */
+  private meshOn = false;
+  readonly landmarks = { wanted: 0, loaded: 0, triangles: 0, bytes: 0, startedMs: 0, lastMs: 0 };
+  private bakeQueue: { s: SectorState; g: GpuBundle; tries: number }[] = [];
+  /** Background bakes in flight: a sector of this district (`s`) or of another one (`far` its atlas). */
+  private bgBakes: { s?: SectorState; info: SectorInfo; far: FarAtlas; g?: GpuBundle; since: number }[] = [];
+  private bgAt = 0;
+  /** Something new is shown: give it culling records before the next pass. */
+  private cullScan = true;
+  private ringLoading = false;
+  private disposed = false;
+  private log: (s: string) => void;
+
+  private constructor(private r: Renderer, readonly metr: string, private opts: WorldOptions) {
+    this.q = resolveQuality(opts.quality);
+    this.tiers = tierParams(this.q);
+    this.log = opts.log ?? (() => {});
+  }
+
+  /** Open a world: parse the .metr, start the workers, load the sky. Call update() every frame. */
+  static async create(r: Renderer, fs: InstallFS, metrPath: string, opts: WorldOptions = {}): Promise<World> {
+    const w = new World(r, metrPath, opts);
+    const t0 = performance.now();
+    const [infos, exec] = await Promise.all([
+      opts.infos ?? (opts.store ? Promise.resolve(opts.store) : AssetStore.open(fs)).then(async (store) => parseMetr(await store.readPath(metrPath))),
+      opts.executor ?? createExecutor(fs, r.supportsBC, opts),
+    ]);
+    w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false }));
+    w.exec = exec;
+    const [sky, slod] = await Promise.all([
+      Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
+      w.exec.submit('slodIndex', { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, -1),
+    ]);
+    w.sky = sky;
+    if (sky) { sky.fogDistance = w.q.slod; r.addDrawable(sky); }
+    if (slod.type === 'slodIndex') {
+      const byPath = new Map(slod.index);
+      for (const s of infos) { const rid = byPath.get(s.path.toLowerCase()); if (rid !== undefined) w.slodRids.set(s.index, rid); }
+    }
+    r.addDrawable(w);
+    w.log(`world ${metrPath.split('/').pop()}: ${infos.length} sectors, ${w.exec.size} ${w.exec instanceof WorkerPool ? 'workers' : 'in-thread executor'}, ` +
+      `${w.slodRids.size} slods, sky ${sky?.tsecRid.toString(16) ?? 'none'} (${(performance.now() - t0).toFixed(0)} ms)`);
+    return w;
+  }
+
+  setQuality(q: string | Partial<Quality>): void {
+    this.q = resolveQuality(q);
+    this.tiers = tierParams(this.q);
+    if (this.sky) this.sky.fogDistance = this.fogFor();
+    this.lastPlan = [Infinity, 0, 0];
+  }
+
+  /**
+   * Resolves when every sector within the near radius of `pos` shows tier 0 (or after timeoutMs). With `radius`, only
+   * the near sectors within that distance of `pos` must show (docs/PERF.md: the player can move once the ground around
+   * them is drawn; the rest of the near ring streams in after).
+   */
+  async ready(pos: ArrayLike<number>, timeoutMs = 20000, radius = Infinity): Promise<boolean> {
+    const t0 = performance.now();
+    const ring = Number.isFinite(radius) && this.useRing ? await this.readRing(pos, radius) : null;
+    this.update(pos);
+    this.readyTrace = { built: -1, staged: -1, shown: -1, samples: [], near: [], ring: this.readyTrace?.ring ?? null };
+    while (performance.now() - t0 < timeoutMs) {
+      const near = this.sectors.filter((s) => s.extWant === 0 && s.d <= radius);
+      const t = Math.round(performance.now() - t0);
+      if (this.readyTrace.built < 0 && near.every((s) => !s.ext.pending)) this.readyTrace.built = t;
+      if (this.readyTrace.staged < 0 && near.every((s) => !s.ext.pending && (s.ext.staged || s.ext.shown?.tier === 0))) this.readyTrace.staged = t;
+      if (this.readyTrace.staged >= 0 && this.readyTrace.samples.length < 40 && t - (this.readyTrace.samples.at(-1)?.t ?? -1e9) >= 100) {
+        // docs/PERF.md: what the near sectors wait for between staged and shown (their textures)
+        const keys = new Set<number | string>();
+        for (const s of near) for (const k of s.ext.staged?.keys ?? []) if (!this.r.textures.has(k) && !this.missingTextures.has(k)) keys.add(k);
+        let requested = 0, arrived = 0;
+        for (const k of keys) { if (this.texRequested.has(k)) requested++; if (this.readyTextures.some((x) => x.key === k)) arrived++; }
+        this.readyTrace.samples.push({ t, waiting: keys.size, requested, arrived, queued: this.exec.queued, running: this.exec.running, lightmaps: [...keys].filter((k) => typeof k === 'string').length, keys: keys.size <= 6 ? [...keys].map(String) : undefined } as any);
+      }
+      if (this.nearMissing(radius) === 0) {
+        this.readyTrace.shown = t;
+        if (ring && !ring.complete) setTimeout(() => this.writeRing(ring.key, radius), 3000); // after the cache writes land
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      this.update(pos);
+    }
+    return false;
+  }
+
+  /**
+   * docs/PERF.md: the near ring around a spawn (the sectors ready() waits for, and their textures) is one cache file,
+   * read in one go and staged before the first plan; a warm load otherwise read ~6 bundles and ~100 textures as separate
+   * OPFS files with everything else in flight. Written after a load that had to fetch any of it separately.
+   */
+  private ringKeyFor(pos: ArrayLike<number>, radius: number): string | null {
+    const s = this.sectorAt(pos);
+    if (!s) return null;
+    const t = this.tiers[0];
+    return `${this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${s.index}-${this.q.name}-${radius}-${t.lodDistance}-${t.propMinSize}`;
+  }
+
+  private async readRing(pos: ArrayLike<number>, radius: number): Promise<{ key: string; complete: boolean } | null> {
+    const key = this.ringKeyFor(pos, radius);
+    if (!key) return null;
+    const t0 = performance.now();
+    let res;
+    // frames keep drawing meanwhile; they don't plan until the file is in (its sectors would be asked for again)
+    this.ringLoading = true;
+    try { res = await this.exec.submit('ringRead:' + key, { type: 'ringRead', key }, -2); } catch { return { key, complete: false }; } finally { this.ringLoading = false; }
+    if (res.type !== 'ring' || this.disposed) return { key, complete: false };
+    for (const t of res.textures) { this.r.textures.add(t); }
+    const c = [pos[0], pos[1], pos[2]];
+    let staged = 0;
+    const skipped: string[] = [];
+    for (const b of res.bundles) {
+      const s = this.sectors.find((x) => x.info.index === b.sector);
+      if (!s || b.layer !== 'ext' || b.tier !== 0) { skipped.push(`${b.sector}:${b.layer}${b.tier}:${!!s}`); continue; }
+      s.d = boxDistanceXZ(c, s.info.min, s.info.max);
+      if (desiredTier(s.d, this.q, -1) !== 0 || s.ext.shown?.tier === 0) { skipped.push(`${b.sector}:d${Math.round(s.d)}:${!!s.ext.shown}`); continue; }
+      // a job for it (planned by a frame while the file was read) is no longer needed
+      if (s.ext.pending) { this.exec.cancel(s.ext.pending.key); s.ext.pending = undefined; }
+      if (s.ext.staged) { this.destroy(s.ext.staged); s.ext.staged = undefined; }
+      const g = this.createGpu(b, '0');
+      g.stagedAt = performance.now();
+      s.ext.staged = g;
+      this.built++; this.cachedN++;
+      staged++;
+    }
+    // complete when every near sector within the radius came from the file
+    let need = 0;
+    for (const s of this.sectors) {
+      const d = boxDistanceXZ(c, s.info.min, s.info.max);
+      if (d <= radius && desiredTier(d, this.q, -1) === 0) need++;
+    }
+    this.readyTrace.ring = { ms: Math.round(performance.now() - t0), bundles: staged, decoded: res.bundles.length, textures: res.textures.length, need, skipped: skipped.join(' ') } as any;
+    return { key, complete: need > 0 && staged >= need };
+  }
+
+  private writeRing(key: string, radius: number): void {
+    if (this.disposed) return;
+    const sectors: { index: number; tier: number; params: TierParams }[] = [];
+    const textures = new Set<number>();
+    for (const s of this.sectors) {
+      const g = s.ext.shown;
+      if (!g || g.tier !== 0 || s.d > radius) continue;
+      sectors.push({ index: s.info.index, tier: 0, params: this.tiers[0] });
+      for (const k of g.keys) if (typeof k === 'number') textures.add(k);
+    }
+    if (!sectors.length) return;
+    this.exec.submit('ringWrite:' + key, { type: 'ringWrite', key, metr: this.metr, sectors, textures: [...textures] }, 1e9)
+      .then((r) => { if (r.type === 'ring') this.log(`near-ring cache: ${r.written} parts written (${sectors.length} sectors)`); }, () => {});
+  }
+
+  /** When ready() saw the near sectors built, uploaded (staged) and shown (ms after the call). */
+  readyTrace = { built: -1, staged: -1, shown: -1, samples: [] as { t: number; waiting: number; requested: number; arrived: number; queued: number; running: number }[],
+    near: [] as Record<string, number | undefined>[], ring: null as null | Record<string, number> };
+
+  /** Sectors within the near radius not yet showing tier 0 (interiors not counted). */
+  nearMissing(radius = Infinity): number {
+    let n = 0;
+    for (const s of this.sectors) if (s.extWant === 0 && s.d <= radius && s.ext.shown?.tier !== 0) n++;
+    return n;
+  }
+
+  /** Streaming: re-plan when the camera moved (or every 250 ms), upload finished work within the frame budget. */
+  update(pos: ArrayLike<number>): void {
+    if (this.disposed) return;
+    const t0 = performance.now();
+    this.camera = [pos[0], pos[1], pos[2]];
+    const moved = Math.hypot(pos[0] - this.lastPlan[0], pos[2] - this.lastPlan[2]);
+    const others = this.othersOn() && this.horizonOn();
+    if (others && this.sceneryState === 'none') void this.loadScenery();
+    if (!others && this.sceneryState !== 'none') {
+      this.sceneryState = 'none';
+      for (const g of this.scenery) this.destroy(g);
+      this.scenery.length = 0;
+    }
+    this.farUpdate();
+    const hz = this.horizonOn();
+    if (hz !== this.horizon) {
+      this.horizon = hz;
+      if (!hz) for (const cl of this.clusters) cl.active = false;
+      this.lastPlan = [Infinity, 0, 0];
+    }
+    if (this.sky) this.sky.fogDistance = this.fogFor();
+    if (!this.ringLoading && (moved > 150 || t0 - this.lastPlanAt > 250)) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
+    this.upload();
+    this.sky?.update();
+    if (this.sky) for (const t of this.sky.neededTextures()) this.wantTexture(t, -1);
+    this.flushTextureRequests();
+    this.lastUpdateMs = performance.now() - t0;
+  }
+
+  // ------------------------------------------------------------ planning
+
+  private plan(): void {
+    const q = this.q, c = this.camera;
+    // Interiors follow a camera cell (INTERIOR_CELL wide, a storey high): only placements near the camera load.
+    const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
+    const cellKey = cell.join('_');
+    this.interiorCentre = [cell[0] * INTERIOR_CELL, cell[1] * INTERIOR_STOREY, cell[2] * INTERIOR_CELL];
+    const hl = this.horizonOn();
+    if (hl) this.planClusters();
+    for (const s of this.sectors) {
+      const d = boxDistanceXZ(c, s.info.min, s.info.max);
+      s.d = d;
+      s.extWant = desiredTier(d, q, s.ext.shown?.tier ?? -1);
+      s.intWant = q.interior > 0 && d < q.interior + INTERIOR_CELL ? cellKey : null;
+      // [lod] with HLOD: every sector of a cluster that isn't drawn as one keeps its own silhouette (no gap at the edge)
+      const cl = hl ? this.clusterOfSector.get(s.info.index) : undefined;
+      s.slodWant = this.slodRids.has(s.info.index) && (cl?.g ? !cl.active : d < (s.slod.shown ? q.slod * 1.1 : q.slod));
+      this.planLayer(s, 'ext', s.extWant >= 0 ? String(s.extWant) : null, d * (1 + s.extWant));
+      this.planLayer(s, 'int', s.intWant, d + 2000);
+      this.planLayer(s, 'slod', s.slodWant ? '0' : null, 6000 + d * 0.3); // after the near detail, before mid tiers
+    }
+  }
+  private interiorCentre: [number, number, number] = [0, 0, 0];
+
+  /** Fog end distance: the original's (the silhouette radius), the horizon, or past the other districts. */
+  private fogFor(): number {
+    if (!this.horizonOn()) return this.q.slod;
+    return Math.max(this.q.slod, this.othersOn() ? HORIZON_OTHERS : HORIZON);
+  }
+
+  private horizonOn(): boolean { return !!this.r.settings?.settings.cityHorizon; }
+
+  private fadeOn(): boolean { return !!this.r.settings?.settings.lodFade; }
+
+  /** [lod] A bundle leaving: drawn fading out for FADE_MS (`keep`: it stays the sector's, just not drawn after). */
+  private fadeOut(s: SectorState, g: GpuBundle, keep: boolean): void {
+    (s.outs ??= []).push({ g, start: performance.now(), keep });
+  }
+
+  /** [lod] Draws a bundle dithered (fading in or out at `t`); false when its dithered pipelines aren't ready. */
+  private drawFading(pass: GPURenderPassEncoder, g: GpuBundle, t: number, incoming: boolean, f: FrameContext): boolean {
+    const d = this.r.device;
+    if (!g.fadeBuf) {
+      g.fadeBuf = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      g.fadeGroup = d.createBindGroup({ layout: this.r.fadeLayout, entries: [{ binding: 0, resource: { buffer: g.fadeBuf } }] });
+    }
+    const pipes: GPURenderPipeline[] = [];
+    for (const b of g.batches) {
+      if (b.blended || b.desc.decal) { pipes.push(undefined as never); continue; }
+      const p = this.r.worldPipelineAsync(b.layout, b.desc, true);
+      if (p instanceof Promise) return false;
+      pipes.push(p);
+    }
+    d.queue.writeBuffer(g.fadeBuf, 0, new Float32Array([t, incoming ? 1 : 0, 0, 0]));
+    pass.setBindGroup(0, f.frameGroup);
+    let boundV = -1;
+    g.batches.forEach((b, k) => {
+      if (b.blended || b.desc.decal) return;
+      pass.setPipeline(pipes[k]);
+      if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+      this.bindMaterial(pass, b);
+      pass.setBindGroup(b.layout === LAYOUT_PNTL ? 3 : 2, g.fadeGroup!);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+    });
+    return true;
+  }
+
+  /**
+   * [lod] Textured far LOD: switching it reloads the silhouettes (they're made with or without atlas uvs); bakes two
+   * queued sectors a frame, and in the background brings in the far tier of one never-baked sector at a time.
+   */
+  private farUpdate(): void {
+    const on = !!this.r.settings?.settings.farTextures && this.sectors.length > 0;
+    const fac = on && !!this.r.settings?.settings.farFacades;
+    const glow = on && !!this.r.settings?.settings.farGlow;
+    const sky = on && !!this.r.settings?.settings.skylineBake;
+    const mesh = !!this.r.settings?.settings.skylineMeshes;
+    if (mesh !== this.meshOn) {
+      // the stand-ins replace silhouettes: the other districts reload with or without them
+      this.meshOn = mesh;
+      Object.assign(this.landmarks, { wanted: 0, loaded: 0, triangles: 0, bytes: 0, startedMs: 0, lastMs: 0 });
+      if (this.sceneryState !== 'none') { this.sceneryState = 'none'; for (const g of this.scenery) this.destroy(g); this.scenery.length = 0; }
+    }
+    if (on !== this.farOn || fac !== this.facOn || glow !== this.glowOn || sky !== this.skyOn) {
+      this.farOn = on;
+      this.facOn = fac;
+      this.glowOn = glow;
+      this.skyOn = sky;
+      // the other districts' silhouettes are made with or without their atlases: reload them
+      for (const o of this.otherFar) o.far.dispose();
+      this.otherFar = [];
+      if (this.sceneryState !== 'none') { this.sceneryState = 'none'; for (const g of this.scenery) this.destroy(g); this.scenery.length = 0; }
+      if (on && !this.far) {
+        const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
+        const key = this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
+        this.far = new FarAtlas(this.r, this.exec, key, size * CLUSTER_SIDE, this.r.lighting.flatColor);
+        for (const s of this.sectors) this.far.addSector(s.info.min, s.info.max);
+      }
+      if (!on && this.far) { this.far.dispose(); this.far = null; }
+      this.bakeQueue.length = 0;
+      for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
+      this.bgBakes.length = 0;
+      for (const s of this.sectors) {
+        if (s.slod.shown) { this.destroy(s.slod.shown); s.slod.shown = undefined; }
+        if (s.slod.staged) { this.destroy(s.slod.staged); s.slod.staged = undefined; }
+        if (s.ext.shown && on) this.bakeQueue.push({ s, g: s.ext.shown, tries: 0 });
+      }
+      for (const cl of this.clusters) { if (cl.g) this.destroy(cl.g); cl.g = undefined; cl.pending = false; cl.active = false; }
+      this.lastPlan = [Infinity, 0, 0];
+    }
+    const far = this.far;
+    if (!far) return;
+    for (let n = 0; n < 2 && this.bakeQueue.length; n++) {
+      const q = this.bakeQueue.shift()!;
+      if (q.s.ext.shown !== q.g) continue; // replaced or gone
+      if (!far.bake(q.g, q.s.info.min, q.s.info.max, q.g.tier, q.tries >= 60)) { q.tries++; this.bakeQueue.push(q); }
+    }
+    // background: the far tier of the nearest sectors never baked, BG_BAKES at a time
+    const now = performance.now();
+    for (const bg of [...this.bgBakes]) {
+      if (!bg.g) continue;
+      if (bg.far.bake(bg.g, bg.info.min, bg.info.max, 2, now - bg.since > 4000)) { this.destroy(bg.g); this.bgBakes.splice(this.bgBakes.indexOf(bg), 1); }
+    }
+    if (this.bgBakes.length < BG_BAKES && now - this.bgAt > 100 && this.bakeQueue.length < 4 && this.exec.queued < 32) {
+      this.bgAt = now;
+      // the nearest never-baked sector: of this district, or (the skyline bake) of another one, where it is placed
+      let best: { s?: SectorState; info: SectorInfo; far: FarAtlas; metr: string; d: number } | null = null;
+      const busy = new Set(this.bgBakes.map((b) => b.info));
+      for (const s of this.sectors) {
+        if (s.ext.shown || busy.has(s.info) || !this.slodRids.has(s.info.index) || far.tierOf(s.info.min[0], s.info.min[2], s.info.max[0] - s.info.min[0]) >= 0) continue;
+        if (!best || s.d < best.d) best = { s, info: s.info, far, metr: this.metr, d: s.d };
+      }
+      const c = this.camera;
+      for (const o of this.otherFar) {
+        const cos = Math.cos(o.place.yaw), sin = Math.sin(o.place.yaw);
+        for (const info of o.infos) {
+          if (!o.withSlod.has(info.index) || busy.has(info)) continue;
+          const x = (info.min[0] + info.max[0]) / 2, z = (info.min[2] + info.max[2]) / 2;
+          const d = Math.hypot(x * cos - z * sin + o.place.x - c[0], x * sin + z * cos + o.place.z - c[2]);
+          if (best && d >= best.d) continue;
+          if (o.far.tierOf(info.min[0], info.min[2], info.max[0] - info.min[0]) >= 0) continue;
+          best = { info, far: o.far, metr: o.metr, d };
+        }
+      }
+      if (best) {
+        const { s, info, metr } = best;
+        const job: Job = { type: 'ext', sector: info, tier: 2, params: this.tiers[2], metr };
+        const entry: World['bgBakes'][number] = { s, info, far: best.far, since: now };
+        this.bgBakes.push(entry);
+        const drop = () => { const i = this.bgBakes.indexOf(entry); if (i >= 0) this.bgBakes.splice(i, 1); };
+        this.exec.submit('farbake:' + metr + ':' + info.index, job, 4e6).then((res) => {
+          if (this.disposed || !this.bgBakes.includes(entry) || res.type !== 'bundle') { drop(); return; }
+          entry.g = this.createGpu(res.bundle, 'bake');
+          entry.since = performance.now();
+        }, drop);
+      }
+    }
+  }
+  private othersOn(): boolean { return !!this.r.settings?.settings.otherDistricts; }
+  private sceneryState: 'none' | 'loading' | 'loaded' = 'none';
+  /** Bumped by every scenery load: results of an earlier one (made with other far settings) are dropped. */
+  private sceneryGen = 0;
+
+  /**
+   * [lod] The other districts' silhouettes as scenery (src/world/districts.ts): their sector lists and silhouette rids
+   * read once, then clustered and built in the workers at the lowest priority, moved into this district's frame.
+   */
+  private async loadScenery(): Promise<void> {
+    this.sceneryState = 'loading';
+    const gen = ++this.sceneryGen;
+    const store = this.opts.store;
+    if (!store) return;
+    for (const o of otherDistricts(this.metr)) {
+      if (this.disposed || this.sceneryState !== 'loading' || gen !== this.sceneryGen) return;
+      let infos: SectorInfo[];
+      try { infos = parseMetr(await store.readPath(o.metr)); } catch { continue; }
+      const idx = await this.exec.submit('slodIndex:' + o.key, { type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) }, 2e6).catch(() => null);
+      if (!idx || idx.type !== 'slodIndex' || this.disposed) continue;
+      const rids = new Map(idx.index);
+      const size = infos[0] ? infos[0].max[0] - infos[0].min[0] : 16000;
+      // [lod] the skyline stand-ins: the LANDMARKS sectors with the tallest buildings draw their real far-tier meshes
+      // (original uvs and textures) instead of silhouettes
+      const tall = this.meshOn ? new Set([...infos].filter((i) => rids.has(i.path.toLowerCase())).sort((a, b) => b.max[1] - a.max[1]).slice(0, LANDMARKS)) : new Set<SectorInfo>();
+      for (const info of tall) this.loadLandmark(o.metr, info, o.place, gen);
+      const by = new Map<string, { info: SectorInfo; rid: number }[]>();
+      for (const info of infos) {
+        const rid = rids.get(info.path.toLowerCase());
+        if (rid === undefined || tall.has(info)) continue;
+        const id = clusterOf(info.min, size);
+        (by.get(id) ?? by.set(id, []).get(id)!).push({ info, rid });
+      }
+      const p = o.place;
+      const tag = `${Math.round(p.x)}_${Math.round(p.z)}_${Math.round((p.yaw * 180) / Math.PI)}`;
+      // [lod] the skyline bake: this district's own far atlas (smaller tiles: it is always a kilometre or more away)
+      let of: World['otherFar'][number] | undefined;
+      if (this.skyOn) {
+        const key = o.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40);
+        const far = new FarAtlas(this.r, this.exec, key, size * CLUSTER_SIDE, this.r.lighting.flatColor, { tile: 32 });
+        for (const info of infos) far.addSector(info.min, info.max);
+        of = { metr: o.metr, place: p, infos, withSlod: new Set(infos.filter((i) => rids.has(i.path.toLowerCase())).map((i) => i.index)), far };
+        this.otherFar.push(of);
+      }
+      for (const [id, sectors] of by) {
+        const key = `hlod-${o.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${id}-at${tag}-v1`;
+        this.exec.submit('scenery:' + o.key + id, { type: 'hlod', metr: o.metr, id: -2, key, sectors, place: p }, 2e6).then((res) => {
+          if (this.disposed || this.sceneryState === 'none' || gen !== this.sceneryGen || res.type !== 'bundle' || !res.bundle.batches.length) return;
+          if (of && this.otherFar.includes(of)) this.applyFar(res.bundle, of.far, p);
+          this.scenery.push(this.createGpu(res.bundle, 's'));
+          this.cullScan = true;
+        }, () => {});
+      }
+    }
+    if (gen === this.sceneryGen) this.sceneryState = 'loaded';
+  }
+
+  /** [lod] One skyline stand-in: the sector's far tier built in the workers, moved into this frame, drawn as scenery. */
+  private loadLandmark(metr: string, info: SectorInfo, place: Placement, gen: number): void {
+    const L = this.landmarks;
+    if (!L.wanted) L.startedMs = performance.now();
+    L.wanted++;
+    const job: Job = { type: 'ext', sector: info, tier: 2, params: this.tiers[2], metr };
+    this.exec.submit('landmark:' + metr + ':' + info.index, job, 1.5e6).then((res) => {
+      if (this.disposed || this.sceneryState === 'none' || gen !== this.sceneryGen || res.type !== 'bundle' || !res.bundle.batches.length) return;
+      const b = placeBundle(res.bundle, place);
+      L.triangles += b.indices.length / 3 + b.lmIndices.length / 3;
+      const g = this.createGpu(b, 'lm');
+      L.bytes += (g.vbuf?.size ?? 0) + (g.ibuf?.size ?? 0) + (g.lvbuf?.size ?? 0) + (g.libuf?.size ?? 0);
+      L.loaded++; L.lastMs = performance.now();
+      this.scenery.push(g);
+      this.cullScan = true;
+    }, () => {});
+  }
+
+  /** [lod] Clusters made once, their meshes asked for at low priority; a cluster is active past the silhouette radius. */
+  private planClusters(): void {
+    if (!this.clusters.length && this.sectors.length) {
+      const size = this.sectors[0].info.max[0] - this.sectors[0].info.min[0] || 10000;
+      const by = new Map<string, Cluster>();
+      for (const s of this.sectors) {
+        if (!this.slodRids.has(s.info.index)) continue;
+        const id = clusterOf(s.info.min, size);
+        let cl = by.get(id);
+        if (!cl) { cl = { id, min: [Infinity, 0, Infinity], max: [-Infinity, 0, -Infinity], sectors: [], active: false }; by.set(id, cl); }
+        cl.sectors.push(s);
+        for (const a of [0, 1, 2]) { cl.min[a] = Math.min(cl.min[a], s.info.min[a]); cl.max[a] = Math.max(cl.max[a], s.info.max[a]); }
+        this.clusterOfSector.set(s.info.index, cl);
+      }
+      this.clusters = [...by.values()];
+    }
+    const c = this.camera, q = this.q;
+    // active just past the far exterior tier: the clusters replace the per-sector silhouettes (and their streaming)
+    // for everything beyond, which at 4x draw distance is most of the district
+    const T = q.far * 1.1;
+    for (const cl of this.clusters) {
+      const d = boxDistanceXZ(c, cl.min, cl.max);
+      cl.active = !!cl.g && !cl.g.compiling && d > (cl.active ? T * 0.95 : T);
+      if (!cl.g && !cl.pending) {
+        cl.pending = true;
+        const key = `hlod-${this.metr.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(-40)}-${cl.id}-v1`;
+        this.exec.submit('hlod:' + cl.id, { type: 'hlod', metr: this.metr, id: -1, key, sectors: cl.sectors.map((s) => ({ info: s.info, rid: this.slodRids.get(s.info.index)! })) }, 1e6 + d * 0.01)
+          .then((res) => {
+            if (this.disposed || res.type !== 'bundle') return;
+            cl.g = this.createGpu(res.bundle, 'h');
+            this.cullScan = true;
+            this.lastPlan = [Infinity, 0, 0]; // re-plan: the cluster can take over now
+          }, () => { cl.pending = false; });
+      }
+    }
+  }
+
+  private planLayer(s: SectorState, layer: Layer, want: string | null, priority: number): void {
+    const L = s[layer];
+    if (want === null) {
+      if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
+      if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
+      if (L.shown) {
+        // [lod] the exterior leaving: it fades out while the silhouette under it fades in
+        if (layer === 'ext' && this.fadeOn()) { this.fadeOut(s, L.shown, false); if (s.slod.shown) s.slod.shown.fadeIn = performance.now(); }
+        else this.destroy(L.shown);
+        L.shown = undefined;
+      }
+      return;
+    }
+    if (L.shown?.variant === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
+    if (L.staged?.variant === want) return;
+    if (L.pending?.variant === want) { this.exec.reprioritise(L.pending.key, priority); return; }
+    if (L.pending) this.exec.cancel(L.pending.key);
+    const key = `${layer}:${s.info.index}`;
+    const tier = layer === 'ext' ? Number(want) : 0;
+    const job: Job = layer === 'ext'
+      ? { type: 'ext', sector: s.info, tier, params: this.tiers[tier], metr: this.metr }
+      : layer === 'int'
+        ? { type: 'int', sector: s.info, lightmaps: this.q.lightmaps, metr: this.metr, centre: this.interiorCentre,
+            radius: this.q.interior, vradius: INTERIOR_VRADIUS, cell: want }
+        : { type: 'slod', sector: s.info, rid: this.slodRids.get(s.info.index) ?? 0, metr: this.metr };
+    const pend = { variant: want, key, at: performance.now() };
+    L.pending = pend;
+    this.exec.submit(key, job, priority).then((res) => {
+      if (L.pending !== pend || this.disposed) return;
+      L.pending = undefined;
+      if (res.type === 'bundle') {
+        this.readyBundles.push({ s, b: res.bundle, at: pend.at, variant: want });
+        if (layer === 'ext' && want === '0' && this.readyTrace.near.length < 30) {
+          const st = res.bundle.stats as unknown as Record<string, number>;
+          this.readyTrace.near.push({ sector: s.info.index, ms: Math.round(performance.now() - pend.at), readMs: st.readMs, decodeMs: st.decodeMs, buildMs: Math.round(st.buildMs), bytes: st.bytes });
+        }
+      }
+    }, (e) => {
+      if (L.pending === pend) L.pending = undefined;
+      if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} ${layer}: ${(e as Error).message}`);
+    });
+  }
+
+  // ------------------------------------------------------------ uploads
+
+  private upload(): void {
+    const t0 = performance.now();
+    let budget = this.q.uploadMBPerFrame * 2 ** 20;
+    // Nearest first.
+    if (this.readyBundles.length > 1) this.readyBundles.sort((a, b) => a.s.d - b.s.d);
+    while (this.readyBundles.length && budget > 0) {
+      const { s, b, at, variant } = this.readyBundles.shift()!;
+      const L = s[b.layer];
+      const want = b.layer === 'ext' ? (s.extWant >= 0 ? String(s.extWant) : null) : b.layer === 'int' ? s.intWant : (s.slodWant ? '0' : null);
+      if (want !== variant) continue; // superseded while in flight
+      budget -= bundleBytes(b);
+      this.built++; this.buildMs += b.stats.buildMs; if (b.stats.cached) this.cachedN++;
+      const g = this.createGpu(b, variant);
+      if (L.staged) this.destroy(L.staged);
+      g.stagedAt = performance.now();
+      (g as any).requestedAt = at;
+      L.staged = g;
+    }
+    while (this.readyTextures.length && budget > 0) {
+      const t = this.readyTextures.shift()!;
+      budget -= t.bytes;
+      this.r.textures.add(t);
+      this.texRequested.delete(t.key); // re-requestable after an eviction
+    }
+    // Promote staged bundles whose textures are resident (or that waited long enough).
+    const now = performance.now();
+    for (const s of this.sectors) {
+      for (const layer of ['ext', 'int', 'slod'] as Layer[]) {
+        const L = s[layer];
+        const g = L.staged;
+        if (!g) continue;
+        const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
+        if (g.compiling) continue;
+        if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
+        // [lod] cross-fade: the old tier (or the silhouette the exterior replaces) fades out as this one fades in
+        if (this.fadeOn() && layer !== 'int') {
+          if (L.shown) this.fadeOut(s, L.shown, false);
+          else if (layer === 'ext' && s.slod.shown) this.fadeOut(s, s.slod.shown, true);
+          if (L.shown || layer === 'ext' || !s.ext.shown) g.fadeIn = now;
+        } else if (L.shown) this.destroy(L.shown);
+        L.shown = g; L.staged = undefined; g.stagedAt = undefined;
+        this.cullScan = true;
+        if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
+        const req = (g as any).requestedAt as number | undefined;
+        if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
+      }
+    }
+    if (this.r.textures.evict(this.q.textureBudgetMB * 2 ** 20)) this.r.pruneGroups();
+    this.lastUploadMs = performance.now() - t0;
+  }
+
+  /**
+   * [lod] Silhouettes onto a far atlas: with façades (settings.farFacades) walls take their sector's side view (the
+   * mesh is de-indexed: the batches are renumbered); the far style, with the window glow when settings.farGlow.
+   * `place`: another district's silhouettes, moved into this frame by it.
+   */
+  private applyFar(b: SectorBundle, far: FarAtlas, place?: Placement): void {
+    const m = far.mapSilhouette(b, this.facOn, place);
+    if (m.indices !== b.indices) {
+      let first = 0;
+      b.batches = b.batches.map((x) => { const y = { ...x, firstIndex: first, baseVertex: 0 }; first += x.indexCount; return y; });
+    }
+    b.vertices = m.vertices; b.indices = m.indices;
+    b.styles = [this.glowOn ? FAR_GLOW_STYLE : FAR_STYLE];
+    b.batches = b.batches.map((x) => ({ ...x, style: 0, texture: m.rid }));
+  }
+
+  /** [lod] The other districts' far atlases: baked tiles and bakes, for the harness. */
+  get farOthers(): { metr: string; tiles: number; bakes: number; atlases: number; sectors: number }[] {
+    return this.otherFar.map((o) => ({ metr: o.metr, tiles: o.far.bakedTiles, bakes: o.far.stats.bakes, atlases: o.far.stats.atlases, sectors: o.withSlod.size }));
+  }
+
+  private createGpu(b: SectorBundle, variant: string): GpuBundle {
+    const d = this.r.device;
+    // [lod] textured far LOD: this district's silhouettes (per sector and clusters) sample their cluster's atlas
+    if (this.far && b.layer === 'slod' && variant !== 's' && b.batches.length) this.applyFar(b, this.far);
+    const buf = (data: ArrayBufferView, usage: number) => {
+      if (!data.byteLength) return undefined;
+      const x = d.createBuffer({ size: (data.byteLength + 3) & ~3, usage: usage | GPUBufferUsage.COPY_DST });
+      d.queue.writeBuffer(x, 0, data.buffer, data.byteOffset, data.byteLength);
+      return x;
+    };
+    const g: GpuBundle = {
+      layer: b.layer, tier: b.tier, variant,
+      vbuf: buf(b.vertices, GPUBufferUsage.VERTEX), ibuf: buf(b.indices, GPUBufferUsage.INDEX),
+      lvbuf: buf(b.lmVertices, GPUBufferUsage.VERTEX), libuf: buf(b.lmIndices, GPUBufferUsage.INDEX),
+      batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,
+    };
+    this.r.bufferBytes += g.bytes;
+    for (const x of b.batches) {
+      const style = b.styles[x.style];
+      const blended = style.blend !== 'opaque' && style.blend !== 'alphaTest';
+      g.batches.push({
+        ...x, blended, desc: style,
+        centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
+      });
+      const gb = g.batches[g.batches.length - 1];
+      const p = this.r.worldPipelineAsync(x.layout, style);
+      if (p instanceof Promise) { g.compiling = (g.compiling ?? 0) + 1; p.then((pl) => { gb.pipeline = pl; g.compiling!--; }); }
+      else gb.pipeline = p;
+    }
+    // Blended last within the bundle; opaque grouped by pipeline then texture.
+    g.batches.sort((a, c) => Number(a.blended) - Number(c.blended) || a.style - c.style || a.texture - c.texture);
+    const { textures, lightmaps } = bundleTextures(b);
+    g.keys = [...textures, ...lightmaps];
+    this.r.textures.retain(g.keys);
+    const prio = boxDistanceXZ(this.camera, b.min, b.max);
+    for (const k of g.keys) this.wantTexture(k, prio);
+    // Drop the CPU copies now (the bundle object is discarded by the caller).
+    b.vertices = b.lmVertices = new Float32Array(0); b.indices = b.lmIndices = new Uint32Array(0);
+    return g;
+  }
+
+  private destroy(g: GpuBundle): void {
+    for (const x of [g.vbuf, g.ibuf, g.lvbuf, g.libuf]) x?.destroy();
+    this.r.bufferBytes -= g.bytes;
+    this.r.textures.release(g.keys);
+    g.batches = [];
+    g.rb = undefined; g.sb = undefined; g.special = undefined;
+    g.fadeBuf?.destroy(); g.fadeBuf = undefined; g.fadeGroup = undefined;
+    if (g.slot0 !== undefined && this.culler) { this.culler.release(g.slot0, g.cullCount ?? 0); g.slot0 = undefined; }
+  }
+
+  /** [lod] Records for a bundle's batches in the culler (their world boxes and draw arguments). */
+  private register(g: GpuBundle) {
+    const cull = this.culler!;
+    g.cullCount = g.batches.length;
+    g.slot0 = cull.allocate(g.cullCount);
+    g.batches.forEach((b, k) => cull.set(g.slot0! + k, b.indexCount, b.firstIndex, b.baseVertex, b.min, b.max));
+  }
+
+  /**
+   * [lod] Before the scene pass: GPU culling when settings.gpuCulling is on. Occlusion is off for a frame after a camera
+   * cut (moved more than 400 units or turned more than ~10 degrees since the last frame), so it never shows a hole.
+   */
+  encodeCompute(enc: GPUCommandEncoder, c: ComputeContext): void {
+    const want = !!this.r.settings?.settings.gpuCulling && this.useBundles;
+    if (want && !this.culler) { this.culler = new GpuCuller(this.r.device); this.cullScan = true; }
+    this.culling = want;
+    if (!want || !this.culler) { this.lastEye = null; return; }
+    const n = c.planes[4];
+    const len = Math.hypot(n[0], n[1], n[2]) || 1;
+    const fwd = [n[0] / len, n[1] / len, n[2] / len];
+    let cut = !this.lastEye || !this.lastFwd;
+    if (!cut) {
+      const moved = Math.hypot(c.eye[0] - this.lastEye![0], c.eye[1] - this.lastEye![1], c.eye[2] - this.lastEye![2]);
+      const turn = fwd[0] * this.lastFwd![0] + fwd[1] * this.lastFwd![1] + fwd[2] * this.lastFwd![2];
+      cut = moved > 400 || turn < 0.985;
+    }
+    if (cut) this.culler.stats.cuts++;
+    if (this.cullScan) {
+      this.cullScan = false;
+      const extra = [...this.clusters.map((cl) => cl.g), ...this.scenery];
+      for (const g of [...this.sectors.flatMap((s) => [s.ext.shown, s.int.shown, s.slod.shown]), ...extra]) {
+        if (!g || g.slot0 !== undefined || !g.batches.length) continue;
+        if (g.compiling) { this.cullScan = true; continue; } // its pipelines first
+        this.register(g);
+      }
+    }
+    this.lastEye = [...c.eye]; this.lastFwd = fwd;
+    this.culler.encode(enc, { viewProj: c.viewProj, prevViewProj: c.prevViewProj, planes: c.planes, depth: c.depth, occlusion: !cut && this.occlusion });
+  }
+
+  private wantTexture(k: number | string, priority: number): void {
+    if (this.r.textures.has(k) || this.texRequested.has(k)) return;
+    const p = this.texWant.get(k);
+    if (p === undefined || priority < p) this.texWant.set(k, priority);
+  }
+
+  private flushTextureRequests(): void {
+    if (!this.texWant.size) return;
+    const all = [...this.texWant.entries()].sort((a, b) => a[1] - b[1]);
+    this.texWant.clear();
+    const rids = all.filter(([k]) => typeof k === 'number');
+    const lms = all.filter(([k]) => typeof k === 'string');
+    const send = (list: [number | string, number][], type: 'textures' | 'lightmaps') => {
+      for (let i = 0; i < list.length; i += TEX_BATCH) {
+        const chunk = list.slice(i, i + TEX_BATCH);
+        const keys = chunk.map(([k]) => k);
+        for (const k of keys) this.texRequested.add(k);
+        const job: Job = type === 'textures' ? { type, rids: keys as number[] } : { type, keys: keys as string[] };
+        // docs/PERF.md: a quarter of the distance, so the textures of the near tier (which gate ready() and the bundles'
+        // promotion) come before the far silhouettes (6000 + 0.3 d) and the mid tiers; d + 500 left the last of them
+        // waiting ~1.5 s behind ~400 slod jobs on a warm load.
+        this.exec.submit(`${type}:${keys[0]}:${keys.length}:${i}`, job, chunk[0][1] * 0.25 + 100).then((res) => {
+          if (res.type !== 'textures' || this.disposed) return;
+          const got = new Set(res.textures.map((t) => t.key));
+          this.readyTextures.push(...res.textures);
+          // Missing / undecodable: mark as resident-equivalent so staged bundles stop waiting.
+          for (const k of keys) if (!got.has(k)) this.missingTextures.add(k);
+        }, () => { for (const k of keys) this.texRequested.delete(k); });
+      }
+    };
+    send(rids, 'textures');
+    send(lms, 'lightmaps');
+  }
+  private missingTextures = new Set<number | string>();
+
+  // ------------------------------------------------------------ drawing
+
+  /** Opaque and alpha-tested geometry; collects blended batches for drawTransparent. */
+  draw(f: FrameContext): void {
+    const pass = f.pass;
+    const maxD = Math.max(this.q.far, this.q.slod) * this.q.lodBias * 1.2;
+    this.blendedList.length = 0;
+    this.decalList.length = 0;
+    const decals = this.r.settings?.settings.shadowDecals !== false;
+    let draws = 0, tris = 0;
+    let curPipe: GPURenderPipeline | undefined;
+    pass.setBindGroup(0, f.frameGroup);
+    const eye = f.eye;
+    const recorded: GPURenderBundle[] = [];
+    const lists: GpuBundle[][] = [];
+    const now = performance.now();
+    const fading: { g: GpuBundle; t: number; incoming: boolean }[] = [];
+    for (const s of this.sectors) {
+      // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
+      if (s.outs?.length) {
+        s.outs = s.outs.filter((o) => {
+          const t = (now - o.start) / FADE_MS;
+          if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
+          if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
+          return true;
+        });
+      }
+      if (s.d > maxD && !this.horizon) continue;
+      const ext = s.ext.shown;
+      const list: GpuBundle[] = [];
+      const vis = ext ?? s.slod.shown;
+      if (vis) {
+        const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
+        if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
+        else list.push(vis);
+      }
+      if (s.int.shown) list.push(s.int.shown);
+      lists.push(list);
+    }
+    // [lod] the district's far clusters and the other districts' silhouettes
+    if (this.horizon) lists.push(this.clusters.filter((cl) => cl.active && cl.g).map((cl) => cl.g!));
+    if (this.scenery.length) lists.push(this.scenery.filter((g) => !g.compiling));
+    for (const list of lists) {
+      for (const g of list) {
+        if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
+        const many = g.batches.length > 4;
+        const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f) : null;
+        if (rb) {
+          // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
+          recorded.push(rb.bundle); draws += rb.draws; tris += rb.tris;
+          for (const b of g.special!) {
+            if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+            if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
+            this.blendedList.push({ b, g, d: dist2(eye, b.centre) });
+          }
+          continue;
+        }
+        let boundV: number = -1;
+        for (const b of g.batches) {
+          if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+          if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
+          if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
+          if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
+          if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+          this.bindMaterial(pass, b);
+          pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+          draws++; tris += b.indexCount / 3;
+        }
+      }
+    }
+    // [lod] the cross-fading bundles, dithered (a fade whose pipelines are still compiling: incoming drawn plainly)
+    for (const fd of fading) {
+      if (this.drawFading(pass, fd.g, fd.t, fd.incoming, f)) { draws += fd.g.batches.length; continue; }
+      if (fd.incoming) {
+        let boundV = -1;
+        for (const b of fd.g.batches) {
+          if (b.blended || b.desc.decal || !b.pipeline) continue;
+          pass.setPipeline(b.pipeline);
+          if (boundV !== b.layout) { this.bindBuffers(pass, fd.g, b.layout); boundV = b.layout; }
+          this.bindMaterial(pass, b);
+          pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+        }
+      }
+    }
+    if (fading.length) { pass.setBindGroup(0, f.frameGroup); curPipe = undefined; }
+    if (recorded.length) {
+      pass.executeBundles(recorded);
+      // executeBundles leaves the pass state unset: what follows (decals, other drawables) binds group 0 again
+      pass.setBindGroup(0, f.frameGroup);
+      curPipe = undefined;
+    }
+    // [world8] decals onto the ground just drawn (depth-tested, no depth write), before anything transparent
+    let dTris = 0;
+    let curG: GpuBundle | undefined;
+    for (const { b, g } of this.decalList) {
+      if (!b.pipeline) continue;
+      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline); curPipe = b.pipeline; }
+      if (g !== curG) { this.bindBuffers(pass, g, b.layout); curG = g; }
+      this.bindMaterial(pass, b);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3; dTris += b.indexCount / 3;
+    }
+    this.decalStats = { batches: this.decalList.length, triangles: dTris };
+    this.drawn = { drawCalls: draws, triangles: tris };
+    f.stats.drawCalls += draws; f.stats.triangles += tris;
+  }
+
+  /**
+   * [render] Sun shadows (post/shadows.ts): the shown exterior tiers' opaque and alpha-tested batches, depth only.
+   * Far-LOD silhouettes and interiors do not cast.
+   */
+  drawShadow(ctx: ShadowContext): void {
+    const pass = ctx.pass;
+    pass.setBindGroup(0, ctx.group);
+    let cur: GPURenderPipeline | undefined;
+    const recorded: GPURenderBundle[] = [];
+    for (const s of this.sectors) {
+      const g = s.ext.shown;
+      if (!g || !g.batches.length || !ctx.visible(g.min, g.max)) continue;
+      const sb = this.useBundles ? this.shadowBundle(g, ctx) : null;
+      if (sb) { recorded.push(sb.bundle); ctx.stats.drawCalls += sb.draws; ctx.stats.triangles += sb.tris; continue; }
+      const many = g.batches.length > 4;
+      let boundV = -1;
+      for (const b of g.batches) {
+        if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+        if (many && !ctx.visible(b.min, b.max)) continue;
+        const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc); // docs/PERF.md: one lookup per batch, not per draw
+        if (p !== cur) { pass.setPipeline(p); cur = p; }
+        if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+        const t = this.r.textures;
+        if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+          const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
+          b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+        }
+        pass.setBindGroup(1, b.mg);
+        pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+        ctx.stats.drawCalls++; ctx.stats.triangles += b.indexCount / 3;
+      }
+    }
+    if (recorded.length) pass.executeBundles(recorded);
+  }
+
+  /** Record (or reuse) a bundle's opaque batches for the scene pass. Null while it can't be recorded. */
+  private sceneBundle(g: GpuBundle, f: FrameContext): RecordedBundle | null {
+    // records are made in encodeCompute (before the pass: a buffer growth must not happen mid-frame); a bundle without
+    // them yet draws without GPU culling this frame
+    const cull = this.culling && g.slot0 !== undefined ? this.culler : null;
+    const t = this.r.textures, key = this.r.sceneBundleKey() + (cull ? '|c' + cull.generation : '');
+    const c = g.rb;
+    if (c && c.key === key && c.group === f.frameGroup && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
+    g.special ??= g.batches.filter((b) => b.blended || b.desc.decal);
+    const enc = this.r.device.createRenderBundleEncoder(this.r.sceneBundleDescriptor());
+    enc.setBindGroup(0, f.frameGroup);
+    let pipe: GPURenderPipeline | undefined, boundV = -1, draws = 0, tris = 0, complete = true;
+    g.batches.forEach((b, k) => {
+      if (b.blended || b.desc.decal || !b.pipeline) return;
+      if (b.pipeline !== pipe) { enc.setPipeline(b.pipeline); pipe = b.pipeline; }
+      if (boundV !== b.layout) { this.bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      this.bindMaterial(enc, b);
+      complete &&= !!b.mgOk && (b.layout !== LAYOUT_PNTL || !!b.lgOk);
+      // [lod] with GPU culling the compute pass decides per batch (instanceCount 0 or 1)
+      if (cull) enc.drawIndexedIndirect(cull.args, (g.slot0! + k) * 20);
+      else enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3;
+    });
+    g.rb = { bundle: enc.finish(), key, group: f.frameGroup, epoch: t.epoch, ver: t.version, complete, draws, tris };
+    return g.rb;
+  }
+
+  /** The same for one shadow cascade (depth only). */
+  private shadowBundle(g: GpuBundle, ctx: ShadowContext): RecordedBundle | null {
+    const t = this.r.textures;
+    const c = g.sb?.[ctx.cascade];
+    if (c && c.group === ctx.group && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
+    const enc = this.r.device.createRenderBundleEncoder({ colorFormats: [], depthStencilFormat: SHADOW_FORMAT, sampleCount: 1 });
+    enc.setBindGroup(0, ctx.group);
+    let pipe: GPURenderPipeline | undefined, boundV = -1, draws = 0, tris = 0, complete = true;
+    for (const b of g.batches) {
+      if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+      const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc);
+      if (p !== pipe) { enc.setPipeline(p); pipe = p; }
+      if (boundV !== b.layout) { this.bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+        const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
+        b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+      }
+      complete &&= !!b.mgOk;
+      enc.setBindGroup(1, b.mg);
+      enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3;
+    }
+    (g.sb ??= [])[ctx.cascade] = { bundle: enc.finish(), key: '', group: ctx.group, epoch: t.epoch, ver: t.version, complete, draws, tris };
+    return g.sb[ctx.cascade]!;
+  }
+
+  drawTransparent(f: FrameContext): void {
+    if (!this.blendedList.length) return;
+    const pass = f.pass;
+    this.blendedList.sort((a, b) => b.d - a.d);
+    let curPipe: GPURenderPipeline | undefined;
+    let curG: GpuBundle | undefined, curL = -1;
+    pass.setBindGroup(0, f.frameGroup);
+    for (const { b, g } of this.blendedList) {
+      if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
+      if (g !== curG || b.layout !== curL) { this.bindBuffers(pass, g, b.layout); curG = g; curL = b.layout; }
+      this.bindMaterial(pass, b);
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      f.stats.drawCalls++; f.stats.triangles += b.indexCount / 3;
+      this.drawn.drawCalls++; this.drawn.triangles += b.indexCount / 3;
+    }
+  }
+
+  private bindBuffers(pass: GPURenderPassEncoder | GPURenderBundleEncoder, g: GpuBundle, layout: number) {
+    if (layout === LAYOUT_PNTL) { pass.setVertexBuffer(0, g.lvbuf!); pass.setIndexBuffer(g.libuf!, 'uint32'); }
+    else { pass.setVertexBuffer(0, g.vbuf!); pass.setIndexBuffer(g.ibuf!, 'uint32'); }
+  }
+
+  private bindMaterial(pass: GPURenderPassEncoder | GPURenderBundleEncoder, b: GpuBatch) {
+    const t = this.r.textures;
+    if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+      const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
+      b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+    }
+    pass.setBindGroup(1, b.mg);
+    if (b.layout === LAYOUT_PNTL) {
+      if (!b.lg || b.lgEpoch !== t.epoch || (!b.lgOk && b.lgVer !== t.version)) {
+        const m = this.r.lightmapGroup(b.lightmap);
+        b.lg = m.group; b.lgOk = m.complete; b.lgEpoch = t.epoch; b.lgVer = t.version;
+      }
+      pass.setBindGroup(2, b.lg);
+    }
+  }
+
+  // ------------------------------------------------------------ stats / teardown
+
+  stats(): WorldStats {
+    const ext = [0, 0, 0];
+    let int = 0, slod = 0, tris = 0, pending = 0;
+    for (const s of this.sectors) {
+      const e = s.ext.shown;
+      if (e) { ext[e.tier]++; tris += e.triangles; }
+      if (s.int.shown) { int++; tris += s.int.shown.triangles; }
+      if (s.slod.shown) { slod++; tris += s.slod.shown.triangles; }
+      for (const L of [s.ext, s.int, s.slod]) if (L.pending) pending++;
+    }
+    const lat = [...this.latencies].sort((a, b) => a - b);
+    const pct = (p: number) => (lat.length ? Math.round(lat[Math.min(lat.length - 1, Math.floor(lat.length * p))]) : 0);
+    return {
+      sectors: this.sectors.length, resident: { ext, int, slod }, pending, queued: this.exec.queued, running: this.exec.running,
+      triangles: tris, drawCalls: this.drawn.drawCalls,
+      gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
+      built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0,
+      latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
+      uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
+      nearMissing: this.nearMissing(),
+    };
+  }
+
+  /** The sector containing a point (XZ), if any. */
+  sectorAt(p: ArrayLike<number>): SectorInfo | undefined {
+    return this.sectors.find((s) => p[0] >= s.info.min[0] && p[0] <= s.info.max[0] && p[2] >= s.info.min[2] && p[2] <= s.info.max[2])?.info;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.r.removeDrawable(this);
+    if (this.sky) { this.r.removeDrawable(this.sky); this.sky.dispose(); }
+    for (const s of this.sectors) for (const L of [s.ext, s.int, s.slod]) {
+      if (L.shown) this.destroy(L.shown);
+      if (L.staged) this.destroy(L.staged);
+    }
+    if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
+    for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
+    for (const g of this.scenery) this.destroy(g);
+    for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
+    this.far?.dispose(); this.far = null;
+    for (const o of this.otherFar) o.far.dispose();
+    this.otherFar = [];
+    for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
+    this.culler?.dispose(); this.culler = null;
+  }
+}
+
+const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+
+function tierParams(q: Quality): TierParams[] {
+  return DEFAULT_TIERS.map((t, i) => (i === 1 ? { ...t, lodDistance: Math.round(q.near * q.lodBias) } : t));
+}
+
+export function installSource(fs: InstallFS): InstallSource | null {
+  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
+  if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
+  if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };
+  return null;
+}
+
+/** The asset workers for an install (or the in-thread fallback): share one across worlds with WorldOptions.executor. */
+export function openExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOptions = {}): Promise<Executor> { return createExecutor(fs, supportsBC, o); }
+
+async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOptions): Promise<Executor> {
+  const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
+  if (src) {
+    const n = o.workers ?? Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false }, n); } catch (e) {
+      console.warn('[mxo] workers unavailable, running in-thread:', e);
+    }
+  }
+  const wasm = await MxoWasm.load().catch(() => null);
+  return LocalExecutor.create(fs, supportsBC, wasm);
+}

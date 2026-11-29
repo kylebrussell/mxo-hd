@@ -1,0 +1,154 @@
+/**
+ * The chat window's slash commands. The command words are the client's own (stringtable_client, read at runtime:
+ * "/tell" is 0x2e000004, "/cc (crew chat)" 0x0200012a …; `tools/probe-social.ts grep '^/'` lists all 430 strings);
+ * each maps to the record the server handles (mxo-hd ad8aa10bd RpcManager.cs and the handlers named in
+ * src/net/social.ts / economy.ts). Words with no server behaviour say so instead of failing silently.
+ * `?anything` stays a server command (ChatHelper). Fallback words are used when the install's strings are missing.
+ */
+import * as G from '../../net/game';
+import * as S from '../../net/social';
+import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
+import { buddyAddRecord } from '../social';
+
+export interface CommandHost {
+  rpc(b: Uint8Array): void;
+  /** HudSend.chat / tell (they echo your own line). */
+  chat(text: string, channel: number): void;
+  tell(handle: string, text: string): void;
+  sys(text: string): void;
+  str(id: number): string | undefined;
+  /** The current target as the server knows it, or null. */
+  target(): { view: number; spawn: number; name: string; kind: string } | null;
+  /** Targets a nearby character by name; false if none. */
+  targetByName(name: string): boolean;
+  selfName(): string;
+  position(): [number, number, number] | null;
+  /** The last player who sent you a tell (for /r). */
+  lastTeller(): string | null;
+  emote(id: number, paired: boolean): void;
+  open(win: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade'): void;
+  trade(): void;
+  afk: { on: boolean };
+  jackOut?(): void;
+  logout?(): void;
+}
+
+type Run = (args: string, h: CommandHost, word: string) => void;
+interface Command { ids: number[]; words: string[]; help: string; run: Run }
+
+const need = (args: string, h: CommandHost, usage: string) => { if (!args.trim()) { h.sys(`Usage: ${usage}`); return false; } return true; };
+const first = (args: string) => { const m = /^(\S+)\s*(.*)$/s.exec(args.trim()); return m ? [m[1], m[2]] as const : ['', ''] as const; };
+const roomOp = (op: number, n: number, usage: string): Run => (args, h) => {
+  const parts = args.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < n) { h.sys(`Usage: ${usage}`); return; }
+  // Two-party requests take the player first, then the room (ChatRoomHandler field order).
+  h.rpc(S.roomRecord(op, ...parts.slice(0, n), ...(n === 1 && op === S.ROOM_OP.create ? ['', ''] : n === 1 && op === S.ROOM_OP.enter ? [''] : [])));
+};
+
+export const COMMANDS: Command[] = [
+  // ---- chat channels
+  { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || !text) { h.sys('Usage: /t <handle> <text>'); return; } h.tell(who, text); } },
+  { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
+  { ids: [0x2e000005, 0x600000ca, 0x600000cb, 0x2e000006, 0xaa0000ed], words: ['s', 'say', 'area', 'shout'], help: 'area chat (the server sends area and shout lines to everyone)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
+  { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (need(a, h, '/tc <text>')) h.chat(a.trim(), G.CHANNEL.team); } },
+  { ids: [0x600000c8, 0x0200012a, 0x2e000011], words: ['cc', 'crew', 'ccr'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
+  { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (need(a, h, '/fc <text>')) h.chat(a.trim(), G.CHANNEL.faction); } },
+  { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (28 type 0x20, relayed to the others like area chat)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(a.trim(), G.CHANNEL.emote); } },
+  // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
+  { ids: [0x0200016d], words: ['room'], help: '/room <room> <text>', run: (a, h) => { const [room, text] = first(a); if (!room || !text) { h.sys('Usage: /room <room> <text>'); return; } h.rpc(S.roomChatRecord(room, text)); } },
+  { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomcreate <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.create, p[0], '', p[1] ?? '')); h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } }, // creating doesn't enter (ChatRoomHandler)
+  { ids: [0x02000162], words: ['roomenter'], help: '/roomenter <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomenter <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } },
+  { ids: [0x02000163], words: ['roomleave'], help: '/roomleave <room>', run: roomOp(S.ROOM_OP.leave, 1, '/roomleave <room>') },
+  { ids: [0x02000161], words: ['roomdestroy'], help: '/roomdestroy <room>', run: roomOp(S.ROOM_OP.destroy, 1, '/roomdestroy <room>') },
+  { ids: [0x02000165], words: ['roominvite'], help: '/roominvite <player> <room>', run: roomOp(S.ROOM_OP.invite, 2, '/roominvite <player> <room>') },
+  { ids: [0x02000166], words: ['roomuninvite'], help: '/roomuninvite <player> <room>', run: roomOp(S.ROOM_OP.uninvite, 2, '/roomuninvite <player> <room>') },
+  { ids: [0x0200016f], words: ['roomkick'], help: '/roomkick <player> <room>', run: roomOp(S.ROOM_OP.kick, 2, '/roomkick <player> <room>') },
+  { ids: [0x02000167], words: ['roomban'], help: '/roomban <player> <room>', run: roomOp(S.ROOM_OP.ban, 2, '/roomban <player> <room>') },
+  { ids: [0x02000168], words: ['roomunban'], help: '/roomunban <player> <room>', run: roomOp(S.ROOM_OP.unban, 2, '/roomunban <player> <room>') },
+  { ids: [0x02000164], words: ['roomsetowner'], help: '/roomsetowner <player> <room>', run: roomOp(S.ROOM_OP.setOwner, 2, '/roomsetowner <player> <room>') },
+  { ids: [0x0200016e], words: ['roomallow'], help: '/roomallow <player> <room>', run: roomOp(S.ROOM_OP.allow, 2, '/roomallow <player> <room>') },
+  { ids: [0x02000171], words: ['roomvoice'], help: '/roomvoice <player> <room>', run: roomOp(S.ROOM_OP.giveVoice, 2, '/roomvoice <player> <room>') },
+  { ids: [0x02000170], words: ['roomunvoice'], help: '/roomunvoice <player> <room>', run: roomOp(S.ROOM_OP.removeVoice, 2, '/roomunvoice <player> <room>') },
+  { ids: [0x02000169, 0x0200016a], words: ['rooms', 'roomfind'], help: 'list chat rooms', run: (a, h) => h.rpc(S.roomRecord(S.ROOM_OP.find, '', a.trim())) },
+  // ---- social
+  { ids: [0x52000105], words: ['invite'], help: '/invite <handle>: invite to your team', run: (a, h) => { const [who] = first(a); const t = who || h.target()?.name; if (!t) { h.sys('Usage: /invite <handle>'); return; } h.rpc(G.teamInviteRecord(t)); h.sys(`You invite ${t} to a team.`); } },
+  { ids: [0x600000b4], words: ['disband'], help: 'disband your team (leader)', run: (_a, h) => h.rpc(S.groupDisbandRecord(S.GROUP.team)) },
+  { ids: [0x80000008], words: ['lootbykill'], help: 'team loot: by kill', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.kill)) },
+  { ids: [0x80000009], words: ['lootalpha'], help: 'team loot: alphabetical', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.alpha)) },
+  { ids: [0x8000000a], words: ['lootrandom'], help: 'team loot: random', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.random)) },
+  { ids: [0x8000000b], words: ['lootfreeforall'], help: 'team loot: free for all', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.free)) },
+  { ids: [0x02000073], words: ['friend'], help: '/friend <handle>: add to your buddy list', run: (a, h) => { const [who] = first(a); if (!who) { h.sys('Usage: /friend <handle>'); return; } h.rpc(buddyAddRecord(who)); } },
+  // Ignore (80 e0): a name or the targeted player. The stock client has no un-ignore command: Buddy List > Ignore >
+  // Un-Ignore sends 80 e2 (src/ui/uia/hud.ts renderBuddy, HudSend.unignore). Its "/ignorex" string is never registered.
+  { ids: [0x0200013b], words: ['ignore'], help: '/ignore <handle> (or your target); un-ignore from the Buddy List', run: (a, h) => {
+    const [who] = first(a); const t = h.target(); const name = who || (t?.kind === 'player' ? t.name : '');
+    if (!name) { h.sys(h.str(0x0200014a) ?? 'To ignore or un-ignore someone, you must specify a name or have a player targeted.'); return; }
+    h.rpc(S.ignoreRecord(name, true));
+  } },
+  { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (_a, h) => h.rpc(S.whoRecord()) },
+  { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
+  { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {
+    if (/^stop/i.test(a.trim())) { h.rpc(S.duelRecord(0)); return; }
+    const t = h.target(); if (!t || t.kind !== 'player') { h.sys('Target a player to duel.'); return; }
+    h.rpc(S.duelRecord(handle(t)));
+  } },
+  { ids: [0x600000d7], words: ['target'], help: '/target <name>', run: (a, h) => { if (need(a, h, '/target <name>') && !h.targetByName(a.trim())) h.sys(`No one called ${a.trim()} is near.`); } },
+  // ---- stances (EmoteHandler 296-340: 34 <stance>, 33 stand)
+  { ids: [0x2e00000f], words: ['sit'], help: 'sit down', run: (_a, h) => h.rpc(S.stanceRecord(S.STANCE.sit)) },
+  { ids: [0x26000019], words: ['stand'], help: 'stand up', run: (_a, h) => h.rpc(S.standRecord()) },
+  { ids: [0x3a00000a, 0x3a00000b, 0x3a000073, 0x3a000074], words: ['dance', 'dance1', 'dance2', 'dance3'], help: 'dance (stances 0x11..0x14)', run: (_a, h, w) => h.rpc(S.stanceRecord(S.STANCE.dance + (Number(/\d$/.exec(w)?.[0] ?? 0)))) },
+  // ---- position and session
+  { ids: [0x2e000014], words: ['whereami'], help: 'the server\'s idea of where you are', run: (_a, h) => h.rpc(G.whereAmIRecord()) },
+  { ids: [0x600000bd], words: ['loc'], help: 'your position', run: (_a, h) => { const p = h.position(); h.sys(p ? `Location: ${p.map((v) => v.toFixed(0)).join(', ')}` : 'No position yet.'); } },
+  { ids: [0x2e000015], words: ['time'], help: 'the time', run: (_a, h) => h.sys(new Date().toLocaleTimeString()) },
+  { ids: [0x6000008f], words: ['reconstruct'], help: 'return to the Loading Area after death', run: (_a, h) => h.rpc(G.respawnRecord()) },
+  { ids: [0x600000b7], words: ['jackout'], help: 'jack out', run: (_a, h) => (h.jackOut ? h.jackOut() : h.sys('Jack out from a hardline.')) },
+  { ids: [0x2e000061, 0x2e000063], words: ['exit', 'quit'], help: 'log out', run: (_a, h) => (h.logout ? h.logout() : h.sys('Close the tab to quit.')) },
+  { ids: [0x60000061], words: ['random'], help: '/random [n]: roll 1..n', run: (a, h) => {
+    const n = Number(a.trim() || 100);
+    if (!(n >= 1 && n <= 1000000)) { h.sys((h.str(0xd8000000) ?? '/random value must be between 1 and %d').replace('%d', '1000000')); return; }
+    h.chat(`rolls ${1 + Math.floor(Math.random() * n)} (1-${n})`, G.CHANNEL.area);
+  } },
+  // ---- windows (web additions, the client opened these from its menus)
+  { ids: [], words: ['crewwindow'], help: 'the crew window', run: (_a, h) => h.open('crew') },
+  { ids: [], words: ['factionwindow'], help: 'the faction window', run: (_a, h) => h.open('faction') },
+  { ids: [], words: ['teamwindow'], help: 'the team management window', run: (_a, h) => h.open('team') },
+  { ids: [], words: ['trade'], help: 'trade with your target', run: (_a, h) => h.trade() },
+  { ids: [], words: ['vendor'], help: 'open the Mara tools vendor (dev: ?clientactions vendor)', run: (_a, h) => h.chat('?clientactions vendor', G.CHANNEL.area) },
+  { ids: [0xb2000010], words: ['listemotes'], help: 'list the emotes', run: (_a, h) => { h.open('emotes'); h.sys(`Emotes: ${emoteWords(h).join(' ')}`); } },
+  { ids: [0x2e000017, 0xb2000043, 0xb2000045], words: ['commands', 'help', 'helpmore'], help: 'this list', run: (_a, h) => h.sys(`Commands: ${COMMANDS.map((c) => '/' + wordsOf(c, h)[0]).join(' ')} — and /<emote>, ?<server command>. ${h.str(0xb2000044) ?? ''}`) },
+];
+
+const handle = (t: { view: number; spawn: number }) => ((t.view & 0xffff) | ((t.spawn & 0xff) << 16)) >>> 0;
+
+/** A command's words: the install's strings first (first word of each), then the fallbacks. */
+export function wordsOf(c: Command, h: Pick<CommandHost, 'str'>): string[] {
+  const out: string[] = [];
+  for (const id of c.ids) { const s = h.str(id); const w = s && /^\/(\S+)/.exec(s)?.[1].toLowerCase(); if (w && !out.includes(w)) out.push(w); }
+  for (const w of c.words) if (!out.includes(w)) out.push(w);
+  return out;
+}
+
+/** The emote command words the install names (without the slash). */
+export function emoteWords(h: Pick<CommandHost, 'str'>): string[] {
+  const out = new Set<string>();
+  for (const [id] of EMOTES) { const s = h.str(id); if (s) out.add(commandWord(s)); }
+  for (const id of PAIRED_IDS) { const s = h.str(id); if (s) out.add(commandWord(s)); }
+  return [...out].sort();
+}
+
+/**
+ * Runs one typed line if it is a slash command. Returns false for plain text (the caller sends it on the current
+ * channel) and for `?…` server commands.
+ */
+export function runCommand(text: string, h: CommandHost): boolean {
+  const m = /^\/(\S+)\s*(.*)$/s.exec(text.trim());
+  if (!m) return false;
+  const word = m[1].toLowerCase(), args = m[2];
+  for (const c of COMMANDS) if (wordsOf(c, h).includes(word)) { c.run(args, h, word); return true; }
+  // An emote: the command's own string id is the emote id (client 30).
+  for (const id of PAIRED_IDS) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, true); return true; } }
+  for (const [id] of EMOTES) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, false); return true; } }
+  h.sys(`Unrecognized command: /${word}. Type /commands for the list.`);
+  return true;
+}
