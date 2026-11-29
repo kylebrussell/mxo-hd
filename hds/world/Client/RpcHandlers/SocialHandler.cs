@@ -926,9 +926,62 @@ namespace hds
             }
         }
 
+        /// <summary>
+        /// Broadcasts RPC 76 online/offline presence to online crewmates (type 2, charId) and, when the player
+        /// is their crew's captain, to online faction members (type 1, crewId). Teams (type 3) are intentionally untouched.
+        /// </summary>
+        internal static void AnnounceGroupPresence(WorldClient client, bool online)
+        {
+            if (client?.playerData == null || client.playerInstance == null) return;
+            uint charId = client.playerData.getCharID();
+            if (charId == 0) return;
+
+            uint crewId = CrewIdOf(client);
+            if (crewId != 0)
+            {
+                byte[] crewNotice = SocialPackets.GroupMemberOnline(SocialPackets.GroupCrew, charId, online);
+                SendToAll(OnlineWhere(c => !ReferenceEquals(c, client) && CrewIdOf(c) == crewId), crewNotice);
+            }
+
+            uint factionId = FactionIdOf(client);
+            if (factionId != 0 && crewId != 0)
+            {
+                bool isCaptain = false;
+                try
+                {
+                    Crew crew = Store.dbManager.WorldDbHandler.GetCrewData(crewId);
+                    isCaptain = crew != null && crew.crewId == crewId &&
+                                string.Equals(crew.characterMasterName, HandleOf(client), StringComparison.OrdinalIgnoreCase);
+                }
+                catch (DbException error)
+                {
+                    Output.WriteDebugLog($"[SOCIAL] Faction presence lookup skipped char={charId} crew={crewId}: {error.Message}");
+                }
+
+                if (isCaptain)
+                {
+                    byte[] factionNotice = SocialPackets.GroupMemberOnline(SocialPackets.GroupFaction, crewId, online);
+                    SendToAll(OnlineWhere(c => !ReferenceEquals(c, client) && FactionIdOf(c) == factionId), factionNotice);
+                }
+            }
+        }
+
         /// <summary>A player left the world: take them off their team.</summary>
         public static void PlayerLeftWorld(WorldClient client)
         {
+            try
+            {
+                if (client?.playerData != null && client.playerData.groupPresenceAnnounced)
+                {
+                    client.playerData.groupPresenceAnnounced = false;
+                    AnnounceGroupPresence(client, online: false);
+                }
+            }
+            catch (Exception e)
+            {
+                Output.WriteDebugLog("[SOCIAL] Group presence offline announce failed: " + e.Message);
+            }
+
             try
             {
                 LeaveTeam(client, false);

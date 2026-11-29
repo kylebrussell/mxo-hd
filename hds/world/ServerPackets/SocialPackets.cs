@@ -380,6 +380,18 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
+        /// <summary>76 &lt;type&gt; &lt;memberId u32&gt; &lt;online u8&gt; (7 bytes): a crew member (type 2, charId)
+        /// or faction crew captain (type 1, crewId) went online (1) or offline (0) (client.dll 0x621368dc / 0x621c09f0).</summary>
+        public static byte[] GroupMemberOnline(byte groupType, UInt32 memberId, bool online)
+        {
+            PacketContent pak = new PacketContent();
+            pak.AddByte(0x76);
+            pak.AddByte(groupType);
+            pak.AddUint32(memberId, 1);
+            pak.AddByte((byte)(online ? 1 : 0));
+            return pak.ReturnFinalPacket();
+        }
+
         /// <summary>80 87 &lt;FirstMateID&gt;: "%s is now the first mate of your crew." (0x621a9bb0); 0 = none, no text.</summary>
         public static byte[] FirstMate(UInt32 charId)
         {

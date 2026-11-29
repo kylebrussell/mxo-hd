@@ -463,6 +463,8 @@ try
                     result = await NativeQa.Modes.ShoutAreaChatMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.BuddyListParityMode && action == "buddy-check")
                     result = await NativeQa.Modes.BuddyListParityMode.SendActionAsync(actor, q, server.ConfiguredAddress, helpers);
+                else if (fixtureMode is NativeQa.Modes.GroupOnlineStatusMode && action == "group-presence")
+                    result = await NativeQa.Modes.GroupOnlineStatusMode.SendActionAsync(actor, q, server.ConfiguredAddress, helpers);
                 else if (fixtureMode is NativeQa.Modes.MailReadRecoveryMode && action is "mail-read-retry" or "mail-read-verify")
                     result = await NativeQa.Modes.MailReadRecoveryMode.CheckReadAsync(actor, database, action == "mail-read-retry");
                 else if (fixtureMode is NativeQa.Modes.MailChunkedDraftMode && action == "mail-draft-verify")
