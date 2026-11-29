@@ -138,6 +138,7 @@ namespace hds
                 if (client.playerData.isDead) refusal = TradePackets.RequestDead;
                 else if (target == null) refusal = TradePackets.RequestNotAPlayer;
                 else if (target.playerData.isDead) refusal = TradePackets.RequestDead;
+                else if (IgnoreFilter.Ignores(target, client)) refusal = TradePackets.RequestInProgress;
                 else if (Sessions.ContainsKey(client) || Sessions.ContainsKey(target)) refusal = TradePackets.RequestInProgress;
                 else if (InCombat(client) || InCombat(target)) refusal = TradePackets.RequestInCombat;
                 else if (DistanceMetres(client, target) > MaxDistanceMetres) refusal = TradePackets.RequestTooFar;

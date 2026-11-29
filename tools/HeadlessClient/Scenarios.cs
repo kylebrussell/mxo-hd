@@ -400,6 +400,7 @@ public static partial class Scenarios
         new Scenario("email-inbox-capacity", EmailInboxCapacity, StillNpcs),
         new Scenario("ignore-list-add-remove-and-relog", IgnoreListAddRemoveAndRelog),
         new Scenario("ignore-list-write-refusal", IgnoreListWriteRefusal, StillNpcs),
+        new Scenario("ignore-list-parity", IgnoreListParity, StillNpcs),
         new Scenario("buddy-list-write-refusal", BuddyListWriteRefusal, StillNpcs),
         new Scenario("background-save-result", BackgroundSaveResult, StillNpcs),
         new Scenario("background-chunked-save", BackgroundChunkedSave, StillNpcs),

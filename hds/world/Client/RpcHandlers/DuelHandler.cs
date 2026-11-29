@@ -141,7 +141,7 @@ namespace hds
                     outgoing != null && outgoing.Target == target, outgoing != null && outgoing.Target != target,
                     Challenges.Any(c => c.Target == client), InCombat(client), OnTeam(client),
                     target.Alive && target.playerData.getOnWorld() && !target.playerData.isDead && !target.playerData.duelDeath &&
-                    !client.playerData.isDead && !client.playerData.duelDeath,
+                    !client.playerData.isDead && !client.playerData.duelDeath && !IgnoreFilter.Ignores(target, client),
                     OnTeam(target), InCombat(target), Duels.ContainsKey(target),
                     Challenges.Any(c => c.Challenger == target), Challenges.Any(c => c.Target == target),
                     PvpCombat.MetresBetween(client, target) > ChallengeMetres, wait);

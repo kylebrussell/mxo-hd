@@ -189,6 +189,15 @@ namespace hds
             lock (list) list.Remove(handle);
         }
 
+        internal static string FindStored(UInt32 charId, string handle)
+        {
+            if (string.IsNullOrEmpty(handle) || !lists.TryGetValue(charId, out var list)) return null;
+            lock (list)
+            {
+                return list.TryGetValue(handle, out string stored) ? stored : null;
+            }
+        }
+
         /// <summary>Whether the receiver ignores the sender's handle.</summary>
         public static bool Ignores(WorldClient receiver, string senderHandle)
         {
@@ -205,11 +214,11 @@ namespace hds
     {
         internal static IgnoreListDb Db = new IgnoreListDb();
 
-        /// <summary>Resolves a handle to its spelling in the database, or null when nobody has it.</summary>
+        /// <summary>Resolves an active (non-deleted) handle to its spelling in the database, or null when nobody has it.</summary>
         internal static Func<string, string> CanonicalHandle = handle =>
         {
-            UInt32 charId = Store.dbManager.WorldDbHandler.GetCharIdByHandle(handle);
-            return charId == 0 ? null : MySqlMailStore.HandleByCharId(charId);
+            var info = Store.dbManager.WorldDbHandler.GetCharInfoByHandle(handle);
+            return info != null && info.Count > 0 ? info["handle"] as string : null;
         };
 
         private static string Prefix => ChatAddress.Prefix;
@@ -217,7 +226,7 @@ namespace hds
         /// <summary>Client 80 e0: ignore a player.</summary>
         public static void ProcessAdd(WorldClient client, byte[] rpcData)
         {
-            if (!IgnoreListPackets.TryParseName(rpcData, out string name))
+            if (client?.playerData == null || !IgnoreListPackets.TryParseName(rpcData, out string name))
             {
                 return;
             }
@@ -225,8 +234,13 @@ namespace hds
             string known;
             try
             {
-                string handle = MailPackets.HandleOf(name);
+                string handle = BuddylistHandler.ExtractHandle(name);
                 known = handle.Length > 0 ? CanonicalHandle(handle) : null;
+                if (known != null && string.Equals(known, SocialHandler.HandleOf(client), StringComparison.OrdinalIgnoreCase))
+                {
+                    SocialHandler.Send(client, IgnoreListPackets.BuildAdded(name, IgnoreListPackets.NoSuchPlayer));
+                    return;
+                }
                 if (known != null) Db.Add(character, known);
             }
             catch (DbException error)
@@ -247,16 +261,17 @@ namespace hds
         /// <summary>Client 80 e2: stop ignoring a player.</summary>
         public static void ProcessRemove(WorldClient client, byte[] rpcData)
         {
-            if (!IgnoreListPackets.TryParseName(rpcData, out string name))
+            if (client?.playerData == null || !IgnoreListPackets.TryParseName(rpcData, out string name))
             {
                 return;
             }
-            string handle = MailPackets.HandleOf(name);
+            string handle = BuddylistHandler.ExtractHandle(name);
             uint character = client.playerData.getCharID();
+            string stored = IgnoreFilter.FindStored(character, handle);
             bool removed;
             try
             {
-                removed = Db.Remove(character, handle);
+                removed = handle.Length > 0 && Db.Remove(character, stored ?? handle);
             }
             catch (DbException error)
             {
@@ -265,7 +280,8 @@ namespace hds
                 return;
             }
             IgnoreFilter.Remove(character, handle);
-            SocialHandler.Send(client, IgnoreListPackets.BuildRemoved(name, removed ? IgnoreListPackets.Success : IgnoreListPackets.NotIgnored));
+            string replyName = removed && !string.IsNullOrEmpty(stored) ? Prefix + stored : name;
+            SocialHandler.Send(client, IgnoreListPackets.BuildRemoved(replyName, removed ? IgnoreListPackets.Success : IgnoreListPackets.NotIgnored));
         }
 
         /// <summary>At world entry, after the friend list: the stored ignores, so the client filters them again.</summary>

@@ -287,6 +287,12 @@ namespace hds
 
                 case SocialPackets.GroupCrew:
                 {
+                    if (IgnoreFilter.Ignores(invitee, inviter))
+                    {
+                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewInviteDeclined, inviteeHandle));
+                        return;
+                    }
+
                     if (CrewIdOf(invitee) != 0)
                     {
                         Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewCurrentMember, inviteeHandle));
@@ -322,6 +328,12 @@ namespace hds
 
                 case SocialPackets.GroupFaction:
                 {
+                    if (IgnoreFilter.Ignores(invitee, inviter))
+                    {
+                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionInviteDeclined, inviteeHandle));
+                        return;
+                    }
+
                     UInt32 factionId = FactionIdOf(inviter);
                     Faction faction = factionId != 0 ? Store.dbManager.WorldDbHandler.FetchFaction(factionId) : null;
                     if (faction == null || !string.Equals(faction.masterPlayerHandle, inviterHandle, StringComparison.OrdinalIgnoreCase))
@@ -1408,6 +1420,10 @@ namespace hds
             else if (other == null || other == client)
             {
                 status = SocialPackets.CrewInvalidCharacterName;
+            }
+            else if (IgnoreFilter.Ignores(other, client))
+            {
+                status = SocialPackets.CrewInviteDeclined;
             }
             else if (CrewIdOf(other) != 0)
             {
