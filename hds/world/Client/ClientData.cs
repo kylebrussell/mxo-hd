@@ -135,6 +135,7 @@ namespace hds
 		// Death: set when the player dies, respawnPending once they asked to respawn (81 4c)
 		public bool isDead = false;
         public int worldGeneration, lifeGeneration;
+        internal bool groupPresenceAnnounced;
         public readonly object lifeSync = new object();
 
 		// PvP (docs/PVP.md): the flag is ConditionStateFlags bit 0x01000000; conditionStateFlags holds the other bits

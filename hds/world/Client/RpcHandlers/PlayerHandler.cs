@@ -266,6 +266,11 @@ namespace hds
             // char id, which emptied the crew window again.
             UInt32 crewId = NumericalUtils.ByteArrayToUint32(client.playerInstance.CrewID.getValue(), 1);
             SocialHandler.SendCrewInfo(client, crewId);
+            if (!client.playerData.groupPresenceAnnounced)
+            {
+                client.playerData.groupPresenceAnnounced = true;
+                SocialHandler.AnnounceGroupPresence(client, online: true);
+            }
         }
 
         public bool processInitUDPSession(ref byte[] packetData)

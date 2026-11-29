@@ -409,6 +409,7 @@ public static partial class Scenarios
         new Scenario("shout-area-chat", ShoutAreaChat, StillNpcs),
         new Scenario("faction-info-parity", FactionInfoParity, StillNpcs),
         new Scenario("buddy-list-parity", BuddyListParity, StillNpcs),
+        new Scenario("group-online-status", GroupOnlineStatus, StillNpcs),
         new Scenario("chat-rooms-create-talk-moderate-and-find", ChatRoomsCreateTalkModerateAndFind),
         new Scenario("socialbot-in-a-chat-room", SocialBotInAChatRoom),
         new Scenario("subway-ride-by-car", SubwayRideByCar),
