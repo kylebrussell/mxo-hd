@@ -119,6 +119,7 @@ namespace hds
         /// </summary>
         public static void StartBotTrade(WorldClient client)
         {
+            bool opened = false;
             lock (TradeLock)
             {
                 if (Sessions.ContainsKey(client))
@@ -134,6 +135,11 @@ namespace hds
                 Send(client, TradePackets.BuildOffered(BotName, BotInfo, BotItem, TradePackets.Descriptor(0, 1), 1));
                 Send(client, TradePackets.BuildAcceptanceRefresh());
                 Output.WriteDebugLog("[TRADE] Session open: " + NameOf(client) + " with " + BotName);
+                opened = true;
+            }
+            if (opened)
+            {
+                CraftingSession.End(client);
             }
         }
 
@@ -149,6 +155,7 @@ namespace hds
             Output.WriteDebugLog("[TRADE] Request by " + NameOf(client) + ": target " + request.TargetId.ToString("x8") +
                                  ", info " + request.Info + ", slot " + request.Slot);
 
+            WorldClient openedTarget = null;
             lock (TradeLock)
             {
                 WorldClient target = FindPlayerInView(client, request.TargetId);
@@ -193,6 +200,12 @@ namespace hds
                 Send(client, TradePackets.BuildAcceptanceRefresh());
                 Send(target, TradePackets.BuildAcceptanceRefresh());
                 Output.WriteDebugLog("[TRADE] Session open: " + NameOf(client) + " with " + targetName);
+                openedTarget = target;
+            }
+            if (openedTarget != null)
+            {
+                CraftingSession.End(client);
+                CraftingSession.End(openedTarget);
             }
         }
 

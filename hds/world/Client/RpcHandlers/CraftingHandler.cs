@@ -73,12 +73,17 @@ namespace hds
         public bool HandleCompileRequest(byte[] body)
         {
             WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending) return false;
             lock (client.playerData.craftingSync)
             {
                 bool writer = client.playerData.craftingSession?.Ability == CraftingSession.WriterAbility;
                 var request = CraftingRequests.ParseCompile(body, writer);
-                var db = Store.dbManager.WorldDbHandler;
                 byte refused = writer ? CraftingRequests.WriterRefused : (byte)0;
+                if (TradeHandler.HasActiveSession(client))
+                    return Finish(client, refused, 0, request?.Item ?? 0, "You cannot craft while trading.");
+                if (client.playerData.isJackoutInProgress)
+                    return Finish(client, refused, 0, request?.Item ?? 0, "You cannot craft right now.");
+                var db = Store.dbManager.WorldDbHandler;
                 if (request == null || !Ready(client) || !Crafting.Recipes.TryGetValue(request.Item, out var recipe) ||
                     CraftingRules.Find(request.Item)?.CantCraft != false || !CraftingRequests.Matches(request, recipe) ||
                     !KnownRecipes.Contains(request.Item) && !db.GetLearnedRecipes(client.playerData.getCharID()).Contains(request.Item))
@@ -190,7 +195,10 @@ namespace hds
                 Math.Cos(2 * Math.PI * random.NextDouble()), 0, 100);
         }
 
-        private static bool Ready(WorldClient client) => !client.playerData.isDead && !client.playerData.duelDeath &&
+        private static bool Ready(WorldClient client) => client?.playerData != null &&
+            client.playerData.getOnWorld() && !client.playerData.worldChangePending &&
+            !client.playerData.DistrictIsLA() && !client.playerData.isDead && !client.playerData.duelDeath &&
+            !client.playerData.isJackoutInProgress && !TradeHandler.HasActiveSession(client) &&
             !CombatManager.GetHandler(client).isCombatRunning && ControlActions.CanUseAbilities(client);
 
         private static bool Finish(WorldClient client, byte result, byte slot, uint item, string message, string chat = "SYSTEM")
@@ -213,9 +221,17 @@ namespace hds
         /// <summary>81 31, inventory-targeted abilities. Decompile's recipe-known byte is a UI hint, never authority.</summary>
         public static void ProcessInventoryAbility(WorldClient client, byte[] body)
         {
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             lock (client.playerData.craftingSync)
             {
                 var request = CraftingRequests.ParseInventoryAbility(body);
+                if (TradeHandler.HasActiveSession(client))
+                { Finish(client, 0, request?.Slot ?? 0, 0, "You cannot decompile items while trading."); return; }
+                if (client.playerData.isJackoutInProgress)
+                { Finish(client, 0, request?.Slot ?? 0, 0, "You cannot decompile items right now."); return; }
+                if (request != null && request.Slot >= 1 && request.Slot <= 96 &&
+                    WorldMailHost.IsMissionItemSlot(client, request.Slot))
+                { Finish(client, 0, request.Slot, 0, "Mission items cannot be decompiled."); return; }
                 if (request == null || request.Ability != DecompileItemsAbility || request.Slot == 0 || request.Slot >= 97 ||
                     !Ready(client) || !CombatSelection.IsLoaded(DecompileItemsAbility,
                         Store.dbManager.MarginDbHandler.LoadAbilities((int)client.playerData.getCharID())))
