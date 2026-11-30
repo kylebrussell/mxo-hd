@@ -35,6 +35,25 @@ describe('hosted derived data', () => {
     expect(asked).toEqual([`https://cdn.test/derived/${derivedDirName('k1')}/index.json`, `https://cdn.test/derived/${derivedDirName('k1')}/a-1-ext0.bin`]);
   });
 
+  it('writes through with a writable stream, not the worker-blocking sync handle', async () => {
+    const used: string[] = [];
+    const files = new Map<string, Uint8Array>();
+    const handle = (name: string) => ({
+      async getFile() { const b = files.get(name); if (!b) throw new Error('missing'); return new Blob([b]); },
+      async createWritable() { used.push('writable ' + name); let got = new Uint8Array(0); return { async write(b: Uint8Array) { got = b.slice(); }, async close() { files.set(name, got); } }; },
+      async createSyncAccessHandle() { used.push('sync ' + name); throw new Error('must not block the worker'); },
+    });
+    const dir = { async getDirectoryHandle() { return dir; }, async getFileHandle(name: string, o?: { create?: boolean }) { if (!o?.create && !files.has(name)) throw new Error('missing'); return handle(name); } };
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => dir } });
+    vi.stubGlobal('WorkerGlobalScope', class {}); // as in the asset worker
+    vi.stubGlobal('fetch', async (url: string) => url.endsWith('/index.json') ? new Response(JSON.stringify({ keys: ['tex-1-bc'] })) : new Response(new Uint8Array([4, 5, 6])));
+    const c = (await DerivedCache.open('k1', 'https://cdn.test/derived'))!;
+    expect([...(await c.get('tex-1-bc'))!]).toEqual([4, 5, 6]);
+    await vi.waitFor(() => expect(c.writes).toBe(1));
+    expect(used).toEqual(['writable tex-1-bc.bin']);
+    expect([...(await c.get('tex-1-bc'))!]).toEqual([4, 5, 6]); // from OPFS now
+  });
+
   it('is null without OPFS and without a host', async () => {
     expect(await DerivedCache.open('k1')).toBeNull();
   });

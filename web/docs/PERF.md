@@ -1852,3 +1852,102 @@ shows the full .uia HUD.
 | **H-cold (median of 4)** | 1,752 | 7,789 | 1,872 | 21,941 | 462 | 12.2 | 8.8 | 3.2 | 2,146 | 64.9 | 79.6 |
 | **B-warm (median of 2)** | 1,298 | 2,517 | 378 | 4,172 | 0 |  |  |  | 3 | 0.1 | 67.3 |
 | **H-warm (median of 2)** | 1,278 | 2,480 | 385 | 3,948 | 0 |  |  |  | 3 | 0.1 | 65.6 |
+
+## Laptop load, step 6: the asset workers write the cache without blocking (2026-11-30)
+
+**What bounded the cold near ring.** The near ring is the time from the world opening (`worldCreated`) until the
+ground around the player is drawn (`worldReady`). A traced cold run of master on the laptop model (`--cpu 4`,
+`workers=3`) took 1,856 ms for it. In that window:
+
+- The main thread was 98% busy.
+- The 100 near-ring textures (2.8 MiB) were requested 616–717 ms in. They were off the network 59–390 ms after their
+  requests went out.
+- The asset workers took up to 800 ms more to receive and hand them over. `readyTrace` showed 48 textures still
+  waiting 1.5 s in.
+- The three asset workers' CPU profiles were almost all one function: `DerivedCache.put` at 1,058, 514 and 711 ms
+  (2.3 s together). That is the OPFS write-through of each prebuilt entry fetched from the host.
+
+In a worker, `put` used the synchronous access handle (`truncate`, `write`, `flush`, `close`), which blocks the
+worker's thread for the whole file I/O. While a worker blocks, its fetches and texture decodes wait too.
+
+A micro-benchmark in a worker (headless Chrome on this machine, 120 files of 28 KiB, 3 repeats):
+
+| | wall | worker thread blocked |
+|---|---:|---:|
+| sync handle with `flush()` (as before) | 1,170–1,424 ms | 1,021–1,247 ms |
+| sync handle without `flush()` | 854–1,153 ms | 725–998 ms |
+| `createWritable()` stream | 556–801 ms | 0 ms |
+
+**What changed:** `DerivedCache.put` writes with `createWritable()` wherever it exists. The file I/O happens off the
+worker's thread, and wall time is shorter too. The sync handle (without `flush`; the cache is best-effort) is only the
+fallback where streams are missing. Reads are unchanged, and an entry being written is still served from memory.
+`tests/hosted-derived.test.ts` checks that a host hit is written through a stream, never the sync handle, and read
+back from OPFS. That test fails on the old code.
+
+**Traced pair** (one cold run each, laptop model, unminified builds of master and this):
+
+| | master | this |
+|---|---:|---:|
+| world opens → near ring drawn | 1,856 ms | 1,245 ms |
+| asset workers busy in that window (3 workers) | 1,151 + 831 + 800 ms | 403 + 127 + 107 ms |
+| last near-ring texture delivered to its worker | 1,510 ms | 948 ms |
+
+After this change the main thread is the bound of the near ring: 99% busy, and drawing frames is about half of its
+JavaScript time (429 of 887 ms sampled).
+
+**Paired** (master vs this; master's web build from `5b23043`, no web changes since; 100 Mbit/s, 50 ms RTT, every target
+throttled, machine CPU recorded; laptop model `--cpu 4 --query workers=3` 5 cold and 3 warm pairs, desktop 3 pairs; all runs passed). Warm loads read OPFS and write nothing, so they shouldn't change:
+
+| | master | this |
+|---|---:|---:|
+| Laptop model: world opens → near ring drawn, cold | 1,277 ms | 1,067 ms |
+| Laptop model: select → controllable, cold / warm | 2,551 / 2,118 ms | 2,244 / 1,954 ms (warm: same, within the noise) |
+| Laptop model: near ring, warm | 369 ms | 499 ms (same, within the noise: 246–521 vs 313–536) |
+| Desktop: world opens → near ring drawn, cold / warm | 1,785 / 98 ms | 988 / 115 ms |
+| Desktop: select → controllable, cold / warm | 2,278 / 400 ms | 1,355 / 433 ms |
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LB-cold1 | 3,345 | 12,201 | 2,714 | 31,299 | 333 | 12.7 | 8.2 | 4.5 | 2,146 | 64.8 | 77.0 |
+| LB-cold2 | 2,358 | 11,878 | 2,573 | 25,045 | 326 | 12.8 | 8.3 | 4.5 | 2,135 | 64.6 | 54.4 |
+| LB-cold3 | 2,693 | 12,307 | 2,551 | 25,851 | 312 | 12.5 | 8.0 | 4.5 | 2,134 | 64.5 | 58.3 |
+| LB-cold4 | 2,779 | 12,348 | 2,317 | 26,813 | 302 | 12.1 | 7.9 | 4.1 | 2,142 | 64.9 | 56.7 |
+| LB-cold5 | 2,898 | 11,937 | 2,316 | 24,951 | 306 | 12.6 | 8.1 | 4.5 | 2,138 | 64.9 | 51.4 |
+| LW-cold1 | 2,823 | 11,305 | 2,020 | 26,127 | 290 | 12.0 | 7.9 | 4.2 | 2,134 | 64.6 | 71.9 |
+| LW-cold2 | 3,282 | 13,835 | 2,286 | 28,267 | 492 | 14.4 | 9.9 | 4.5 | 2,134 | 64.6 | 76.0 |
+| LW-cold3 | 2,687 | 12,678 | 2,415 | 27,324 | 284 | 12.5 | 8.0 | 4.5 | 2,134 | 64.5 | 69.5 |
+| LW-cold4 | 2,273 | 12,007 | 2,244 | 24,532 | 485 | 14.4 | 9.9 | 4.5 | 2,139 | 64.8 | 53.6 |
+| LW-cold5 | 2,430 | 11,640 | 2,062 | 23,050 | 402 | 13.4 | 8.7 | 4.6 | 2,138 | 64.9 | 53.2 |
+| LB-warm1 | 4,077 | 12,202 | 2,157 | 22,079 | 0 |  |  |  | 3 | 0.1 | 92.4 |
+| LB-warm2 | 2,903 | 8,645 | 1,713 | 18,858 | 0 |  |  |  | 3 | 0.2 | 76.9 |
+| LB-warm3 | 2,962 | 8,785 | 2,118 | 17,024 | 0 |  |  |  | 3 | 0.2 | 58.3 |
+| LW-warm1 | 3,678 | 10,858 | 1,954 | 22,214 | 0 |  |  |  | 3 | 0.1 | 89.7 |
+| LW-warm2 | 2,699 | 7,313 | 1,375 | 15,480 | 0 |  |  |  | 3 | 0.1 | 48.0 |
+| LW-warm3 | 2,694 | 8,877 | 2,089 | 21,114 | 0 |  |  |  | 3 | 0.1 | 83.3 |
+| B-cold1 | 1,970 | 8,319 | 2,357 | 25,110 | 473 | 12.5 | 9.3 | 3.2 | 2,142 | 64.9 | 95.2 |
+| B-cold2 | 2,072 | 8,515 | 2,278 | 25,046 | 481 | 12.7 | 9.4 | 3.2 | 2,148 | 64.9 | 92.2 |
+| B-cold3 | 2,228 | 7,337 | 1,526 | 20,019 | 463 | 12.3 | 9.1 | 3.2 | 2,140 | 64.8 | 55.7 |
+| W-cold1 | 1,947 | 7,178 | 1,321 | 20,287 | 370 | 11.6 | 8.4 | 3.2 | 2,151 | 64.9 | 91.8 |
+| W-cold2 | 2,535 | 7,818 | 1,355 | 20,042 | 376 | 11.6 | 8.4 | 3.2 | 2,164 | 66.2 | 92.4 |
+| W-cold3 | 2,581 | 8,831 | 2,043 | 23,368 | 430 | 12.1 | 8.9 | 3.2 | 2,172 | 66.2 | 84.1 |
+| B-warm1 | 1,213 | 2,397 | 400 | 4,128 | 2 | 0.4 | 0.4 |  | 5 | 0.5 | 77.9 |
+| B-warm2 | 1,422 | 3,200 | 594 | 5,938 | 0 |  |  |  | 3 | 0.1 | 88.6 |
+| B-warm3 | 1,346 | 2,430 | 383 | 4,530 | 0 |  |  |  | 3 | 0.2 | 86.8 |
+| W-warm1 | 1,473 | 3,006 | 435 | 5,540 | 0 |  |  |  | 4 | 0.5 | 95.3 |
+| W-warm2 | 1,433 | 2,937 | 429 | 5,565 | 0 |  |  |  | 3 | 0.1 | 96.3 |
+| W-warm3 | 1,279 | 2,515 | 433 | 4,993 | 0 |  |  |  | 3 | 0.1 | 92.5 |
+| **LB-cold (median of 5)** | 2,779 | 12,201 | 2,551 | 25,851 | 312 | 12.6 | 8.1 | 4.5 | 2,138 | 64.8 | 56.7 |
+| **LW-cold (median of 5)** | 2,687 | 12,007 | 2,244 | 26,127 | 402 | 13.4 | 8.7 | 4.5 | 2,134 | 64.6 | 69.5 |
+| **LB-warm (median of 3)** | 2,962 | 8,785 | 2,118 | 18,858 | 0 |  |  |  | 3 | 0.2 | 76.9 |
+| **LW-warm (median of 3)** | 2,699 | 8,877 | 1,954 | 21,114 | 0 |  |  |  | 3 | 0.1 | 83.3 |
+| **B-cold (median of 3)** | 2,072 | 8,319 | 2,278 | 25,046 | 473 | 12.5 | 9.3 | 3.2 | 2,142 | 64.9 | 92.2 |
+| **W-cold (median of 3)** | 2,535 | 7,818 | 1,355 | 20,287 | 376 | 11.6 | 8.4 | 3.2 | 2,164 | 66.2 | 91.8 |
+| **B-warm (median of 3)** | 1,346 | 2,430 | 400 | 4,530 | 0 | 0.4 | 0.4 |  | 3 | 0.2 | 86.8 |
+| **W-warm (median of 3)** | 1,433 | 2,937 | 433 | 5,540 | 0 |  |  |  | 3 | 0.1 | 95.3 |
+
+- Per run, the laptop model's cold near ring was 1,160–1,504 ms on master and 909–1,230 ms with this. The desktop's
+  was 1,113–1,985 ms and 973–1,632 ms (desktop runs at 56–95% machine CPU).
+- Blocking time and the longest task stay within the noise. The worker's I/O was never on the main thread; what changes is how
+  soon the workers hand over what the near ring waits for.
+- **Next bound:** the main thread during the near ring (see the traced pair). Drawing at full rate while the world
+  loads is about half of its JavaScript; that is in `play.ts` `frame()`, which the render-worker change owns.
