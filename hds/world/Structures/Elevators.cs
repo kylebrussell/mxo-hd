@@ -68,9 +68,16 @@ namespace hds
                 ? null : candidates[0];
         }
 
+        internal static bool CanUseElevator(WorldClient client) =>
+            TeleportHandler.CanStartHardlineTeleport(client);
+
         /// <summary>The player used an elevator panel: show its floor list.</summary>
         public static void OnPanelUsed(WorldClient client, StaticWorldObject panel)
         {
+            if (!CanUseElevator(client) || panel == null || panel.metrId != client.playerData.getDistrictId())
+            {
+                return;
+            }
             PanelFloor floor = Find(panel);
             client.playerData.elevatorPanel = panel;
             UInt16 region = client.playerData.elevatorRegionOverride ?? floor?.region ?? 0;
@@ -84,6 +91,10 @@ namespace hds
         /// <summary>81 40 &lt;button u16&gt;: take the player to that floor of the shaft they used.</summary>
         public static void OnFloorChosen(WorldClient client, UInt16 button)
         {
+            if (!CanUseElevator(client))
+            {
+                return;
+            }
             if(client.playerData.missionProgress==null)ChooseFloor(client,button); // ordinary nonmission behavior
             else MissionTransportState.Run(client, () => {ChooseFloor(client, button);return true;});
         }
@@ -91,6 +102,11 @@ namespace hds
         private static void ChooseFloor(WorldClient client, UInt16 button)
         {
             StaticWorldObject panel = client.playerData.elevatorPanel;
+            if (panel == null || panel.metrId != client.playerData.getDistrictId())
+            {
+                client.playerData.elevatorPanel = null;
+                return;
+            }
             PanelFloor from = Find(panel);
             PanelFloor to = from == null ? null : FloorOf(from, button);
             if (to == null)

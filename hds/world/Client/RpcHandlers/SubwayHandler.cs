@@ -70,6 +70,7 @@ namespace hds
             public SubwayStation From;
             public double OpenedAt;
             public bool Counting;
+            public bool AnyDistance;
         }
 
         private static readonly object Sync = new object();
@@ -114,12 +115,39 @@ namespace hds
             NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref x, ref y, ref z);
         }
 
+        internal static bool CanUseSubway(WorldClient client) =>
+            TeleportHandler.CanStartHardlineTeleport(client);
+
+        internal static bool IsNearStation(WorldClient client, SubwayStation station)
+        {
+            if (client?.playerData == null || client.playerInstance == null || station == null)
+            {
+                return false;
+            }
+            if ((UInt16)client.playerData.getDistrictId() != station.metrId)
+            {
+                return false;
+            }
+            Position(client, out double x, out double y, out double z);
+            double dx = x - station.x, dy = y - station.y, dz = z - station.z;
+            return (dx * dx) + (dy * dy) + (dz * dz) <= MaxStationDistance * MaxStationDistance;
+        }
+
+        private static bool CanSendCountdownAbort(WorldClient client) =>
+            client != null && client.Alive && client.playerData != null &&
+            client.playerData.getOnWorld() && !client.playerData.DistrictIsLA() &&
+            !client.playerData.worldChangePending && !client.playerData.waitForRPCShutDown;
+
         /// <summary>
         /// The player used a subway car (80 c7 02 on a 6568 view): open the map at the nearest station. With
         /// <paramref name="anyDistance"/> (dev command ?subway) the station may be anywhere in the district.
         /// </summary>
         public static bool OpenMap(WorldClient client, bool anyDistance = false)
         {
+            if (!CanUseSubway(client))
+            {
+                return false;
+            }
             Position(client, out double x, out double y, out double z);
             UInt16 district = (UInt16)client.playerData.getDistrictId();
             SubwayStation station = SubwayNetwork.Nearest(district, x, y, z, out double distance);
@@ -131,7 +159,7 @@ namespace hds
             }
             lock (Sync)
             {
-                Rides[client] = new Ride { From = station, OpenedAt = Now() };
+                Rides[client] = new Ride { From = station, OpenedAt = Now(), AnyDistance = anyDistance };
             }
             Output.WriteDebugLog("[SUBWAY] Map at " + station.name);
             Send(client, SubwayPackets.BuildOpenMap(station.x, station.y, station.z));
@@ -142,20 +170,37 @@ namespace hds
         public static void OnMapOpen(WorldClient client)
         {
             Ride ride;
+            bool aborted = false;
             lock (Sync)
             {
                 if (!Rides.TryGetValue(client, out ride) || ride.Counting)
                 {
                     return;
                 }
-                ride.Counting = true;
+                if (client == null || !client.Alive || !CanUseSubway(client) || (!ride.AnyDistance && !IsNearStation(client, ride.From)))
+                {
+                    Rides.Remove(client);
+                    aborted = true;
+                }
+                else
+                {
+                    ride.Counting = true;
+                }
+            }
+            if (aborted)
+            {
+                if (CanSendCountdownAbort(client))
+                {
+                    Send(client, SubwayPackets.BuildCountdown(0));
+                }
+                return;
             }
             Tick(client, ride, DepartureSeconds);
         }
 
         private static void Tick(WorldClient client, Ride ride, int seconds)
         {
-            if (client == null || !client.Alive || !client.playerData.getOnWorld())
+            if (client == null || !client.Alive || !CanUseSubway(client) || (!ride.AnyDistance && !IsNearStation(client, ride.From)))
             {
                 lock (Sync)
                 {
@@ -163,6 +208,10 @@ namespace hds
                     {
                         Rides.Remove(client);
                     }
+                }
+                if (CanSendCountdownAbort(client))
+                {
+                    Send(client, SubwayPackets.BuildCountdown(0));
                 }
                 return;
             }
@@ -209,7 +258,7 @@ namespace hds
         /// <summary>Client 81 3c: ride to the picked station.</summary>
         public static void OnPick(WorldClient client, byte[] rpcData)
         {
-            if (!TeleportHandler.CanStartHardlineTeleport(client) ||
+            if (!CanUseSubway(client) ||
                 !SubwayPackets.TryParsePick(rpcData, out UInt16 world, out UInt16 network, out UInt16 connector))
             {
                 return;
@@ -219,6 +268,12 @@ namespace hds
             {
                 Rides.TryGetValue(client, out ride);
                 Rides.Remove(client);
+            }
+            if (ride != null && !ride.AnyDistance && !IsNearStation(client, ride.From))
+            {
+                Output.WriteDebugLog("[SUBWAY] Pick " + world + "/" + network + "/" + connector + " refused: too far from station");
+                Send(client, SubwayPackets.BuildCountdown(0));
+                return;
             }
             SubwayStation to = SubwayNetwork.Get(world, network, connector);
             string refusal = CheckPick(ride?.From, to, ride != null, ride != null ? Now() - ride.OpenedAt : 0);
@@ -232,6 +287,7 @@ namespace hds
             DuelHandler.OnUnavailable(client);
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);
+            client.playerData.elevatorPanel = null;
             client.playerData.setOnWorld(false);
             MissionPersistence.Save(client);
             client.playerData.worldChangePending = true;

@@ -150,13 +150,13 @@ namespace hds{
 		            new MissionHandler().ProcessMissionaccept(ref rpcData);
 		            break;
 		        case (int) RPCRequestHeader.CLIENT_ELEVATOR_FLOOR:
-		            Elevators.OnFloorChosen(Store.currentClient, (UInt16)(rpcData[0] | (rpcData[1] << 8)));
+		            if (rpcData != null && rpcData.Length >= 2) Elevators.OnFloorChosen(Store.currentClient, (UInt16)(rpcData[0] | (rpcData[1] << 8)));
 		            break;
 		        case (int) RPCRequestHeader.CLIENT_VIEW_TOGGLED:
-		            TutorialMission.Of(Store.currentClient)?.OnViewToggled((UInt16)(rpcData[0] | (rpcData[1] << 8)));
+		            if (rpcData != null && rpcData.Length >= 2) TutorialMission.Of(Store.currentClient)?.OnViewToggled((UInt16)(rpcData[0] | (rpcData[1] << 8)));
 		            break;
 		        case (int) RPCRequestHeader.CLIENT_SHORTCUT_ADDED:
-		            TutorialMission.Of(Store.currentClient)?.OnShortcutAdded(BitConverter.ToUInt32(rpcData, 0), BitConverter.ToUInt32(rpcData, 8));
+		            if (rpcData != null && rpcData.Length >= 12) TutorialMission.Of(Store.currentClient)?.OnShortcutAdded(BitConverter.ToUInt32(rpcData, 0), BitConverter.ToUInt32(rpcData, 8));
 		            break;
 		        case (int) RPCRequestHeader.CLIENT_MODAL_ANSWER:
 		            ClientCallbacks.DispatchModalAnswer(Store.currentClient, rpcData);

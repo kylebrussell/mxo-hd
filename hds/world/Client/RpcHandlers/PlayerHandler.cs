@@ -452,6 +452,7 @@ namespace hds
         
         public void ProcessTargetChange(ref byte[] rpcData, WorldClient currentClient)
         {
+            if (currentClient?.playerData == null || rpcData == null || rpcData.Length < 3) return;
             UInt16 viewId = NumericalUtils.ByteArrayToUint16(new byte[] {rpcData[0], rpcData[1]}, 1);
             ushort spawnId = rpcData[2];
             MissionComputer1407Qa.Request(currentClient, viewId == 0 ? "target-clear" : "target", viewId, spawnId, -1, rpcData);
