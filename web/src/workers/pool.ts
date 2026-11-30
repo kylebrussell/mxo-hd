@@ -18,6 +18,8 @@ export interface Executor {
   readonly size: number;
   /** Priorities below this are urgent: nothing else starts while one is queued or running (QueueExecutor). */
   urgentBelow: number;
+  /** While set (not Infinity), jobs at or above this priority don't start at all: they wait in the queue (QueueExecutor). */
+  holdAbove: number;
   /** Reject every queued job (running ones finish): a world leaving a shared pool. */
   cancelQueued(): void;
   dispose(): void;
@@ -38,6 +40,14 @@ abstract class QueueExecutor implements Executor {
    */
   urgentBelow = Infinity;
   private urgentRunning = 0;
+  private hold = Infinity;
+  /**
+   * docs/PERF.md "Laptop load": while the near ring loads, the far sectors, silhouettes and the rest wait, even in the
+   * gaps between the ring's jobs (a bundle's textures are asked for only once it arrives): over a network they shared
+   * the link with the ring and pushed control back. Setting it back to Infinity starts what waited.
+   */
+  get holdAbove(): number { return this.hold; }
+  set holdAbove(v: number) { this.hold = v; this.pump(); }
   abstract readonly size: number;
   protected abstract slotsFree(): boolean;
   protected abstract start(p: Pending): void;
@@ -67,6 +77,7 @@ abstract class QueueExecutor implements Executor {
     while (this.queue.size && this.slotsFree()) {
       let best: Pending | undefined;
       for (const p of this.queue.values()) if (!best || p.priority < best.priority || (p.priority === best.priority && p.seq < best.seq)) best = p;
+      if (best!.priority >= this.hold) return;
       const urgent = best!.priority < this.urgentBelow;
       if (!urgent && this.urgentRunning > 0) return;
       this.queue.delete(best!.key);

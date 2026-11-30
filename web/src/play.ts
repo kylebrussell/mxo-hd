@@ -602,7 +602,11 @@ async function loadInto(w: LoadWorld) {
   streaming.occlusion = params.get('occlusion') !== '0'; // [lod] &occlusion=0: GPU culling by frustum only
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
-  const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'));
+  // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)
+  const ex = params.get('hold') !== '0' ? await pool?.catch(() => null) : null;
+  if (ex) ex.holdAbove = Number(params.get('urgent') ?? 1600);
+  const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'))
+    .finally(() => { if (ex) ex.holdAbove = Infinity; });
   const t2 = performance.now();
   const navCount = await navP;
   await readyP;
