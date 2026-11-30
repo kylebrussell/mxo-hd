@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using hds;
@@ -8,8 +7,12 @@ using Xunit;
 
 namespace hds.Tests;
 
+[Collection("ConcentrationEnvironment")]
 public class ObjectInteractionParityTests
 {
+    private static readonly FieldInfo DataLoaderInstanceField =
+        typeof(DataLoader).GetField("Instance", BindingFlags.Static | BindingFlags.NonPublic)!;
+
     private static WorldClient CreateUnconnectedClient(ushort districtId = 1)
     {
         var client = (WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
@@ -80,9 +83,11 @@ public class ObjectInteractionParityTests
     [InlineData(0x7f)] // unknown static action (previously sent debug modal)
     public void StaticNonBoothAndUnhandledActionsEmitNoModalsOrSideEffects(byte action)
     {
-        WorldClient previous = Store.currentClient;
+        WorldClient previousClient = Store.currentClient;
+        object? previousLoader = DataLoaderInstanceField.GetValue(null);
         try
         {
+            DataLoaderInstanceField.SetValue(null, DataLoader.CreateEmptyForTesting());
             WorldClient client = CreateUnconnectedClient();
             Store.currentClient = client;
             var handler = new ObjectInteractionHandler();
@@ -96,7 +101,8 @@ public class ObjectInteractionParityTests
         }
         finally
         {
-            Store.currentClient = previous;
+            DataLoaderInstanceField.SetValue(null, previousLoader);
+            Store.currentClient = previousClient;
         }
     }
 
