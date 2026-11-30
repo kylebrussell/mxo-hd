@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only mission. Area 2 asks for more searchable furniture than any building floor has, so no site
+     qualifies for it. Leaving area 1 must say so, instead of waiting without a word. -->
+<mission id="399912" title="Unfurnished Area Fixture" description="Exercise a next area that no furnished site can hold."
+         plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="1" info="1">
+  <npc id="1" handle="Guide" type="FRIENDLY" at="1" rsi="a8060090" />
+  <phase site="Normal" enemy="Machines" enemies="0" leave="0">
+    <briefing>Unfurnished area fixture, first area.</briefing>
+    <objective goal="1" text="Talk to the guide" type="Talk" npc="1" />
+  </phase>
+  <phase site="Normal" enemy="Machines" enemies="0">
+    <briefing>Unfurnished area fixture, second area.</briefing>
+    <object id="1" kind="Furniture" />
+    <object id="2" kind="Furniture" />
+    <object id="3" kind="Furniture" />
+    <object id="4" kind="Furniture" />
+    <object id="5" kind="Furniture" />
+    <object id="6" kind="Furniture" />
+    <object id="7" kind="Furniture" />
+    <object id="8" kind="Furniture" />
+    <object id="9" kind="Furniture" />
+    <object id="10" kind="Furniture" />
+    <object id="11" kind="Furniture" />
+    <object id="12" kind="Furniture" />
+    <object id="13" kind="Furniture" />
+    <object id="14" kind="Furniture" />
+    <object id="15" kind="Furniture" />
+    <object id="16" kind="Furniture" />
+    <object id="17" kind="Furniture" />
+    <object id="18" kind="Furniture" />
+    <object id="19" kind="Furniture" />
+    <object id="20" kind="Furniture" />
+    <object id="21" kind="Furniture" />
+    <object id="22" kind="Furniture" />
+    <object id="23" kind="Furniture" />
+    <object id="24" kind="Furniture" />
+    <object id="25" kind="Furniture" />
+    <object id="26" kind="Furniture" />
+    <object id="27" kind="Furniture" />
+    <object id="28" kind="Furniture" />
+    <object id="29" kind="Furniture" />
+    <object id="30" kind="Furniture" />
+    <object id="31" kind="Furniture" />
+    <object id="32" kind="Furniture" />
+    <object id="33" kind="Furniture" />
+    <object id="34" kind="Furniture" />
+    <object id="35" kind="Furniture" />
+    <object id="36" kind="Furniture" />
+    <object id="37" kind="Furniture" />
+    <object id="38" kind="Furniture" />
+    <object id="39" kind="Furniture" />
+    <object id="40" kind="Furniture" />
+    <object id="41" kind="Furniture" />
+    <object id="42" kind="Furniture" />
+    <object id="43" kind="Furniture" />
+    <object id="44" kind="Furniture" />
+    <object id="45" kind="Furniture" />
+    <object id="46" kind="Furniture" />
+    <object id="47" kind="Furniture" />
+    <object id="48" kind="Furniture" />
+    <object id="49" kind="Furniture" />
+    <object id="50" kind="Furniture" />
+    <object id="51" kind="Furniture" />
+    <object id="52" kind="Furniture" />
+    <object id="53" kind="Furniture" />
+    <object id="54" kind="Furniture" />
+    <object id="55" kind="Furniture" />
+    <object id="56" kind="Furniture" />
+    <object id="57" kind="Furniture" />
+    <object id="58" kind="Furniture" />
+    <object id="59" kind="Furniture" />
+    <object id="60" kind="Furniture" />
+    <object id="61" kind="Furniture" />
+    <object id="62" kind="Furniture" />
+    <object id="63" kind="Furniture" />
+    <object id="64" kind="Furniture" />
+    <object id="65" kind="Furniture" />
+    <object id="66" kind="Furniture" />
+    <object id="67" kind="Furniture" />
+    <object id="68" kind="Furniture" />
+    <object id="69" kind="Furniture" />
+    <object id="70" kind="Furniture" />
+    <object id="71" kind="Furniture" />
+    <object id="72" kind="Furniture" />
+    <object id="73" kind="Furniture" />
+    <object id="74" kind="Furniture" />
+    <object id="75" kind="Furniture" />
+    <object id="76" kind="Furniture" />
+    <object id="77" kind="Furniture" />
+    <object id="78" kind="Furniture" />
+    <object id="79" kind="Furniture" />
+    <object id="80" kind="Furniture" />
+    <object id="81" kind="Furniture" />
+    <object id="82" kind="Furniture" />
+    <object id="83" kind="Furniture" />
+    <object id="84" kind="Furniture" />
+    <object id="85" kind="Furniture" />
+    <object id="86" kind="Furniture" />
+    <object id="87" kind="Furniture" />
+    <object id="88" kind="Furniture" />
+    <object id="89" kind="Furniture" />
+    <object id="90" kind="Furniture" />
+    <object id="91" kind="Furniture" />
+    <object id="92" kind="Furniture" />
+    <object id="93" kind="Furniture" />
+    <object id="94" kind="Furniture" />
+    <object id="95" kind="Furniture" />
+    <object id="96" kind="Furniture" />
+    <object id="97" kind="Furniture" />
+    <object id="98" kind="Furniture" />
+    <object id="99" kind="Furniture" />
+    <object id="100" kind="Furniture" />
+    <objective goal="2" text="Search the first drawer" type="Search" object="1" item="0" />
+  </phase>
+  <finish>Unfurnished area fixture completed.</finish>
+</mission>

@@ -32,6 +32,9 @@ or long runs of `Resending RPC` mean the harness stalled. Rerun the mission befo
 `MXO_QA_MISSION_SAMPLES=204304:5,208302:3,210201:1` stages three areas that stalled in the baseline.
 NativeQa's bootstrap probe drives them through the same `WorldSession`.
 
+After that change merged, master `6e343494` passed all 469 missions (2026-11-30, two sweeps run side by side at
+`--parallel 4` each, master and the next-area refusal branch, both 469 of 469).
+
 ### Direct mission samples in one Native QA login
 
 Set `MXO_QA_MISSION_SAMPLES` to comma-separated `mission:area` pairs and start

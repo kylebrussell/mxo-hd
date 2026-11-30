@@ -28,3 +28,5 @@ mission-relog seeds Agent Gray mission2201 and uses the strict fixed ?missionper
 
 `protocol-family` loads Consistent Technique6 for a normal20-second modifier and nearby helper creation diagnostic. No dev/GM/forced RNG. See [PROTOCOL-FAMILY-DECODERS.md](../../../docs/PROTOCOL-FAMILY-DECODERS.md).
 `machines-chain` seeds only the seven Tyndall intro receipts and exposes Agent Gray's ten Prima missions2201–2210 at level50. Site-only seed220110 is guarded by exact dev/disposable DB checks; no combat/callback RNG or selected completion grants. [Route and source limits](../../../docs/MACHINES-PRIMA-CHAIN.md).
+
+`mission-next-area-refusal` loads a test-only Flood mission whose area 2 no site can hold (`MXO_QA_NEXT_AREA=npc`, the default, or `street`). Bootstrap finishes area 1, checks the single notice and refusal log line, then aborts. See the "When the next area can't be placed" paragraph in [MISSIONS.md](../../../docs/MISSIONS.md).

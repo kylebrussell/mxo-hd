@@ -209,6 +209,18 @@ The runtime sends the area line and waits for the player to leave, unless:
 
 Then it sends the mission-phase line and moves on at once. Merv11-2-1 and Merv11-2-3 show only area lines where their phase ends are legible. Merv11-2-1 has no end line visible for its phase 2. Screenshots 40 and 41 meet between 12:54:34 and 12:54:51 PM, so a line may be hidden there.
 
+**When the next area can't be placed.** Before the next area starts, the server picks and checks its site. The open-floor,
+NPC and street pickers already filter candidates with the same source-pool, NPC-certificate and street-access checks
+that admission applies. Open-floor and street admission also try other eligible sites after a body or route refusal. When no site in the
+district qualifies at all (`NoCertifiedNpcSite`, `NoCertifiedOrdinaryStreetSite`), the NPC and street paths used to
+return with no log line and no notice, and the player waited in the finished area indefinitely. They now log
+`[MISSION] Next area N refused (kind): refusal` once per new refusal and send the open-floor path's existing notice
+"The next mission area cannot be placed safely. Retry the exit or abort the mission." once. The mission stays on its
+finished area and Mission Status can abort it. A stale owner (dying, changing world) is logged but not announced, since
+a later tick retries it. No capture shows retail failing to place an area, so the notice is ours. Headless scenarios
+`mission-next-area-no-npc-site` and `mission-next-area-no-street-site` use test-only fixtures that no site can hold.
+NativeQa mode `mission-next-area-refusal` (`MXO_QA_NEXT_AREA=npc` or `street`) shows the same case in the stock client.
+
 Mission items are game objects: `Access_Code` 6782, `Map_Disk` 6783, `Recording` 6784, `Frags` 6785, `Virus` 6786, `Data` 6787, `Documents` 6794, `Plan` 6798, `Dossier` 6799, `File` 6800, `Antidote` 6803, `Small_Bomb` 6807, `Statue_Wrapped` 6815, `Package` 6817, `Large_Bomb` 6818, `Device` 6820, `Tracer` 6825, `Medical_Supplies` 6829, `Data_CD` 6831, `Recording_Coded_Message` 6836, `Dossier_Zion_Captain` 6850, `Dossier_Machine_Agent` 6853, `Document_Secret_Agreement` 6858, and the rest of 6782 to 6870 in `data/gameobjects.csv`.
 
 ### Mission sites

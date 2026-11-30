@@ -1547,6 +1547,7 @@ namespace hds
                             if(changed) {Output.WriteDebugLog("[MISSION] Box next-phase admission deferred: "+refusal);
                                 client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(MissionOpenFloorAdmission.UnavailableMessage,"BROADCAST"));}
                         }
+                        else RefuseNextArea(client,progress,"open floor",refusal);
                         return;
                     }
                     if(!openFloorPlan.BeforeCurrent(client))return;
@@ -1562,29 +1563,32 @@ namespace hds
                 else if((MissionNpcInteriorAdmission.Candidate(progress.mission,progress.phaseIndex+1)||progress.npcInteriorPending!=null))
                 {
                     bool prepared=MissionNpcInteriorAdmission.TryPrepare(client,progress,progress.phaseIndex+1,out npcPlan,out string refusal);
-                    if(npcPlan==null||!npcPlan.BeforeCurrent(client))return;
+                    // No plan: nothing to commit (no certified site at all, or a stale owner). Say so instead of waiting silently.
+                    if(npcPlan==null){if(!prepared)RefuseNextArea(client,progress,"NPC",refusal);return;}
+                    if(!npcPlan.BeforeCurrent(client))return;
                     if(npcPlan.Pending!=null)
                     {
                         // Same accepted owner only: preserve current phase/items while making the exact choice durable.
                         progress.npcInteriorPending=npcPlan.Pending;MissionPersistence.Save(client);
                         if(!MissionNpcInteriorAdmission.PendingDurable(client.playerData,npcPlan.Pending)||!npcPlan.BeforeCurrent(client))return;
                     }
-                    if(!prepared){Output.WriteDebugLog("[MISSION] NPC next-phase refused: "+refusal);return;}
+                    if(!prepared){RefuseNextArea(client,progress,"NPC",refusal);return;}
                 }
                 if(MissionStreetAdmission.Candidate(progress,progress.phaseIndex+1))
                 {
                     bool accepted=MissionStreetAdmission.TryPrepare(client,progress,progress.phaseIndex+1,out streetPlan,out string refusal);
-                    if(streetPlan==null||!streetPlan.BeforeCurrent(client))return;
+                    if(streetPlan==null){if(!accepted)RefuseNextArea(client,progress,"street",refusal);return;}
+                    if(!streetPlan.BeforeCurrent(client))return;
                     progress.streetPending=streetPlan.Pending;MissionPersistence.Save(client);
                     if(!MissionStreetAdmission.PendingDurable(client.playerData,streetPlan.Pending)||!streetPlan.BeforeCurrent(client))return;
-                    if(!accepted){Output.WriteDebugLog("[MISSION] Ordinary street next phase refused: "+refusal);return;}
+                    if(!accepted){RefuseNextArea(client,progress,"street",refusal);return;}
                     if(!streetPlan.BindOutput(client))return;
                 }
                 if(openFloorPlan!=null&&!openFloorPlan.BindOutput(client))return;
                 if(npcPlan!=null&&!npcPlan.BindOutput(client))return;
                 MissionStaging.DespawnObjects(client, progress);
                 progress.NextPhase();
-                progress.pendingOpenFloor=null;
+                progress.pendingOpenFloor=null;progress.nextAreaRefusal=null;
                 Output.WriteDebugLog("[MISSION] Left the area: phase " + progress.phaseIndex);
                 if(streetPlan!=null){streetPlan.RequireStaging(client);MissionStaging.StageStreetPrepared(client,progress,streetPlan);progress.streetPending=null;streetPlan.RequirePublished(client);}
                 else if(npcPlan!=null)
@@ -1604,6 +1608,33 @@ namespace hds
             {
                 client.FlushQueue();
             }
+        }
+
+        /// <summary>
+        /// A finished area whose next area can't be admitted keeps the player where they are. Every admission path used to
+        /// return without a word when it had no plan to commit (no site qualifies for the next area at all), so the player
+        /// waited forever. Log each new refusal once and tell the player once, with the open-floor path's existing notice;
+        /// a stale owner (dying, changing world) resolves on a later tick, so it is logged but not announced.
+        /// </summary>
+        private static void RefuseNextArea(WorldClient client, MissionProgress progress, string kind, string refusal)
+        {
+            if (!NoteNextAreaRefusal(progress, refusal, out bool tell)) return;
+            Output.WriteDebugLog("[MISSION] Next area " + (progress.phaseIndex + 2) + " refused (" + kind + "): " + (refusal ?? "unknown"));
+            if (tell)
+            {
+                client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(MissionOpenFloorAdmission.UnavailableMessage, "BROADCAST"));
+                client.FlushQueue();
+            }
+        }
+
+        /// <summary>Records the refusal; true when it differs from the last one for this area. tell: whether the player hears of it.</summary>
+        internal static bool NoteNextAreaRefusal(MissionProgress progress, string refusal, out bool tell)
+        {
+            refusal ??= "unknown";
+            tell = !refusal.StartsWith("Stale", StringComparison.Ordinal);
+            if (progress.nextAreaRefusal == refusal) return false;
+            progress.nextAreaRefusal = refusal;
+            return true;
         }
 
         /// <summary>
