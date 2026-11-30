@@ -50,6 +50,8 @@ export class FrameWindow {
   /** GPU ms per post-chain pass (timestamp queries), one sample per readback. */
   passes: Record<string, number[]> = {};
   private lastPasses: unknown = null;
+  /** CPU ms per frame part (play.ts frameParts, and render:<drawable>), summed over every frame of the window. */
+  private partSums: Record<string, number> = {};
 
   frame(now: number, cpuMs: number, gpuMs: number | null, parts?: Record<string, number>, render?: Record<string, number>, gpuPasses?: Record<string, number> | null) {
     if (this.t1) return;
@@ -60,6 +62,8 @@ export class FrameWindow {
     if (this.last) this.intervals.push(now - this.last);
     this.last = now;
     this.cpu.push(cpuMs);
+    if (parts) for (const k in parts) this.partSums[k] = (this.partSums[k] ?? 0) + parts[k];
+    if (render) for (const k in render) this.partSums['render:' + k] = (this.partSums['render:' + k] ?? 0) + render[k];
     if (gpuMs != null) this.gpu.push(gpuMs);
     if (parts && cpuMs > 25 && this.slow.length < 40) {
       const p: Record<string, number> = {};
@@ -84,6 +88,8 @@ export class FrameWindow {
       fpsP50: +(1000 / Math.max(0.01, dist(this.intervals).p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, dist(this.intervals).p99)).toFixed(1),
       frameMs: dist(this.intervals), cpuMs: dist(this.cpu), gpuMs: this.gpu.length ? dist(this.gpu) : null,
       gpuPassMs: Object.fromEntries(Object.entries(this.passes).map(([k, v]) => [k, dist(v).p50])),
+      // docs/PERF.md frame round 2: mean CPU ms per frame of each part, over all frames (not only the slow ones)
+      partsMeanMs: Object.fromEntries(Object.entries(this.partSums).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, +(v / Math.max(1, this.cpu.length)).toFixed(3)])),
       hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +maxOf(this.intervals).toFixed(1),
       longFrames: loafSummary(this.loafs), slowFrames: this.slow,
     };
