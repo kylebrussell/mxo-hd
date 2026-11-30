@@ -513,6 +513,7 @@ namespace hds
         private static void RefuseEquipment(byte[] request)
         {
             var client = Store.currentClient;
+            if (client?.playerData == null) return;
             client.messageQueue.addRpcMessage(ServerPackets.BuildEquipmentRefusal(request));
             new ServerPackets().sendSystemChatMessage(client,
                 "That item cannot be equipped there. To use a tool, right-click it and choose Activate Item.", "SYSTEM");
@@ -521,10 +522,19 @@ namespace hds
 
         public void processUnmountItem(ref byte[] rpcData)
         {
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             if (rpcData == null || rpcData.Length != 2 || rpcData[0] < 0x61 || rpcData[0] > 0x6a ||
                 rpcData[1] > 96) { RefuseEquipment(rpcData); return; }
             byte sourceSlot = rpcData[0];
             byte destSlot   = rpcData[1];
+
+            string refusal = GetInventoryMutationRefusal(client, isRecycle: false);
+            if (refusal != null)
+            {
+                RefuseSlotMove(client, new AbilityAcquisition.Publication(client), sourceSlot, refusal);
+                return;
+            }
 
             if (PrisonDevices.Equipment(Store.currentClient, sourceSlot, destSlot)) return;
             if (sourceSlot == PvpArchives.BookSlot || destSlot == PvpArchives.BookSlot)
@@ -618,10 +628,19 @@ namespace hds
 
         public void processMountItem(ref byte[] rpcData)
         {
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             if (rpcData == null || rpcData.Length != 2 || rpcData[0] < 1 || rpcData[0] > 96 ||
                 rpcData[1] < 0x61 || rpcData[1] > 0x6b) { RefuseEquipment(rpcData); return; }
             byte sourceSlot = rpcData[0];
             byte destSlot   = rpcData[1];
+
+            string refusal = GetInventoryMutationRefusal(client, isRecycle: false);
+            if (refusal != null)
+            {
+                RefuseSlotMove(client, new AbilityAcquisition.Publication(client), sourceSlot, refusal);
+                return;
+            }
 
             if (PrisonDevices.Equipment(Store.currentClient, sourceSlot, destSlot)) return;
             if (sourceSlot == PvpArchives.BookSlot || destSlot == PvpArchives.BookSlot)

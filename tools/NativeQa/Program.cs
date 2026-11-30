@@ -477,6 +477,8 @@ try
                     result = await NativeQa.Modes.TradeLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.InventoryRecycleParityMode && action == "inventory-recycle")
                     result = await NativeQa.Modes.InventoryRecycleParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.EquipmentLifecycleParityMode && action == "equipment-lifecycle")
+                    result = await NativeQa.Modes.EquipmentLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
