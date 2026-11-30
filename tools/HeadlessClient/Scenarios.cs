@@ -106,6 +106,7 @@ public static partial class Scenarios
         new Scenario("attribute-lifecycle-parity", AttributeLifecycleParity, StillNpcs),
         new Scenario("loadout-lifecycle-parity", LoadoutLifecycleParity, StillNpcs),
         new Scenario("duel-trade-lifecycle-parity", DuelTradeLifecycleParity, StillNpcs),
+        new Scenario("crew-founding-lifecycle-parity", CrewFoundingLifecycleParity, StillNpcs),
         new Scenario("mission-open-floor-box", MissionOpenFloorBoxScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-standing-interior", MissionStandingInteriorScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-leave-transition", MissionLeaveTransitionScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),

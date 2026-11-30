@@ -40,12 +40,40 @@ namespace hds
         /// No retail capture of this RPC; the faction is created with the founder's crew in it, and the other
         /// captain gets the retail faction invite (6e 01), so the faction exists even if they decline.
         /// </summary>
+        internal static string GetFactionFoundingRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || client.playerInstance == null || !client.Alive ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot create a faction while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot create a faction right now.";
+            }
+
+            return null;
+        }
+
         public void ProcessInvitePlayerToNewFaction(ref byte[] packet)
         {
             WorldClient client = Store.currentClient;
-            if (client?.playerData == null || client.playerInstance == null ||
-                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() || client.playerData.worldChangePending ||
-                packet == null || packet.Length < 4)
+            if (packet == null || packet.Length < 4)
+            {
+                return;
+            }
+
+            string lifecycleRefusal = GetFactionFoundingRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
             {
                 return;
             }
@@ -59,8 +87,14 @@ namespace hds
                 return;
             }
 
-            uint crewId = GroupId(client, SocialPackets.GroupCrew);
             factionName = factionName.Trim();
+            if (lifecycleRefusal != null)
+            {
+                RefuseFounding(client, factionName, lifecycleRefusal);
+                return;
+            }
+
+            uint crewId = GroupId(client, SocialPackets.GroupCrew);
             (uint FactionId, uint Refusal) result;
             try
             {
