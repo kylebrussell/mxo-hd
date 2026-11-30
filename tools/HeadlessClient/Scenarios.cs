@@ -454,6 +454,7 @@ public static partial class Scenarios
         new Scenario("stance-emote-parity", StanceEmoteParity, StillNpcs),
         new Scenario("emergency-jackout-parity", EmergencyJackoutParity, StillNpcs),
         new Scenario("hardline-teleport-parity", HardlineTeleportParity, StillNpcs),
+        new Scenario("crew-invite-authority", CrewInviteAuthority, StillNpcs),
         new Scenario("socialbot-emotes-and-stances", SocialBotEmotesAndStances),
         new Scenario("give-mission-item-by-dragging", GiveMissionItemByDragging, StillNpcs, "give-item.xml"),
         new Scenario("prompt-and-fx-callbacks", PromptAndFxCallbacks),

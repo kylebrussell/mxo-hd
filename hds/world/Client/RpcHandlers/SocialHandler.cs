@@ -240,10 +240,50 @@ namespace hds
             Invite(inviter, SocialPackets.GroupTeam, handle, null);
         }
 
+        internal static bool CanInviteToCrew(uint inviterCharId, string inviterHandle, Crew crew, IEnumerable<CrewMember> members)
+        {
+            if (crew == null)
+            {
+                return false;
+            }
+            if (!string.IsNullOrEmpty(inviterHandle) &&
+                string.Equals(crew.characterMasterName, inviterHandle, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (members != null)
+            {
+                foreach (CrewMember member in members)
+                {
+                    if (member.charId == inviterCharId && (member.isCaptain || member.isFirstMate))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal static byte NormalizeCrewOrg(byte requestedOrg, byte fallbackOrg)
+        {
+            if (requestedOrg >= 1 && requestedOrg <= 3) return requestedOrg;
+            if (fallbackOrg >= 1 && fallbackOrg <= 3) return fallbackOrg;
+            return 1;
+        }
+
         private static void Invite(WorldClient inviter, byte groupType, string inviteeHandle, string groupName)
         {
             string inviterHandle = HandleOf(inviter);
-            WorldClient invitee = FindOnlineByHandle(inviteeHandle);
+            string lookupHandle = inviteeHandle;
+            if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
+            {
+                if (!MailPackets.TryLocalRecipient(inviteeHandle, ChatAddress.WorldName, out lookupHandle))
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.InvalidCharacterNameCode(groupType), inviteeHandle));
+                    return;
+                }
+            }
+            WorldClient invitee = FindOnlineByHandle(lookupHandle);
             Output.WriteDebugLog("[SOCIAL] " + inviterHandle + " invites " + inviteeHandle + " to group type " + groupType +
                                  (groupName != null ? " '" + groupName + "'" : "") + (invitee == null ? " (not online)" : ""));
             if (invitee == null || invitee == inviter)
@@ -305,8 +345,16 @@ namespace hds
                     if (crewId != 0)
                     {
                         Crew crew = Store.dbManager.WorldDbHandler.GetCrewData(crewId);
+                        List<CrewMember> members = CrewMembersOf(crewId);
+                        if (!CanInviteToCrew(inviter.playerData.getCharID(), inviterHandle, crew, members))
+                        {
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewRequestError, inviteeHandle));
+                            Send(inviter, ServerPackets.BuildSystemChatMessage(
+                                "Only the crew captain or first mate can invite new members.", "BROADCAST"));
+                            return;
+                        }
                         pending.GroupName = crew.crewName;
-                        org = (byte) crew.org;
+                        org = NormalizeCrewOrg((byte) crew.org, inviter.playerInstance.OrganizationID.getValue()[0]);
                     }
                     else
                     {
@@ -319,7 +367,7 @@ namespace hds
                         }
 
                         pending.GroupName = name;
-                        org = inviter.playerInstance.OrganizationID.getValue()[0];
+                        org = NormalizeCrewOrg(inviter.playerInstance.OrganizationID.getValue()[0], 1);
                     }
 
                     invitePacket = SocialPackets.CrewInvite(inviterHandle, pending.GroupName, org);
@@ -1404,10 +1452,12 @@ namespace hds
                 return;
             }
 
-            byte org = rpcData[4];
+            byte org = NormalizeCrewOrg(rpcData[4], client.playerInstance.OrganizationID.getValue()[0]);
             crewName = crewName.Trim();
             var db = Store.dbManager.WorldDbHandler;
-            WorldClient other = FindOnlineByHandle(invitee);
+            WorldClient other = MailPackets.TryLocalRecipient(invitee, ChatAddress.WorldName, out string localInvitee)
+                ? FindOnlineByHandle(localInvitee)
+                : null;
             uint status = SocialPackets.ResultOk;
             if (CrewIdOf(client) != 0)
             {
