@@ -1820,9 +1820,16 @@ namespace hds
                 NumericalUtils.ByteArrayToUint32(ability.getCastAnimStart(), 1));
         }
 
+        internal static bool CanProcessJump(WorldClient client) =>
+            client?.playerData != null &&
+            !client.playerData.DistrictIsLA() && !client.playerData.worldChangePending &&
+            !client.playerData.waitForRPCShutDown && !client.playerData.isDead && !client.playerData.duelDeath;
+
         public void ProcessJump(ref byte[] rpcData)
         {
-            if (!ControlActions.CanMove(Store.currentClient)) { ControlActions.CorrectPosition(Store.currentClient); return; }
+            WorldClient client = Store.currentClient;
+            if (!CanProcessJump(client)) return;
+            if (!ControlActions.CanMove(client)) { ControlActions.CorrectPosition(client); return; }
             if (!JumpRecords.TryStartBody(rpcData, out var request)) return;
             if (request.IsHyperJump == 1 && !PayHyperJump(request)) return;
             double xDest = request.Destination.X, yDest = request.Destination.Y, zDest = request.Destination.Z;
@@ -1872,10 +1879,16 @@ namespace hds
             }
 
             data.PendingJump = new JumpRecords.Flight(endTime, data, report, route, (xDest, yDest, zDest));
+            if (data.craftingSession != null)
+                CraftingSession.End(client);
+            if (data.isJackoutInProgress)
+                TeleportHandler.CancelEmergencyJackout(client, notify: true);
+            EmoteHandler.ClearEmoteStance(client, playAnimation: false);
             ServerPackets packets = new ServerPackets();
             packets.SendHyperJumpWithOneStep((float)xDest, (float)yDest, (float)zDest, peakHeight, endTime,
                 clientTickSample, fullPeakOrigin);
-            Store.currentClient.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(xDest, yDest, zDest));
+            client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(xDest, yDest, zDest));
+            TradeHandler.OnPositionChanged(client);
         }
 
         private static bool PayHyperJump(JumpRecords.Start request)
@@ -2030,6 +2043,8 @@ namespace hds
 
         public void processHyperJumpCancel(ref byte[] rpcData)
         {
+            WorldClient client = Store.currentClient;
+            if (!CanProcessJump(client)) return;
             if (!JumpRecords.TryCancelBody(rpcData, out var request)) return;
             float simSeconds = TimeUtils.GetSimTimeSeconds();
             UInt32 startTime = (UInt32)Math.Round(simSeconds * 1000.0);
@@ -2083,7 +2098,8 @@ namespace hds
 
             // Cancel carries a navigation tail, without a client clock value to echo.
             new ServerPackets().SendHyperJumpUpdate(from.x, from.y, from.z, xDest, yDest, zDest, startTime, endTime);
-            Store.currentClient.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(xDest, yDest, zDest));
+            client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(xDest, yDest, zDest));
+            TradeHandler.OnPositionChanged(client);
         }
     }
 }
