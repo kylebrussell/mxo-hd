@@ -23,6 +23,7 @@ import { FrameHost } from './post/frame';
 import { FrameFeatures, featuresWgsl } from './post/features';
 import { scene, type MotionContext } from './post/contract';
 import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
+import { adapterFacts, type AdapterFacts } from './gpu-class';
 import { SettingsStore } from './settings';
 
 export const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
@@ -413,6 +414,8 @@ export class Renderer {
   /** Bytes in vertex/index buffers, maintained by whoever creates them (World does). */
   bufferBytes = 0;
   lastGpuMs: number | null = null;
+  /** What the WebGPU adapter says it is (vendor, architecture, software or not): the first-run preset (gpu-class.ts). */
+  adapter: AdapterFacts = { vendor: '', architecture: '', description: '', fallback: false };
   /** CPU ms per drawable and pass in the last frame, plus the post chain and frame host (`chain`). */
   lastParts: Record<string, number> = {};
   fovY = 1.1;
@@ -428,6 +431,7 @@ export class Renderer {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no WebGPU adapter');
     const r = new Renderer();
+    r.adapter = adapterFacts(adapter);
     const features: GPUFeatureName[] = [];
     if (adapter.features.has('texture-compression-bc') && opts.bc !== false) { features.push('texture-compression-bc'); r.bc = true; }
     if (adapter.features.has('timestamp-query')) features.push('timestamp-query');
