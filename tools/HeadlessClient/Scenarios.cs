@@ -476,6 +476,7 @@ public static partial class Scenarios
         new Scenario("paired-emote-ask-accept-and-refuse", PairedEmoteAskAcceptAndRefuse),
         new Scenario("stances-seen-by-others", StancesSeenByOthers),
         new Scenario("stance-emote-parity", StanceEmoteParity, StillNpcs),
+        new Scenario("emote-lifecycle-parity", EmoteLifecycleParity, StillNpcs),
         new Scenario("emergency-jackout-parity", EmergencyJackoutParity, StillNpcs),
         new Scenario("hardline-teleport-parity", HardlineTeleportParity, StillNpcs),
         new Scenario("crew-invite-authority", CrewInviteAuthority, StillNpcs),
