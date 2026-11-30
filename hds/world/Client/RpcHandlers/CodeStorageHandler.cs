@@ -12,9 +12,36 @@ namespace hds
     /// </summary>
     public static class CodeStorageHandler
     {
+        internal static string GetUploadRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || client.playerData.worldChangePending)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot upload code while trading.";
+            }
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot upload code right now.";
+            }
+            return null;
+        }
+
         /// <summary>Commit the bulk code transfer and queue its inventory updates and 81 18 result.</summary>
         public static void QueueUpload(WorldClient client, bool reportHardlineStatus)
         {
+            string refusal = GetUploadRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return;
+            if (refusal != null)
+            {
+                client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(refusal, "BROADCAST"));
+                client.messageQueue.addRpcMessage(CentralStorage.BuildUploadResult(0, false, CentralStorage.InvalidTransaction));
+                return;
+            }
             lock (client.playerData.craftingSync) UploadLocked(client, reportHardlineStatus);
         }
 
@@ -86,6 +113,7 @@ namespace hds
         /// </summary>
         public static void ProcessUploadRequest(WorldClient client)
         {
+            if (client == null) return;
             QueueUpload(client, reportHardlineStatus: false);
             client.FlushQueue();
         }

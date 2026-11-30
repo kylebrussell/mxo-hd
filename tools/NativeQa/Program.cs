@@ -485,6 +485,8 @@ try
                     result = await NativeQa.Modes.GroupBankLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CraftingLifecycleParityMode && action == "crafting-lifecycle")
                     result = await NativeQa.Modes.CraftingLifecycleParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.BoothLifecycleParityMode && action == "booth-lifecycle")
+                    result = await NativeQa.Modes.BoothLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
