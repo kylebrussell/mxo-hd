@@ -18,18 +18,30 @@ namespace hds.databases
             command.Parameters.AddWithValue("@inviter", inviter);
             command.Parameters.AddWithValue("@invitee", invitee);
             command.Parameters.AddWithValue("@foundingName", (object) foundingName ?? DBNull.Value);
-            command.CommandText = "SELECT faction_id FROM crews WHERE id=@crew " +
+            command.CommandText = "SELECT faction_id, master_player_handle FROM crews WHERE id=@crew " +
                 "AND (deleted_at IS NULL OR deleted_at < '1971-01-01') " +
                 "AND (@foundingName IS NULL OR crew_name=@foundingName) FOR UPDATE";
-            object affiliation = command.ExecuteScalar();
-            if (affiliation == null) return (0, SocialPackets.CrewRequestError);
-            uint faction = Convert.ToUInt32(affiliation);
+            uint faction;
+            string masterHandle;
+            using (var reader = command.ExecuteReader())
+            {
+                if (!reader.Read()) return (0, SocialPackets.CrewRequestError);
+                faction = Convert.ToUInt32(reader.GetValue(0));
+                masterHandle = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+            }
 
             if (!inviterIsBot)
             {
-                command.CommandText = "SELECT charId FROM characters WHERE charId=@inviter " +
-                    "AND crewId=@crew AND is_deleted=0 FOR UPDATE";
-                if (command.ExecuteScalar() == null) return (0, SocialPackets.CrewRequestError);
+                command.CommandText = "SELECT p.handle, IFNULL(m.is_captain, 0), IFNULL(m.is_first_mate, 0) " +
+                    "FROM characters p LEFT JOIN crew_members m ON m.crew_id=@crew AND m.char_id=p.charId " +
+                    "WHERE p.charId=@inviter AND p.crewId=@crew AND p.is_deleted=0 FOR UPDATE";
+                using var inviterReader = command.ExecuteReader();
+                if (!inviterReader.Read()) return (0, SocialPackets.CrewRequestError);
+                string inviterHandle = inviterReader.IsDBNull(0) ? string.Empty : inviterReader.GetString(0);
+                bool isCaptain = Convert.ToInt32(inviterReader.GetValue(1)) != 0 ||
+                    string.Equals(inviterHandle, masterHandle, StringComparison.OrdinalIgnoreCase);
+                bool isFirstMate = Convert.ToInt32(inviterReader.GetValue(2)) != 0;
+                if (!isCaptain && !isFirstMate) return (0, SocialPackets.CrewRequestError);
             }
 
             // SocialBot's membership is held in memory. It has no character or roster row to write.
