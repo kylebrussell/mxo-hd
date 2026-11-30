@@ -1625,6 +1625,26 @@ namespace hds
                     break;
                 }
 
+                case SocialPackets.ChatFactionBroadcast:
+                {
+                    UInt32 factionId = FactionIdOf(sender);
+                    if (factionId == 0)
+                    {
+                        Notice(sender, "You are not in a faction.");
+                        return true;
+                    }
+
+                    Faction faction = Store.dbManager?.WorldDbHandler?.FetchFaction(factionId);
+                    if (faction == null || !string.Equals(faction.masterPlayerHandle, HandleOf(sender), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Notice(sender, "Only the faction leader can send a faction broadcast.");
+                        return true;
+                    }
+
+                    recipients = OnlineWhere(c => FactionIdOf(c) == factionId && c != sender);
+                    break;
+                }
+
                 case SocialPackets.ChatTeam:
                 {
                     LiveTeam team = Groups.FindTeamOf(charId);
