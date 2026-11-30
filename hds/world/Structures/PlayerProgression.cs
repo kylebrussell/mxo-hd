@@ -45,13 +45,17 @@ namespace hds
             return level;
         }
 
-        /// <summary>Retail own-view MaxHealth: 150 at level 1 (tutorial), then 200, 250, 300, 350 at levels 2-5.</summary>
+        /// <summary>
+        /// Retail own-view MaxHealth: 150 at level 1 (tutorial), then 200, 250, 300, 350 at levels 2-5, and 2,600 unbuffed at
+        /// level 50 for every level-50 character captured (Rajko NearTheEnd, crashover2k afterwhoruneo old_world, Vector,
+        /// actions_combat): one step of 50 per level whatever the attributes.
+        /// </summary>
         public static UInt16 MaxHealthAtLevel(int level)
         {
             return (UInt16)(100 + 50 * level);
         }
 
-        /// <summary>Retail own-view InnerStrengthMax: 100 at level 1 (tutorial), then 103, 106, 109, 112 at levels 2-5.</summary>
+        /// <summary>Retail own-view InnerStrengthMax: 100 at level 1 (tutorial), 103, 106, 109, 112 at levels 2-5, 247 at level 50.</summary>
         public static UInt16 MaxInnerStrengthAtLevel(int level)
         {
             return (UInt16)(97 + 3 * level);

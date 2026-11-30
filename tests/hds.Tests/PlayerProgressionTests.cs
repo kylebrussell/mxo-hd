@@ -96,6 +96,7 @@ public class PlayerProgressionTests
     [InlineData(3, 250, 106)]
     [InlineData(4, 300, 109)]
     [InlineData(5, 350, 112)]
+    [InlineData(50, 2600, 247)] // every captured level-50 own view, unbuffed (Rajko NearTheEnd, crashover2k old_world)
     public void StatsAtLevelMatchRetailOwnViews(int level, ushort health, ushort innerStrength)
     {
         Assert.Equal(health, PlayerProgression.MaxHealthAtLevel(level));
