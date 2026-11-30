@@ -1723,3 +1723,63 @@ offsets; 4,342 tables, 577 KB packed, 23.5 KB brotli, decoded in ~12 ms on this 
 
 - The login figure (with the e2e's wait for the select line-up) swung 12.5–18.7 s between runs of the same build on the
   laptop model, in both builds: select → controllable is the measure here.
+
+## Laptop load, step 4: the interlock's moves parsed on first use (2026-11-30)
+
+**What changed:** combat's data (the interlock master, `0x24000b8b`: 9.1 MB, 5,229 groups, 25,695 moves) was parsed
+whole at character select (`parseIldb`: ~0.5 s on this rig, 2.2 s of main thread on the laptop model, in one task).
+Combat looks moves up by id, a few per fight. Now `parseIldb(bytes, { lazy: true })` reads only the chunk headers
+(groups, names, the move list; `readChunks` gained a depth limit) and each move's own chunks the first time any of its
+parsed fields is read (`LazyMove`, same `IlMove` shape; `toJSON` gives the plain move).
+
+- The lazy parse takes 56–75 ms on this rig. All 25,695 moves read lazily are equal to the eager parse (checked on the
+  real master); `tests/ilb.test.ts` compares every field on the synthetic sample.
+- `?e2e=fight` passes on this build: 5 melee rounds and a gun fight, 0 missing moves, 45/45 clips played, damage shown
+  equal to the server's.
+
+**Paired** (master `5df8d4a` vs this; 100 Mbit/s, 50 ms RTT, every target throttled, machine CPU recorded; laptop model
+3 pairs, desktop 2 pairs). The parse wasn't on the select → control path in these runs (the e2e's select screen gave it
+time); it was the longest task of the load:
+
+| | master | this |
+|---|---:|---:|
+| Laptop model: blocking time during the load, cold / warm | 7,099 / 6,677 ms | 5,256 / 5,548 ms |
+| Laptop model: longest task, cold / warm | 2,170 / 2,213 ms | 1,662 / 1,730 ms |
+| Laptop model: login → controllable, cold / warm | 14,922 / 9,060 ms | 11,243 / 7,640 ms |
+| Laptop model: select → controllable, cold / warm | 3,446 / 2,424 ms | 3,155 / 2,607 ms (same, within the noise) |
+| Desktop: blocking time, cold / warm | 822 / 884 ms | 377 / 339 ms |
+| Desktop: select → controllable, cold / warm | 2,561 / 613 ms | 2,911 / 492 ms (noise at 92–96% CPU) |
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LB-cold1 | 3,431 | 18,037 | 3,616 | 35,254 | 340 | 12.1 | 8.3 | 3.8 | 2,138 | 64.9 | 78.1 |
+| LB-cold2 | 2,842 | 15,397 | 3,407 | 31,646 | 497 | 13.9 | 9.4 | 4.5 | 2,139 | 64.8 | 70.2 |
+| LB-cold3 | 2,702 | 17,425 | 3,446 | 33,689 | 348 | 12.9 | 8.4 | 4.5 | 2,137 | 64.8 | 73.0 |
+| LI-cold1 | 2,963 | 14,738 | 4,110 | 31,705 | 491 | 14.2 | 9.8 | 4.5 | 2,139 | 65.2 | 74.4 |
+| LI-cold2 | 3,720 | 13,820 | 3,132 | 29,640 | 314 | 11.3 | 8.1 | 3.2 | 2,142 | 64.9 | 67.9 |
+| LI-cold3 | 4,166 | 14,000 | 3,155 | 29,591 | 314 | 11.9 | 8.1 | 3.8 | 2,139 | 64.8 | 68.6 |
+| LB-warm1 | 3,740 | 11,184 | 1,704 | 19,902 | 0 |  |  |  | 3 | 0.1 | 65.3 |
+| LB-warm2 | 3,708 | 12,563 | 2,424 | 19,449 | 0 |  |  |  | 3 | 0.2 | 66.6 |
+| LB-warm3 | 3,189 | 13,053 | 2,551 | 23,518 | 0 |  |  |  | 3 | 0.1 | 77.8 |
+| LI-warm1 | 3,504 | 11,000 | 2,815 | 20,745 | 0 |  |  |  | 0 |  | 74.3 |
+| LI-warm2 | 3,181 | 9,466 | 2,064 | 20,233 | 0 |  |  |  | 3 | 0.1 | 72.2 |
+| LI-warm3 | 3,412 | 10,705 | 2,607 | 21,393 | 0 |  |  |  | 3 | 0.2 | 75.5 |
+| B-cold1 | 1,933 | 9,381 | 2,551 | 28,775 | 486 | 13.1 | 9.6 | 3.5 | 2,152 | 65.8 | 93.0 |
+| B-cold2 | 2,089 | 9,071 | 2,570 | 28,004 | 525 | 16.2 | 11.3 | 4.9 | 2,142 | 65.1 | 91.1 |
+| I-cold1 | 2,830 | 11,946 | 3,445 | 39,541 | 567 | 16.3 | 13.1 | 3.2 | 2,145 | 64.8 | 97.1 |
+| I-cold2 | 2,167 | 8,838 | 2,377 | 26,034 | 427 | 12.0 | 8.8 | 3.2 | 2,138 | 64.6 | 95.5 |
+| B-warm1 | 1,559 | 3,952 | 614 | 6,525 | 0 |  |  |  | 6 | 0.4 | 96.9 |
+| B-warm2 | 1,538 | 3,821 | 611 | 6,189 | 0 |  |  |  | 3 | 0.2 | 95.0 |
+| I-warm1 | 1,442 | 3,377 | 577 | 6,160 | 0 |  |  |  | 6 | 0.6 | 94.9 |
+| I-warm2 | 1,443 | 2,604 | 406 | 4,816 | 0 |  |  |  | 3 | 0.1 | 74.4 |
+| **LB-cold (median of 3)** | 2,842 | 17,425 | 3,446 | 33,689 | 348 | 12.9 | 8.4 | 4.5 | 2,138 | 64.8 | 73.0 |
+| **LI-cold (median of 3)** | 3,720 | 14,000 | 3,155 | 29,640 | 314 | 11.9 | 8.1 | 3.8 | 2,139 | 64.9 | 68.6 |
+| **LB-warm (median of 3)** | 3,708 | 12,563 | 2,424 | 19,902 | 0 |  |  |  | 3 | 0.1 | 66.6 |
+| **LI-warm (median of 3)** | 3,412 | 10,705 | 2,607 | 20,745 | 0 |  |  |  | 3 | 0.1 | 74.3 |
+| **B-cold (median of 2)** | 2,011 | 9,226 | 2,561 | 28,390 | 506 | 14.7 | 10.5 | 4.2 | 2,147 | 65.4 | 92.0 |
+| **I-cold (median of 2)** | 2,499 | 10,392 | 2,911 | 32,788 | 497 | 14.2 | 11.0 | 3.2 | 2,142 | 64.7 | 96.3 |
+| **B-warm (median of 2)** | 1,549 | 3,887 | 613 | 6,357 | 0 |  |  |  | 5 | 0.3 | 96.0 |
+| **I-warm (median of 2)** | 1,443 | 2,991 | 492 | 5,488 | 0 |  |  |  | 5 | 0.4 | 84.7 |
+
+- **The longest task now** (1.7 s on the laptop model) is the HUD's `.uia` build right after control; splitting it
+  is in the HUD's code.

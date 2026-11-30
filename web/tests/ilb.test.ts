@@ -105,6 +105,20 @@ describe('ILDB container', () => {
     expect(g.raw.length).toBe(new DataView(g.raw.buffer, g.raw.byteOffset).getUint32(4, true) + 12);
   });
 
+  it('lazy moves (docs/PERF.md "Laptop load") read the same as the eager parse, on first use', () => {
+    const eager = parseIldb(sample());
+    const lazy = parseIldb(sample(), { lazy: true });
+    expect(lazy.groups.map((g) => g.name)).toEqual(eager.groups.map((g) => g.name));
+    expect(lazy.moves.map((m) => [m.index, m.groupIndex, m.groupName])).toEqual(eager.moves.map((m) => [m.index, m.groupIndex, m.groupName]));
+    for (let i = 0; i < eager.moves.length; i++) {
+      const e = eager.moves[i], l = lazy.moves[i];
+      for (const k of ['name', 'flags', 'flagInfo', 'durationMs', 'grid', 'rules', 'aggressor', 'defender', 'extra', 'dataExtra', 'raw'] as const) expect(l[k]).toEqual(e[k]);
+      // a plain copy for logs and JSON (the getters live on the prototype)
+      expect(JSON.parse(JSON.stringify(l, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).name).toBe(e.name);
+    }
+    expect(lazy.groups[0].moves[0]).toBe(lazy.moves[0]);
+  });
+
   it('rejects non-ILDB bytes', () => {
     expect(() => parseIldb(new Uint8Array(64))).toThrow(/ILDB/);
   });
