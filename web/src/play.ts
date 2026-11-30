@@ -77,6 +77,8 @@ import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8socia
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
+import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
+import { CancelledError } from './workers/pool';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -641,7 +643,7 @@ async function loadNavGradually(sectors: SectorInfo[]) {
   let n = 0;
   const tok = session.token();
   for (let i = 0; i < sectors.length && !tok.stale(); i += 3) {
-    n += await loadNav(sectors.slice(i, i + 3));
+    n += await loadNav(sectors.slice(i, i + 3), 5000);
     await new Promise((r) => setTimeout(r, 16));
   }
   return n;
@@ -649,7 +651,7 @@ async function loadNavGradually(sectors: SectorInfo[]) {
 
 /** Sector indices whose nav is being read (the background ring and ensureNav can ask for the same one). */
 const navInFlight = new Set<number>();
-async function loadNav(sectors: SectorInfo[]) {
+async function loadNav(sectors: SectorInfo[], priority = -1) {
   let n = 0;
   // A load still reading when the world is left (ensureNav while walking, then a booth) must not add the old world's
   // nav, statics and elevators to the next one.
@@ -658,15 +660,28 @@ async function loadNav(sectors: SectorInfo[]) {
     if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
     navInFlight.add(s.index);
     try {
-      // docs/PERF.md "Hosted load": the sector's .nav, .sidi, .sid and .sidgo are asked for at once and each read once
-      // (one after another they were six round trips before control, the .sidi twice).
-      const src = sectorReads(store!, [s.nav, s.sidi, s.sid, s.sidg]);
-      // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
-      const l = await loadSectorNav(src, s, parseNav(await src.read(s.nav)).regions, inavCache, { serverShift: false });
-      if (tok.stale()) return;
-      // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
-      nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
-      await objects?.addSector(s, src.read);
+      // docs/PERF.md "Laptop load": an asset worker reads and parses the sector's nav and statics (or takes them from
+      // the derived cache, prebuilt on a host) and hands back flat arrays; here they only become objects. `&navpack=0`
+      // (or no workers) parses them here, as before.
+      const ex = pool && params.get('navpack') !== '0' ? await pool.catch(() => null) : null;
+      let pack: SectorNavPack | null = null;
+      if (ex) {
+        try { const r = await ex.submit('navpack:' + s.index, { type: 'navpack', metr: net.metr, sector: s }, priority); if (r.type === 'blob' && r.bytes?.length) pack = unpackSectorNav(r.bytes); } catch (e) { if (!(e instanceof CancelledError)) log(`nav ${s.name}: worker: ${(e as Error).message}`); }
+      }
+      if (pack) {
+        if (tok.stale()) return;
+        // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
+        nav.add(s, { regions: pack.regions }, pack.outdoorRegions); n++;
+        if (pack.statics) objects?.addSectorStatics(s, pack.statics); else await objects?.addSector(s);
+      } else {
+        // the sector's .nav, .sidi, .sid and .sidgo asked for at once and each read once; the interiors the .sidi
+        // places (INAV), and the sector's doors and other objects
+        const src = sectorReads(store!, [s.nav, s.sidi, s.sid, s.sidg]);
+        const l = await loadSectorNav(src, s, parseNav(await src.read(s.nav)).regions, inavCache, { serverShift: false });
+        if (tok.stale()) return;
+        nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
+        await objects?.addSector(s, src.read);
+      }
       if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s.index); }
