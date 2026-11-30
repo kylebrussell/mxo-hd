@@ -1601,3 +1601,67 @@ run; desktop 3 pairs, laptop model 2 pairs):
   same (the HUD build moved after control, it didn't go away): chunking it is in the HUD's own code.
 - **Next:** nav built in an asset worker and handed over packed (measured separately), the GOB tables as derived
   data, and the interlock parse off the select screen.
+
+## Laptop load, step 2: nav built in an asset worker (2026-11-30)
+
+**What changed:** before control the page needs the nav and statics of the 4 nearest sectors; it read their records
+(.nav, .sidi, .sid, .sidgo, then the interiors' prefabs) and parsed them on the main thread. Now an asset worker does
+(`navpack` job, workers/handler.ts) and hands back one packed entry per sector (src/world/sector-nav-pack.ts: the
+regions as flat Float64/Int32 arrays, exact, transferred; the statics as a small value pack); the page only turns it
+into objects (`unpackSectorNav`) and adds it (`objects.addSectorStatics`).
+
+- The entry is also a derived-cache entry (`navpack-<world>-<sector>-v2`): kept in OPFS after the first build, and
+  prebuilt for a host by `tools/prebuild.ts` (Slums: 1,493 packs, 1,362 MiB raw, **84 MiB brotli**). With prebuilt or
+  cached packs the worker doesn't open the install for them.
+- The background nav ring (the other 45 sectors, three at a time after control) goes through the same job at a low
+  priority (5000), so it doesn't take the urgent lane.
+- `&navpack=0` (or no workers) parses on the main thread, as before.
+- The round-5 JSON packs cost the main thread more than they saved (object creation from 1 MB of JSON per sector);
+  with the flat arrays the Mara sector decodes in 10 ms on this rig (the largest, sector 47, 53 ms).
+
+**Paired** (step 1 = #1378 vs this; 100 Mbit/s, 50 ms RTT, every target throttled, machine CPU recorded; laptop model
+3 pairs, desktop 2 pairs; prebuilt packs on the host):
+
+| | Step 1 | This | Factor |
+|---|---:|---:|---:|
+| Laptop model: nav (from the elevators file), warm | 1,279 ms | 387 ms | 3.3x |
+| Laptop model: select → controllable, warm | 2,951 ms | 2,301 ms | 1.28x |
+| Laptop model: select → controllable, cold | 3,210 ms | 3,048 ms | 1.05x (the near ring bounds it) |
+| Laptop model: long frames during a cold load (total) | 25.8 s | 19.6 s | −24% |
+| Desktop: nav, cold / warm | 1,047 / 116 ms | 434 / 50 ms | 2.4x / 2.3x |
+| Desktop: select → controllable, cold / warm | 2,308 / 495 ms | 2,353 / 468 ms | same (the near ring bounds it) |
+| MiB until settled, cold | 80.2 | 64.5 | 1.24x (no interior prefabs downloaded for nav) |
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LH-cold1 | 2,398 | 13,518 | 3,210 | 32,995 | 552 | 15.0 | 10.4 | 4.6 | 2,398 | 80.3 | 65.0 |
+| LH-cold2 | 2,635 | 14,394 | 3,272 | 32,826 | 336 | 13.6 | 9.3 | 4.4 | 2,398 | 80.2 | 60.5 |
+| LH-cold3 | 2,813 | 13,501 | 2,645 | 29,411 | 468 | 13.8 | 9.4 | 4.4 | 2,398 | 80.2 | 58.3 |
+| LN-cold1 | 2,888 | 15,298 | 3,301 | 31,372 | 353 | 12.8 | 8.3 | 4.5 | 2,134 | 64.5 | 72.7 |
+| LN-cold2 | 3,777 | 16,263 | 3,048 | 30,747 | 310 | 11.3 | 8.0 | 3.2 | 2,140 | 64.7 | 67.8 |
+| LN-cold3 | 3,234 | 15,096 | 2,774 | 30,546 | 469 | 13.7 | 9.2 | 4.5 | 2,133 | 64.5 | 70.0 |
+| LH-warm1 | 2,504 | 8,506 | 2,235 | 14,830 | 0 |  |  |  | 3 | 0.1 | 39.5 |
+| LH-warm2 | 2,805 | 11,470 | 3,129 | 20,338 | 0 |  |  |  | 3 | 0.2 | 58.0 |
+| LH-warm3 | 3,325 | 11,719 | 2,951 | 19,208 | 0 |  |  |  | 3 | 0.2 | 57.5 |
+| LN-warm1 | 2,519 | 9,572 | 2,404 | 16,451 | 0 |  |  |  | 3 | 0.1 | 57.7 |
+| LN-warm2 | 3,340 | 11,919 | 2,301 | 20,944 | 0 |  |  |  | 3 | 0.1 | 71.4 |
+| LN-warm3 | 3,136 | 11,446 | 1,980 | 20,558 | 0 |  |  |  | 3 | 0.1 | 67.8 |
+| H-cold1 | 1,916 | 8,384 | 2,567 | 22,705 | 474 | 13.0 | 9.9 | 3.1 | 2,403 | 80.5 | 77.6 |
+| H-cold2 | 2,086 | 8,308 | 2,048 | 21,991 | 408 | 12.7 | 9.6 | 3.1 | 2,405 | 80.5 | 73.3 |
+| N-cold1 | 2,313 | 8,642 | 2,519 | 22,793 | 468 | 12.3 | 9.1 | 3.2 | 2,141 | 64.8 | 74.4 |
+| N-cold2 | 2,209 | 8,294 | 2,186 | 24,309 | 460 | 12.2 | 9.0 | 3.2 | 2,140 | 64.8 | 84.1 |
+| H-warm1 | 1,268 | 3,092 | 506 | 5,059 | 0 |  |  |  | 4 | 0.1 | 83.9 |
+| H-warm2 | 1,401 | 3,161 | 484 | 5,071 | 0 |  |  |  | 3 | 0.1 | 76.9 |
+| N-warm1 | 1,314 | 3,125 | 496 | 4,931 | 0 |  |  |  | 4 | 0.1 | 71.3 |
+| N-warm2 | 1,356 | 3,067 | 440 | 4,761 | 0 |  |  |  | 3 | 0.1 | 71.8 |
+| **LH-cold (median of 3)** | 2,635 | 13,518 | 3,210 | 32,826 | 468 | 13.8 | 9.4 | 4.4 | 2,398 | 80.2 | 60.5 |
+| **LN-cold (median of 3)** | 3,234 | 15,298 | 3,048 | 30,747 | 353 | 12.8 | 8.3 | 4.5 | 2,134 | 64.5 | 70.0 |
+| **LH-warm (median of 3)** | 2,805 | 11,470 | 2,951 | 19,208 | 0 |  |  |  | 3 | 0.2 | 57.5 |
+| **LN-warm (median of 3)** | 3,136 | 11,446 | 2,301 | 20,558 | 0 |  |  |  | 3 | 0.1 | 67.8 |
+| **H-cold (median of 2)** | 2,001 | 8,346 | 2,308 | 22,348 | 441 | 12.8 | 9.8 | 3.1 | 2,404 | 80.5 | 75.4 |
+| **N-cold (median of 2)** | 2,261 | 8,468 | 2,353 | 23,551 | 464 | 12.2 | 9.0 | 3.2 | 2,141 | 64.8 | 79.3 |
+| **H-warm (median of 2)** | 1,335 | 3,127 | 495 | 5,065 | 0 |  |  |  | 4 | 0.1 | 80.4 |
+| **N-warm (median of 2)** | 1,335 | 3,096 | 468 | 4,846 | 0 |  |  |  | 4 | 0.1 | 71.5 |
+
+- **What bounds the laptop now:** cold, the near ring (1.7 s after the world opens); warm, about 2.3 s of main thread
+  between select and control (frames drawn while loading, the GOB tables, the near ring's uploads).

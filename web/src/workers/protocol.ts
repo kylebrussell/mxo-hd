@@ -37,6 +37,8 @@ export type Job =
   | { type: 'cachePut'; key: string; bytes: Uint8Array }
   /** [lod] One HLOD cluster: these sectors' silhouettes merged (and moved by `place`, another district); cached as `key`. */
   | { type: 'hlod'; metr: string; id: number; key: string; sectors: { info: SectorInfo; rid: number }[]; place?: { x: number; z: number; yaw: number } }
+  /** docs/PERF.md "Laptop load": a sector's nav and statics (src/world/sector-nav-pack.ts), built or read here, packed. */
+  | { type: 'navpack'; metr: string; sector: SectorInfo }
   /** docs/PERF.md: the near ring around a spawn as one cache file (cached bundles and textures), read in one go. */
   | { type: 'ringRead'; key: string }
   /** Writes the ring file from the cache entries of these exterior bundles and textures. */

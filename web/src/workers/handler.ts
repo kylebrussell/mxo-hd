@@ -18,6 +18,8 @@ import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
 import { decodeValue, encodeValue, valueTransfer } from '../cache/value-pack';
+import { buildSectorNavPack, navPackKey, packSectorNav } from '../world/sector-nav-pack';
+import type { NavPolygon } from '../world/nav';
 
 export interface HandlerOptions {
   fs: InstallFS;
@@ -47,6 +49,8 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
   })();
   if (!o.lazy) await open();
   const cache = o.cache ?? null;
+  /** Interiors' nav polygons (by prefab rid), shared by the sectors this worker packs. */
+  const navInteriors = new Map<number, Promise<NavPolygon[] | null>>();
 
   const bundle = async (key: string, build: () => Promise<SectorBundle>) => {
     if (cache) {
@@ -141,6 +145,18 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           const index: [string, number][] = [];
           for (const p of job.paths) { const r = all.get(p); if (r !== undefined) index.push([p, r]); }
           return { result: { type: 'slodIndex', index }, transfer: [] };
+        }
+        case 'navpack': {
+          // docs/PERF.md "Laptop load": the record reads and parsing of a sector's nav and statics happen here; the page
+          // gets the packed form (flat arrays, transferred) and only turns it into objects
+          const key = navPackKey(job.metr, job.sector.index);
+          let bytes = cache ? await cache.get(key) : null;
+          if (!bytes?.length) {
+            const ctx = await open();
+            bytes = packSectorNav(await buildSectorNavPack(ctx.store, job.sector, navInteriors));
+            if (cache) void cache.put(key, bytes.slice());
+          }
+          return { result: { type: 'blob', bytes }, transfer: [bytes.buffer as ArrayBuffer] };
         }
         case 'sky': {
           // docs/PERF.md "Hosted load": the parsed sky is a derived entry too (prebuilt for a host), so a worker with
