@@ -38,6 +38,13 @@ class ParityProgressTests(unittest.TestCase):
         self.assertEqual('inaccessible', evidence.evaluate(149, 'inaccessible', pending)[0])
         self.assertEqual('partial', evidence.evaluate(149, 'partial', {**pending, 'controls': 'open'})[0])
 
+    def test_inaccessible_closes_only_through_a_reviewed_access_check(self):
+        pending = {'access': 'Resolve the stored character level 99 prerequisite against the retail level cap'}
+        self.assertEqual(('inaccessible', pending), self.load({'abilities': {}}).evaluate(149, 'inaccessible', pending))
+        proof = {'source': 'stored gate and sweep', 'runtime': 'load admission', 'test': 'test case'}
+        evidence = self.load({'abilities': {'149': {'checks': {'access': proof}}}})
+        self.assertEqual(('inaccessible', {}), evidence.evaluate(149, 'inaccessible', pending))
+
     def test_family_requires_a_pass_and_the_representative_on_the_same_family(self):
         native = {'representative': 149, 'result': 'fail', 'head': 'abcdef0', 'native': 'https://example.com/comment'}
         document = {'families': {'family': native}, 'abilities': {'149': {'family': 'different'}}}

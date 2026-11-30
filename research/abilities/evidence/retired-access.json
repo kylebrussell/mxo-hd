@@ -1,0 +1,67 @@
+{
+  "abilities": {
+    "7": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); only Precise Blow 15 names it as a prerequisite, and it stores no modifier; rshooks.VendorBuyback full-price list; 2005 guide lists it as an Awakened ability; July 2009 Awakened vendor opens omit it. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(7), DetectVulnerabilityLoadsOnlyAsTheOwnedParentOfPreciseBlow, RetiredAbilitiesSellBackAtTheirFullVendorPrice(7); PlayerProgressionTests.DetectVulnerabilityIsInaccessibleAtEveryRetailLevel"
+        }
+      }
+    },
+    "13": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); a 44,406-template GOB sweep finds no TargetAbilityGrant, item, golden ticket or prerequisite naming it; rshooks.VendorBuyback full-price list; 2005 guide lists it as an Awakened ability; July 2009 Awakened vendor opens omit it. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(13), NoShippedTemplateGrantsOrRequiresTheRetiredRow(13), RetiredAbilitiesSellBackAtTheirFullVendorPrice(13)"
+        }
+      }
+    },
+    "366": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); a 44,406-template GOB sweep finds no TargetAbilityGrant, item, golden ticket or prerequisite naming it; rshooks.VendorBuyback full-price list; 2005 guide lists it under Master Shadow. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(366), NoShippedTemplateGrantsOrRequiresTheRetiredRow(366), RetiredAbilitiesSellBackAtTheirFullVendorPrice(366)"
+        }
+      }
+    },
+    "871": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); a 44,406-template GOB sweep finds no TargetAbilityGrant, item, golden ticket or prerequisite naming it (only its own tree names it, as DisciplineBelongsTo; 872 does not require it); rshooks.VendorBuyback full-price list with the whole 860-871 tree. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(871), NoShippedTemplateGrantsOrRequiresTheRetiredRow(871), RetiredAbilitiesSellBackAtTheirFullVendorPrice(871)"
+        }
+      }
+    },
+    "947": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); a 44,406-template GOB sweep finds no TargetAbilityGrant, item, golden ticket or prerequisite naming it; no stored VendorPrice and no buyback entry; absent from the 2005 guide and the July 2009 captures. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(947), NoShippedTemplateGrantsOrRequiresTheRetiredRow(947), PacketLossHasNoVendorPriceOrRefund(947)"
+        }
+      }
+    },
+    "948": {
+      "checks": {
+        "access": {
+          "source": "GOB CharStatsPrerequisite/ReqCharLevel=99 (client load validator 0x621debc7 compares it with EXP-derived level; retail cap 50); a 44,406-template GOB sweep finds no TargetAbilityGrant, item, golden ticket or prerequisite naming it; no stored VendorPrice and no buyback entry; absent from the 2005 guide and the July 2009 captures. docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityMemory.Plan refuses a root whose stored ReqCharLevel exceeds the EXP-derived level (ABILITY-LOAD-PREREQUISITES.md); the server adds no grant, item or alternate unlock.",
+          "test": "tests/hds.Tests/RetiredAbilityAccessTests.cs StoredLevelNinetyNineRefusesADirectLoadAtEveryRetailLevel(948), NoShippedTemplateGrantsOrRequiresTheRetiredRow(948), PacketLossHasNoVendorPriceOrRefund(948)"
+        }
+      }
+    },
+    "1124": {
+      "checks": {
+        "access": {
+          "source": "GOB Ability/RequiresTool=1 with native Inventory.findToolForAbility 0x625f12c0; none of 869 component10 tools names 1124 and Disrupt Connection Tool 470 names 1125; 384 replaced it under the same Info strings; no shipped script or GOB field references the Old GOID (ABILITY-1124-RESEARCH.md). docs/ABILITY-RETIRED-ACCESS.md",
+          "runtime": "AbilityHandler enforces the exact native tool prerequisite before duplicate, cost, cast or cooldown state (ABILITY-1124.md); no effect or alias is executed.",
+          "test": "tests/hds.Tests/DisruptConnectionEligibilityTests.cs (OtherToolsCannotSatisfy1124 and the extracted no-tool-names-1124 check) and fresh headless ability-1124-tool-refusal (ABILITY-1124.md); the AB8 inspect_disrupt_connection.py rerun finds zero 1124/1125 casts in 1,403 candidate cast headers."
+        }
+      }
+    }
+  }
+}

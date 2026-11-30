@@ -225,6 +225,17 @@ PASSIVE_LIMITS = {
 
 # Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
 # shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
+EVIDENCE = '[evidence](ABILITY-RETIRED-ACCESS.md)'
+RETIRED_ACCESS = {
+    7: 'retired: stored character level 99 refuses a direct load at levels 1–50; loads only as the owned parent Precise Blow 15 requires, and has no stored modifier; full-price rshooks.VendorBuyback refund; 2005 launch Awakened ability, absent from the July 2009 Awakened vendor stock; ' + EVIDENCE,
+    13: 'retired: stored character level 99 load gate; no grant, item or parent role in the 44,406-template GOB; full-price rshooks.VendorBuyback refund; 2005 launch Awakened ability, absent from the July 2009 Awakened vendor stock; QA-seeded damage, periodic FX and IS drain verified; ' + EVIDENCE,
+    366: 'retired: stored character level 99 load gate; no grant, item or parent role in the GOB; full-price rshooks.VendorBuyback refund; 2005 launch Master Shadow ability; QA-loaded cast verified in stock: self, already-invisible and 8 m range refusals, 100 IS, 1.5s cast and 629 kInvisible 120s on the selected friendly player ([native](https://github.com/kylebrussell/mxo-hd/pull/1181#issuecomment-7164105472)); ' + EVIDENCE,
+    871: 'retired: Zen Master discipline with stored character level 99 load gate; no grant, item or parent role (872 is its internal health-callback child); full-price rshooks.VendorBuyback refund; QA-forced loads run the while-loaded health listener that reapplies 872; ' + EVIDENCE,
+    947: 'unreleased: stored character level 99 load gate; no grant, item or parent role, no VendorPrice and no buyback entry; absent from the 2005 guide and the 2009 captures; ' + EVIDENCE,
+    948: 'unreleased: stored character level 99 load gate; no grant, item or parent role, no VendorPrice and no buyback entry; absent from the 2005 guide and the 2009 captures; ' + EVIDENCE,
+    1124: 'retired pre-revamp template: RequiresTool enforced before cost/cast, and none of 869 shipped tools names 1124 (Disrupt Connection Tool 470 names 1125); 384 replaced it under the same strings; no 7.6005 executor, and the 2005 effect is documented only in the guide; ' + EVIDENCE,
+}
+
 METADATA_ONLY = {18, 75, 161, 397, 537, 1199}
 
 STOCK_VERIFIED_SUMMARIES = {
@@ -273,18 +284,12 @@ def server(i):
         return '30 IS; loaded Rifles and an equipped rifle required to start at rest; Ballistic Accuracy +20 consumed by ordinary rifle shots; 30 IS every5s; manual off or shortfall removes the bonus and starts 15s own reuse; [evidence](GUNMAN-PARITY-2.md)'
     if i == 436:
         return '100 IS, 8s cast and 15s reuse; caster-centred 10m team area with support-radius influence; 300s caster-level typed defense records; RefundIS grants 25 once to each terminating recipient; a pending cast requires loaded436 and landed copies persist through Archive unload'
-    if i in (947, 948):
-        return 'stored level 99 selected-load prerequisite exceeds the level 50 cap; no shipped prerequisite or grant includes this ability in another load; [qualification proof](https://github.com/kylebrussell/mxo-hd/pull/880)'
+    if i in RETIRED_ACCESS:
+        return RETIRED_ACCESS[i]
     if i == 1149:
         if any(m['consumer'] != 'total only' for m in coverage[i].get('buff_stats', [])):
             return "OURS: capped Initiative1044 adds attack-base points once in NPC/PvP interlock, excluding escape/freefire/freecast; sourced20s health snapshot, IS10/reuse90/buffer10; retail gameplay caller unresolved; [policy](DESPERATION-INITIATIVE.md)"
         return "COSMETIC:20s health/InitiativeBonus snapshot1044; IS10/reuse90/buffer10; expiry/death/unload cleanup; no recovered combat consumer; [source boundary](DESPERATION.md)"
-    if i == 7:
-        return 'stored character level 99 prerequisite enforced on load; inaccessible at retail levels 1–50; purchase/upload remain possible; no vulnerability effect claimed; [evidence](DETECT-VULNERABILITY.md)'
-    if i == 366:
-        return 'stored character level 99 load prerequisite; inaccessible at retail levels 1–50; QA-loaded cast verified in stock: self, already-invisible and 8 m range refusals, 100 IS, 1.5s cast and 629 kInvisible 120s on the selected friendly player; [native](https://github.com/kylebrussell/mxo-hd/pull/1181#issuecomment-7164105472)'
-    if i == 13:
-        return 'stored level 99 selected-load prerequisite with no parent or grant path in the shipped ability catalog; seeded damage, periodic FX and IS drain verified; [evidence](ABILITY-AWAKENED-COMBAT-ACTIVES.md#hyper-strength-access)'
     if i in DATA_MINING:
         return DATA_MINING[i][0]
     if i == 331:
@@ -299,8 +304,6 @@ def server(i):
         return '20 base IS and 30s reuse; caster-only captured Concentration +7, Heal and Upgrade Area Radius +10 and Healing +6; the live interruption, recipient range and heal totals consume them; Team Patcher replacement removes all three; [evidence](https://github.com/kylebrussell/mxo-hd/pull/960#issuecomment-7098249561)'
     r, f = coverage[i], fields(i)
     parts = []
-    if i == 1124:
-        parts.append('exact native tool prerequisite enforced before cost/cast; none of869 shipped component10 tools names1124 (470 names1125); effect remains unresolved, no alias to384; [evidence](ABILITY-1124.md)')
     if r.get('stealth'):
         parts.append('stealth state, visibility and detection executor; script tests/drains; [details and limits](STEALTH.md)')
     if r.get('utility'):
@@ -593,7 +596,7 @@ def server(i):
 
 
 def status(i):
-    if i in (7, 13, 366, 871, 947, 948):
+    if i in RETIRED_ACCESS:
         return 'inaccessible'
     if i in DATA_MINING:
         return DATA_MINING[i][1]
@@ -618,6 +621,8 @@ def status(i):
 
 def remaining_items(i, current_status, runtime_summary):
     if current_status == 'inaccessible':
+        if i == 1124:
+            return {'access': 'Establish a stock tool or grant that satisfies the required-tool prerequisite'}
         if i in (947, 948):
             return {'access': 'Establish an ordinary load or grant path at playable levels'}
         if i == 13:
@@ -748,7 +753,7 @@ Read alongside [`abilities.py`](../research/client-scripts/abilities.py), [`temp
 - **done**: every identified behavior executes and has test evidence, the family has a native-verified representative, and the remaining column is empty.
 - **partial**: some real effects execute; a listed behavior, scaling, target rule, condition or native presentation remains incomplete.
 - **missing**: intended effect lacks an executor; an animation, cost or generic damage fallback does not count.
-- **inaccessible**: primary client load prerequisite exceeds the retail character cap; no effect parity is claimed.
+- **inaccessible**: a shipped load or use prerequisite (character level 99, or a required tool no shipped item satisfies) keeps the template from retail players; with an empty remaining column this is the recorded parity answer ([evidence](ABILITY-RETIRED-ACCESS.md)); no effect parity is claimed.
 - **cosmetic**: discipline/passive loads or displays, but its native passive/stat behavior is not fully applied.
 
 The new catalog fallback supplies explicit costs, cast times, recast/family timers and timed controls, preserving retail overrides. Insufficient IS and incapacitated/powerless casts are rejected. Root blocks movement and jumps; stun/mez blocks actions; powerless blocks abilities; disarm blocks weapon fire; enrage blocks withdrawal. Pacify and scripted roots break as their health callbacks specify. A negative chance-root proc protects its first health change (including healing), then flips positive for later damage checks, as in the script. A control state cannot stack through its immunity timer.

@@ -15,3 +15,7 @@ Stock player inventory therefore cannot satisfy1124's native matching-tool prere
 Verification: focused units check wrong470/531/no-tool, +4096 canonical request, passive384 and the extracted negative match. Fresh headless `ability-1124-tool-refusal` uses owned loaded1124 and384 at level50, checks ordinary80b9 refusals before the stored cast interval, no cost/cast/cooldown/modifier, retained384 passive, and strict dev cast through the same handler. Existing `styles` NativeQa mode enables dev commands explicitly and accepts the custom1124/384 loadout; no new fixture mode is introduced.
 
 Native reviewer: use the PR's exact pinned-head checklist. `--build-info` and `--fixture-plan styles` are read-only; setup and client interaction belong to the native reviewer.
+
+## Access answer
+
+1124 is the retired pre-revamp Disrupt Connection, which 384 replaced. The audit now records it as `inaccessible` because no shipped tool satisfies its required-tool prerequisite. See [ABILITY-RETIRED-ACCESS.md](ABILITY-RETIRED-ACCESS.md).
