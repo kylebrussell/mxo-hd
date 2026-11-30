@@ -481,6 +481,7 @@ public static partial class Scenarios
         new Scenario("emote-lifecycle-parity", EmoteLifecycleParity, StillNpcs),
         new Scenario("emergency-jackout-parity", EmergencyJackoutParity, StillNpcs),
         new Scenario("jackout-lifecycle-parity", JackoutLifecycleParity, StillNpcs),
+        new Scenario("jump-lifecycle-parity", JumpLifecycleParity, StillNpcs),
         new Scenario("hardline-teleport-parity", HardlineTeleportParity, StillNpcs),
         new Scenario("crew-invite-authority", CrewInviteAuthority, StillNpcs),
         new Scenario("socialbot-emotes-and-stances", SocialBotEmotesAndStances),
