@@ -103,6 +103,8 @@ export interface RendererOptions {
    * bypasses it.
    */
   post?: boolean;
+  /** docs/RENDER-WORKER.md: give an OffscreenCanvas the post chain too (the render worker's canvas, sized by the page). */
+  offscreenHost?: boolean;
   settings?: SettingsStore;
   /** [input/platform] false: don't use BC textures even where the GPU has them (tests the WASM decode fallback, ?bc=0). */
   bc?: boolean;
@@ -426,7 +428,7 @@ export class Renderer {
     flatColor: [0.32, 0.34, 0.33], interiorAmbient: [0.18, 0.18, 0.18], lightmapScale: 1.6,
   };
 
-  static async create(canvas: HTMLCanvasElement, opts: RendererOptions = {}): Promise<Renderer> {
+  static async create(canvas: HTMLCanvasElement | OffscreenCanvas, opts: RendererOptions = {}): Promise<Renderer> {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no WebGPU adapter');
@@ -441,14 +443,16 @@ export class Renderer {
     });
     r.device.lost.then((i) => console.error('[mxo] WebGPU device lost:', i.message));
     r.settings = opts.settings ?? new SettingsStore(undefined, typeof location !== 'undefined' ? new URLSearchParams(location.search).get('preset') : null);
-    if (opts.post !== false && typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement) {
+    // docs/RENDER-WORKER.md: an OffscreenCanvas gets the post chain too when asked (the render worker's canvas)
+    const page = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement;
+    if (opts.post !== false && (page || opts.offscreenHost)) {
       // [render] the post chain owns the canvas context; the scene renders into its HDR targets
       r.host = new FrameHost(r.device, canvas, r.settings);
       r.ctx = r.host.ctx;
       r.swapFormat = r.host.canvasFormat;
       r.format = scene.format;
     } else {
-      r.ctx = canvas.getContext('webgpu')! as GPUCanvasContext;
+      r.ctx = canvas.getContext('webgpu') as GPUCanvasContext;
       r.swapFormat = navigator.gpu.getPreferredCanvasFormat();
       r.ctx.configure({ device: r.device, format: r.swapFormat, alphaMode: 'opaque' });
       r.format = opts.colorFormat ?? r.swapFormat;

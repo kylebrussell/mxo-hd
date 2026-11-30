@@ -22,7 +22,7 @@ import { PostChain, type FrameSetup } from './chain';
 import { MotionDrawable, SCENE_FORMAT, scene } from './contract';
 import { FrameFeatures } from './features';
 import { SHADOW_CONFIGS, type ShadowContext } from './shadows';
-import { CanvasSizer, horPlusFovY } from './view';
+import { CanvasSizer, FixedSizer, horPlusFovY, type OutputSizer } from './view';
 
 export interface SceneFrame {
   /** Jittered view-projection (what the scene rasterises with). */
@@ -63,7 +63,7 @@ export class FrameHost {
   readonly canvasFormat: GPUTextureFormat;
   readonly chain: PostChain;
   readonly features: FrameFeatures;
-  readonly sizer: CanvasSizer;
+  readonly sizer: OutputSizer;
   /** Unjittered view-projection of the last frame (nameplates, picking). */
   lastViewProj: Float32Array | null = null;
   lastFovY = 1.1;
@@ -75,8 +75,8 @@ export class FrameHost {
   /** Extra caller tweakables. */
   hdr = { sunScale: 1.15, ambientScale: 1.0, emissiveBoost: 1.5, shadowStrength: 0.6, specular: 0.3 };
 
-  constructor(readonly device: GPUDevice, readonly canvas: HTMLCanvasElement, readonly settings: SettingsStore) {
-    this.ctx = canvas.getContext('webgpu')!;
+  constructor(readonly device: GPUDevice, readonly canvas: HTMLCanvasElement | OffscreenCanvas, readonly settings: SettingsStore) {
+    this.ctx = canvas.getContext('webgpu') as GPUCanvasContext;
     this.canvasFormat = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device, format: this.canvasFormat, alphaMode: 'opaque' });
     this.chain = new PostChain(device, this.canvasFormat, settings.settings);
@@ -84,7 +84,9 @@ export class FrameHost {
     scene.format = SCENE_FORMAT;
     scene.sampleCount = this.chain.sampleCount;
     scene.features = this.features;
-    this.sizer = new CanvasSizer(canvas, device.limits.maxTextureDimension2D);
+    // docs/RENDER-WORKER.md: an OffscreenCanvas (the render worker) is sized by the page (FixedSizer.setSize)
+    this.sizer = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement
+      ? new CanvasSizer(canvas, device.limits.maxTextureDimension2D) : new FixedSizer(canvas as OffscreenCanvas);
     applyUiScale(settings.settings);
     settings.subscribe((s) => applyUiScale(s));
   }
@@ -108,11 +110,8 @@ export class FrameHost {
     mark('begin');
     const aspect = ow / oh;
     const near = input.near ?? 10;
-    const fovY = horPlusFovY((s.fovDeg * Math.PI) / 180, aspect);
+    const { fovY, proj, view, viewProj: vpStable } = cameraMatrices(cam, ow, oh, s.fovDeg, near);
     this.lastFovY = fovY;
-    const proj = perspectiveReversedLH(fovY, aspect, near);
-    const view = viewLH(cam);
-    const vpStable = mul4(proj, view);
     const vp = f.taa ? mul4(PostChain.jittered(proj, f), view) : vpStable;
     this.lastViewProj = vpStable;
     const linear = s.hdr;
@@ -162,4 +161,17 @@ export class FrameHost {
     this.frameNo++;
     return { drawCalls: sf.stats.drawCalls, triangles: sf.stats.triangles, shadowDrawCalls: shadowDraws, cpuMs: performance.now() - t0 };
   }
+}
+
+/**
+ * The unjittered camera matrices FrameHost renders with: Hor+ field of view at the output's aspect, reversed-Z
+ * projection. docs/RENDER-WORKER.md: the page computes the same matrices for nameplates and picking when the frame is
+ * drawn in the render worker.
+ */
+export function cameraMatrices(cam: Camera, outW: number, outH: number, fovDeg: number, near = 10): { fovY: number; proj: Float32Array; view: Float32Array; viewProj: Float32Array } {
+  const aspect = outW / outH;
+  const fovY = horPlusFovY((fovDeg * Math.PI) / 180, aspect);
+  const proj = perspectiveReversedLH(fovY, aspect, near);
+  const view = viewLH(cam);
+  return { fovY, proj, view, viewProj: mul4(proj, view) };
 }

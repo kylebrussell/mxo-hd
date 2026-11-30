@@ -105,6 +105,12 @@ export interface RenderSettings {
    * cascades from one recording per cascade, made again only when the shown set changes or the eye moves on.
    */
   worldBundles: boolean;
+  /**
+   * docs/RENDER-WORKER.md: draw in a dedicated worker (an OffscreenCanvas) instead of on the page. 'auto' uses it where
+   * the browser can (feature detection), 'off' never. Personal, not part of presets; read once at start-up (a change
+   * applies on reload). Off by default until the last step of the move.
+   */
+  renderWorker: 'auto' | 'on' | 'off';
   /** Vertical field of view in degrees at 4:3; wider screens see more to the sides (Hor+). */
   fovDeg: number;
   /** HUD scale; 0 = automatic (by viewport height). */
@@ -122,7 +128,7 @@ const BASE: RenderSettings = {
   renderScale: 1, maxPixels: 0, dynamicResolution: false, targetFps: 60, minRenderScale: 0.5, sharpness: 0,
   aa: 'msaa', anisotropy: 16, hdr: false, tonemap: 'neutral', exposure: 0, bloom: false, bloomIntensity: 0.5,
   ssao: false, ssaoFull: false, shadows: 'off', drawDistance: 1, atmosphere: false, enhancedCharacters: false,
-  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, farGlow: false, skylineBake: false, skylineMeshes: false, buildingDetail: 1, hazeTint: 0, impostors: false, lodFade: false, worldBundles: false,
+  shadowDecals: true, bumpMaps: true, props: true, gpuCulling: false, cityHorizon: false, otherDistricts: false, farTextures: false, farFacades: false, farGlow: false, skylineBake: false, skylineMeshes: false, buildingDetail: 1, hazeTint: 0, impostors: false, lodFade: false, worldBundles: false, renderWorker: 'off',
   fovDeg: 63, uiScale: 0, showStats: false,
 };
 
@@ -219,6 +225,7 @@ export function sanitize(x: unknown, base: RenderSettings = defaultSettings()): 
     impostors: bool(o.impostors, base.impostors),
     lodFade: bool(o.lodFade, base.lodFade),
     worldBundles: bool(o.worldBundles, base.worldBundles),
+    renderWorker: oneOf(o.renderWorker, ['auto', 'on', 'off'] as const, base.renderWorker),
     fovDeg: num(o.fovDeg, 45, 100, base.fovDeg),
     uiScale: o.uiScale === 0 ? 0 : num(o.uiScale, 0.5, 3, base.uiScale),
     showStats: bool(o.showStats, base.showStats),

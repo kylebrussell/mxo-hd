@@ -89,14 +89,41 @@ export class CanvasSizer {
   /** Output size in device pixels. */
   get size(): [number, number] { return capSize(this.want[0], this.want[1], this.maxDim, this.maxPixels); }
   private applied = 0;
-  apply(): boolean {
+  /**
+   * The output size, re-measured as apply() would, without writing the canvas (docs/RENDER-WORKER.md: a canvas whose
+   * control went to a worker can't be resized from the page; the size goes to the worker instead).
+   */
+  peek(): [number, number] {
     // docs/PERF.md: with the observer running, the clientWidth check (a forced layout when the page changed) runs every
     // 30th frame only; it is the fallback for pages the observer skipped (hidden, throttled).
     if ((!this.ro || ++this.applied % 30 === 0) && (this.canvas.clientWidth !== this.css[0] || this.canvas.clientHeight !== this.css[1])) this.measureFallback();
-    const [w, h] = this.size;
+    return this.size;
+  }
+  apply(): boolean {
+    const [w, h] = this.peek();
     if (this.canvas.width === w && this.canvas.height === h) return false;
     this.canvas.width = w; this.canvas.height = h;
     return true;
   }
   dispose(): void { this.ro?.disconnect(); }
+}
+
+/** What FrameHost needs from a sizer: the resolution cap, and apply() once per frame (true when the size changed). */
+export interface OutputSizer { maxPixels: number; apply(): boolean }
+
+/**
+ * docs/RENDER-WORKER.md: the sizer of an OffscreenCanvas in the render worker. The page measures (CanvasSizer.peek,
+ * cap applied there) and sends the size; apply() writes it to the canvas.
+ */
+export class FixedSizer implements OutputSizer {
+  maxPixels = 0;
+  private want: [number, number];
+  constructor(readonly canvas: OffscreenCanvas, w = canvas.width, h = canvas.height) { this.want = [Math.max(1, w), Math.max(1, h)]; }
+  setSize(w: number, h: number): void { this.want = [Math.max(1, Math.round(w)), Math.max(1, Math.round(h))]; }
+  apply(): boolean {
+    const [w, h] = this.want;
+    if (this.canvas.width === w && this.canvas.height === h) return false;
+    this.canvas.width = w; this.canvas.height = h;
+    return true;
+  }
 }
