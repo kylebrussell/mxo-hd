@@ -156,8 +156,8 @@ namespace hds
             }
             else
             {
-                new ServerPackets().sendSystemChatMessage(Store.currentClient,
-                    "Unknown Object Interaction with Object Type " + typeId + " and Name " + item.getName(), "MODAL");
+                string itemName = item != null ? item.getName() : "(unknown)";
+                Output.WriteDebugLog("[OI HELPER] Unsupported door/static object type " + typeId + " (" + itemName + ")");
                 return;
             }
 
@@ -189,38 +189,42 @@ namespace hds
             return door;
         }
 
+        internal static bool TryParseInteractionPacket(byte[] packet, out UInt32 objectId, out UInt16 sectorOrSpawnId, out byte actionType)
+        {
+            objectId = 0;
+            sectorOrSpawnId = 0;
+            actionType = 0;
+            if (packet == null || packet.Length < 5)
+            {
+                return false;
+            }
+
+            objectId = BitConverter.ToUInt32(packet, 0);
+            sectorOrSpawnId = BitConverter.ToUInt16(packet, 2);
+            actionType = packet[4];
+            return true;
+        }
+
         public void processObjectStatic(ref byte[] packet)
         {
+            if (Store.currentClient == null || !TryParseInteractionPacket(packet, out UInt32 numericObjectId, out UInt16 numericSectorId, out byte actionType))
+            {
+                Output.WriteDebugLog("[OI HELPER] Malformed static object interaction packet ignored");
+                return;
+            }
+
             byte[] objectID = new byte[4];
-            byte[] sectorID = new byte[2];
             ArrayUtils.copyTo(packet, 0, objectID, 0, 4);
-            ArrayUtils.copyTo(objectID, 2, sectorID, 0, 2);
-
-
-            UInt32 numericObjectId = NumericalUtils.ByteArrayToUint32(objectID, 1);
-
-            // Ok sector Bytes are something like 30 39 (reversed but the result must be 39 03)
-            UInt16 numericSectorId = NumericalUtils.ByteArrayToUint16(sectorID, 1);
-            // strip out object id
             string id = StringUtils.bytesToString_NS(objectID);
-
-
-            // get the type 
-            byte[] objectType = new byte[1];
-            ArrayUtils.copy(packet, 4, objectType, 0, 1);
-            int objectTypeID = packet[4];
+            int objectTypeID = actionType;
 
             DataLoader objectLoader = DataLoader.getInstance();
             StaticWorldObject objectValues =
-                objectLoader.getObjectValues(NumericalUtils.ByteArrayToUint32(objectID, 1),
+                objectLoader.getObjectValues(numericObjectId,
                     (UInt16)Store.currentClient.playerData.getDistrictId());
 
-
-            // create a new System message but fill it in the switch block
-            ServerPackets pak = new ServerPackets();
-
             // The tutorial's wardrobe and hardline aren't in our static object data
-            if (TutorialMission.Of(Store.currentClient)?.OnStaticUse(numericObjectId, (byte)objectTypeID) == true)
+            if (TutorialMission.Of(Store.currentClient)?.OnStaticUse(numericObjectId, actionType) == true)
             {
                 return;
             }
@@ -232,10 +236,10 @@ namespace hds
             }
 
             // Hardline booths: 03 jack out, 04 upload, 05 exit to the Loading Area (retail 80 c8 <booth> 04 00)
-            if (objectValues != null && objectValues.type != null &&
+            if (objectValues != null && objectValues.type != null && objectValues.type.Length >= 2 &&
                 HardlineBooths.IsBooth(NumericalUtils.ByteArrayToUint16(objectValues.type, 1)))
             {
-                TeleportHandler.ProcessBoothAction(Store.currentClient, (byte)objectTypeID, objectValues);
+                TeleportHandler.ProcessBoothAction(Store.currentClient, actionType, objectValues);
                 return;
             }
 
@@ -256,33 +260,21 @@ namespace hds
                     Output.writeToLogForConsole("[OI HELPER] INTERACT WITH DOOR | Object ID :" + id + " Sector ID : " +
                                                 numericSectorId);
 
-                    // just a test
-
-                    if (objectValues != null && objectValues.type != null)
+                    if (objectValues != null && objectValues.type != null && objectValues.type.Length >= 2)
                     {
                         GameObjectItem item =
                             objectLoader.getGameObjectItemById(NumericalUtils.ByteArrayToUint16(objectValues.type, 1));
-                        //Store.currentClient.messageQueue.addRpcMessage(PacketsUtils.createSystemMessage("[OI HELPER] Door StrType: !" + item.getName() + " with Type ID " + StringUtils.bytesToString_NS(objectValues.type), Store.currentClient));
                         this.processObjectInteraction(objectValues, item);
                     }
 
                     break;
 
                 case (int) objectTypesStatic.HARDLINE_SYNC:
-
-                    pak.sendSystemChatMessage(Store.currentClient, "Hardline Interaction(not done yet)!", "MODAL");
-                    break;
-
                 case (int) objectTypesStatic.HARDLINE_UPLOAD:
-                    // Retail moved the bag's Code Bits and fragments into code storage here
-                    Store.currentClient.playerData.lastClickedObjectId = numericObjectId;
-                    CodeStorageHandler.ProcessUploadRequest(Store.currentClient);
-                    break;
-
                 case (int) objectTypesStatic.HARDLINE_LAEXIT:
-                    // Exit LA
-                    pak.sendSystemChatMessage(Store.currentClient, "Exit to LA Dialog should popup", "MODAL");
-                    new TeleportHandler().processHardlineExitRequest();
+                    // Genuine hardline booths are already dispatched via HardlineBooths.IsBooth above.
+                    // Never run remote uploads, LA exit prompts, or debug modals for non-booth static objects.
+                    Output.WriteDebugLog("[OI HELPER] Ignored non-booth hardline static action " + objectTypeID + " on object " + id);
                     break;
 
                 case (int) objectTypesStatic.HUMAN_NPC:
@@ -291,67 +283,40 @@ namespace hds
                     break;
 
                 case (int) objectTypesStatic.COLLECTOR:
-                    pak.sendSystemChatMessage(Store.currentClient, "Collector Interaction (not done yet)!", "MODAL");
+                    Output.WriteDebugLog("[OI HELPER] Unhandled static collector interaction on object " + id);
                     break;
 
                 case (int) objectTypesStatic.ENVIROMENT:
-                    GameObjectItem enviromentItem =
-                        objectLoader.getGameObjectItemById(NumericalUtils.ByteArrayToUint16(objectValues.type, 1));
-                    UInt16 enviromentTypeID = NumericalUtils.ByteArrayToUint16(objectValues.type, 1);
-                    switch (enviromentTypeID)
+                    if (objectValues == null || objectValues.type == null || objectValues.type.Length < 2)
                     {
-                        case 6581: 
-                            // its a bench
-                        case 6952:
-                            // ToDo: implement Elevator Panel
-                            pak.SendElevatorPanel(Store.currentClient, objectValues);
-                            break;
-                        default:
-                            pak.sendSystemChatMessage(Store.currentClient,
-                                "Enviroment Type ID " + objectValues.type + " name " + enviromentItem.getName(),
-                                "MODAL");
-                            break;
+                        Output.WriteDebugLog("[OI HELPER] Static environment object not found: " + id);
+                        break;
                     }
-
-                    pak.sendSystemChatMessage(Store.currentClient,
-                        "Enviroment Type ID " + NumericalUtils.ByteArrayToUint16(objectValues.type, 1) + " name " +
-                        enviromentItem.getName(), "MODAL");
+                    UInt16 enviromentTypeID = NumericalUtils.ByteArrayToUint16(objectValues.type, 1);
+                    GameObjectItem enviromentItem = objectLoader.getGameObjectItemById(enviromentTypeID);
+                    string enviromentName = enviromentItem != null ? enviromentItem.getName() : "(unknown)";
+                    Output.WriteDebugLog("[OI HELPER] Ignored unhandled static environment object " + id +
+                                         " type " + enviromentTypeID + " (" + enviromentName + ")");
                     break;
 
-
                 default:
-                    pak.sendSystemChatMessage(Store.currentClient,
-                        "[OI HELPER] Unknown Object Type : " + objectTypeID.ToString() + "| Object ID :" + id, "MODAL");
+                    Output.WriteDebugLog("[OI HELPER] Unknown static object action " + objectTypeID + " on object " + id);
                     break;
             }
         }
 
         public void processObjectDynamic(ref byte[] packet)
         {
-            PacketReader reader = new PacketReader(packet);
+            if (Store.currentClient == null || !TryParseInteractionPacket(packet, out UInt32 numericObjectId, out UInt16 _, out byte actionType))
+            {
+                Output.WriteDebugLog("[OI HELPER] Malformed dynamic object interaction packet ignored");
+                return;
+            }
 
             byte[] objectID = new byte[4];
-            byte[] sectorID = new byte[2];
             ArrayUtils.copyTo(packet, 0, objectID, 0, 4);
-            ArrayUtils.copyTo(objectID, 2, sectorID, 0, 2);
-
-            UInt32 numericObjectId = NumericalUtils.ByteArrayToUint32(objectID, 1);
-
-
-            // Ok sector Bytes are something like 30 39 (reversed but the result must be 39 03)
-            UInt16 numericSectorId = NumericalUtils.ByteArrayToUint16(sectorID, 1);
-            // strip out object id
             string id = StringUtils.bytesToString_NS(objectID);
-
-
-            // get the type 
-            byte[] objectType = new byte[1];
-            ArrayUtils.copy(packet, 4, objectType, 0, 1);
-            int objectTypeID = packet[4];
-
-
-            // create a new System message but fill it in the switch block
-            ServerPackets pak = new ServerPackets();
+            int objectTypeID = actionType;
 
             // A hardline booth view (80 c7 <view> <spawn> 03|04|05 00 in retail)
             UInt16 interactedViewId = (UInt16)(packet[0] | (packet[1] << 8));
@@ -405,7 +370,7 @@ namespace hds
 
 #if DEBUG
             if (DebugChat.Enabled)
-            pak.sendSystemChatMessage(Store.currentClient,
+            new ServerPackets().sendSystemChatMessage(Store.currentClient,
                 "Object Type ID IS " + objectTypeID.ToString() + " Dynamic Object RPC : " +
                 StringUtils.bytesToString_NS(packet), "BROADCAST");
 #endif
@@ -455,13 +420,13 @@ namespace hds
                     TutorialMission.Of(Store.currentClient)?.OnGive(InteractedTutorialMob(interactedView));
                     break;
 
-                case 0x04: // hardline upload, retail 80 c7 <view> <spawn> 04 00: Code Bits and fragments go into code storage
-                    CodeStorageHandler.ProcessUploadRequest(Store.currentClient);
+                case 0x04:
+                    // Genuine hardline booth views are already dispatched via HardlineBooths.IsBooth above.
+                    Output.WriteDebugLog("[OI HELPER] Ignored non-booth dynamic upload action (04) on view " + interactedViewId);
                     break;
 
                 default:
-                    pak.sendSystemChatMessage(Store.currentClient,
-                        "[OI HELPER] Unknown Object Type : " + objectTypeID.ToString() + "| Object ID :" + id, "MODAL");
+                    Output.WriteDebugLog("[OI HELPER] Unknown dynamic object action " + objectTypeID + " on object " + id);
                     break;
             }
         }
