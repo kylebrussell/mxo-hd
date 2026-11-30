@@ -189,6 +189,15 @@ namespace hds
                     }
                 }
 
+                if (command.Equals(MissionNpcApproach.Command) && MissionNpcGoals.Allowed(Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS")))
+                {
+                    // Dev: stand beside the active mission's NPC on its floor, with the indoor nav place the client needs
+                    string line = MissionNpcApproach.Run(Store.currentClient, commands.Skip(1).ToArray());
+                    Output.WriteDebugLog(line);
+                    new ServerPackets().sendSystemChatMessage(Store.currentClient, line, "BROADCAST");
+                    Store.currentClient.FlushQueue();
+                }
+
                 if (command.Equals("?missionpersist"))
                 {
                     MissionPersistence.Dev(Store.currentClient,commands);
