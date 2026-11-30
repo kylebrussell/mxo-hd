@@ -14,8 +14,11 @@ public sealed class WorldSession : IDisposable
     private readonly UdpClient udp;
     private readonly IPEndPoint server;
     private readonly CancellationTokenSource stop = new();
-    private readonly Task receiveLoop;
-    private readonly Task keepAliveLoop;
+    // Dedicated threads, not thread-pool work: sweep conditions block pool threads on docker/mysql polls, and a starved
+    // pool used to stop receiving, acking and keeping the session alive until the server reaped it after 30 seconds.
+    private readonly Thread receiveLoop;
+    private readonly Thread keepAliveLoop;
+    private readonly TimeSpan keepAliveInterval;
 
     // The server's WorldEncryption keeps an IV as state, shared by encrypt and decrypt. Here each direction has its own.
     // Both start on the old fixed key and switch to the login's session key before the first encrypted packet
@@ -79,12 +82,16 @@ public sealed class WorldSession : IDisposable
         }
     }
 
-    public WorldSession(string host, int port)
+    /// <param name="keepAlive">How often a bare ack goes out on its own; 5 seconds unless a test asks otherwise.</param>
+    public WorldSession(string host, int port, TimeSpan? keepAlive = null)
     {
+        keepAliveInterval = keepAlive ?? TimeSpan.FromSeconds(5);
         server = new IPEndPoint(IPAddress.Parse(host), port);
         udp = new UdpClient(new IPEndPoint(IPAddress.Parse(host), 0));
-        receiveLoop = Task.Run(ReceiveLoopAsync);
-        keepAliveLoop = Task.Run(KeepAliveLoopAsync);
+        receiveLoop = new Thread(ReceiveLoop) { IsBackground = true, Name = "WorldSession receive" };
+        keepAliveLoop = new Thread(KeepAliveLoop) { IsBackground = true, Name = "WorldSession keep-alive" };
+        receiveLoop.Start();
+        keepAliveLoop.Start();
     }
 
     /// <summary>Things a real client would have trouble with: corrupt packets, RPC counter gaps, unreadable records.</summary>
@@ -221,18 +228,15 @@ public sealed class WorldSession : IDisposable
         udp.Send(packet, packet.Length, server);
     }
 
-    private async Task ReceiveLoopAsync()
+    private void ReceiveLoop()
     {
+        IPEndPoint? from = null;
         while (!stop.IsCancellationRequested)
         {
-            UdpReceiveResult received;
+            byte[] received;
             try
             {
-                received = await udp.ReceiveAsync(stop.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                received = udp.Receive(ref from); // Dispose closes the socket, which ends this wait.
             }
             catch (ObjectDisposedException)
             {
@@ -240,6 +244,7 @@ public sealed class WorldSession : IDisposable
             }
             catch (SocketException)
             {
+                if (stop.IsCancellationRequested) return;
                 // Windows reports ICMP port-unreachable here if the server has gone: keep trying until disposed
                 continue;
             }
@@ -247,7 +252,7 @@ public sealed class WorldSession : IDisposable
             try
             {
                 if (stop.IsCancellationRequested) return;
-                Handle(received.Buffer);
+                Handle(received);
             }
             catch (ObjectDisposedException) when (stop.IsCancellationRequested)
             {
@@ -396,21 +401,20 @@ public sealed class WorldSession : IDisposable
         }
     }
 
-    private async Task KeepAliveLoopAsync()
+    private void KeepAliveLoop()
     {
         try
         {
-            while (!stop.IsCancellationRequested)
+            // WorldClient.Alive drops a client after 30 seconds of silence
+            while (!stop.Token.WaitHandle.WaitOne(keepAliveInterval))
             {
-                // WorldClient.Alive drops a client after 30 seconds of silence
-                await Task.Delay(TimeSpan.FromSeconds(5), stop.Token);
                 SendAck();
             }
         }
-        catch (OperationCanceledException)
+        catch (ObjectDisposedException)
         {
         }
-        catch (ObjectDisposedException)
+        catch (SocketException)
         {
         }
     }
@@ -433,13 +437,11 @@ public sealed class WorldSession : IDisposable
         lock (logLock) { ownViewLife.EndLife(); }
         stop.Cancel();
         udp.Dispose();
-        try
+        foreach (Thread loop in new[] { receiveLoop, keepAliveLoop })
         {
-            Task.WaitAll(new[] { receiveLoop, keepAliveLoop }, TimeSpan.FromSeconds(2));
+            if (loop != Thread.CurrentThread) loop.Join(TimeSpan.FromSeconds(2));
         }
-        catch (AggregateException)
-        {
-        }
-        stop.Dispose();
+        // A loop still inside Handle after the join timeout may yet read the token: leave it to the finalizer then.
+        if (!receiveLoop.IsAlive && !keepAliveLoop.IsAlive) stop.Dispose();
     }
 }

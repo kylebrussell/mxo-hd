@@ -10,6 +10,28 @@ Native samples: 1205 (escort elevator), 104101 (three followers), 102301 (lobby 
 Claude owns the native client lock, character reset and merge.
 The baseline uses assisted street travel; native samples establish visible doors, walking and picking.
 
+### Baseline and harness stalls
+
+On master `881c08cf` (2026-11-29) the full sweep at `--parallel 8` passed 423 of 469 missions:
+other 15, lobby car 9, elevator 8, prop placement 6, NPC role placement 5, payload/receipt 3.
+Every failure fell between 201301 and 302204, while other work held the machine at 100 percent CPU.
+An unchanged master rerun of the 46 at lower load passed 45. 201301, a five-phase mission,
+ran out of the sweep's fixed 240-second budget at its last departure, there and in the baseline.
+
+The failure logs had the same signature: the server resent RPCs that the client never acknowledged,
+and in 19 of them it removed the player as inactive after 30 seconds. The next `?tp` then
+went to a session the server no longer had. The world session ran its receive and keep-alive loops
+as thread-pool tasks, and the sweep's wait conditions block pool threads on synchronous docker/mysql
+checkpoint reads. The pool adds no threads while the CPU is above 95 percent, so the loops stopped.
+`WorldSession` now runs both loops on dedicated threads, and HeadlessClient raises the pool minimum.
+
+With that change the full sweep passed 468 of 469 under the same kind of load (other 1). The failure,
+206304, missed the 10-second wait for `80 99` once and passed three isolated reruns and a parallel-8 rerun.
+201301 passed in 235 seconds. Before you classify a failure, read its log: `Removed inactive Client`
+or long runs of `Resending RPC` mean the harness stalled. Rerun the mission before you treat it as a server fault.
+`MXO_QA_MISSION_SAMPLES=204304:5,208302:3,210201:1` stages three areas that stalled in the baseline.
+NativeQa's bootstrap probe drives them through the same `WorldSession`.
+
 ### Direct mission samples in one Native QA login
 
 Set `MXO_QA_MISSION_SAMPLES` to comma-separated `mission:area` pairs and start
