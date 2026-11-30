@@ -32,8 +32,9 @@ namespace hds
         public static bool Matches(State state, byte slot, uint district, int world, bool ready, bool loaded, bool tool) =>
             state != null && state.Slot == slot && state.District == district && state.World == world && ready && loaded && tool;
 
-        private static bool Ready(WorldClient c) => c.playerData.getOnWorld() && !c.playerData.worldChangePending &&
+        private static bool Ready(WorldClient c) => c?.playerData != null && c.playerData.getOnWorld() && !c.playerData.worldChangePending &&
             !c.playerData.DistrictIsLA() && !c.playerData.isDead && !c.playerData.duelDeath &&
+            !c.playerData.isJackoutInProgress && !TradeHandler.HasActiveSession(c) &&
             !CombatManager.GetHandler(c).isCombatRunning && ControlActions.CanUseAbilities(c) &&
             !ControlActions.Incapacitated(TimedEffects.ForPlayer(c).Effects);
 
@@ -81,6 +82,7 @@ namespace hds
 
         public static void Process(WorldClient c, byte[] body)
         {
+            if (c?.playerData == null || c.playerData.worldChangePending) return;
             lock (c.playerData.craftingSync)
             {
                 var request = Parse(body);
@@ -94,6 +96,8 @@ namespace hds
                     if (c.playerData.craftingSession?.Slot == r.Slot && c.playerData.craftingSession.Ability == ability) End(c);
                     return;
                 }
+                if (TradeHandler.HasActiveSession(c)) { Notice(c, "You cannot craft while trading."); return; }
+                if (c.playerData.isJackoutInProgress) { Notice(c, "You cannot craft right now."); return; }
                 if (!Ready(c) || !Loaded(c, ability) || !HasTool(c, r.Slot, ability))
                 { Notice(c, name + " requires its loaded ability and a " + tool + " outside combat."); return; }
                 if (Authorized(c, r.Slot, ability)) return;
