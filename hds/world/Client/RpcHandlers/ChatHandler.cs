@@ -11,8 +11,34 @@ namespace hds
         private ChatCommandsHelper chatCommands;
 
 
+        /// <summary>
+        /// Validates non-group client <c>28</c> chat channels so spoofed server/system/modal <c>2e</c> types
+        /// (such as <c>0x07</c> SYSTEM, <c>0x17</c> MODAL, <c>0xc7</c> BROADCAST) can never be relayed to other players,
+        /// and free-text emotes (<c>0x20</c>) cannot be promoted to district-wide shouts.
+        /// </summary>
+        internal static bool TryResolveAreaChatChannel(byte channel, bool requestedShout, out bool isShout)
+        {
+            if (channel == SocialPackets.ChatArea)
+            {
+                isShout = requestedShout;
+                return true;
+            }
+            if (channel == SocialPackets.ChatEmote)
+            {
+                isShout = false;
+                return true;
+            }
+            isShout = false;
+            return false;
+        }
+
         public void processChat(ref byte[] packetData)
         {
+            WorldClient sender = Store.currentClient;
+            if (sender?.playerData == null || sender.playerInstance == null)
+            {
+                return;
+            }
 
             //10 00 08 00 00 00 00 06 00 3f 53 61 76 65 00
             // The text length is a u16 (it used to be read as one byte, which broke lines over 255 characters).
@@ -22,7 +48,6 @@ namespace hds
                 return;
             }
 
-            UInt16 typeId = line.Channel;
             chatCommands = new ChatCommandsHelper();
             {
                 string text = line.Text;
@@ -32,19 +57,25 @@ namespace hds
                     //Maybe a parameter			
                     chatCommands.parseCommand(text); // Parse for commands
                 }
-                else if (ChatRoomHandler.TrySendRoomLine(Store.currentClient, packetData, text))
+                else if (ChatRoomHandler.TrySendRoomLine(sender, packetData, text))
                 {
                     // /room <room> <text>
                 }
-                else if (SocialHandler.TrySendGroupChat(Store.currentClient, line.Channel, text))
+                else if (SocialHandler.TrySendGroupChat(sender, line.Channel, text))
                 {
-                    // Crew, faction or team channel.
+                    // Crew, faction, faction broadcast, or team channel.
+                }
+                else if (TryResolveAreaChatChannel(line.Channel, line.IsShout, out bool isShout))
+                {
+                    // Area say (28 10 00), shout (28 10 01), or area-only free-text emote (28 20 00).
+                    ServerPackets pak = new ServerPackets();
+                    pak.SendChatMessage(sender, text, sender.playerData.getCharID(),
+                        StringUtils.charBytesToString_NZ(sender.playerInstance.CharacterName.getValue()),
+                        line.Channel, isShout);
                 }
                 else
                 {
-                    // Area say (28 10 00), shout (28 10 01), or free-text emote (28 20 00).
-                    ServerPackets pak = new ServerPackets();
-                    pak.SendChatMessage(Store.currentClient, text, Store.currentClient.playerData.getCharID(), StringUtils.charBytesToString_NZ(Store.currentClient.playerInstance.CharacterName.getValue()), typeId, line.IsShout);
+                    Output.WriteDebugLog($"[CHAT] Ignored unsupported 28 chat channel 0x{line.Channel:x2} from char {sender.playerData.getCharID()}");
                 }
             }
 

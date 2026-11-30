@@ -546,6 +546,7 @@ namespace hds
 
         public void SendRPCToCrewMembers(UInt32 groupId, WorldClient myself, byte[] data, bool ShouldSendToMyself)
         {
+            if (groupId == 0 || myself?.playerData == null) return;
             UInt32 myCharId = myself.playerData.getCharID();
             List<WorldClient> recipients = RentClientSnapshot();
             try
@@ -572,6 +573,7 @@ namespace hds
         
         public void SendRPCToFactionMembers(UInt32 groupId, WorldClient myself, byte[] data, bool ShouldSendToMyself)
         {
+            if (groupId == 0 || myself?.playerData == null) return;
             UInt32 myCharId = myself.playerData.getCharID();
             List<WorldClient> recipients = RentClientSnapshot();
             try
@@ -598,6 +600,7 @@ namespace hds
         
         public void SendRPCToMissionTeamMembers(UInt32 groupId, WorldClient myself, byte[] data, bool ShouldSendToMyself)
         {
+            if (groupId == 0 || myself?.playerData == null) return;
             UInt32 myCharId = myself.playerData.getCharID();
             List<WorldClient> recipients = RentClientSnapshot();
             try

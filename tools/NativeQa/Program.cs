@@ -568,6 +568,8 @@ try
                     await NativeQa.Modes.InvisibilityBeltWatcherMode.SetWatcherAsync(actor, q.GetProperty("phase").GetString()!);
                 else if (fixtureMode is NativeQa.Modes.DuelChallengeParityMode && action == "duel-parity")
                     result = await NativeQa.Modes.DuelChallengeParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.ChatChannelParityMode && action == "chat-parity")
+                    result = await NativeQa.Modes.ChatChannelParityMode.SendActionAsync(actor, q);
                 else if (action == "move")
                 {
                     var bytes = new List<byte>(WireFormat.FromHex("02 00 01 08"));
