@@ -37,6 +37,30 @@ namespace hds
                 : (collector.pos_x, collector.pos_y, collector.pos_z);
         }
 
+        internal static string GetRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot use a collector while trading.";
+            }
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot use a collector right now.";
+            }
+            if (CombatManager.GetHandler(client).isCombatRunning)
+            {
+                return "You cannot use a collector while in combat.";
+            }
+            return null;
+        }
+
         public static bool TryOpen(WorldClient client, StaticWorldObject collector)
         {
             bool azuna = collector?.mxoStaticId == AzunaStaticId && collector.metrId == 2;
@@ -44,6 +68,17 @@ namespace hds
             if (!azuna && !story)
             {
                 return false;
+            }
+            string refusal = GetRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return true;
+            }
+            if (refusal != null)
+            {
+                new ServerPackets().sendSystemChatMessage(client, refusal, "BROADCAST");
+                client.FlushQueue();
+                return true;
             }
             if (!CanReach(client, collector))
             {
@@ -80,9 +115,26 @@ namespace hds
         public static void Exchange(WorldClient client, byte[] payload)
         {
             // 81 16 <item-set index u8> <prize-index count u16>. These collectors offer fixed prizes.
+            if (client?.playerData == null || payload == null)
+            {
+                return;
+            }
             StaticWorldObject collector = client.playerData.activeCollector;
             if (collector == null || payload.Length != 3 || payload[1] != 0 || payload[2] != 0)
             {
+                return;
+            }
+            string refusal = GetRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                client.playerData.activeCollector = null;
+                return;
+            }
+            if (refusal != null)
+            {
+                client.playerData.activeCollector = null;
+                new ServerPackets().sendSystemChatMessage(client, refusal, "BROADCAST");
+                Close(client, false);
                 return;
             }
 
