@@ -13,6 +13,7 @@
  * now nearest (src/ui/prefs.ts), like the client's `<SnapTo loc>` + `<Rect>`.
  */
 import type { AssetStore } from '../../assets';
+import { HudRebuilds } from './rebuild';
 import { parseUia, UIA_SNAP, UIA_FONT, type UiaLayout, type UiaWidget } from '../../formats/uia';
 import * as G from '../../net/game';
 import { hexAttrUint } from '../../net/attrs';
@@ -184,34 +185,27 @@ export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayout
   const prefs = hudPrefs();
   const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
   let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar;
-  let inner = await buildUiaHud(root, core, L);
-  let gen = 0, destroyed = false;
+  let open: string[] = [];
+  const hud = new HudRebuilds(await buildUiaHud(root, core, L), () => buildUiaHud(root, core, L), {
+    leave(old) { open = old.openWindows(); for (const id of panels.keys()) old.removePanel(id); },
+    enter(next) { for (const [id, pn] of panels) next.addPanel(id, pn.el, pn.opts); next.restoreWindows(open); },
+  });
   const off = prefs.subscribe((p) => {
     if (p.bitmapFonts === fontsOn && p.secondHotbar === secondOn) return;
     fontsOn = p.bitmapFonts; secondOn = p.secondHotbar;
-    const open = inner.openWindows();
-    for (const id of panels.keys()) inner.removePanel(id);
-    inner.close(true);
-    const mine = ++gen;
-    void buildUiaHud(root, core, L).then((next) => {
-      // a later change, or the HUD went away, while this one was building
-      if (destroyed || mine !== gen) { next.close(true); return; }
-      inner = next;
-      for (const [id, pn] of panels) inner.addPanel(id, pn.el, pn.opts);
-      inner.restoreWindows(open);
-    });
+    void hud.request();
   });
   return {
     kind: 'uia',
-    toggle: (w, o) => inner.toggle(w, o),
-    focusChat: () => inner.focusChat(),
-    get skin() { return inner.skin; },
-    addPanel(id, el, o) { panels.set(id, { el, opts: o }); inner.addPanel(id, el, o); },
-    removePanel(id) { panels.delete(id); inner.removePanel(id); },
-    barAbility: (i) => inner.barAbility(i),
-    layoutFrames: () => inner.layoutFrames?.() ?? [],
-    hotbar: { get pane() { return inner.hotbar.pane; }, setPane: (n) => inner.hotbar.setPane(n), step: (d) => inner.hotbar.step(d), cast: (r, i) => inner.hotbar.cast(r, i) },
-    destroy() { destroyed = true; off(); inner.close(false); },
+    toggle: (w, o) => hud.view.toggle(w, o),
+    focusChat: () => hud.view.focusChat(),
+    get skin() { return hud.view.skin; },
+    addPanel(id, el, o) { panels.set(id, { el, opts: o }); hud.view.addPanel(id, el, o); },
+    removePanel(id) { panels.delete(id); hud.view.removePanel(id); },
+    barAbility: (i) => hud.view.barAbility(i),
+    layoutFrames: () => hud.view.layoutFrames?.() ?? [],
+    hotbar: { get pane() { return hud.view.hotbar.pane; }, setPane: (n) => hud.view.hotbar.setPane(n), step: (d) => hud.view.hotbar.step(d), cast: (r, i) => hud.view.hotbar.cast(r, i) },
+    destroy() { off(); hud.destroy(); },
   };
 }
 
