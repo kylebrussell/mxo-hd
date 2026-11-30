@@ -658,8 +658,14 @@ function ensureNav(p: V3) {
   loadNav(nearestSectors(net.sectors, s, 9)).finally(() => { navLoading = false; });
 }
 
+/** docs/PERF.md frame round 2: the last hit is checked first (callers ask every frame, about the same spot). */
+let sectorHit: { list: typeof net.sectors; s: (typeof net.sectors)[number] } | null = null;
 function sectorAt(p: V3 | number[]) {
-  return net.sectors.find((s) => p[0] >= s.min[0] && p[0] <= s.max[0] && p[2] >= s.min[2] && p[2] <= s.max[2]);
+  const inside = (s: (typeof net.sectors)[number]) => p[0] >= s.min[0] && p[0] <= s.max[0] && p[2] >= s.min[2] && p[2] <= s.max[2];
+  if (sectorHit && sectorHit.list === net.sectors && inside(sectorHit.s)) return sectorHit.s;
+  const s = net.sectors.find(inside);
+  sectorHit = s ? { list: net.sectors, s } : null;
+  return s;
 }
 
 /** The server moving us (an own-view update with a position, e.g. a correction). */
