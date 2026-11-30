@@ -243,6 +243,8 @@ METADATA_ONLY = {18, 75, 161, 297, 397, 512, 537, 1199}
 BLOCKED = {
     165: 'Data-node tapping is server-native: TapDataNode_Subject/UpdateTapDataNode/TermTapDataNode call activateTapDataNode/updateTapDataNode, no shipped script reads Tap Data Node Skill 704, the access contest, yield and depletion rules are not shipped, no data node is placed in shipped world data ([evidence](ABILITY-COSMETIC-ROWS.md))',
     622: 'Same server-native tapping executor as 165, whose AbilityID it stores ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    35: 'Viral Defense needs an incoming viral attack on a player simulacrum, and the only incoming pet damage is NPC melee retaliation, so the NPC combat lane must add viral attacks on pets first. The sourced pulse (ApplyAuraEffect 697 every 5 s, no IS drain) can be added with that path ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    697: 'Same consumer gap as 35: selector 19 friendly simulacra within 10 m gain Viral Defense 183 at caster level x0.96 for 5 s, but nothing deals viral damage to a player simulacrum ([evidence](ABILITY-COSMETIC-ROWS.md))',
 }
 
 STOCK_VERIFIED_SUMMARIES = {

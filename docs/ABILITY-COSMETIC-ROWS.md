@@ -26,7 +26,7 @@ The six metadata rows and the two record-only rows need no new server code. `Cos
 - `ResistInfectionPublishesOnly1055AndLeavesEveryDebuffRadiusUnchanged`: the only change is 1055 +25. The radius of 333, 38, 60 and 97 stays the same, and 177 stays at 0. The earlier `AbilityPassiveTests.DirectDebuffRadiusUsesCaster177WhileUnproven75LinkStaysExcluded` covers the same boundary.
 - `UncannySensesPublishesOnlySneakAttackDetectionAtItsRankCap` and `SneakOpenerAdmissionIgnoresTheTargetsSneakAttackDetection`: the only change is 577 +40. Detection 204 does not change. The Suplex and Diving Frankensteiner rear admissions succeed against the same target whether or not it has 161 loaded.
 
-The blocked rows stay `cosmetic`. Their server text names the missing system. Code Shaper needs both an aura executor and an incoming viral path to player simulacra before its row can close.
+The blocked rows stay `cosmetic`. Their server text names the missing system. Code Shaper 35/697 is now a `blocked` row too: its Viral Defense can only matter once an NPC deals viral damage to a player simulacrum, which belongs to the NPC combat lane. Until then an aura pulse would publish a number nothing reads. The pulse itself is fully sourced: `ApplyAuraEffect` 697 every 5 s, selector 19, 10 m, caster level × 0.96 for 5 s. It should be added together with that path.
 
 **Cryptography and Repair Items are record-only.** Their skill stats have no reader anywhere in 7.6005, and their only shipped rules can never run:
 
