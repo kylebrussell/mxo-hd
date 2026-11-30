@@ -32,7 +32,7 @@ export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
-import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, type UiaCtx } from './render';
+import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
 
@@ -1141,7 +1141,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   renderAll();
   screen.style.visibility = '';
-  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts };
+  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts, setFlipBooksInCanvas };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
   return {

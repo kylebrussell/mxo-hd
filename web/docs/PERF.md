@@ -1960,3 +1960,46 @@ throttled, machine CPU recorded; laptop model `--cpu 4 --query workers=3` 5 cold
   - From `readyTrace`, the cold near ring is roughly half bundles (read, staged: `built` at 300–800 ms) and half the
     100 textures (2.8 MiB, then the uploads).
     Fewer texture bytes first (lower mips first) is the next lever. It's held until the render worker's step 2.
+
+## HUD round 1: the HUD's paint and layerization every frame (2026-11-30)
+
+**Where it went.** Outside the renderer, the main thread repainted and re-layerized the page nearly every frame. A
+traced 8 s standing at Mara (high, `--cpu 4`, 3 asset workers: the laptop model) showed:
+
+- **The toolbar's 22 empty-slot flip-books** (`Image_IconStatic_*`, animated `.uia` image blocks): each frame change
+  moved a CSS background inside the document's layer, so the document was repainted (~1.9 ms with the slowdown) and
+  re-layerized several times a second. ~10 `Paint` events a frame.
+- **Nameplates** moved by `transform` on `will-change: transform` elements: Chrome layerizes the whole page again on
+  every such change (a synthetic page shows the same: integer or fractional translations, with or without
+  `will-change: opacity`). Hiding the plates took `Layerize` from 3.9 to 0.2 ms a frame.
+
+**What changed:**
+
+| Change | Where |
+|---|---|
+| Flip-books draw into their own small canvas (one canvas pixel per texel of a cell) on the same 50 ms timer, only when the key changes; a canvas update is taken by the compositor without a paint or layerization. `?uiaflip=0` (or `mxoUia.setFlipBooksInCanvas(false)`) moves backgrounds as before | ui/uia/render.ts `toCanvas` / `tick`, ui/uia/art.ts `tintedCanvas` |
+| Nameplates draw into one canvas over the game: each plate's look is a sprite drawn once (again when its text, colour, size or health changes), and the canvas is drawn only when a plate moved, faded, came or went. A visually hidden list carries names and health for assistive technology. `?plates=dom` (or `mxoPlay.plates.domMode = true`) keeps the DOM plates | game/nameplates.ts |
+
+**Measured** (same page, 8 alternating blocks of 8 s, ABBA, traced; A = backgrounds + DOM plates, B = this; Mara
+standing, high, 1600x900, `--cpu 4` on page and workers, `workers=3`; machine 32–93% loaded, recorded per block;
+ms per frame on the main thread, medians of 4 blocks each):
+
+| Per frame | Before | After |
+|---|---:|---:|
+| Busy (all tasks) | 34.6 | **32.0** |
+| Paint, pre-paint, layerize, commit | 8.29 | **4.15** |
+| of which `Paint` / `Layerize` | 2.45 / 2.67 | **0.16 / 0.17** |
+| of which `Commit` / `PrePaint` | 2.13 / 0.54 | 2.93 / 0.86 |
+| Style recalculation | 0.69 | **0.11** |
+| `Paint` events | 10.2 | 0.3 |
+| Frames per second | 28.6 | 30.8 |
+
+- Commit and pre-paint grow by ~1.1 ms (the plates' canvas is handed over each frame a plate moves); paint, layerize
+  and style shrink by ~5.2 ms.
+- The perf e2e (load, standing, route) passes with this build under the laptop model.
+- **What a player sees:** the same HUD. The slot icons animate as before; plates sit, fade and colour as the DOM ones
+  (the health meter is drawn in the plate's colour, which the DOM `<progress>`'s `accent-color` asked for).
+- **Tried, not kept:** the flip-books as compositor animations (Web Animations, and CSS `@keyframes` with `steps()`):
+  no paint, but Chrome recalculates style for every running animation each frame and still layerizes (in game, style
+  0.48 → 2.0 ms a frame; synthetic, 0.25–0.34 ms unthrottled for 22 animations). `will-change: opacity` on the DOM
+  plates: layerization stays.
