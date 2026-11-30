@@ -42,6 +42,7 @@ import type { ShadowContext } from '../render/post/shadows';
 import type { Entity } from '../game/entities';
 import { attrPosition, objectClass } from '../net/views';
 import { GOB_PACK, GOB_START, parseGobHeader, parseGobIndex } from '../ui/install/gob';
+import { gobTables } from '../ui/install/gob-tables';
 import type { ByteSource } from '../vfs';
 import type { NavHit } from './nav';
 import { BOOTH_GOID, PANEL_GOID } from '../net/session';
@@ -261,7 +262,8 @@ export class ObjectCatalog {
     const src = await store.fs.open(GOB_PACK);
     const h = parseGobHeader(await src.read(GOB_START, 0x28));
     const index = parseGobIndex(await src.read(GOB_START + 0x28, h.count * 12), h.count);
-    const tables = parseModelFields(await src.read(GOB_START + h.attrsAt, h.componentsAt - h.attrsAt));
+    // docs/PERF.md "Laptop load": the tables from an asset worker (src/ui/install/gob-tables.ts), else parsed here
+    const tables = (await gobTables(store))?.model ?? parseModelFields(await src.read(GOB_START + h.attrsAt, h.componentsAt - h.attrsAt));
     return new ObjectCatalog(src, index, tables);
   }
 

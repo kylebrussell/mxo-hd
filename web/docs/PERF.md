@@ -1665,3 +1665,61 @@ into objects (`unpackSectorNav`) and adds it (`objects.addSectorStatics`).
 
 - **What bounds the laptop now:** cold, the near ring (1.7 s after the world opens); warm, about 2.3 s of main thread
   between select and control (frames drawn while loading, the GOB tables, the near ring's uploads).
+
+## Laptop load, step 3: the GOB's field tables built in an asset worker (2026-11-30)
+
+**What changed:** the HUD's data (`ui/data.ts`: names, icons, prices) and the door and prop models (`world/objects.ts`
+`ObjectCatalog`) each read the GOB's 44 MB attribute section and walked it on the main thread (`parseInfoFields`,
+`parseModelFields`: ~550 ms on the laptop model, at install time and at character select). Now an asset worker does it
+once (`gobTables` job) and the page gets the result (`src/ui/install/gob-tables.ts`: per table the Info and Model field
+offsets; 4,342 tables, 577 KB packed, 23.5 KB brotli, decoded in ~12 ms on this rig).
+
+- It's a derived-cache entry (`gob-tables-v1`): kept in OPFS, and prebuilt for a host by `tools/prebuild.ts`.
+- The tables were checked equal to the direct parse on the real install. `&gobtables=0` (or no workers) parses on the
+  main thread, as before.
+- `tools/prebuild.ts` now waits for the handler's writes before compressing (a small run could miss the last entries'
+  `.br`).
+
+**Paired** (master `a60cb6b` vs this; 100 Mbit/s, 50 ms RTT, every target throttled, machine CPU recorded; laptop model
+3 pairs, desktop 2 pairs):
+
+| Select → controllable | master | this | factor |
+|---|---:|---:|---:|
+| Laptop model, cold | 4,102 ms | 3,103 ms | 1.3x |
+| Laptop model, warm | 2,451 ms | 1,514 ms | 1.6x |
+| Laptop model: long frames during a warm load (total) | 20.8 s | 16.7 s | −20% |
+| Desktop, cold / warm | 2,149 / 493 ms | 2,291 / 464 ms | same (within the noise at 87% CPU) |
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LB-cold1 | 3,139 | 19,668 | 4,541 | 38,614 | 403 | 13.2 | 9.0 | 4.1 | 2,143 | 65.0 | 92.8 |
+| LB-cold2 | 3,185 | 16,696 | 3,421 | 34,892 | 549 | 14.7 | 10.3 | 4.5 | 2,135 | 64.5 | 78.3 |
+| LB-cold3 | 3,136 | 17,316 | 4,102 | 34,414 | 422 | 13.7 | 9.2 | 4.5 | 2,139 | 65.2 | 78.2 |
+| LG-cold1 | 3,675 | 21,800 | 3,103 | 39,490 | 543 | 14.7 | 10.2 | 4.5 | 2,136 | 64.5 | 93.4 |
+| LG-cold2 | 3,829 | 20,438 | 5,159 | 35,574 | 476 | 14.3 | 9.8 | 4.5 | 2,134 | 64.6 | 85.0 |
+| LG-cold3 | 2,748 | 14,669 | 3,037 | 31,972 | 322 | 12.3 | 8.2 | 4.2 | 2,139 | 64.9 | 76.6 |
+| LB-warm1 | 2,795 | 9,785 | 1,903 | 18,023 | 0 |  |  |  | 3 | 0.1 | 70.1 |
+| LB-warm2 | 3,871 | 15,244 | 2,520 | 26,031 | 0 |  |  |  | 3 | 0.1 | 85.9 |
+| LB-warm3 | 3,589 | 13,136 | 2,451 | 24,541 | 0 |  |  |  | 3 | 0.1 | 79.9 |
+| LG-warm1 | 2,642 | 9,169 | 1,917 | 18,163 | 0 |  |  |  | 3 | 0.1 | 74.4 |
+| LG-warm2 | 3,629 | 12,321 | 1,514 | 21,202 | 2 | 0.4 | 0.4 |  | 15 | 1.6 | 79.6 |
+| LG-warm3 | 3,305 | 10,313 | 1,441 | 19,792 | 0 |  |  |  | 3 | 0.2 | 74.0 |
+| B-cold1 | 2,615 | 9,155 | 2,287 | 27,174 | 445 | 12.5 | 9.3 | 3.2 | 2,146 | 65.4 | 84.0 |
+| B-cold2 | 1,937 | 8,330 | 2,011 | 26,132 | 449 | 12.1 | 8.9 | 3.2 | 2,143 | 64.9 | 89.7 |
+| G-cold1 | 2,457 | 9,035 | 2,347 | 26,625 | 458 | 12.2 | 9.0 | 3.2 | 2,152 | 64.9 | 87.4 |
+| G-cold2 | 2,789 | 8,945 | 2,235 | 26,249 | 487 | 13.7 | 9.5 | 4.2 | 2,156 | 65.0 | 89.6 |
+| B-warm1 | 1,503 | 3,144 | 489 | 4,961 | 0 |  |  |  | 3 | 0.2 | 80.2 |
+| B-warm2 | 1,504 | 3,482 | 496 | 5,760 | 0 |  |  |  | 3 | 0.1 | 94.7 |
+| G-warm1 | 1,497 | 3,538 | 426 | 4,913 | 0 |  |  |  | 3 | 0.2 | 80.6 |
+| G-warm2 | 1,577 | 3,602 | 501 | 5,632 | 1 | 0.4 | 0.4 |  | 4 | 0.6 | 93.9 |
+| **LB-cold (median of 3)** | 3,139 | 17,316 | 4,102 | 34,892 | 422 | 13.7 | 9.2 | 4.5 | 2,139 | 65.0 | 78.3 |
+| **LG-cold (median of 3)** | 3,675 | 20,438 | 3,103 | 35,574 | 476 | 14.3 | 9.8 | 4.5 | 2,136 | 64.6 | 85.0 |
+| **LB-warm (median of 3)** | 3,589 | 13,136 | 2,451 | 24,541 | 0 |  |  |  | 3 | 0.1 | 79.9 |
+| **LG-warm (median of 3)** | 3,305 | 10,313 | 1,514 | 19,792 | 0 | 0.4 | 0.4 |  | 3 | 0.2 | 74.4 |
+| **B-cold (median of 2)** | 2,276 | 8,743 | 2,149 | 26,653 | 447 | 12.3 | 9.1 | 3.2 | 2,145 | 65.1 | 86.8 |
+| **G-cold (median of 2)** | 2,623 | 8,990 | 2,291 | 26,437 | 473 | 12.9 | 9.2 | 3.7 | 2,154 | 65.0 | 88.5 |
+| **B-warm (median of 2)** | 1,504 | 3,313 | 493 | 5,361 | 0 |  |  |  | 3 | 0.1 | 87.5 |
+| **G-warm (median of 2)** | 1,537 | 3,570 | 464 | 5,273 | 1 | 0.4 | 0.4 |  | 4 | 0.4 | 87.3 |
+
+- The login figure (with the e2e's wait for the select line-up) swung 12.5–18.7 s between runs of the same build on the
+  laptop model, in both builds: select → controllable is the measure here.

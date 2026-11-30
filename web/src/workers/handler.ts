@@ -19,6 +19,9 @@ import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
 import { decodeValue, encodeValue, valueTransfer } from '../cache/value-pack';
 import { buildSectorNavPack, navPackKey, packSectorNav } from '../world/sector-nav-pack';
+import { GOB_PACK, GOB_START, parseGobHeader, parseInfoFields } from '../ui/install/gob';
+import { GOB_TABLES_KEY, packGobTables } from '../ui/install/gob-tables';
+import { parseModelFields } from '../world/objects';
 import type { NavPolygon } from '../world/nav';
 
 export interface HandlerOptions {
@@ -145,6 +148,19 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           const index: [string, number][] = [];
           for (const p of job.paths) { const r = all.get(p); if (r !== undefined) index.push([p, r]); }
           return { result: { type: 'slodIndex', index }, transfer: [] };
+        }
+        case 'gobTables': {
+          // docs/PERF.md "Laptop load": the 44 MB attribute section walked once here (or the entry read from the
+          // derived cache / a host), not twice on the page's main thread
+          let bytes = cache ? await cache.get(GOB_TABLES_KEY) : null;
+          if (!bytes?.length) {
+            const src = await (await open()).store.fs.open(GOB_PACK);
+            const h = parseGobHeader(await src.read(GOB_START, 0x28));
+            const attrs = await src.read(GOB_START + h.attrsAt, h.componentsAt - h.attrsAt);
+            bytes = packGobTables({ info: parseInfoFields(attrs), model: parseModelFields(attrs) });
+            if (cache) void cache.put(GOB_TABLES_KEY, bytes.slice());
+          }
+          return { result: { type: 'blob', bytes }, transfer: [bytes.buffer as ArrayBuffer] };
         }
         case 'navpack': {
           // docs/PERF.md "Laptop load": the record reads and parsing of a sector's nav and statics happen here; the page
