@@ -1470,3 +1470,134 @@ toggles the path every 60 directly drawn frames, 8 times, at Mara on high.
 
 The plan, the browser support, the measured split (about 80% of `frame()` and the GPU readbacks would move; the DOM
 HUD's paint, timers and GC stay) and this step's no-cost measurement are in docs/RENDER-WORKER.md.
+
+## Hosted load, round 5: the cold near ring, nav packs, a 4-core laptop (2026-11-29)
+
+Same hosted harness (100 Mbit/s, 50 ms RTT, every target throttled, the machine's CPU recorded), build = #1373.
+
+### Where the cold near ring's time goes (trace)
+
+One traced cold run (`perf-run.mjs --trace`, machine at 59% CPU): select → controllable 1.82 s; the world opened 10 ms
+after the spawn and was ready 1,243 ms later.
+
+- **Requests in that window (291):** the 2 exterior bundles (136 ms), 100 near textures (2.81 MiB, all asked for
+  within ~150 ms of each other), 181 records on the main thread (1.79 MiB: character models and textures of the NPCs
+  at Mara, door models, props) and 6 records in the workers (0.67 MiB: interiors and lightmaps, which aren't
+  prebuilt).
+- **The textures bound it:** the first finished 300 ms after the world opened, the median 430 ms, the 90th 845 ms and
+  the last 1,197 ms; the world was ready 46 ms after the last one. About 5.3 MiB were in flight in the window, ~0.45 s
+  of the link; the tail is the textures sharing the link with the main thread's record chains (20–30 new requests per
+  100 ms right up to ready).
+- **The main thread** was busy 712 ms of the 1,243 (frames 358 ms, promise callbacks 150 ms, the rest compositor and
+  message handling): not the bound on this rig.
+- **Tried: fetch priorities** (prebuilt entries `high`, records `low`): no gain (cold select → controllable 1,627 →
+  1,927 ms, warm 567 → 619 ms; 3 pairs), reverted. CDP's throttle doesn't appear to honour them.
+- **What would cut it:** fewer bytes on the ring's critical path (the near textures' lower mips first, the full chain
+  after control: about a quarter of the bytes), and holding the NPC model loads until the near ring is shown.
+
+### Nav and statics as one prebuilt entry per sector (measured, not merged)
+
+`src/world/sector-nav-pack.ts` (branch `opus/web-load-4`): a sector's nav regions (with the interiors placed) and its
+statics as one derived entry, prebuilt by `tools/prebuild.ts` (1,493 sectors) or kept in OPFS after the first build.
+
+| (3 pairs, medians) | #1373 | nav packs (JSON form) |
+|---|---:|---:|
+| Nav (from the elevators file), cold / warm | 1,185 / 160 ms | 728 / 84 ms |
+| Select → controllable, cold / warm | 2,169 / 679 ms | 2,359 / 697 ms (same: the near ring bounds it) |
+| MiB until settled, cold | 80.6 | 65.4 |
+| Long frames during the load, total / blocking | 1,262 / 417 ms | 2,281 / 691 ms |
+
+- The packs are large as JSON: 1,992 MiB raw for the district (98 MiB brotli), ~1 MB for the Mara sector. Decoding
+  the 49-sector nav ring's packs on the main thread added ~1 s of long frames while the world settles.
+- A binary form (flat Float64/Int32 arrays, exact) shrinks the Mara sector to 682 KB and decodes it in 10 ms; the
+  largest sector (47: 11,363 polygons, 2,973 statics) is 3.6 MB and 53 ms. Creating the polygon objects is the cost
+  either way. Not proposed until `Nav` can use the arrays directly (or the packs are decoded off the main thread).
+
+### A 4-core laptop model
+
+`--cpu 4 --query workers=3` (page and workers 4x slower, 3 asset workers; the GPU isn't slowed), 2 runs each:
+
+| | This rig | Laptop model |
+|---|---:|---:|
+| Select → controllable, cold / warm | 2,169 / 679 ms | 4,258 / 4,433 ms |
+| Login → controllable, cold / warm | 6,225 / 2,072 ms | 15,122 / 10,073 ms |
+| Long frames during the load, total / blocking | 1,262 / 417 ms | 27,678 / 7,859 ms (cold) |
+
+- On a laptop-class CPU the load is bound by the main thread, not the link: 18–28 s of long frames during the load,
+  and warm is no faster than cold. Nav packs helped warm there (select → controllable 4.4 → 3.0 s) but not cold.
+- The biggest main-thread costs to chase next are the HUD build, the character models' parse and upload, and nav;
+  a profile under `--cpu 4` is the next step.
+
+## Laptop load, step 1: the HUD after control, and only the near ring until it's shown (2026-11-30)
+
+**Where a laptop's load goes.** A traced cold run under the laptop model (`--cpu 4 --query workers=3`, master after
+#1373; V8 samples on the main thread, select → controllable 7.6 s, 5.5 s of it busy):
+
+| Main thread, select → control (inclusive) | ms |
+|---|---:|
+| The HUD's view: `.uia` build (`mountUiaHud` → `buildUiaHud`, every layout and panel) | 1,485 |
+| The CSS HUD, built first and then replaced by the `.uia` one (`mountCssHud`) | 334 |
+| Frames drawn while loading (`drawFrame`) | 900 |
+| The GOB's attribute tables (`Gob.open`, `parseInfoFields`; door models' `parseModelFields`) | ~550 |
+| Over the whole load (login → control, 13.5 s busy): the interlock parse at character select (`parseIldb`) | 2,187 |
+
+**What changed:**
+
+- **The HUD's view is built after control** (src/ui/index.ts `mountHud(…, { viewAfter })`, play.ts `remountHud` /
+  `openHudGate`): its state still starts at select (it follows the server from the first packet); the DOM (the `.uia`
+  layouts, or the CSS HUD if they're unavailable) is built two frames after the player has control. No CSS HUD is
+  built just to be replaced. `&hudlate=0` builds it at select, as before.
+- **Only the near ring's jobs start until it's shown** (workers/pool.ts `holdAbove`, play.ts around
+  `streaming.ready`): with the main thread freer, far sectors and silhouettes started in the gaps between the ring's
+  jobs and shared the link with it; on the desktop cold load that made control later (2.07 → 3.14 s in 2 pairs with
+  the HUD change alone). `&hold=0` lets everything run, as before.
+- **Tried, not kept:** control without waiting for combat to mount (the interlock is parsed at select, so in these
+  runs it was ready): no difference in 3 laptop pairs (cold 3,326 vs 3,130 ms, warm 2,982 vs 3,034 ms).
+
+**Paired** (master `6e34349` vs this; 100 Mbit/s, 50 ms RTT, every target throttled, the machine's CPU recorded per
+run; desktop 3 pairs, laptop model 2 pairs):
+
+| Select → controllable | master | this | factor |
+|---|---:|---:|---:|
+| Desktop, cold | 2,686 ms | 2,239 ms | 1.2x |
+| Desktop, warm | 695 ms | 491 ms | 1.4x |
+| Laptop model, cold | 3,792 ms | 3,254 ms | 1.17x |
+| Laptop model, warm | 4,503 ms | 3,115 ms | 1.45x |
+
+(The HUD change alone, 3 laptop pairs: cold 3,891 → 3,548 ms, warm 4,882 → 3,061 ms.)
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B-cold1 | 2,446 | 9,782 | 3,304 | 26,446 | 602 | 17.4 | 14.3 | 3.1 | 2,413 | 80.7 | 92.9 |
+| B-cold2 | 1,908 | 9,055 | 2,686 | 24,503 | 530 | 15.2 | 12.2 | 3.1 | 2,410 | 80.5 | 80.4 |
+| B-cold3 | 1,939 | 8,544 | 1,883 | 23,312 | 380 | 12.6 | 9.5 | 3.1 | 2,401 | 80.2 | 80.3 |
+| H-cold1 | 2,148 | 8,361 | 2,101 | 24,065 | 512 | 15.1 | 10.1 | 4.9 | 2,415 | 80.7 | 89.4 |
+| H-cold2 | 1,845 | 8,411 | 2,239 | 21,716 | 484 | 14.0 | 10.0 | 4.0 | 2,406 | 80.5 | 76.1 |
+| H-cold3 | 1,824 | 8,276 | 2,371 | 23,089 | 432 | 12.8 | 9.7 | 3.1 | 2,403 | 80.3 | 80.4 |
+| B-warm1 | 1,277 | 3,730 | 1,042 | 5,449 | 0 |  |  |  | 3 | 0.1 | 80.2 |
+| B-warm2 | 1,285 | 3,127 | 682 | 4,589 | 0 |  |  |  | 3 | 0.1 | 66.6 |
+| B-warm3 | 1,140 | 2,835 | 695 | 4,172 | 0 |  |  |  | 3 | 0.2 | 60.7 |
+| H-warm1 | 1,238 | 3,264 | 588 | 5,784 | 0 |  |  |  | 4 | 0.5 | 83.4 |
+| H-warm2 | 1,263 | 2,706 | 491 | 4,742 | 0 |  |  |  | 12 | 1.3 | 67.8 |
+| H-warm3 | 1,194 | 2,724 | 450 | 4,270 | 0 |  |  |  | 3 | 0.1 | 66.1 |
+| LB-cold1 | 2,789 | 16,031 | 4,366 | 34,226 | 375 | 13.3 | 9.3 | 4.0 | 2,400 | 80.2 | 55.8 |
+| LB-cold2 | 2,928 | 14,445 | 3,217 | 32,969 | 317 | 13.5 | 9.1 | 4.3 | 2,398 | 80.2 | 63.8 |
+| LH-cold1 | 2,468 | 13,987 | 3,170 | 32,557 | 539 | 14.6 | 10.3 | 4.3 | 2,398 | 80.3 | 64.5 |
+| LH-cold2 | 2,964 | 16,365 | 3,338 | 35,094 | 307 | 13.3 | 9.0 | 4.3 | 2,398 | 80.2 | 74.8 |
+| LB-warm1 | 2,578 | 11,662 | 4,596 | 19,016 | 0 |  |  |  | 3 | 0.2 | 57.0 |
+| LB-warm2 | 3,129 | 12,917 | 4,410 | 20,782 | 0 |  |  |  | 3 | 0.2 | 66.1 |
+| LH-warm1 | 3,660 | 12,956 | 3,231 | 22,119 | 0 |  |  |  | 3 | 0.2 | 71.9 |
+| LH-warm2 | 3,179 | 11,129 | 2,999 | 21,665 | 0 |  |  |  | 3 | 0.1 | 65.1 |
+| **B-cold (median of 3)** | 1,939 | 9,055 | 2,686 | 24,503 | 530 | 15.2 | 12.2 | 3.1 | 2,410 | 80.5 | 80.4 |
+| **H-cold (median of 3)** | 1,845 | 8,361 | 2,239 | 23,089 | 484 | 14.0 | 10.0 | 4.0 | 2,406 | 80.5 | 80.4 |
+| **B-warm (median of 3)** | 1,277 | 3,127 | 695 | 4,589 | 0 |  |  |  | 3 | 0.1 | 66.6 |
+| **H-warm (median of 3)** | 1,238 | 2,724 | 491 | 4,742 | 0 |  |  |  | 4 | 0.5 | 67.8 |
+| **LB-cold (median of 2)** | 2,859 | 15,238 | 3,792 | 33,598 | 346 | 13.4 | 9.2 | 4.2 | 2,399 | 80.2 | 59.8 |
+| **LH-cold (median of 2)** | 2,716 | 15,176 | 3,254 | 33,826 | 423 | 14.0 | 9.6 | 4.3 | 2,398 | 80.2 | 69.7 |
+| **LB-warm (median of 2)** | 2,854 | 12,290 | 4,503 | 19,899 | 0 |  |  |  | 3 | 0.2 | 61.5 |
+| **LH-warm (median of 2)** | 3,420 | 12,043 | 3,115 | 21,892 | 0 |  |  |  | 3 | 0.1 | 68.5 |
+
+- **What bounds the laptop now:** warm, nav (1.2–1.5 s from the elevators file, parsed on the main thread) and the
+  frames drawn while loading; cold, the near ring (1.8–2.2 s) and nav. Long frames during the whole load are about the
+  same (the HUD build moved after control, it didn't go away): chunking it is in the HUD's own code.
+- **Next:** nav built in an asset worker and handed over packed (measured separately), the GOB tables as derived
+  data, and the interlock parse off the select screen.
