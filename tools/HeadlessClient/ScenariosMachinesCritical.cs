@@ -70,7 +70,7 @@ public static partial class Scenarios
         p.SendRpc(hack);
         await p.WaitForRpcAsync("80 a0 01 06 00 01");
         const uint earned = 6030;
-        string gain = $"80 e6 {Le(earned)}";
+        string gain = $"80 e6 {Le(earned)} 1e 00 00 00"; // RST.HACKCOMPUTER: "from hacking a computer"
         await p.WaitForRpcAsync(gain);
         await p.WaitForViewUpdateAsync(terminal.ViewId, "01 08 60 09 00 00");
         Check.Equal(1, p.Received("81 67 ?? ?? ?? ?? 3d 01 00 7a 01 34 00 00 00").Count, "One ID_CLIENT_HACK_COMPUTER_SUCCESS line");

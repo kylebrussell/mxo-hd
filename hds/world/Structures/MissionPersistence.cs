@@ -125,6 +125,17 @@ namespace hds
             return phase.missionObjectives.Count(goal => goal.computerHack && newGoals.Contains(goal.goal));
         }
 
+        /// <summary>The hack part of a capped credit: kill experience is credited first, so a cap trims the hack part.</summary>
+        internal static uint HackShare(uint credited, long requested, long hack) =>
+            (uint)Math.Clamp(Math.Min(hack, credited - Math.Max(0, Math.Min(credited, requested - hack))), 0, credited);
+
+        /// <summary>One 80 e6 line per reason: kills "from fighting", computer hacks "from hacking a computer".</summary>
+        internal static (uint Fighting, uint Hacking) ExperienceLines(MissionAccountUpdate account)
+        {
+            uint hacking = Math.Min(account.ComputerHackExperienceCredited, account.ExperienceCredited);
+            return (account.ExperienceCredited - hacking, hacking);
+        }
+
         internal static uint ComputerHackExperience(int playerLevel)
         {
             // serverrules.py ComputerHack uses the weakling multiplier without the kill level-difference factor.
@@ -158,8 +169,11 @@ namespace hds
                     data.setExperience(account.ExperienceTotal);data.setInfo(account.InfoTotal);
                     if(account.ExperienceCredited>0)
                     {
-                        new ServerPackets().SendEXPGain(client,account.ExperienceCredited);
-                        client.messageQueue.addRpcMessage(ServerPackets.BuildEXPTotal((uint)account.ExperienceTotal,ServerPackets.ExpGainFighting));
+                        var (fighting,hacking)=ExperienceLines(account);
+                        if(fighting>0)new ServerPackets().SendEXPGain(client,fighting);
+                        if(hacking>0)new ServerPackets().SendEXPGain(client,hacking,ServerPackets.ExpGainHackComputer);
+                        client.messageQueue.addRpcMessage(ServerPackets.BuildEXPTotal((uint)account.ExperienceTotal,
+                            fighting>0?ServerPackets.ExpGainFighting:ServerPackets.ExpGainHackComputer));
                         PlayerProgression.ApplyLevelUps(client);
                     }
                 }
