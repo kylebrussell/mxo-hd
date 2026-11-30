@@ -143,6 +143,13 @@ export function crossedEvents(events: AnaEvent[], from: number, to: number, dura
  */
 export class AnimationPlayer {
   private layers: Layer[] = [];
+  /**
+   * docs/PERF.md frame round 2: bumped by every evaluate(), so a consumer can tell the pose changed without comparing
+   * the palette. A settled player (no clip, or one held at the end of a non-looping clip, or stopped at speed 0) skips
+   * update() altogether: doors, booths and other still models no longer re-pose every frame.
+   */
+  poseVersion = 0;
+  private settled = false;
   readonly localT: Float32Array;
   readonly localQ: Float32Array;
   readonly globals: Float32Array;
@@ -174,6 +181,7 @@ export class AnimationPlayer {
   get activeLayers(): { name: string; time: number; weight: number }[] { return this.layers.map((l) => ({ name: l.clip.name, time: l.time, weight: l.weight })); }
 
   play(clip: Clip, o: PlayOptions = {}): void {
+    this.settled = false;
     const top = this.layers[this.layers.length - 1];
     const speed = o.speed ?? 1;
     if (top && top.clip === clip && !o.restart) { top.speed = speed; top.loop = o.loop ?? top.loop; return; }
@@ -186,11 +194,15 @@ export class AnimationPlayer {
     if (layer.onEvent && time === 0) for (const e of clip.events) if (e.time === 0) layer.onEvent(e);
   }
 
-  setSpeed(speed: number): void { const top = this.layers[this.layers.length - 1]; if (top) top.speed = speed; }
+  setSpeed(speed: number): void { const top = this.layers[this.layers.length - 1]; if (top) { top.speed = speed; this.settled = false; } }
 
-  stop(): void { this.layers = []; this.evaluate(); }
+  stop(): void { this.layers = []; this.evaluate(); this.settled = true; }
+
+  /** Nothing left to play: update() won't change the pose until play(), setSpeed() or stop(). */
+  get isSettled(): boolean { return this.settled; }
 
   update(dt: number): void {
+    if (this.settled) return;
     for (const l of this.layers) {
       const from = l.time;
       l.time += dt * l.speed;
@@ -205,9 +217,13 @@ export class AnimationPlayer {
     }
     this.layers = this.layers.filter((l, i) => l.weight > 0 || l.target > 0 || i === this.layers.length - 1);
     this.evaluate();
+    const only = this.layers.length === 1 ? this.layers[0] : undefined;
+    this.settled = !this.layers.length
+      || (!!only && only.weight === 1 && only.target === 1 && ((!only.loop && only.ended) || only.speed === 0));
   }
 
   private evaluate(): void {
+    this.poseVersion++;
     const n = this.rig.bones.length;
     if (!this.layers.length) {
       this.localT.set(this.bindT); this.localQ.set(this.bindQ);
