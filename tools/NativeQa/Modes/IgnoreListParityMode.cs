@@ -33,7 +33,7 @@ public sealed class IgnoreListParityMode : NativeQaMode
             $"Verified outdoor Mara Central NAV: CSR ({CsrX},{Y},{Z}) facing {Friend} ({FriendX},{Y},{Z}). No movement or dev commands needed.",
             $"Type /ignore qafriend (lowercase). Expect 80 e0 -> 80 e1 success with canonical '{Friend}' in the Ignore tab. Type /ignore CSR_Tester -> expect refusal (0x0e000041) and CSR_Tester is NOT added.",
             $"Submit {{\"actor\":\"{Friend}\",\"action\":\"ignore-parity\",\"step\":\"probe-blocked\"}} -> confirm tell, duel, trade, and crew-create from {Friend} are all refused with ZERO popups on CSR.",
-            $"Type /unignore qafriend (lowercase!) -> expect 80 e2 -> 80 e3 success with canonical '{Friend}' and '{Friend}' removed cleanly from the Ignore tab. Then submit {{\"actor\":\"{Friend}\",\"action\":\"ignore-parity\",\"step\":\"probe-unblocked\"}} and confirm CSR receives 'Allowed unignored tell'."
+            $"Open Buddy List -> Ignore tab, right-click '{Friend}', and choose Un-Ignore -> expect 80 e2 -> 80 e3 success with canonical '{Friend}' and '{Friend}' removed cleanly from the Ignore tab. Then submit {{\"actor\":\"{Friend}\",\"action\":\"ignore-parity\",\"step\":\"probe-unblocked\"}} and confirm CSR receives 'Allowed unignored tell'."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)
