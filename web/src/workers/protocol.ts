@@ -18,6 +18,8 @@ export interface InitOptions {
   supportsBC: boolean;
   /** Use the local OPFS cache of derived data (main decides; workers fall back silently if OPFS is missing). */
   cache: boolean;
+  /** docs/PERF.md "Hosted load": the URL of the hosted prebuilt derived data (tools/prebuild.ts), read after OPFS. */
+  derived?: string;
 }
 
 export type Job =

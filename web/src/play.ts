@@ -213,6 +213,7 @@ const items = mountItems({ client: () => client, hud: () => gameHud, avatars: ()
 // ---------------------------------------------------------------- install
 let gfxPanel: SettingsPanel | undefined;
 async function useInstall(fs: InstallFS) {
+  perfMark('installOpen');
   wasm ??= await MxoWasm.load();
   if (!renderer) {
     // [platform] first run on a phone or tablet: Classic preset and a HUD scale that fits (src/platform/device.ts)
@@ -264,7 +265,8 @@ async function useInstall(fs: InstallFS) {
   store = await AssetStore.open(fs);
   // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
   if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
-  pool = openExecutor(fs, renderer.supportsBC, params.has('workers') ? { workers: Number(params.get('workers')) } : {});
+  // docs/PERF.md "Hosted load": &derived=<url> reads prebuilt sector bundles and textures (tools/prebuild.ts) from a host
+  pool = openExecutor(fs, renderer.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: params.get('derived') ?? undefined });
   // the spawn's sectors (priority = distance, < 1500) and their textures (d / 4 + 100) first, alone (src/workers/pool.ts)
   { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
   if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
@@ -302,6 +304,7 @@ async function useInstall(fs: InstallFS) {
   defaultLighting ??= structuredClone(renderer.lighting);
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
+  perfMark('installReady');
 }
 
 // ---------------------------------------------------------------- login → character select → world
@@ -2116,10 +2119,13 @@ gpuCheck.then((g) => {
   if (!g.ok) { showFatal(webgpuMessage(g)); log(`WebGPU unavailable: ${g.detail}`); }
   else if (splashEnabled(params)) void showSplash({ install: () => store?.fs });
 });
-fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
+// docs/PERF.md "Hosted load": ?assets=<url> reads the install from a hosted copy (a CDN; tools/cdn-serve.mjs locally)
+// instead of the dev server's /install/ route.
+const installBase = params.get('assets') ?? '/install/';
+fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
   if (!r.ok) return;
   if (!(await gpuCheck).ok) return;
-  await useInstall(new HttpRangeFS());
+  await useInstall(new HttpRangeFS(installBase));
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
