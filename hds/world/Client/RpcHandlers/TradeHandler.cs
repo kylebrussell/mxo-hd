@@ -24,6 +24,12 @@ namespace hds
 
         internal static int ActiveSessionCount => System.Threading.Volatile.Read(ref activeSessionCount);
 
+        internal static bool HasActiveSession(WorldClient client)
+        {
+            if (client == null) return false;
+            lock (TradeLock) return Sessions.ContainsKey(client);
+        }
+
         private static bool IsDead(WorldClient client) => client.playerData.isDead || client.playerData.duelDeath;
 
         private static bool IsInWorld(WorldClient client) =>

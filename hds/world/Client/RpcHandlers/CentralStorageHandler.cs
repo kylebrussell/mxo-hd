@@ -139,6 +139,7 @@ namespace hds
         {
             Output.WriteDebugLog("[CENTRAL STORAGE] " + what + " refused: " + CentralStorage.NameOf(status));
             new ServerPackets().sendSystemChatMessage(client, "You can't do that: " + CentralStorage.Describe(status) + ".", "BROADCAST");
+            client.FlushQueue();
         }
 
         /// <summary>
@@ -174,6 +175,7 @@ namespace hds
                 Output.WriteDebugLog("[CENTRAL STORAGE] Recycle rolled back: "+e.Message);
                 new ServerPackets().sendSystemChatMessage(client,
                     "The recycle could not be completed. Your item and information were kept.", "BROADCAST");
+                client.FlushQueue();
             }
         }
     }
