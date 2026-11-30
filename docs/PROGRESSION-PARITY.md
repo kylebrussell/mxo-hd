@@ -262,14 +262,15 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 
 - `MaxLevel` is 50 ([PlayerProgression.cs:14](../hds/world/Structures/PlayerProgression.cs)). `LevelForExperience` stops there.
 - XP keeps accumulating, and `80 e5` is still sent.
-- The `characters.exp` column is a signed `int(11)` ([reality_hd.sql:72](../SQL/reality_hd.sql)). `GrantExperience` doesn't bound the total, so a level-50 grind can overflow the column.
+- The `characters.exp` column is a signed `int(11)` ([reality_hd.sql:72](../SQL/reality_hd.sql)). `PlayerRewards.GrantExperience` caps the total at 2,147,483,647, which is OURS. A gain is credited only up to the cap, and past it nothing is sent or saved.
 
 **Tests.**
 
 - Unit: `PlayerProgressionTests` (the level-50 threshold).
-- Headless: `level-fifty-seed-moves`, `attribute-allocation-authority` (49 points).
+- Unit: `ExperienceCapTests`.
+- Headless: `level-fifty-seed-moves`, `attribute-allocation-authority` (49 points), `level-curve-to-fifty`, `experience-total-cap`.
 
-**Status: partial.** The level cap holds. The XP total is unbounded, and the level-50 gain presentation differs from retail.
+**Status: partial.** The level cap and the saved total hold. The level-50 gain presentation differs from retail: retail sent no `80 e5`, and the gain field carried an unexplained constant.
 
 ## Dev fixture
 
@@ -283,6 +284,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | `killshare [npc level] [rank]` | Pays a kill this player dealt all the damage for, through the team-share path. |
 | `unsync` | Forgets the nearest hardline, so the next Synchronize there is a new discovery. It also prints what that will pay. The stock booth offers Synchronize only for a hardline missing from the login list, so this needs HardlineUploadRequired on (the `progression` mode sets it) and a relog. |
 | `lock`, `panel` | Spawns a locked Wall Safe or a Security Panel at the player's feet, and prints what Pick Lock or Disable will pay. NativeQa mode `progression-devices` has the abilities and tools. |
+| `nearcap` | Raises XP to one short of the saved-total cap. |
 | `info <amount>` | Grants Info for training. |
 
 ## Status
@@ -307,4 +309,4 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | Tree unlocks and prerequisites | done | `ability-acquisition`, `ability-load-prerequisites` |
 | Hardline booth upload, load and training | partial (client-gated) | `booth-lifecycle-parity`, `hardline-upload-atomic` |
 | Reputation from missions | partial | `organization-reputation` |
-| Level cap | partial | `level-fifty-seed-moves` |
+| Level cap | partial (total capped; level-50 gain presentation differs) | `level-curve-to-fifty`, `experience-total-cap` |
