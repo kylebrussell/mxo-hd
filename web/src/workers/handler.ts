@@ -97,11 +97,14 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
             const key = `tex-${(rid >>> 0).toString(16)}-${o.supportsBC ? 'bc' : 'rgba'}`;
             try {
               const hit = cache ? await cache.get(key) : null;
-              if (hit) { out.push(decodeTextureBlob(hit)); return; }
+              // docs/PERF.md "Hosted load": an empty entry says the install has no such texture (or it doesn't decode),
+              // so a worker with prebuilt data doesn't open the install to find that out
+              if (hit) { if (hit.length) out.push(decodeTextureBlob(hit)); return; }
               const ctx = await open();
-              if (!ctx.store.has(rid)) return;
+              if (!ctx.store.has(rid)) { if (cache) void cache.put(key, new Uint8Array(0)); return; }
               const t = decodeTexture(rid, await ctx.store.read(rid), o.supportsBC, ctx.wasm);
-              if (t) { out.push(t); if (cache) void cache.put(key, encodeTexture(t)); } // written after the reply (docs/PERF.md)
+              if (cache) void cache.put(key, t ? encodeTexture(t) : new Uint8Array(0)); // written after the reply (docs/PERF.md)
+              if (t) out.push(t);
             } catch { /* unreadable texture: the renderer keeps its fallback */ }
           }));
           const transfer = [...new Set(out.flatMap(textureTransfer))];

@@ -56,6 +56,15 @@ describe('hosted derived data', () => {
     await expect(h.run({ type: 'ext', sector: { index: 4 } as any, tier: 0, params: params[0], metr })).rejects.toThrow();
   });
 
+  it('takes an empty texture entry as "not in the install" without opening it', async () => {
+    const store = new MapStore();
+    store.m.set('tex-2b-bc', new Uint8Array(0));
+    const h = await createHandler({ fs: new MemoryFS(), supportsBC: true, cache: store, lazy: true });
+    const t = await h.run({ type: 'textures', rids: [0x2b] });
+    expect(t.result.type === 'textures' && t.result.textures.length).toBe(0);
+    expect(() => h.ctx).toThrow();
+  });
+
   it('keeps the tier params the world used', () => {
     expect(tierParams({ near: 6000, lodBias: 1 })).toEqual([DEFAULT_TIERS[0], { ...DEFAULT_TIERS[1], lodDistance: 6000 }, DEFAULT_TIERS[2]]);
   });

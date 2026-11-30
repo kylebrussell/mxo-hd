@@ -633,17 +633,27 @@ async function loadNav(sectors: SectorInfo[]) {
     if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
     navInFlight.add(s.index);
     try {
+      // docs/PERF.md "Hosted load": the sector's .nav, .sidi, .sid and .sidgo are asked for at once and each read once
+      // (one after another they were six round trips before control, the .sidi twice).
+      const src = sectorReads(store!, [s.nav, s.sidi, s.sid, s.sidg]);
       // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
-      const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache, { serverShift: false });
+      const l = await loadSectorNav(src, s, parseNav(await src.read(s.nav)).regions, inavCache, { serverShift: false });
       if (tok.stale()) return;
       // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
       nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
-      await objects?.addSector(s);
+      await objects?.addSector(s, src.read);
       if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s.index); }
   }));
   return n;
+}
+
+/** These records read now and in parallel, each once; other rids go to the store as usual. */
+function sectorReads(st: AssetStore, rids: number[]) {
+  const reads = new Map<number, Promise<Uint8Array>>();
+  for (const r of rids) if (r && st.has(r) && !reads.has(r)) { const p = st.read(r); p.catch(() => {}); reads.set(r, p); }
+  return { has: (rid: number) => st.has(rid), read: (rid: number) => reads.get(rid) ?? st.read(rid) };
 }
 
 const inavCache = new Map<number, Promise<NavPolygon[] | null>>();
