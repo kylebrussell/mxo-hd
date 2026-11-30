@@ -170,9 +170,20 @@ namespace hds
         /// </summary>
         public static void ProcessToggle(WorldClient client)
         {
+            if (client?.playerData == null || client.playerInstance == null ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() || client.playerData.worldChangePending)
+            {
+                return;
+            }
             if (ServerMode != PvpRules.ModeHostile)
             {
                 client.messageQueue.addRpcMessage(DuelPackets.BuildSystemString(WrongServerTypeString));
+                client.FlushQueue();
+                return;
+            }
+            if (client.playerData.getDistrictId() == (uint)MxOLocations.TUTORIAL || ModeFor(client) == PvpRules.ModeOff)
+            {
+                new ServerPackets().sendSystemChatMessage(client, "You cannot change your PvP flag in this area.", "SYSTEM");
                 client.FlushQueue();
                 return;
             }
@@ -180,11 +191,14 @@ namespace hds
             {
                 new ServerPackets().sendSystemChatMessage(client, "Above level " + MaxSafeLevel + " you are always open to PvP here.", "SYSTEM");
                 Set(client, true);
+                client.FlushQueue();
                 return;
             }
-            if (client.playerData.isDead || CombatManager.GetHandler(client).isCombatRunning)
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.duelId != 0 ||
+                CombatManager.GetHandler(client).isCombatRunning)
             {
                 new ServerPackets().sendSystemChatMessage(client, "You can't change your PvP flag during a fight.", "SYSTEM");
+                client.FlushQueue();
                 return;
             }
             Set(client, !client.playerData.pvpFlag);

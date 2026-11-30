@@ -30,8 +30,14 @@ namespace hds
 
         public void processWhereamiCommand(ref byte[] packet)
         {
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerInstance == null)
+            {
+                return;
+            }
+
             double x = 0; double y = 0; double z = 0;
-            byte[] Ltvector3d = Store.currentClient.playerInstance.Position.getValue();
+            byte[] Ltvector3d = client.playerInstance.Position.getValue();
             NumericalUtils.LtVector3dToDoubles(Ltvector3d, ref x, ref y, ref z);
 
             byte[] xPos = NumericalUtils.floatToByteArray((float)x, 1);
@@ -39,7 +45,7 @@ namespace hds
             byte[] zPos = NumericalUtils.floatToByteArray((float)z, 1);
 
             ServerPackets serverpacket = new ServerPackets();
-            serverpacket.sendWhereami(Store.currentClient, xPos, yPos, zPos);
+            serverpacket.sendWhereami(client, xPos, yPos, zPos);
         }
 
         /// <summary>
