@@ -411,6 +411,19 @@ namespace hds
         private readonly object deathLock = new object();
         private readonly object combatSync = new object();
         private readonly object hitSync = new object();
+        /// <summary>Health each player (by charId) took off this NPC since it spawned: experience.ComputeExperience's playerDamage.</summary>
+        private readonly System.Collections.Generic.Dictionary<uint, long> damageBy = new System.Collections.Generic.Dictionary<uint, long>();
+
+        /// <summary>The damage ledger for the kill reward, emptied so a later life starts clean.</summary>
+        internal System.Collections.Generic.Dictionary<uint, long> TakeDamageLedger()
+        {
+            lock (hitSync)
+            {
+                var ledger = new System.Collections.Generic.Dictionary<uint, long>(damageBy);
+                damageBy.Clear();
+                return ledger;
+            }
+        }
         private readonly System.Collections.Generic.HashSet<WorldClient> combatants = new System.Collections.Generic.HashSet<WorldClient>();
         private double nextRetaliation;
         private bool lastRetaliationAgainstPet;
@@ -486,6 +499,7 @@ namespace hds
         /// <summary>Back to life at the spawn point with full health, for a respawn after death.</summary>
         public void ResetForRespawn()
         {
+            lock (hitSync) damageBy.Clear();
             healthC = healthM;
             is_dead = false;
             is_lootable = false;
@@ -793,7 +807,7 @@ namespace hds
             }
         }
 
-        public void HitEnemyWithDamage(ushort hitValue, uint hitFxId)
+        public void HitEnemyWithDamage(ushort hitValue, uint hitFxId, WorldClient attacker = null)
         {
             lock (hitSync)
             {
@@ -806,6 +820,9 @@ namespace hds
                 else
                     healthC -= hitValue;
                 hitCounter++;
+                uint attackerId = attacker?.playerData?.getCharID() ?? 0;
+                if (attackerId != 0 && before > healthC)
+                    damageBy[attackerId] = (damageBy.TryGetValue(attackerId, out long dealt) ? dealt : 0) + (before - healthC);
                 if (before != healthC && TimedEffects.TryGetMobEffects(this, out var mobEffects) && mobEffects.Effects.HasActiveEffects)
                     TimedEffects.HealthChanged(mobEffects, before - healthC, healthC < healthM);
 

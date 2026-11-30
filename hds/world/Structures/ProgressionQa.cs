@@ -14,7 +14,7 @@ namespace hds
     /// </summary>
     public static class ProgressionQa
     {
-        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | info <amount>";
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | info <amount>";
 
         /// <summary>
         /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
@@ -119,6 +119,23 @@ namespace hds
                     Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " kill npc level " + npcLevel + " gain " + killGain);
                     PlayerRewards.GrantExperience(client, killGain);
                     Notice(client, "Kill XP for a level " + npcLevel + " weakling at level " + level + ": " + killGain + ".");
+                    return true;
+
+                case "killshare":
+                    // A kill where this player dealt all the damage, paid through the real team-share path: teammates in
+                    // range of this player get their split of the group bonus, exactly as for an open-world NPC here.
+                    int shareLevel = level;
+                    if (words.Length > 3 || (words.Length == 3 &&
+                        (!int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out shareLevel) || shareLevel < 1 || shareLevel > 255)))
+                    {
+                        break;
+                    }
+                    double hx = 0, hy = 0, hz = 0;
+                    NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref hx, ref hy, ref hz);
+                    var awards = KillShares.Pay(client, new Dictionary<uint, long> { [data.getCharID()] = 1 }, shareLevel,
+                        data.getDistrictId(), hx, hy, hz);
+                    Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " killshare npc level " + shareLevel + " paid " + KillShares.Describe(awards));
+                    Notice(client, "Kill share for a level " + shareLevel + " weakling: " + KillShares.Describe(awards) + ".");
                     return true;
 
                 case "info":

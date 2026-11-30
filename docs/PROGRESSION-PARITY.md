@@ -24,20 +24,22 @@ x 5 x (level - 1)    (level 1 counts as 2; XPKnob 1)
 
 Kills by an owned NPC (a simulacrum) give 0. The rank constants are console variables. Weakling 67 and Tough 135 fit all 15 captured kill rewards exactly. `ComputeGroupBonus` multiplies a team member's experience by 1.2, 1.5, 1.6, 1.75 or 2.1 for teams of 2 to 6.
 
-**Server.** [KillExperience.cs:25](../hds/world/Structures/KillExperience.cs) implements the solo formula. [CombatHandler.cs:1101](../hds/world/Client/RpcHandlers/CombatHandler.cs) `RewardNpcDefeatCore` awards it to the player who landed the kill, through `PlayerRewards.GrantExperience` ([MissionRuntime.cs:1941](../hds/world/Structures/MissionRuntime.cs)). The rewards are `80 e6` (gain, type 01), then `80 e5` (total), then the level-up check. Tutorial fights give nothing, as in retail.
+**Server.** [KillExperience.cs:25](../hds/world/Structures/KillExperience.cs) implements the solo formula. [CombatHandler.cs:1101](../hds/world/Client/RpcHandlers/CombatHandler.cs) `RewardNpcDefeatCore` pays it through `PlayerRewards.GrantExperience` ([MissionRuntime.cs:1941](../hds/world/Structures/MissionRuntime.cs)). The rewards are `80 e6` (gain, type 01), then `80 e5` (total), then the level-up check. Tutorial fights give nothing, as in retail.
 
-Three parts of the formula are not applied:
+Open-world kills are shared by [KillShares.cs](../hds/world/Structures/KillShares.cs). Every NPC keeps a ledger of the health each player took off it ([Mob.cs](../hds/world/Structures/Mob.cs) `HitEnemyWithDamage`). A simulacrum's damage counts for its owner. At death, each player's share is their damage over the total.
+
+A team's damage is pooled. That share, times `GroupBonus` for the teammates who receive it, is split evenly between them, each at their own level. A teammate receives a share if they dealt damage, or if they are alive in the district within 100 m. Three choices here are OURS: the pooling, the even split and the range. The engine code that called `ComputeGroupBonus` is not in the scripts. Kills inside a mission still go through the mission checkpoint.
+
+One part of the formula is still not applied:
 
 - Every NPC is a weakling. NPC data has no rank, so Tough and Boss are never used.
-- The damage share is always 1. The player who lands the killing blow gets everything.
-- `KillExperience.GroupBonus` ([KillExperience.cs:47](../hds/world/Structures/KillExperience.cs)) is never called. Teammates get nothing for an open-world kill; only a teammate's mission progress is credited ([CombatHandler.cs:1084](../hds/world/Client/RpcHandlers/CombatHandler.cs)).
 
 **Tests.**
 
-- Unit: `KillExperienceTests`.
-- Headless: `open-world-first-level` (two real Chopper Runner kills take level 1 to 2), `earned-level-three` and `earned-level-four` (one real kill crosses the threshold, then a relog), `captured-rewards-17` and `captured-rewards-50`.
+- Unit: `KillExperienceTests`, `KillSharesTests`.
+- Headless: `team-kill-share` (a team of two shares a real kill; a bystander gets nothing), `open-world-first-level` (two real Chopper Runner kills take level 1 to 2), `earned-level-three` and `earned-level-four` (one real kill crosses the threshold, then a relog), `captured-rewards-17` and `captured-rewards-50`.
 
-**Status: partial.** Solo weakling kills are done. Team share and group bonus are a gap. Rank is a gap blocked on data: no NPC rank source has been recovered.
+**Status: partial.** Solo weakling kills, the damage share and the team share are done (`team-kill-share`). Rank is a gap blocked on data: no NPC rank source has been recovered.
 
 ### 1.2 Missions
 
@@ -260,14 +262,22 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 
 ## Dev fixture
 
-The next PR adds a dev-only `?progression` command (MXO_DEV_COMMANDS=1). It sets up each step for a native check in a couple of minutes.
+`?progression` needs MXO_DEV_COMMANDS=1 and refuses charId 2. It sets up each step for a native check in a couple of minutes, and every grant goes through the ordinary paths. NativeQa mode `progression` starts CSR110 as a fresh level 1 character at Mara Central.
+
+| Command | Effect |
+|---|---|
+| `status` | Shows level, XP, the next threshold, attribute points by level, memory capacity and Info. |
+| `nearlevel <N>` | Raises XP to one short of level N. |
+| `kill [npc level]` | Grants a solo weakling kill. |
+| `killshare [npc level]` | Pays a kill this player dealt all the damage for, through the team-share path. |
+| `info <amount>` | Grants Info for training. |
 
 ## Status
 
 | Path | Status | Proof |
 |---|---|---|
 | Kill XP, solo weakling | done | `open-world-first-level`, `earned-level-three/four` |
-| Kill XP, team share and group bonus | gap | none |
+| Kill XP, damage share, team share and group bonus | done (OURS pooling, split and range) | `team-kill-share` |
 | Kill XP, Tough/Boss rank | gap (no rank data) | none |
 | Mission XP and Info | partial (OURS amounts) | `mission-rewards-*`, chain scenarios |
 | Tutorial XP | done | tutorial scenarios |
