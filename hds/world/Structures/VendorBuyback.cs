@@ -100,8 +100,10 @@ namespace hds
             {Data=client.playerData;Character=Data.getCharID();World=Data.worldGeneration;Life=Data.lifeGeneration;Epoch=client.TransportFence.Capture();Vendor=Data.activeVendor;}
             internal bool Current(WorldClient client)=>ReferenceEquals(client.playerData,Data)&&Data.getCharID()==Character&&
                 Data.worldGeneration==World&&Data.lifeGeneration==Life&&client.TransportFence.Capture()==Epoch&&
-                client.Alive&&!Data.waitForRPCShutDown&&!Data.worldChangePending&&Data.getOnWorld()&&
-                ReferenceEquals(Data.activeVendor,Vendor)&&Vendor!=null&&Vendor.metrId==Data.getDistrictId()&&Data.activeVendorGeneration==World;
+                client.Alive&&!Data.waitForRPCShutDown&&!Data.worldChangePending&&Data.getOnWorld()&&!Data.DistrictIsLA()&&
+                !Data.isDead&&!Data.duelDeath&&!Data.isJackoutInProgress&&!CombatManager.GetHandler(client).isCombatRunning&&
+                ReferenceEquals(Data.activeVendor,Vendor)&&Vendor!=null&&Vendor.metrId==Data.getDistrictId()&&
+                Data.activeVendorGeneration==World&&VendorHandler.IsWithinSessionRange(client);
             internal bool Publish(WorldClient client,Result result,byte[][] packets)
             {
                 bool published=false;

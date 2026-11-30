@@ -87,6 +87,7 @@ namespace hds
             CancelEmergencyJackout(client, notify: false);
             DuelHandler.OnUnavailable(client);
             SubwayHandler.OnDisconnect(client);
+            VendorHandler.ClearSession(client);
             client.playerData.elevatorPanel = null;
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);
@@ -367,6 +368,7 @@ namespace hds
             CancelEmergencyJackout(client, notify: false);
             DuelHandler.OnUnavailable(client);
             SubwayHandler.OnDisconnect(client);
+            VendorHandler.ClearSession(client);
             client.playerData.elevatorPanel = null;
             SaveNearestHardlineAsLocation(client);
             EmoteHandler.ClearEmoteStance(client);

@@ -9,10 +9,33 @@ namespace hds
     public partial class ServerPackets 
     {
 
-        public void SendVendorWindow(WorldClient client, Vendor vendor)
+        public void SendVendorWindow(WorldClient client, Vendor vendor, StaticWorldObject merchant = null)
         {
+            if (client?.playerData == null || client.playerInstance == null || vendor == null)
+            {
+                return;
+            }
+
+            byte[] posBytes = client.playerInstance.Position.getValue();
+            double px = 0, py = 0, pz = 0;
+            NumericalUtils.LtVector3dToDoubles(posBytes, ref px, ref py, ref pz);
+
             client.playerData.activeVendor = vendor;
             client.playerData.activeVendorGeneration = client.playerData.worldGeneration;
+            client.playerData.activeVendorHasAnchor = true;
+            if (merchant != null)
+            {
+                client.playerData.activeVendorAnchorX = merchant.pos_x;
+                client.playerData.activeVendorAnchorY = merchant.pos_y;
+                client.playerData.activeVendorAnchorZ = merchant.pos_z;
+            }
+            else
+            {
+                client.playerData.activeVendorAnchorX = px;
+                client.playerData.activeVendorAnchorY = py;
+                client.playerData.activeVendorAnchorZ = pz;
+            }
+
             PacketContent pak = new PacketContent();
             pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_VENDOR_OPEN,0);
             pak.AddByteArray(new byte[]{0x7c, 0xad, 0xd9, 0x43});
@@ -21,7 +44,7 @@ namespace hds
             // are 60/72/100/200/208/480/760 bytes. Whether the position block here should carry the
             // vendor's position or the player's stayed UNRESOLVED during decoding; we keep emitting
             // the player position (current behavior) pending a definitive capture.
-            pak.AddByteArray(Store.currentClient.playerInstance.Position.getValue());
+            pak.AddByteArray(posBytes);
             pak.AddByteArray(new byte[]{0x20,0x00}); // Always 20 00 (i think its an offset)
 
             pak.AddUint16((UInt16)vendor.items.Length,1);
@@ -32,6 +55,7 @@ namespace hds
             //pak.addHexBytes("7cadd94300000000a0b7f6c000000000003c9440000000000051c8c020000a0000140080002000800018008000040080002c008000f41180009806800090078000c4068000640680");
 
             client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            client.FlushQueue();
         }
 
         /// <summary>

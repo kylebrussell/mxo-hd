@@ -311,6 +311,8 @@ namespace hds
             EmoteHandler.ClearEmoteStance(accepter, playAnimation: true);
             TradeHandler.Abort(challenger);
             TradeHandler.Abort(accepter);
+            VendorHandler.ClearSession(challenger);
+            VendorHandler.ClearSession(accepter);
             SetDuelId(challenger, duel.ChallengerId);
             SetDuelId(accepter, duel.AccepterId);
             Send(challenger, DuelPackets.BuildBegin(targetForChallenger));
