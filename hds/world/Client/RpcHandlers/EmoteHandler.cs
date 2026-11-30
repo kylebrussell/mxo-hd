@@ -473,6 +473,37 @@ namespace hds
             AnimationPackets.Own(Next(client, AnimationPackets.KindPlain, Stance(client), null), 0,
                 (UInt32)(TimeUtils.GetSimTimeSeconds() * 1000)), false);
 
+        /// <summary>Declines any pending paired emote request to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
+        internal static bool DeclinePendingFrom(WorldClient ignorer, string ignoredHandle)
+        {
+            if (ignorer == null || string.IsNullOrEmpty(ignoredHandle)) return false;
+            List<Request> cancelled = null;
+            lock (Sync)
+            {
+                for (int i = Requests.Count - 1; i >= 0; i--)
+                {
+                    Request r = Requests[i];
+                    if (r.Target == ignorer && r.Requester != null &&
+                        string.Equals(SocialHandler.HandleOf(r.Requester), ignoredHandle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        cancelled ??= new List<Request>();
+                        cancelled.Add(r);
+                        Requests.RemoveAt(i);
+                    }
+                }
+            }
+            if (cancelled == null) return false;
+            foreach (Request r in cancelled)
+            {
+                if (r.Requester.playerData != null && r.Requester.playerData.getOnWorld())
+                {
+                    SocialHandler.Send(r.Requester, AnimationPackets.EmoteAnswer(ResultIgnoring, r.EmoteId,
+                        Seen(r.Requester, r.Target), 0, true));
+                }
+            }
+            return true;
+        }
+
         /// <summary>A player left the world: their requests go, and any requester waiting on them hears the refusal.</summary>
         public static void PlayerLeftWorld(WorldClient client)
         {

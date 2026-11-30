@@ -599,6 +599,30 @@ namespace hds
             }
         }
 
+        /// <summary>Declines any pending Crew or Faction invitations to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
+        internal static void DeclinePendingInvitesFrom(WorldClient ignorer, string ignoredHandle)
+        {
+            if (ignorer == null || string.IsNullOrEmpty(ignoredHandle)) return;
+            string myHandle = HandleOf(ignorer);
+            if (string.IsNullOrEmpty(myHandle)) return;
+            DateTime now = DateTime.UtcNow;
+            foreach (byte groupType in new[] { SocialPackets.GroupCrew, SocialPackets.GroupFaction })
+            {
+                PendingInvite invite = Groups.TakeInvite(myHandle, groupType, ignoredHandle, now);
+                if (invite == null) continue;
+                WorldClient inviter = FindOnlineByCharId(invite.InviterCharId);
+                if (inviter == null) continue;
+                if (invite.FromCrewCreation)
+                {
+                    Send(inviter, SocialPackets.CrewCreated(0, invite.GroupName, invite.Org, SocialPackets.CrewCreateDeclined));
+                }
+                else
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.InviteDeclinedCode(groupType), myHandle));
+                }
+            }
+        }
+
         private static void JoinTeam(WorldClient invitee, PendingInvite invite)
         {
             LiveTeam team = Groups.FindTeamOf(invite.InviterCharId);

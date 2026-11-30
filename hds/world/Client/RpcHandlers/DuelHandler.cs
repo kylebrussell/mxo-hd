@@ -625,6 +625,33 @@ namespace hds
             DuelBot.OnDuelOver(other);
         }
 
+        /// <summary>Declines any pending duel challenge to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
+        internal static bool DeclinePendingFrom(WorldClient ignorer, string ignoredHandle)
+        {
+            if (ignorer == null || string.IsNullOrEmpty(ignoredHandle)) return false;
+            List<Challenge> matched = null;
+            lock (Sync)
+            {
+                for (int i = Challenges.Count - 1; i >= 0; i--)
+                {
+                    Challenge c = Challenges[i];
+                    if (c.Target == ignorer && c.Challenger != null &&
+                        string.Equals(SocialHandler.HandleOf(c.Challenger), ignoredHandle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched ??= new List<Challenge>();
+                        matched.Add(c);
+                        Challenges.RemoveAt(i);
+                    }
+                }
+            }
+            if (matched == null) return false;
+            foreach (Challenge c in matched)
+            {
+                Answer(c.Challenger, ignorer, accepts: false);
+            }
+            return true;
+        }
+
         internal static int DeclinedCooldownCount
         {
             get { lock (Sync) return DeclinedAt.Count; }
