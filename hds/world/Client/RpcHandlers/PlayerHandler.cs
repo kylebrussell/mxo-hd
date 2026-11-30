@@ -483,6 +483,29 @@ namespace hds
                 "TARGET CHANGE For ViewID " + viewId.ToString() + " AND SPAWN ID : " + spawnId.ToString(), "MODAL");
         }
         
+        internal static string GetLoadoutRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot change loaded abilities while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot change loaded abilities right now.";
+            }
+
+            return null;
+        }
+
         public void ProcessLoadAbility(ref byte[] packet)
         {
             if (!AbilityProgression.TryParseLoadout(packet, out bool unload, out List<AbilityProgression.LoadoutEntry> entries))
@@ -492,6 +515,17 @@ namespace hds
             }
 
             WorldClient client=Store.currentClient;
+            string lifecycleRefusal = GetLoadoutRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (lifecycleRefusal != null)
+            {
+                new ServerPackets().sendSystemChatMessage(client, lifecycleRefusal, "BROADCAST");
+                client.FlushQueue();
+                return;
+            }
             lock (client.playerData.craftingSync)
             {
                 AbilityCastInterrupts.FinishDue(client, TimeUtils.GetSimTimeSeconds());
