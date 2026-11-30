@@ -819,6 +819,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     let inDrawables = 0;
     for (const v of Object.values(parts)) inDrawables += v;
     parts.chain = performance.now() - tFrame - inDrawables;
+    // the host's own steps (their drawables' time removed where they call drawables: shadows, scene, post's motion)
+    for (const [k, v] of Object.entries(host.parts)) parts['host.' + k] = v;
     this.lastParts = parts;
     this.fovY = host.lastFovY;
     this.lastViewProj = host.lastViewProj;
