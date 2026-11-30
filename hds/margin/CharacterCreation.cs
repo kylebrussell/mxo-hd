@@ -78,9 +78,13 @@ namespace hds
             var hair=a[3]==0?new NewRSIItem{type="HAIR",gender=body.gender,internalId=0}:part("HAIR",(ushort)a[3]);
             var head=part("HEAD",(ushort)a[2]);
             if(body==null||hair==null||head==null||body.type!="BODY"||hair.type!="HAIR"||head.type!="HEAD"||body.gender>1||hair.gender!=body.gender||head.gender!=body.gender)return false;
-            if(a[0]>31||a[4]>31||a[5]>7||a[6]>15||a[7]>7)return false; // Existing RSI wire widths, no masked truncation.
+            if(a[0]>31||a[4]>31||a[5]>7||a[7]>7)return false; // Existing RSI wire widths, no masked truncation.
+            // FacialHairID (body+25) is a FACIAL_HAIR descriptor like head/hair, not a packed ordinal: the stock 7.6005 client
+            // sends 102 for a male's "none" (104, 106 for styles). A female sends 0, kept as ordinal0 (her table's first entry).
+            int facialDetail=a[6]==0?0:CharacterAppearance.FacialDetailOrdinal((ushort)a[6],body.gender==1);
+            if(facialDetail<0)return false;
             var rsi=new Dictionary<string,int>{["body"]=body.internalId,["sex"]=body.gender,["face"]=head.internalId,["hair"]=hair.internalId,
-                ["haircolor"]=(int)a[4],["tattoo"]=(int)a[5],["facialdetail"]=(int)a[6],["facialdetailcolor"]=(int)a[7],["skintone"]=(int)a[0]};
+                ["haircolor"]=(int)a[4],["tattoo"]=(int)a[5],["facialdetail"]=facialDetail,["facialdetailcolor"]=(int)a[7],["skintone"]=(int)a[0]};
             int[] indices={8,9,10,11,12,13,14,15};ushort[] slots={97,98,99,100,101,102,103,104};
             string[] names={"hat","glasses","shirt","gloves","coat","pants","leggins","shoes"};
             string[] types={"1950892361","2001027401","1750286665","1816609097","2001682761","1397768521","1733050697","2001092937"};
