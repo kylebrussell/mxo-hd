@@ -60,8 +60,12 @@ public static partial class Scenarios
         var success = await founder.WaitForRpcAsync("80 85 ?? ?? ?? ?? 0d 00 01 00 00 00 00");
         uint crew = BitConverter.ToUInt32(success.Bytes, 2);
         Check.That(crew != 0, "The same name yields a new crew id");
-        await founder.WaitForRpcAsync($"80 86 {Le(founder.CharId)} {Le(crew)}");
+        var joined = await founder.WaitForRpcAsync($"70 02 {Le(accepted.CharId)} 09 00 00");
+        Check.That(joined.Bytes.Skip(9).SequenceEqual(Sized(accepted.Handle)),
+            "Founder receives 70 02 for the joining invitee instead of a duplicate 80 86");
         await accepted.WaitForRpcAsync($"80 86 {Le(accepted.CharId)} {Le(crew)}");
+        Check.Equal(0, founder.Received($"80 86 {Le(founder.CharId)} {Le(crew)}").Count,
+            "Founder does not receive 80 86 after 80 85 (avoids duplicate captain row in stock ViewCrew)");
         Check.Equal(1L, await db.LongAsync($"SELECT COUNT(*) FROM crews WHERE id={crew} AND crew_name='{CrewFoundingName}' " +
             $"AND master_player_handle='{founder.Handle}' AND org=1 AND faction_id=0 AND deleted_at IS NULL"),
             "The selected organisation and captain persist");

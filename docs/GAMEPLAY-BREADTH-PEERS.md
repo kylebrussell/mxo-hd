@@ -185,7 +185,8 @@ together. The crew creation window receives `80 85` with status
 the pending state and displays “Crew could not be created (error =
 ERROR).” for the `LT_ERROR` value registered at `627bfb10`. The server
 gives both players a specific chat refusal. Success sends `80 85` and
-the committed roster.
+`70 02` (for the joining invitee) to the founder, and `80 86` to the
+invitee.
 
 Use `crew-founding-atomic`. From **Crew > Modify**, enter
 **QARetryCrew**, tick Zion, use `/target QAFriend` and click Recruit. Send
