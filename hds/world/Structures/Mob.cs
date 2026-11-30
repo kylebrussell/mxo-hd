@@ -812,6 +812,32 @@ namespace hds
                 var hitPacket = new PacketContent();
                 hitPacket.AddByteArray(BuildHitUpdate(healthC, hitFxId, (byte)hitCounter));
                 Store.world.SendViewUpdateToClientsWhoHasMobSpawned(hitPacket, this);
+                if (healthC > 0 && healthC < healthM) MobHealthRegen.Hit(this, TimeUtils.GetSimTimeSeconds());
+            }
+        }
+
+        /// <summary>
+        /// Raises health from <paramref name="expected"/> to <paramref name="next"/> unless a hit or death got there
+        /// first, and returns the view update (<c>04 80 80 80 40 &lt;health&gt;</c>, retail's form for a rise).
+        /// </summary>
+        /// <summary>Dev fixture: sets a living NPC's health (1..max) and returns its health-only view update.</summary>
+        internal byte[] SetLivingHealth(ushort health)
+        {
+            lock (hitSync)
+            {
+                if (is_dead || healthC == 0 || healthM == 0) return null;
+                healthC = Math.Max((ushort)1, Math.Min(health, healthM));
+                return BuildHitUpdate(healthC, 0, 0);
+            }
+        }
+
+        internal byte[] Regenerate(ushort expected, ushort next)
+        {
+            lock (hitSync)
+            {
+                if (is_dead || healthC == 0 || healthC != expected || next <= healthC) return null;
+                healthC = Math.Min(next, healthM);
+                return BuildHitUpdate(healthC, 0, 0);
             }
         }
 
