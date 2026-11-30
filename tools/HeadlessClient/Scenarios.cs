@@ -564,6 +564,7 @@ public static partial class Scenarios
         new Scenario("pvp-opponents-entry", PvpOpponentsEntry, PvpOpponentsFixture.Environment),
         new Scenario("pvp-flag-abilities", PvpFlagAbilities, StillNpcs),
         new Scenario("duel-to-defeat", DuelToDefeat, StillNpcs),
+        new Scenario("duel-challenge-parity", DuelChallengeParity, StillNpcs),
         new Scenario("nativeqa-duel-helper", NativeQaDuelHelper, new Dictionary<string,string>(StillNpcs){["MXO_PVP_SERVER"]="0",["MXO_DEV_COMMANDS"]="0"}),
         new Scenario("duel-decline-surrender-and-distance", DuelDeclineSurrenderAndDistance, StillNpcs),
         new Scenario("duelbot-duels", DuelBotDuels, StillNpcs),
