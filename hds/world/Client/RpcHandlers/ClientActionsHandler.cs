@@ -119,7 +119,7 @@ namespace hds
         }
         public static void Pill(WorldClient client, byte[] body)
         {
-            if (body?.Length != 2) return;
+            if (client?.playerData == null || client.playerData.worldChangePending || body?.Length != 2) return;
             ushort slot = BitConverter.ToUInt16(body, 0);
             if (slot < 1 || slot > 96) return;
             uint goid = Store.dbManager.WorldDbHandler.GetItemGOIDAtInventorySlot(slot);
@@ -129,19 +129,23 @@ namespace hds
                     ControlActions.Incapacitated(TimedEffects.ForPlayer(client).Effects))) return;
                 new InventoryHandler().UseItem(slot, pill.AbilityId);
             }
-            else Notice(client, "That slot does not contain a usable pill.");
+            else
+            {
+                Notice(client, "That slot does not contain a usable pill.");
+                client.FlushQueue();
+            }
         }
         public static void CloseCollector(WorldClient client, byte[] body)
         {
-            if (body?.Length == 5 && body.All(b => b == 0)) client.playerData.activeCollector = null;
+            if (client?.playerData != null && body?.Length == 5 && body.All(b => b == 0)) client.playerData.activeCollector = null;
         }
         public static void CloseElevator(WorldClient client, byte[] body)
         {
-            if (body?.Length == 2) client.playerData.elevatorPanel = null;
+            if (client?.playerData != null && body?.Length == 2) client.playerData.elevatorPanel = null;
         }
         public static void CloseVendor(WorldClient client, byte[] body)
         {
-            if (body?.Length == 5 && body[4] == 1)
+            if (client?.playerData != null && body?.Length == 5 && body[4] == 1)
             {
                 client.playerData.activeVendor = null;
                 client.playerData.activeVendorHasAnchor = false;
@@ -201,16 +205,17 @@ namespace hds
         }
         public static void Snoop(WorldClient client, int opcode, byte[] body)
         {
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             // A login identity, never a GM flag/name/manager supplied by the request.
             if (!ClientActionRequests.TrustedGm(client.playerData.getCharID(), Environment.GetEnvironmentVariable("MXO_GM_CHARACTER_IDS")))
-            { Notice(client, "Snoop requires server-granted GM privileges."); return; }
+            { Notice(client, "Snoop requires server-granted GM privileges."); client.FlushQueue(); return; }
             var db = Store.dbManager.WorldDbHandler;
             if (opcode == 0x157)
             {
                 if (body?.Length != 7 || body.Skip(4).Any(b => b > 1)) return;
                 uint handle = BitConverter.ToUInt32(body, 0);
                 WorldClient target = SocialHandler.OnlineWhere(c => PvpCombat.HandleOf(client, c) == handle && handle != 0).FirstOrDefault();
-                if (target == null) { Notice(client, "No current player view for that handle."); return; }
+                if (target == null) { Notice(client, "No current player view for that handle."); client.FlushQueue(); return; }
                 uint id = target.playerData.getCharID();
                 Notice(client, "GM loadout " + SocialHandler.HandleOf(target) + " (" + id + "):");
                 if (body[4] != 0) Notice(client, "Loaded abilities: " + string.Join(",", Store.dbManager.MarginDbHandler.LoadAbilities((int)id)
@@ -224,15 +229,19 @@ namespace hds
                 if (body == null || body.Length < 3 || !ClientActionRequests.ReadString(body, 1, 3, 64, out string name)) return;
                 bool faction = opcode == 0x15b;
                 uint id = db.FindSupportGroup(name, faction);
-                if (id == 0) { Notice(client, "No such " + (faction ? "faction." : "crew.")); return; }
+                if (id == 0) { Notice(client, "No such " + (faction ? "faction." : "crew.")); client.FlushQueue(); return; }
                 if (faction)
                 {
-                    var group = db.FetchFaction(id); Notice(client, "GM faction " + group.name + ": leader " + group.masterPlayerHandle + ", bank " + group.money);
+                    var group = db.FetchFaction(id);
+                    if (group == null) { Notice(client, "No such faction."); client.FlushQueue(); return; }
+                    Notice(client, "GM faction " + group.name + ": leader " + group.masterPlayerHandle + ", bank " + group.money);
                     foreach (var crew in group.crews) Notice(client, "Crew " + crew.crewName + ", rank " + crew.factionRank);
                 }
                 else
                 {
-                    var group = db.GetCrewData(id); Notice(client, "GM crew " + group.crewName + ": captain " + group.characterMasterName + ", bank " + group.money);
+                    var group = db.GetCrewData(id);
+                    if (group == null) { Notice(client, "No such crew."); client.FlushQueue(); return; }
+                    Notice(client, "GM crew " + group.crewName + ": captain " + group.characterMasterName + ", bank " + group.money);
                     foreach (var member in db.GetCrewMembersForCrewId(id)) Notice(client, "Member " + member.handle);
                 }
             }
@@ -329,29 +338,61 @@ namespace hds
 
         public static void Support(WorldClient client, int opcode, byte[] body)
         {
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             uint character = client.playerData.getCharID();
-            var db = Store.dbManager.WorldDbHandler;
+            var db = Store.dbManager?.WorldDbHandler;
             switch (opcode)
             {
                 case 0x1b0:
                     var request = ClientActionRequests.ParsePetition(body);
                     uint ticket = 0;
-                    if (request != null && (request.Cancel || !string.IsNullOrWhiteSpace(request.Text)))
-                        lock (SupportSync) ticket = db.SaveSupportTicket(character, SocialHandler.HandleOf(client), request.Ticket, request.Text, request.Cancel);
+                    bool dbError = false;
+                    if (request != null && (request.Cancel || !string.IsNullOrWhiteSpace(request.Text)) && db != null)
+                    {
+                        try
+                        {
+                            lock (SupportSync) ticket = db.SaveSupportTicket(character, SocialHandler.HandleOf(client), request.Ticket, request.Text, request.Cancel);
+                        }
+                        catch (System.Data.Common.DbException error)
+                        {
+                            Output.WriteDebugLog($"[SUPPORT] Save ticket failed char={character}: {error.Message}");
+                            dbError = true;
+                        }
+                    }
                     client.messageQueue.addRpcMessage(LocalSupport.Acknowledge(ticket == 0 ? 1u : 0u, ticket == 0 ? request?.Ticket ?? 0 : ticket, request?.Cancel == true));
-                    Notice(client, ticket == 0 ? "Petition not saved. Use an owned open ticket and at most 3500 UTF-8 bytes; chunked submissions are not supported. Maximum ten open tickets." :
-                        "Local petition #" + ticket + (request.Cancel ? " cancelled." : " saved for this server's administrators. No external support service is contacted."));
+                    Notice(client, dbError
+                        ? "Petition could not be saved right now. Please try again."
+                        : ticket == 0
+                            ? "Petition not saved. Use an owned open ticket and at most 3500 UTF-8 bytes; chunked submissions are not supported. Maximum ten open tickets."
+                            : "Local petition #" + ticket + (request.Cancel ? " cancelled." : " saved for this server's administrators. No external support service is contacted."));
                     break;
                 case 0x1b2:
                     if (body?.Length != 0) return;
-                    var tickets = db.SupportTickets(character);
+                    List<LocalSupport.Ticket> tickets = new List<LocalSupport.Ticket>();
+                    if (db != null)
+                    {
+                        try { tickets = db.SupportTickets(character); }
+                        catch (System.Data.Common.DbException error)
+                        {
+                            Output.WriteDebugLog($"[SUPPORT] Ticket list failed char={character}: {error.Message}");
+                        }
+                    }
                     client.messageQueue.addRpcMessage(LocalSupport.Header(null, tickets.Count > 0));
                     for (int i = 0; i < tickets.Count; i++) client.messageQueue.addRpcMessage(LocalSupport.Header(tickets[i], i + 1 < tickets.Count));
                     break;
                 case 0x1b4:
                     if (body?.Length != 4) return;
                     uint id = BitConverter.ToUInt32(body, 0);
-                    client.messageQueue.addRpcMessage(LocalSupport.Detail(db.SupportTickets(character).FirstOrDefault(t => t.Id == id), id));
+                    LocalSupport.Ticket found = null;
+                    if (db != null)
+                    {
+                        try { found = db.SupportTickets(character).FirstOrDefault(t => t.Id == id); }
+                        catch (System.Data.Common.DbException error)
+                        {
+                            Output.WriteDebugLog($"[SUPPORT] Ticket detail failed char={character} id={id}: {error.Message}");
+                        }
+                    }
+                    client.messageQueue.addRpcMessage(LocalSupport.Detail(found, id));
                     break;
                 case 0x1b9:
                     if (!ClientActionRequests.ReadString(body, 0, 2, 200, out string query)) return;
