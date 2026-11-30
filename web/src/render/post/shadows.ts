@@ -180,7 +180,17 @@ export class ShadowMaps {
     if (!cfg) this.cascades = [];
   }
 
-  get arrayView(): GPUTextureView { return this.texture.createView({ dimension: '2d-array' }); }
+  /** docs/PERF.md frame round 2: the array view and the per-cascade views, made once per shadow texture. */
+  private viewsFor: GPUTexture | null = null;
+  private arrayV: GPUTextureView | null = null;
+  private layerViews: GPUTextureView[] = [];
+  private ensureViews(): void {
+    if (this.viewsFor === this.texture) return;
+    this.viewsFor = this.texture;
+    this.arrayV = this.texture.createView({ dimension: '2d-array' });
+    this.layerViews = Array.from({ length: this.texture.depthOrArrayLayers }, (_, i) => this.texture.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
+  }
+  get arrayView(): GPUTextureView { this.ensureViews(); return this.arrayV!; }
 
   update(input: Omit<CascadeInput, 'cascades' | 'size' | 'distance'>): Cascade[] {
     if (!this.config) { this.cascades = []; return []; }
@@ -192,12 +202,13 @@ export class ShadowMaps {
   /** Encode one depth-only pass per cascade; `draw` is called for each with the context for casters. */
   encode(enc: GPUCommandEncoder, draw: (ctx: ShadowContext) => void, timestamps?: (label: string) => GPURenderPassTimestampWrites | undefined): { drawCalls: number; triangles: number } {
     const stats = { drawCalls: 0, triangles: 0 };
+    this.ensureViews();
     this.cascades.forEach((c, i) => {
       const tw = timestamps?.('shadow' + i);
       const pass = enc.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: {
-          view: this.texture.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }),
+          view: this.layerViews[i],
           depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store',
         },
         ...(tw ? { timestampWrites: tw } : {}),

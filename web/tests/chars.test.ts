@@ -268,6 +268,46 @@ describe('animation', () => {
     expect(p.activeLayers.map((l) => [l.name, l.weight])).toEqual([['b', 1]]);
     expect([...p.localQ].every(Number.isFinite)).toBe(true);
   });
+  it('a settled player skips re-posing until something plays again (docs/PERF.md frame round 2)', () => {
+    const r = rig();
+    const mk = (name: string, rot: number[]) => bindClip(name, parseAna(C.anaFile(1000, SKEL, [{ name: 'Head', keys: [{ t: 0, rot: [0, 0, 0, 1] }, { t: 1000, rot }] }])), r);
+    const p = new AnimationPlayer(r);
+    expect(p.isSettled).toBe(false); // the constructor's bind pose: the first update settles it
+    p.update(0.016);
+    expect(p.isSettled).toBe(true);
+    let v = p.poseVersion;
+    p.update(0.016); p.update(0.016);
+    expect(p.poseVersion).toBe(v); // nothing to play: no re-pose
+    // a one-shot clip (a door opening) poses every frame until it ends, then holds its last frame without re-posing
+    let ended = 0;
+    p.play(mk('open', half), { loop: false, fade: 0, onEnd: () => ended++ });
+    expect(p.isSettled).toBe(false);
+    p.update(0.5);
+    expect(p.poseVersion).toBe(v + 1);
+    expect(p.isSettled).toBe(false);
+    p.update(0.6); // past the end
+    expect(ended).toBe(1);
+    expect(p.isSettled).toBe(true);
+    const held = [...p.palette];
+    v = p.poseVersion;
+    p.update(0.5); p.update(0.5);
+    expect(p.poseVersion).toBe(v);
+    expect([...p.palette]).toEqual(held);
+    close(p.localQ.slice(8, 12), half); // the end pose
+    // a looping clip never settles; stop() returns to the bind pose and settles
+    p.play(mk('loop', half), { fade: 0 });
+    p.update(0.1); p.update(0.1);
+    expect(p.isSettled).toBe(false);
+    p.stop();
+    expect(p.isSettled).toBe(true);
+    close(p.localQ.slice(8, 12), [0, 0, 0, 1]);
+    // speed 0 holds the pose; setSpeed wakes it
+    p.play(mk('loop', half), { fade: 0 });
+    p.setSpeed(0); p.update(0.1);
+    expect(p.isSettled).toBe(true);
+    p.setSpeed(1);
+    expect(p.isSettled).toBe(false);
+  });
   it('locomotion picks idle, walk and run from speed and scales the rate', () => {
     const r = rig();
     const mk = (name: string) => bindClip(name, parseAna(C.anaFile(1000, SKEL, [{ name: 'Null', keys: [{ t: 0, pos: [0, 0, 0] }, { t: 1000, pos: [0, 0, name === 'run' ? 600 : 180] }] }])), r);

@@ -129,6 +129,18 @@ export class PostChain {
   private prevEye: number[] | null = null;
   private frameIndex = 0;
   private lastGpuSeen: unknown = null;
+  /**
+   * docs/PERF.md frame round 2: one view per texture and one bind group per distinct set of resources, made once and
+   * reused, instead of ~25 createView and ~15 createBindGroup calls every frame. Bind groups are dropped whenever the
+   * targets are reallocated (their textures are destroyed).
+   */
+  private views = new WeakMap<GPUTexture, GPUTextureView>();
+  private groupCache = new Map<string, GPUBindGroup>();
+  private ids = new WeakMap<object, number>();
+  private nextId = 1;
+  private layouts = new WeakMap<GPURenderPipeline, GPUBindGroupLayout>();
+  /** Bind groups created (cache misses) since the page started: the perf run and tests read it. */
+  bindGroupsCreated = 0;
   readonly motionLayout: GPUBindGroupLayout;
   private motionBuf: GPUBuffer;
   private motionGroup: GPUBindGroup;
@@ -191,6 +203,38 @@ export class PostChain {
     this.pipes.final = full(FINAL_WGSL, 'fs', this.canvasFormat);
   }
 
+  // ------------------------------------------------------------ views and bind groups (made once, reused)
+  /** The texture's default view, made once (the canvas texture is new every frame, so it gets a new one). */
+  private view(t: GPUTexture): GPUTextureView {
+    let v = this.views.get(t);
+    if (!v) { v = t.createView(); this.views.set(t, v); }
+    return v;
+  }
+  private id(o: object): number {
+    let i = this.ids.get(o);
+    if (i === undefined) { i = this.nextId++; this.ids.set(o, i); }
+    return i;
+  }
+  /** A bind group for this pipeline and these resources: the same resources give the same (cached) group. */
+  private group(pipe: GPURenderPipeline, entries: GPUBindGroupEntry[]): GPUBindGroup {
+    let key = String(this.id(pipe));
+    for (const e of entries) {
+      const r = e.resource as GPUBufferBinding | GPUTextureView | GPUSampler;
+      key += ',' + e.binding + ':' + this.id('buffer' in r ? r.buffer : r);
+    }
+    let g = this.groupCache.get(key);
+    if (!g) {
+      let layout = this.layouts.get(pipe);
+      if (!layout) { layout = pipe.getBindGroupLayout(0); this.layouts.set(pipe, layout); }
+      g = this.device.createBindGroup({ layout, entries });
+      this.bindGroupsCreated++;
+      // bounded: a session that keeps resizing can't grow it
+      if (this.groupCache.size > 256) this.groupCache.clear();
+      this.groupCache.set(key, g);
+    }
+    return g;
+  }
+
   // ------------------------------------------------------------ targets
   private targets(rw: number, rh: number, ow: number, oh: number, s: RenderSettings): Targets {
     const taa = s.aa === 'taa';
@@ -199,6 +243,7 @@ export class PostChain {
     if (this.t?.key === key) return this.t;
     for (const x of this.t?.all ?? []) x.destroy();
     for (const b of this.t?.bloomUniforms ?? []) b.destroy();
+    this.groupCache.clear();
     const d = this.device;
     const all: GPUTexture[] = [];
     const mk = (w: number, h: number, format: GPUTextureFormat, usage: number, sampleCount = 1) => {
@@ -283,12 +328,12 @@ export class PostChain {
     const timed = this.timer.frame();
     const ms = this.sampleCount > 1;
     const color: GPURenderPassColorAttachment = {
-      view: (ms ? t.msaaColor! : t.sceneColor).createView(),
-      resolveTarget: ms ? t.sceneColor.createView() : undefined,
+      view: this.view(ms ? t.msaaColor! : t.sceneColor),
+      resolveTarget: ms ? this.view(t.sceneColor) : undefined,
       loadOp: 'clear', storeOp: ms ? 'discard' : 'store', clearValue: [0, 0, 0, 1],
     };
     const depth: GPURenderPassDepthStencilAttachment = {
-      view: (ms ? t.msaaDepth! : t.depth).createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store',
+      view: this.view(ms ? t.msaaDepth! : t.depth), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store',
     };
     const mipBias = taa ? Math.log2(rw / outW) - 0.5 : 0;
     this.stats = { ...this.stats, renderWidth: rw, renderHeight: rh, outputWidth: outW, outputHeight: outH, scale, aa: s.aa, sampleCount: this.sampleCount };
@@ -309,9 +354,9 @@ export class PostChain {
       return enc.beginRenderPass(tw ? { ...desc, timestampWrites: tw } : desc);
     };
     const run = (label: string, pipe: GPURenderPipeline, target: GPUTexture, entries: GPUBindGroupEntry[], load = false) => {
-      const p = pass(label, { colorAttachments: [{ view: target.createView(), loadOp: load ? 'load' : 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
+      const p = pass(label, { colorAttachments: [{ view: this.view(target), loadOp: load ? 'load' : 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
       p.setPipeline(pipe);
-      p.setBindGroup(0, d.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.post } }, ...entries] }));
+      p.setBindGroup(0, this.group(pipe, [{ binding: 0, resource: { buffer: this.post } }, ...entries]));
       p.draw(3);
       p.end();
     };
@@ -354,13 +399,13 @@ export class PostChain {
 
     // ---- MSAA depth resolve
     if (t.msaaDepth) {
-      const p = pass('depthResolve', { colorAttachments: [], depthStencilAttachment: { view: t.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
+      const p = pass('depthResolve', { colorAttachments: [], depthStencilAttachment: { view: this.view(t.depth), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' } });
       p.setPipeline(this.pipes.depthResolve);
-      p.setBindGroup(0, d.createBindGroup({ layout: this.pipes.depthResolve.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.post } }, { binding: 1, resource: t.msaaDepth.createView() }] }));
+      p.setBindGroup(0, this.group(this.pipes.depthResolve, [{ binding: 0, resource: { buffer: this.post } }, { binding: 1, resource: this.view(t.msaaDepth) }]));
       p.draw(3);
       p.end();
     }
-    const depthView = t.depth.createView();
+    const depthView = this.view(t.depth);
 
     // ---- motion
     if (taa) {
@@ -370,11 +415,11 @@ export class PostChain {
       mf.set(jvp, 0); mf.set(cur, 16); mf.set(prevF, 32);
       d.queue.writeBuffer(this.motionBuf, 0, mf);
       const p = pass('motion', {
-        colorAttachments: [{ view: t.motion!.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        colorAttachments: [{ view: this.view(t.motion!), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
         depthStencilAttachment: { view: depthView, depthReadOnly: true },
       });
       p.setPipeline(this.pipes.cameraMotion);
-      p.setBindGroup(0, d.createBindGroup({ layout: this.pipes.cameraMotion.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.post } }, { binding: 1, resource: depthView }] }));
+      p.setBindGroup(0, this.group(this.pipes.cameraMotion, [{ binding: 0, resource: { buffer: this.post } }, { binding: 1, resource: depthView }]));
       p.draw(3);
       const ctx = { pass: p, group: this.motionGroup, layout: this.motionLayout, viewProj: jvp, curViewProj: cur, prevViewProj: prevF, eye: v.eye };
       for (const m of motion) m.drawMotion(ctx);
@@ -384,8 +429,8 @@ export class PostChain {
     // ---- SSAO
     if (t.ao && t.aoTmp) {
       run('ssao', this.pipes.ssao, t.ao, [{ binding: 1, resource: depthView }]);
-      run('aoBlurH', this.pipes.aoH, t.aoTmp, [{ binding: 1, resource: depthView }, { binding: 2, resource: t.ao.createView() }]);
-      run('aoBlurV', this.pipes.aoV, t.ao, [{ binding: 1, resource: depthView }, { binding: 2, resource: t.aoTmp.createView() }]);
+      run('aoBlurH', this.pipes.aoH, t.aoTmp, [{ binding: 1, resource: depthView }, { binding: 2, resource: this.view(t.ao) }]);
+      run('aoBlurV', this.pipes.aoV, t.ao, [{ binding: 1, resource: depthView }, { binding: 2, resource: this.view(t.aoTmp) }]);
     }
 
     // ---- TAA
@@ -393,8 +438,8 @@ export class PostChain {
     if (taa) {
       const out = t.history![this.historyIndex], hist = t.history![1 - this.historyIndex];
       run('taa', this.pipes.taa, out, [
-        { binding: 1, resource: t.sceneColor.createView() }, { binding: 2, resource: depthView },
-        { binding: 3, resource: t.motion!.createView() }, { binding: 4, resource: hist.createView() }, { binding: 5, resource: this.linear },
+        { binding: 1, resource: this.view(t.sceneColor) }, { binding: 2, resource: depthView },
+        { binding: 3, resource: this.view(t.motion!) }, { binding: 4, resource: this.view(hist) }, { binding: 5, resource: this.linear },
       ]);
       hdr = out;
       this.historyIndex = 1 - this.historyIndex;
@@ -406,32 +451,32 @@ export class PostChain {
       const n = t.bloom.length;
       for (let i = 0; i < n; i++) {
         const src = i === 0 ? hdr : t.bloom[i - 1];
-        run('bloom', this.pipes.bloomDown, t.bloom[i], [{ binding: 1, resource: src.createView() }, { binding: 2, resource: this.linear }, { binding: 3, resource: { buffer: t.bloomUniforms[i] } }]);
+        run('bloom', this.pipes.bloomDown, t.bloom[i], [{ binding: 1, resource: this.view(src) }, { binding: 2, resource: this.linear }, { binding: 3, resource: { buffer: t.bloomUniforms[i] } }]);
       }
       for (let i = n - 2; i >= 0; i--) {
-        run('bloom', this.pipes.bloomUp, t.bloom[i], [{ binding: 1, resource: t.bloom[i + 1].createView() }, { binding: 2, resource: this.linear }, { binding: 3, resource: { buffer: t.bloomUniforms[n + i] } }], true);
+        run('bloom', this.pipes.bloomUp, t.bloom[i], [{ binding: 1, resource: this.view(t.bloom[i + 1]) }, { binding: 2, resource: this.linear }, { binding: 3, resource: { buffer: t.bloomUniforms[n + i] } }], true);
       }
     }
 
     // ---- tonemap
     run('tonemap', this.pipes.tonemap, t.ldr, [
-      { binding: 1, resource: hdr.createView() },
-      { binding: 2, resource: (t.bloom[0] ?? this.black).createView() },
-      { binding: 3, resource: (t.ao ?? this.white).createView() },
+      { binding: 1, resource: this.view(hdr) },
+      { binding: 2, resource: this.view(t.bloom[0] ?? this.black) },
+      { binding: 3, resource: this.view(t.ao ?? this.white) },
       { binding: 4, resource: depthView },
       { binding: 5, resource: this.linear },
-      { binding: 6, resource: (t.motion ?? this.black).createView() },
+      { binding: 6, resource: this.view(t.motion ?? this.black) },
     ]);
     let ldr = t.ldr;
     if (t.ldr2 && s.aa === 'fxaa') {
-      run('fxaa', this.pipes.fxaa, t.ldr2, [{ binding: 1, resource: ldr.createView() }, { binding: 2, resource: this.linear }]);
+      run('fxaa', this.pipes.fxaa, t.ldr2, [{ binding: 1, resource: this.view(ldr) }, { binding: 2, resource: this.linear }]);
       ldr = t.ldr2;
     }
     if (t.up) {
-      run('upscale', this.pipes.upscale, t.up, [{ binding: 1, resource: ldr.createView() }, { binding: 2, resource: this.linear }]);
+      run('upscale', this.pipes.upscale, t.up, [{ binding: 1, resource: this.view(ldr) }, { binding: 2, resource: this.linear }]);
       ldr = t.up;
     }
-    run('final', this.pipes.final, canvas, [{ binding: 1, resource: ldr.createView() }]);
+    run('final', this.pipes.final, canvas, [{ binding: 1, resource: this.view(ldr) }]);
 
     this.prevVP = vp;
     this.prevEye = [...v.eye];

@@ -155,6 +155,8 @@ interface GpuInstance {
   /** previous frame's model matrix and palette (motion vectors) */
   prevUniform: GPUBuffer; prevBones: GPUBuffer; prevMatrix: Float32Array; prevPalette: Float32Array;
   lastPalette: Float32Array | null; uploaded: boolean;
+  /** The player's poseVersion at the last upload (docs/PERF.md frame round 2). */
+  lastPose?: number;
   /** Outside the view in this frame's draw() (docs/PERF.md); the motion pass skips it too. */
   culled?: boolean;
   /** The previous-pose buffers equal the current ones (no motion) since the last upload. */
@@ -337,10 +339,13 @@ export class CharacterRenderer {
     const pal = inst.character.player.palette;
     // docs/PERF.md: a character whose pose and placement didn't change this frame (animation LOD, standing NPCs) keeps
     // its buffers: no writes. drawMotion then syncs the previous pose once (prevSynced) so it shows no motion.
+    const pose = inst.character.player.poseVersion;
     if (inst.lastPalette && inst.lastPalette.length === pal.length) {
       const m = inst.character.matrix(this.scratch);
-      if (same(m, inst.matrix) && same(pal, inst.lastPalette)) return;
+      // the pose version says whether the palette can have changed; only then compare it
+      if (same(m, inst.matrix) && (pose === inst.lastPose || same(pal, inst.lastPalette))) { inst.lastPose = pose; return; }
     }
+    inst.lastPose = pose;
     inst.prevSynced = false;
     // What was current becomes previous (motion vectors); the very first upload has no motion.
     if (!inst.lastPalette || inst.lastPalette.length !== pal.length) {

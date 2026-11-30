@@ -1006,6 +1006,72 @@ those keep their Classic default), the client picks the preset from the GPU (`sr
   8.3 ms at its screen size, the first run starts on medium (1080p cap, no SSAO, low shadows, shorter draw distance) or
   low, and the graphics panel shows that preset selected.
 
+## Frame round 2: per-frame CPU, first pass (2026-11-29)
+
+**Where a laptop's frame goes.** With the main thread slowed 4x (`tools/perf-run.mjs --throttle 4`, a rough model of
+a laptop CPU), high at 1600x900 on master runs at 10–20 fps, bound by main-thread CPU: 29–38 ms of CPU a frame
+standing, against 12 ms of GPU. Mean CPU per frame standing, by part (the new `partsMeanMs`, over every frame of the
+window; `T4-base-1`, machine at 45% load):
+
+| Part | ms |
+|---|---:|
+| render (FrameHost, post chain and every drawable's draw/shadow/motion) | 14.4 |
+| of which the post chain and frame host (`render:chain`) | 4.8 |
+| of which world sectors (draw / shadow) | 2.8 / 1.8 |
+| of which props (draw / shadow) | 1.2 / 1.2 |
+| entities (avatars: placement, animation, nameplates) | 7.7 |
+| objects (doors and booths) | 3.3 |
+| streaming | 2.2 |
+
+**What changed:**
+
+| Change | Where |
+|---|---|
+| The post chain makes each texture's view once and each bind group once per set of resources, reusing them until the targets are reallocated (it made ~25 bind groups and ~60 views every frame); the shadow maps' cascade and array views likewise | render/post/chain.ts `view` / `group`, render/post/shadows.ts |
+| A settled animation player (no clip, a one-shot held at its last frame, or speed 0: closed and opened doors, booths) skips re-posing; GPU uploads check a pose version before comparing palettes | character/animation.ts `poseVersion` / `isSettled`, render/skinned.ts |
+| Nameplates write each style only when its value changes (position to 0.1 px, opacity to 1/100) and reuse their projection scratch | game/nameplates.ts |
+| `sectorAt` checks its last hit first (it was a linear scan of every sector, asked every frame) | play.ts |
+| Harness: `partsMeanMs` (mean CPU per frame part over all frames). The machine's CPU load per run (`machineCpu`) came with #1359 | perf/perf.ts |
+
+**Measured.** The machine was shared with other agents and its load moved between 45% and 89% during the series, so
+the deterministic counts come first.
+
+- **Work per frame** (in-page, `mxoPlay.tick(120)` standing at Mara, high, 1600x900, three loads of each build; the
+  counts were the same in every load):
+
+| Per frame | Master | This build |
+|---|---:|---:|
+| `createBindGroup` | 24.5–24.6 | **0** |
+| `createView` | 61.1–61.5 | **0.4–0.5** (the swap chain's) |
+| `beginRenderPass` | 29.9–30.1 | 29.0–30.3 |
+| `writeBuffer` | 89.6–108.5 | 96.7–105.7 |
+
+- **CPU per frame, unthrottled** (the same in-page runs: five blocks of 60 directly drawn frames each, 15 blocks per
+  build; machine at 77–89% for master, 69–86% for this build): median **4.42 → 3.39 ms (−23%)**, range 2.79–5.02 →
+  2.49–4.18 ms.
+- **4x throttle, perf route, paired** (`T4-*`, three alternating rounds; standing / running):
+
+| Round (machine load) | CPU p50 standing, master → this | CPU p95 standing | `render:chain` standing | objects standing |
+|---|---:|---:|---:|---:|
+| 1 (45% / 45%) | 28.7 → **25.7 ms** | 42.1 → 38.3 ms | 4.79 → 3.84 ms | 3.33 → 2.23 ms |
+| 2 (76% / 89%) | 37.9 → 41.1 ms | 66.4 → 59.1 ms | 6.57 → 6.48 ms | 4.87 → 4.31 ms |
+| 3 (75% / 72%) | 38.4 → 51.2 ms | 56.4 → 68.5 ms | 7.18 → 6.51 ms | 4.43 → 4.39 ms |
+
+  Only round 1 ran at equal load: there the standing CPU fell 10% (p50) to 21% (p99 55 → 43.6 ms), the post chain
+  20% and doors and booths 33%. In rounds 2 and 3 the load swings are larger than the change: in round 3 the parts this
+  change doesn't touch grew as much as the total (streaming 2.8 → 6.4 ms, world shadows 2.5 → 5.3 ms), so that run
+  was slowed as a whole. Running, the route is
+  dominated by streaming and world draws, which this round doesn't touch, and stays within the noise.
+- **What a player sees:** nothing; the same frames, drawn with less main-thread work. Tests: a steady frame creates
+  no post-chain bind groups or views and a resize makes them once (`tests/post-chain-cache.test.ts`, which fails on the
+  previous chain); a settled player doesn't re-pose until something plays (`tests/chars.test.ts`).
+
+**What's left, standing at Mara with the 4x throttle (round 1, this build):** render 13.4 ms (frame host and post
+chain 3.8, world 2.7 + 1.9 shadows, props 1.0 + 1.2 shadows, doors 0.7 shadows, characters 0.5 + 0.5), entities 7.0,
+streaming 2.4, objects 2.2. ~100 `writeBuffer` calls a frame (four per animated character) and ~30 render passes are
+the next per-call costs; character animation (`mul`, `evaluate`) and props drawn one call per instance into every
+shadow cascade the next per-object ones.
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
