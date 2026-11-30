@@ -271,8 +271,105 @@ namespace hds
             return 1;
         }
 
+        internal static string GetGroupInviteRefusal(WorldClient inviter, WorldClient invitee, byte groupType, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
+            {
+                return null;
+            }
+
+            if (inviter?.playerData == null || !inviter.playerData.getOnWorld() || inviter.playerData.DistrictIsLA() ||
+                inviter.playerData.worldChangePending || inviter.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            string kind = groupType == SocialPackets.GroupFaction ? "faction" : "crew";
+            if (TradeHandler.HasActiveSession(inviter))
+            {
+                return $"You cannot invite players to a {kind} while trading.";
+            }
+
+            if (inviter.playerData.isDead || inviter.playerData.duelDeath || inviter.playerData.isJackoutInProgress)
+            {
+                return $"You cannot send a {kind} invitation right now.";
+            }
+
+            if (invitee != null)
+            {
+                if (invitee.playerData == null || !invitee.playerData.getOnWorld() || invitee.playerData.DistrictIsLA() ||
+                    invitee.playerData.worldChangePending || invitee.playerData.waitForRPCShutDown ||
+                    invitee.playerData.isDead || invitee.playerData.duelDeath || invitee.playerData.isJackoutInProgress)
+                {
+                    return $"That player cannot accept a {kind} invitation right now.";
+                }
+
+                if (TradeHandler.HasActiveSession(invitee))
+                {
+                    return $"That player is busy trading and cannot accept a {kind} invitation right now.";
+                }
+            }
+
+            return null;
+        }
+
+        internal static string GetGroupAcceptRefusal(WorldClient inviter, WorldClient invitee, byte groupType, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
+            {
+                return null;
+            }
+
+            if (invitee?.playerData == null || !invitee.playerData.getOnWorld() || invitee.playerData.DistrictIsLA() ||
+                invitee.playerData.worldChangePending || invitee.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            string kind = groupType == SocialPackets.GroupFaction ? "faction" : "crew";
+            if (TradeHandler.HasActiveSession(invitee))
+            {
+                return $"You cannot join a {kind} while trading.";
+            }
+
+            if (invitee.playerData.isDead || invitee.playerData.duelDeath || invitee.playerData.isJackoutInProgress)
+            {
+                return $"You cannot join a {kind} right now.";
+            }
+
+            if (inviter != null && (inviter.playerData == null || !inviter.playerData.getOnWorld() || inviter.playerData.DistrictIsLA() ||
+                inviter.playerData.worldChangePending || inviter.playerData.waitForRPCShutDown ||
+                inviter.playerData.isDead || inviter.playerData.duelDeath || inviter.playerData.isJackoutInProgress ||
+                TradeHandler.HasActiveSession(inviter)))
+            {
+                return $"The {kind} invitation cannot be accepted right now.";
+            }
+
+            return null;
+        }
+
         private static void Invite(WorldClient inviter, byte groupType, string inviteeHandle, string groupName)
         {
+            if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
+            {
+                string inviterRefusal = GetGroupInviteRefusal(inviter, null, groupType, out bool ignoreSilently);
+                if (ignoreSilently)
+                {
+                    return;
+                }
+
+                if (inviterRefusal != null)
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewRequestError, inviteeHandle ?? ""));
+                    Send(inviter, ServerPackets.BuildSystemChatMessage(inviterRefusal, "BROADCAST"));
+                    return;
+                }
+            }
+
             string inviterHandle = HandleOf(inviter);
             string lookupHandle = inviteeHandle;
             if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
@@ -294,6 +391,21 @@ namespace hds
             }
 
             inviteeHandle = HandleOf(invitee);
+            if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
+            {
+                string targetRefusal = GetGroupInviteRefusal(inviter, invitee, groupType, out bool ignoreSilently);
+                if (ignoreSilently)
+                {
+                    return;
+                }
+
+                if (targetRefusal != null)
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewRequestError, inviteeHandle));
+                    Send(inviter, ServerPackets.BuildSystemChatMessage(targetRefusal, "BROADCAST"));
+                    return;
+                }
+            }
             PendingInvite pending = new PendingInvite
             {
                 GroupType = groupType,
@@ -616,6 +728,17 @@ namespace hds
             uint crew, bool inviteeIsBot)
         {
             const string refused = "The crew invitation could not be accepted. Your affiliations were kept.";
+            string lifecycleRefusal = GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupCrew, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return null;
+            }
+            if (lifecycleRefusal != null)
+            {
+                RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewRequestError, lifecycleRefusal);
+                return null;
+            }
+
             uint charId = invitee.playerData.getCharID();
             bool inviterIsBot = SocialBot.IsBot(inviter);
             if (CrewIdOf(invitee) != 0 || (inviterIsBot && CrewIdOf(inviter) != crew))
@@ -655,6 +778,21 @@ namespace hds
 
         private static void JoinFaction(WorldClient captain, WorldClient inviter, PendingInvite invite)
         {
+            string lifecycleRefusal = GetGroupAcceptRefusal(inviter, captain, SocialPackets.GroupFaction, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (lifecycleRefusal != null)
+            {
+                if (inviter != null)
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupFaction, SocialPackets.CrewRequestError, HandleOf(captain)));
+                }
+                RefuseFactionAdmission(captain, inviter, lifecycleRefusal);
+                return;
+            }
+
             uint factionId = invite.InvitingFactionId;
             uint crewId = invite.InvitedCrewId;
             try
