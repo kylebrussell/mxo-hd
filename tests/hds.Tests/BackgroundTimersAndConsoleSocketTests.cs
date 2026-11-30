@@ -6,10 +6,12 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using hds;
+using hds.shared;
 using hds.world.Structures;
 
 namespace hds.Tests;
 
+[Collection(nameof(WorldClientGlobals))]
 public class BackgroundTimersAndConsoleSocketTests
 {
     [Fact]
@@ -30,6 +32,8 @@ public class BackgroundTimersAndConsoleSocketTests
         car1.secondsLeft = 20;
         car2.secondsLeft = 25;
 
+        var previousWorld = Store.world;
+        Store.world = null;
         try
         {
             car1.StartCountdown();
@@ -56,6 +60,7 @@ public class BackgroundTimersAndConsoleSocketTests
         {
             car1.StopCountdown();
             car2.StopCountdown();
+            Store.world = previousWorld;
         }
     }
 

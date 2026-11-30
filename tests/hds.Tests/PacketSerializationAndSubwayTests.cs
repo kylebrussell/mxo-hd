@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using hds;
+using hds.shared;
 using hds.world.Structures;
 
 namespace hds.Tests;
 
+[Collection(nameof(WorldClientGlobals))]
 public class PacketSerializationAndSubwayTests
 {
     [Fact]
@@ -232,12 +234,21 @@ public class PacketSerializationAndSubwayTests
             quat = "0000000000000000000000000000803f"
         });
 
-        // Must not throw NullReferenceException when world is null.
-        car.UpdateSubwayState(null);
-        car.StartCountdown();
-        car.StartCountdown(); // idempotent restart disposes previous timer
-        car.DecreaseSeconds(car, null);
-        car.StopCountdown();
-        car.StopCountdown(); // idempotent stop
+        var previousWorld = Store.world;
+        Store.world = null;
+        try
+        {
+            car.UpdateSubwayState();
+            car.StartCountdown();
+            car.StartCountdown(); // idempotent registration
+            car.DecreaseSeconds(car, null);
+            car.StopCountdown();
+            car.StopCountdown(); // idempotent removal
+        }
+        finally
+        {
+            car.StopCountdown();
+            Store.world = previousWorld;
+        }
     }
 }
