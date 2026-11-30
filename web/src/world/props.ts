@@ -101,6 +101,12 @@ export function propCharacterModel(name: string, prop: Prop, textures: Map<numbe
 export const standsOnGround = (m: Pick<CharacterModel, 'min'>) => m.min[1] < -1;
 
 /** The nearest `max` of `items` within `radius` (XZ) and `height` (Y) of `eye`, nearest first. */
+/** Props grid cell size (world units) and how far the eye moves before a refresh redoes the nearest set. */
+const CELL = 1024;
+const REFRESH_MOVE = 64;
+const cellKey = (cx: number, cz: number) => cx * 65536 + cz;
+const cellOf = (x: number, z: number) => cellKey(Math.floor(x / CELL), Math.floor(z / CELL));
+
 export function nearestWithin<T extends { pos: readonly number[] }>(items: Iterable<T>, eye: readonly number[], radius: number, height: number, max: number): { item: T; d: number }[] {
   const out: { item: T; d: number }[] = [];
   for (const item of items) {
@@ -232,13 +238,50 @@ export class WorldProps implements Drawable {
     return undefined;
   }
 
-  /** Every loaded prop static (doors, booths and model-less statics left out; looks still loading are skipped). */
-  candidates(): StaticObject[] {
-    const out: StaticObject[] = [];
+  /**
+   * docs/PERF.md frame round 4: the candidates and a grid of them, rebuilt only when the statics, the loaded looks, the
+   * catalog or the world change (the refresh timer scanned every static of the district, ~15,600 at Mara, every 150 ms).
+   */
+  private cand: { key: string; list: StaticObject[]; grid: Map<number, StaticObject[]> } | null = null;
+  /** The last refresh's inputs: an unchanged eye (within REFRESH_MOVE), live set and candidates skip the next one. */
+  private refreshed: { eye: number[]; live: string; key: string; radius: number } | null = null;
+  /** Candidate rebuilds and refreshes that did any work (tests and docs/PERF.md). */
+  readonly work = { rebuilds: 0, refreshes: 0, skipped: 0 };
+
+  private candKey(): string { return `${this.generation}:${this.objects.statics.length}:${this.looks.size}:${this.objects.catalog ? 1 : 0}`; }
+
+  private candidateIndex(): { list: StaticObject[]; grid: Map<number, StaticObject[]> } {
+    const key = this.candKey();
+    if (this.cand?.key === key) return this.cand;
+    const list: StaticObject[] = [];
+    const grid = new Map<number, StaticObject[]>();
     for (const s of this.objects.statics) {
       if (s.door || DRAWN_GOIDS.has(s.goid)) continue;
       const l = this.look(s.goid);
-      if (l && propKind(s, l) === 'prop') out.push(s);
+      if (!l || propKind(s, l) !== 'prop') continue;
+      list.push(s);
+      const c = cellOf(s.pos[0], s.pos[2]);
+      const cell = grid.get(c);
+      if (cell) cell.push(s); else grid.set(c, [s]);
+    }
+    this.work.rebuilds++;
+    // look() may have started loads: the key is taken after them, so their arrival rebuilds once more
+    this.cand = { key: this.candKey(), list, grid };
+    return this.cand;
+  }
+
+  /** Every loaded prop static (doors, booths and model-less statics left out; looks still loading are skipped). */
+  candidates(): StaticObject[] { return this.candidateIndex().list; }
+
+  /** The candidates in the grid cells that a circle of `radius` around (x, z) touches. */
+  private candidatesNear(x: number, z: number, radius: number): StaticObject[] {
+    const { grid } = this.candidateIndex();
+    const out: StaticObject[] = [];
+    const x0 = Math.floor((x - radius) / CELL), x1 = Math.floor((x + radius) / CELL);
+    const z0 = Math.floor((z - radius) / CELL), z1 = Math.floor((z + radius) / CELL);
+    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+      const cell = grid.get(cellKey(cx, cz));
+      if (cell) for (const s of cell) out.push(s);
     }
     return out;
   }
@@ -252,12 +295,20 @@ export class WorldProps implements Drawable {
     if (eye && this.enabled) {
       const live = new Set<number>();
       for (const v of this.objects.views.values()) if (v.statik) live.add(v.statik.mxoId);
+      // docs/PERF.md frame round 4: nothing that decides the set changed since the last refresh: keep it
+      const liveKey = [...live].sort((a, b) => a - b).join(','), key = this.candKey(), radius = this.radius;
+      const r = this.refreshed;
+      if (r && r.key === key && r.live === liveKey && r.radius === radius
+        && Math.hypot(eye[0] - r.eye[0], eye[2] - r.eye[2]) < REFRESH_MOVE && Math.abs(eye[1] - r.eye[1]) < REFRESH_MOVE) { this.work.skipped++; return; }
+      this.refreshed = { eye: [eye[0], eye[1], eye[2]], live: liveKey, key, radius };
+      this.work.refreshes++;
       // The height window is for interiors (stacked storeys stream by the camera's storey); exterior statics (traffic
       // lights, billboards high on building sides) are seen from the street at any height.
-      const near = nearestWithin(this.candidates().filter((s) => !live.has(s.mxoId)), eye, this.radius, Infinity, Infinity)
+      const near = nearestWithin(this.candidatesNear(eye[0], eye[2], radius).filter((s) => !live.has(s.mxoId)), eye, radius, Infinity, Infinity)
         .filter((x) => x.item.source !== 'interior' || Math.abs(x.item.pos[1] - eye[1]) <= this.heightRadius);
       for (const s of dedupeByServerId(near.map((x) => x.item)).slice(0, this.maxDrawn)) want.set(s.key, s);
     }
+    else this.refreshed = null;
     for (const key of [...this.shown.keys()]) if (!want.has(key)) this.hide(key);
     for (const [key, s] of want) if (!this.shown.has(key)) this.show(key, s);
   }

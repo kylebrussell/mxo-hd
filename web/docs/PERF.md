@@ -1334,3 +1334,28 @@ CPU from other agents throughout, recorded per load):
 - **Screens:** the same view offline (props, booth, lamppost) is identical between the builds, and online the NPCs
   and the third-person avatar are posed and skinned as before (screenshots in the session's scratch folder, not in
   the repo). Tests: `tests/pose-arena.test.ts` (alignment, reuse, one `writeBuffer` per flush, growth keeps the data).
+
+## Frame round 4: the props refresh (2026-11-29)
+
+- **Before:** every 150 ms, between frames, `WorldProps.refresh` scanned every static of the loaded sectors (37,455
+  standing at Mara), looked up each one's look, measured the distance to every candidate, sorted them and diffed the
+  drawn set, even when nothing had moved.
+- **Now** (`world/props.ts`):
+  - The candidate list and a 1,024-unit grid of it are rebuilt only when the statics, the loaded looks, the catalog or
+    the world change.
+  - The nearest search reads only the grid cells within the draw radius.
+  - A refresh whose eye moved less than 64 units, with the same live server views, candidates and radius, does
+    nothing.
+- **Measured** (in-page, standing at Mara after load, high, 1600x900; 3 x 40 refreshes per load, three loads per
+  build, alternating; machine 94–100% loaded by other agents):
+
+| ms per refresh | Master | This build |
+|---|---:|---:|
+| Eye still | 3.53–6.16 | **0.000–0.005** |
+| Eye moving 300 units every call | 3.76–6.26 | **0.06–0.13** |
+| Props shown | 63 | 63 |
+
+  At one refresh per 150 ms that was 24–41 ms of main-thread time every second (2–4%; four times that with the main
+  thread slowed 4x), in tasks between frames. It is now under 1 ms a second while moving.
+- **The same props:** `tests/props-refresh.test.ts` checks that the selection equals the full scan's (and the skips,
+  rebuilds and live-view exclusion) over 20,000 synthetic statics; at Mara both builds show the same 63.
