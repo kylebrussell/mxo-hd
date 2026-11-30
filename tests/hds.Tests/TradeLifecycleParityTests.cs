@@ -9,6 +9,7 @@ using Xunit;
 
 namespace hds.Tests;
 
+[Collection("DelayedActions")]
 public class TradeLifecycleParityTests
 {
     private static WorldClient MakePlayer(uint charId, double x = 17000, double y = 495, double z = 2300, uint districtId = 1u, bool alive = true, bool onWorld = true)
