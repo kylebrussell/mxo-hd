@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Data.Common;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,7 +12,8 @@ namespace hds
     {
         public void ProcessLoadFactionName(ref byte[] packet)
         {
-            if (packet == null || packet.Length < 4 || Store.currentClient == null)
+            WorldClient client = Store.currentClient;
+            if (packet == null || packet.Length < 4 || client?.playerData == null || client.playerData.worldChangePending)
             {
                 return;
             }
@@ -29,7 +30,7 @@ namespace hds
             }
 
             ServerPackets pak = new ServerPackets();
-            pak.SendFactionName(Store.currentClient, factionId, factionName);
+            pak.SendFactionName(client, factionId, factionName);
         }
 
 
@@ -42,11 +43,13 @@ namespace hds
         public void ProcessInvitePlayerToNewFaction(ref byte[] packet)
         {
             WorldClient client = Store.currentClient;
-            string handle = SocialHandler.HandleOf(client);
-            if (packet.Length < 4)
+            if (client?.playerData == null || client.playerInstance == null ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() || client.playerData.worldChangePending ||
+                packet == null || packet.Length < 4)
             {
                 return;
             }
+            string handle = SocialHandler.HandleOf(client);
 
             string factionName;
             string inviteeHandle;
@@ -103,14 +106,36 @@ namespace hds
         /// Client 78 &lt;type 1=faction 2=crew&gt; &lt;amount u32&gt; &lt;1=deposit 0=withdraw&gt;, answered with 79 to every
         /// online member (two-person capture 09:43:35: "78 02 64 00 00 00 01" then "79 02 64 00 00 00 &lt;char&gt; 01").
         /// </summary>
+        internal static string GetBankTransferRefusal(WorldClient client)
+        {
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot use the crew or faction bank while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot use the crew or faction bank right now.";
+            }
+
+            return null;
+        }
+
         public void ProcessDepositMoney(ref byte[] rpcData)
         {
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerInstance == null || client.playerData.worldChangePending) return;
             if (rpcData == null || rpcData.Length != 6 || rpcData[5] > 1) return;
             byte type = rpcData[0];
             if (type != SocialPackets.GroupFaction && type != SocialPackets.GroupCrew) return;
+            string stateRefusal = GetBankTransferRefusal(client);
+            if (stateRefusal != null)
+            {
+                SocialHandler.Send(client, ServerPackets.BuildSystemChatMessage(stateRefusal, "BROADCAST"));
+                return;
+            }
             uint amount = BitConverter.ToUInt32(rpcData, 1);
             bool deposit = rpcData[5] == 1;
-            WorldClient client = Store.currentClient;
 
             lock (client.playerData.craftingSync)
             {
