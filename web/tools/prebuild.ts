@@ -60,7 +60,10 @@ class DirStore implements DerivedStore {
   written: string[] = [];
   constructor(readonly dir: string) {}
   async get(key: string) { try { return new Uint8Array(await readFile(join(this.dir, key + '.bin'))); } catch { return null; } }
-  async put(key: string, bytes: Uint8Array) { await writeFile(join(this.dir, key + '.bin'), bytes); this.written.push(key); }
+  private writes: Promise<void>[] = [];
+  put(key: string, bytes: Uint8Array) { const w = writeFile(join(this.dir, key + '.bin'), bytes).then(() => { this.written.push(key); }); this.writes.push(w); return w; }
+  /** The handler writes after it replies; wait for those before compressing. */
+  async flush() { await Promise.all(this.writes); }
 }
 
 const t0 = performance.now();
@@ -125,6 +128,7 @@ if (!flag('no-textures')) {
 // compress what this process wrote (brotli, as a CDN would send it)
 const enc = promisify(brotliCompress);
 let raw = 0, packed = 0;
+await cache.flush();
 for (const k of cache.written) {
   const b = await readFile(join(dir, k + '.bin'));
   const c = await enc(b, { params: { [zc.BROTLI_PARAM_QUALITY]: level, [zc.BROTLI_PARAM_SIZE_HINT]: b.length } });
