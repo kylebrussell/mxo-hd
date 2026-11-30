@@ -284,7 +284,8 @@ namespace hds
             }
             Output.WriteDebugLog("[SUBWAY] " + SocialHandler.HandleOf(client) + " rides from " + ride.From.name + " to " + to.name);
             TeleportHandler.CancelEmergencyJackout(client, notify: false);
-            TradeHandler.Abort(client, "Trade cancelled: your partner left the district.");
+            TradeHandler.Abort(client, "Trade cancelled: your partner left the district.",
+                "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
             DuelHandler.OnUnavailable(client);
             VendorHandler.ClearSession(client);
             EmoteHandler.ClearEmoteStance(client);

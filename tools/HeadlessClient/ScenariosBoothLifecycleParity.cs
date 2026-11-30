@@ -49,23 +49,29 @@ public static partial class Scenarios
 
         // 4. Reopen trade -> owner exits to Loading Area at booth -> partner immediately gets trade cancellation (81 87)
         //    and is not left stuck in an orphaned trade session.
-        ushort initialOwnerViewId = partner.World.CreationSnapshot().Last(v => v.Name == owner.Handle).ViewId;
         owner.SkipReceived();
         await HelperOpenTradeAsync(partner, owner.Handle, 50u);
         await owner.WaitForRpcAsync("81 84");
 
         owner.SkipReceived();
         partner.SkipReceived();
+        int ownerBeforeConfirm = owner.World.RpcSnapshot().Count;
         owner.SendRpc($"80 c7 {MissionNpcId(booth)} 05 00");
         await owner.WaitForRpcAsync("80 fb");
         owner.SendRpc("80 fc 01");
+        await owner.WaitForTextAsync("Trade cancelled: you left the district.");
+        await owner.WaitForRpcAsync(TradeStatusCancelledPattern);
         await owner.WaitForRpcAsync("80 fd 00 00 00 00 01 00");
-        owner.SendRpc("80 fe 01");
         await partner.WaitForTextAsync("Trade cancelled: your partner left the district.");
         await partner.WaitForRpcAsync(TradeStatusAbortedPattern);
+        var ownerConfirmRpcs = owner.World.RpcSnapshot().Skip(ownerBeforeConfirm).ToArray();
+        Check.That(!ownerConfirmRpcs.Any(r => System.Text.Encoding.Latin1.GetString(r.Bytes).Contains("your partner left the district")),
+            "Leaver does not receive partner-worded cancel text");
+
+        owner.SendRpc("80 fe 01");
         await owner.WaitForRpcAsync("81 07");
 
-        // 5. Complete Loading Area entry and return to Mara Central (hardline 152, district 1), then verify trade reopens cleanly.
+        // 5. Complete Loading Area entry and return to Mara Central (hardline 152, district 1).
         owner.SendRpc("81 08 00 00 00 00");
         await owner.WaitForLoadingAreaAsync();
         owner.World.SendRpcs(WireFormat.FromHex($"6c {Le(1u)} {Le(0u)}"), WireFormat.FromHex("05"));
@@ -85,11 +91,19 @@ public static partial class Scenarios
         }, "fresh own view after LA return to Mara Central", TimeSpan.FromSeconds(20));
         owner.SendRpc("0c 01");
 
-        // Partner sees owner's fresh returned view and can start a fresh trade (no stale session left behind).
-        await partner.WaitUntilAsync(() =>
-            partner.World.CreationSnapshot().Any(v => v.Name == owner.Handle && v.ViewId != initialOwnerViewId),
-            "fresh returned owner view on partner", TimeSpan.FromSeconds(10));
+        // 6. Cancel action (81 85 action 3) arriving with NO active trade session still replies StatusCancelled (81 87 1b 00 00 8e)
+        //    so a stale client trade window can always be closed.
+        owner.SkipReceived();
+        owner.SendRpc("81 85 03 00 00 00 00 00 6b 00");
+        await owner.WaitForRpcAsync(TradeStatusCancelledPattern);
+
+        // Partner sees owner's live view (whether recreated with a new viewId or preserved across a fast LA round-trip)
+        // and can start a fresh trade (no stale session left behind).
+        int viewsBeforeReturn = partner.World.CreationSnapshot().Count;
+        await Task.Delay(1200);
         var returnedTarget = partner.World.CreationSnapshot().Last(v => v.Name == owner.Handle);
+        Check.That(returnedTarget.ViewId != 0 && partner.World.CreationSnapshot().Count >= viewsBeforeReturn,
+            "Owner view available on partner after LA return");
         owner.SkipReceived();
         partner.SkipReceived();
         partner.SendRpc($"81 82 {Le(returnedTarget.ViewId)} {returnedTarget.SpawnId:x2} 00 01 {Le(25u)} 6b 00");

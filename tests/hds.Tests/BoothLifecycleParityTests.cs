@@ -193,4 +193,78 @@ public class BoothLifecycleParityTests
         TeleportHandler.ProcessBoothAction(client, HardlineBooths.ActionUpload, null);
         CodeStorageHandler.ProcessUploadRequest(null);
     }
+
+    [Fact]
+    public void TradeActionWithNoSessionRepliesStatusCancelledToCloseClientWindow()
+    {
+        var client = MakeClient(88003, "StaleTradeClient");
+        var prev = Store.currentClient;
+        Store.currentClient = client;
+        try
+        {
+            byte[] cancel = { 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6b, 0x00 };
+            new TradeHandler().ProcessAction(ref cancel);
+            var rpcs = DrainRpcs(client);
+            byte[] expected = TradePackets.BuildStatus(TradePackets.StatusCancelled);
+            Assert.Contains(rpcs, r => r.SequenceEqual(expected));
+
+            byte[] accept = { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6b, 0x00 };
+            new TradeHandler().ProcessAction(ref accept);
+            Assert.Contains(DrainRpcs(client), r => r.SequenceEqual(expected));
+        }
+        finally
+        {
+            Store.currentClient = prev;
+        }
+    }
+
+    [Fact]
+    public void WorldChangeAbortSendsPerSideTextAndStatusCancelledToLeaver()
+    {
+        var leaver = MakeClient(88004, "TradeLeaver");
+        var partner = MakeClient(88005, "TradePartner");
+        var countField = typeof(TradeHandler).GetField("activeSessionCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var lockField = typeof(TradeHandler).GetField("TradeLock", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var sessions = (Dictionary<WorldClient, TradeSession>)SessionsField.GetValue(null)!;
+        lock (lockField.GetValue(null)!)
+        {
+            var session = new TradeSession(leaver, partner);
+            sessions[leaver] = session;
+            sessions[partner] = session;
+            countField.SetValue(null, sessions.Count);
+        }
+
+        try
+        {
+            TradeHandler.Abort(leaver,
+                "Trade cancelled: your partner left the district.",
+                "Trade cancelled: you left the district.",
+                TradePackets.StatusCancelled);
+
+            var leaverRpcs = DrainRpcs(leaver);
+            var partnerRpcs = DrainRpcs(partner);
+
+            string leaverText = ConcatText(leaverRpcs);
+            string partnerText = ConcatText(partnerRpcs);
+            Assert.Contains("Trade cancelled: you left the district.", leaverText);
+            Assert.DoesNotContain("your partner left", leaverText);
+            Assert.Contains("Trade cancelled: your partner left the district.", partnerText);
+
+            byte[] cancelled = TradePackets.BuildStatus(TradePackets.StatusCancelled);
+            byte[] aborted = TradePackets.BuildStatus(TradePackets.StatusAborted);
+            Assert.Contains(leaverRpcs, r => r.SequenceEqual(cancelled));
+            Assert.Contains(partnerRpcs, r => r.SequenceEqual(aborted));
+            Assert.False(TradeHandler.HasActiveSession(leaver));
+            Assert.False(TradeHandler.HasActiveSession(partner));
+        }
+        finally
+        {
+            lock (lockField.GetValue(null)!)
+            {
+                sessions.Remove(leaver);
+                sessions.Remove(partner);
+                countField.SetValue(null, sessions.Count);
+            }
+        }
+    }
 }

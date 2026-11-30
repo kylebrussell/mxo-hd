@@ -225,6 +225,7 @@ namespace hds
                 if (!Sessions.TryGetValue(client, out TradeSession session))
                 {
                     Output.WriteDebugLog("[TRADE] No session for this action");
+                    Send(client, TradePackets.BuildStatus(TradePackets.StatusCancelled));
                     return;
                 }
                 WorldClient partner = session.PartnerOf(client);
@@ -401,7 +402,8 @@ namespace hds
             return null;
         }
 
-        private static void AbortSessionLocked(TradeSession session, string reason)
+        private static void AbortSessionLocked(TradeSession session, string reason,
+            WorldClient initiator = null, string selfReason = null, uint? selfStatus = null)
         {
             End(session);
             Output.WriteDebugLog("[TRADE] Aborted: " + (reason ?? "session ended"));
@@ -409,11 +411,14 @@ namespace hds
             {
                 if (side == null || !side.Alive || side.playerData == null || !side.playerData.getOnWorld())
                     continue;
-                if (!string.IsNullOrEmpty(reason))
+                bool isSelf = initiator != null && ReferenceEquals(side, initiator);
+                string text = isSelf && !string.IsNullOrEmpty(selfReason) ? selfReason : reason;
+                uint status = isSelf && selfStatus.HasValue ? selfStatus.Value : TradePackets.StatusAborted;
+                if (!string.IsNullOrEmpty(text))
                 {
-                    new ServerPackets().sendSystemChatMessage(side, reason, "SYSTEM");
+                    new ServerPackets().sendSystemChatMessage(side, text, "SYSTEM");
                 }
-                Send(side, TradePackets.BuildStatus(TradePackets.StatusAborted));
+                Send(side, TradePackets.BuildStatus(status));
             }
         }
 
@@ -487,7 +492,7 @@ namespace hds
         }
 
         /// <summary>This player is leaving (disconnect, Loading Area, world reload, combat, death): the trade ends for both.</summary>
-        public static void Abort(WorldClient client, string reason = null)
+        public static void Abort(WorldClient client, string reason = null, string selfReason = null, uint? selfStatus = null)
         {
             if (client == null) return;
             lock (TradeLock)
@@ -499,7 +504,7 @@ namespace hds
                 string message = reason ?? (client.Alive && client.playerData != null && client.playerData.getOnWorld()
                     ? "Trade cancelled."
                     : "Trade cancelled: your partner is gone.");
-                AbortSessionLocked(session, message);
+                AbortSessionLocked(session, message, client, selfReason, selfStatus);
             }
         }
     }
