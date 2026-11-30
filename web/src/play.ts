@@ -76,6 +76,7 @@ import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8socia
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
+import { buildSectorNavPack, navPackKey, packSectorNav, unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -633,15 +634,24 @@ async function loadNav(sectors: SectorInfo[]) {
     if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
     navInFlight.add(s.index);
     try {
-      // docs/PERF.md "Hosted load": the sector's .nav, .sidi, .sid and .sidgo are asked for at once and each read once
-      // (one after another they were six round trips before control, the .sidi twice).
-      const src = sectorReads(store!, [s.nav, s.sidi, s.sid, s.sidg]);
-      // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
-      const l = await loadSectorNav(src, s, parseNav(await src.read(s.nav)).regions, inavCache, { serverShift: false });
+      // docs/PERF.md "Hosted load": the sector's nav and statics as one derived entry (prebuilt on a host, else kept in
+      // OPFS after the first build): one read instead of a chain of record reads (.nav, .sidi, .sid, .sidgo, interiors).
+      const key = navPackKey(net.metr, s.index);
+      const ex = pool ? await pool.catch(() => null) : null;
+      let pack: SectorNavPack | null = null;
+      if (ex && params.get('navpack') !== '0') {
+        try { const r = await ex.submit('cacheGet:' + key, { type: 'cacheGet', key }, -1); if (r.type === 'blob' && r.bytes?.length) pack = unpackSectorNav(r.bytes); } catch { pack = null; }
+      }
+      if (!pack) {
+        // the sector's .nav, .sidi, .sid and .sidgo asked for at once and each read once; then the interiors the .sidi
+        // places (INAV), and the sector's doors and other objects
+        pack = await buildSectorNavPack(sectorReads(store!, [s.nav, s.sidi, s.sid, s.sidg]), s, inavCache);
+        if (ex) { const bytes = packSectorNav(pack); void ex.submit('cachePut:' + key, { type: 'cachePut', key, bytes }, 1e9).catch(() => {}); }
+      }
       if (tok.stale()) return;
       // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
-      nav.add(s, { regions: l.regions }, l.outdoorRegions); n++;
-      await objects?.addSector(s, src.read);
+      nav.add(s, { regions: pack.regions }, pack.outdoorRegions); n++;
+      if (pack.statics) objects?.addSectorStatics(s, pack.statics); else await objects?.addSector(s);
       if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
     } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s.index); }
@@ -2155,6 +2165,7 @@ onAssetEvent((e) => {
 // compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest (and as the fallback for
 // a hosted file that's missing). The layout's manifest is the probe then: the raw install is optional.
 const hostedBase = params.get('hosted');
+if (params.has('recprio')) HostedFS.recordPriority = params.get('recprio') as 'high' | 'low' | 'auto';
 (hostedBase ? HostedFS.open(installBase, hostedBase).then((fs) => ({ ok: true, fs }), (e) => { log('error: ' + (e as Error).message); return { ok: false, fs: null }; })
   : fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then((r) => ({ ok: r.ok, fs: null as HostedFS | null }))).then(async (r) => {
   if (!r.ok) return;

@@ -76,7 +76,8 @@ class RemoteDerived {
     const keys = await this.keys;
     if (!keys?.has(key)) return null;
     try {
-      const r = await fetch(this.base + encodeURIComponent(key) + '.bin');
+      // docs/PERF.md "Hosted load": prebuilt entries are what the near ring waits for; ahead of the records the rest loads
+      const r = await fetch(this.base + encodeURIComponent(key) + '.bin', { priority: 'high' } as RequestInit);
       if (!r.ok) return null;
       const b = new Uint8Array(await r.arrayBuffer());
       this.hits++; this.bytes += b.length;

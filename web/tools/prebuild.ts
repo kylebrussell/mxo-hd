@@ -5,7 +5,7 @@
  * are byte for byte what a browser would have put in its OPFS cache, under the same keys.
  *
  *   npx vite-node tools/prebuild.ts -- --out <dir> [--world slums] [--preset medium] [--around x,z] [--radius 30000]
- *        [--tiers 0,1,2] [--no-slod] [--no-textures] [--env bluesky2,default] [--jobs 8] [--brotli 9]
+ *        [--tiers 0,1,2] [--no-slod] [--no-textures] [--no-nav] [--env bluesky2,default] [--jobs 8] [--brotli 9]
  *
  * - Reads the install at MXO_INSTALL (or web/.env.local) read-only.
  * - Writes `<out>/v<CACHE_VERSION>-<install key>/`: `<key>.bin` (as the OPFS cache), `<key>.bin.br` (brotli, what a
@@ -28,6 +28,8 @@ import { CACHE_VERSION, DerivedStore, derivedDirName, installKey } from '../src/
 import { bundleTextures, tierParams } from '../src/world/sector-build';
 import { boxDistanceXZ, quality } from '../src/world/quality';
 import type { Job } from '../src/workers/protocol';
+import { buildSectorNavPack, navPackKey, packSectorNav } from '../src/world/sector-nav-pack';
+import type { NavPolygon } from '../src/world/nav';
 
 const argv = process.argv.slice(2).filter((a) => a !== '--');
 const flag = (k: string) => argv.includes('--' + k);
@@ -97,11 +99,16 @@ const slodIdx = await run({ type: 'slodIndex', paths: infos.map((s) => s.path.to
 if (!shard || shard[0] === 0) for (const env of (opt('env', 'bluesky2,default')!).split(',')) await run({ type: 'sky', env });
 const slod = new Map(slodIdx.type === 'slodIndex' ? slodIdx.index : []);
 const textures = new Set<number>();
+const inav = new Map<number, Promise<NavPolygon[] | null>>();
 let built = 0, failed = 0;
 for (const [i, s] of sectors.entries()) {
   for (const tier of tiers) {
     const r = await run({ type: 'ext', sector: s, tier, params: tp[tier], metr });
     if (r.type === 'bundle') { built++; for (const t of bundleTextures(r.bundle).textures) textures.add(t); } else failed++;
+  }
+  // the sector's nav and statics as one entry (src/world/sector-nav-pack.ts), what the page reads before control
+  if (!flag('no-nav') && s.nav && h.ctx.store.has(s.nav) && !(await cache.get(navPackKey(metr, s.index)))) {
+    try { await cache.put(navPackKey(metr, s.index), packSectorNav(await buildSectorNavPack(h.ctx.store, s, inav))); } catch { failed++; }
   }
   if (!flag('no-slod') && slod.has(s.path.toLowerCase())) {
     const r = await run({ type: 'slod', sector: s, rid: slod.get(s.path.toLowerCase())!, metr });

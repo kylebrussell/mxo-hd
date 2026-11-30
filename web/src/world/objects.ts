@@ -560,6 +560,14 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     return list.length;
   }
 
+  /** docs/PERF.md "Hosted load": a sector's statics already read (from its nav pack, src/world/sector-nav-pack.ts). */
+  addSectorStatics(s: SectorInfo, list: StaticObject[]): number {
+    if (this.bySector.has(s.index)) return 0;
+    this.bySector.set(s.index, []);
+    this.addStatics(s.index, list);
+    return list.length;
+  }
+
   private async loadModel(goid: number): Promise<{ model: CharacterModel; clips: DoorClips }> {
     let p = this.models.get(goid);
     if (!p) {
