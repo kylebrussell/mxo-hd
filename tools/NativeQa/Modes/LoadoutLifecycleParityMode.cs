@@ -35,7 +35,7 @@ public sealed class LoadoutLifecycleParityMode : NativeQaMode
             $"Mara Central beside Mara NW Hardline booth ({CsrX},{Y},{Z}): CSR is level 50 with Write Code (37) archived (unloaded); {Friend} is beside CSR at ({FriendX},{Y},{Z}).",
             $"Step 1 (active trade blocks ability load): Click the Mara NW Hardline booth -> Abilities (Load/Unload Abilities window opens). Submit {{\"actor\":\"{Friend}\",\"action\":\"loadout-lifecycle\",\"step\":\"open-trade\"}} -> CSR's Trade window opens (81 84). Try to Load Write Code -> refused immediately ('You cannot change loaded abilities while trading.'); no 80 b2 emitted and Write Code stays archived.",
             $"Step 2 (cancel trade -> ability load succeeds): Click Cancel on Trade window (or submit {{\"actor\":\"{Friend}\",\"action\":\"loadout-lifecycle\",\"step\":\"cancel-trade\"}}). Load Write Code -> loads cleanly (80 b2 25 00 0e 00 31 01).",
-            $"Step 3 (active trade blocks ability unload, then cancel succeeds): Submit step 'open-trade' -> try to Unload Write Code -> refused ('You cannot change loaded abilities while trading.', no 80 b3). Cancel trade -> Unload Write Code -> unloads cleanly (80 b3 25 00); 0 CRC."
+            $"Step 3 (active trade blocks ability unload, then cancel succeeds): Submit step 'open-trade' -> try to Unload Write Code -> refused ('You cannot change loaded abilities while trading.', 5f 08 02 00 clears the client wait state, no 80 b3). Cancel trade -> one double-click on Write Code unloads cleanly (80 b3 25 00); 0 CRC."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)

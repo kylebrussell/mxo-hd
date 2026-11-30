@@ -73,6 +73,12 @@ public class LoadoutLifecycleParityTests
         return sb.ToString();
     }
 
+    private static bool ContainsCursorRelease(IEnumerable<byte[]> rpcs)
+    {
+        byte[] expected = CentralStorage.BuildCursorRelease();
+        return rpcs.Any(r => r.SequenceEqual(expected));
+    }
+
     [Fact]
     public void GetLoadoutRefusalCoversTradeDeadDuelDeathJackoutAndTransitions()
     {
@@ -149,11 +155,13 @@ public class LoadoutLifecycleParityTests
             handler.ProcessLoadAbility(ref loadReq);
             var loadRpcs = DrainRpcs(client);
             Assert.Contains("You cannot change loaded abilities while trading.", ConcatText(loadRpcs));
+            Assert.True(ContainsCursorRelease(loadRpcs), "Refused load emits 5f 08 02 00 cursor release");
             Assert.DoesNotContain(loadRpcs, r => r.Length >= 2 && r[0] == 0x80 && (r[1] == 0xb2 || r[1] == 0xb3));
 
             handler.ProcessLoadAbility(ref unloadReq);
             var unloadRpcs = DrainRpcs(client);
             Assert.Contains("You cannot change loaded abilities while trading.", ConcatText(unloadRpcs));
+            Assert.True(ContainsCursorRelease(unloadRpcs), "Refused unload emits 5f 08 02 00 cursor release");
             Assert.DoesNotContain(unloadRpcs, r => r.Length >= 2 && r[0] == 0x80 && (r[1] == 0xb2 || r[1] == 0xb3));
         }
         finally
@@ -178,7 +186,9 @@ public class LoadoutLifecycleParityTests
         {
             client.playerData.isDead = true;
             handler.ProcessLoadAbility(ref loadReq);
-            Assert.Contains("You cannot change loaded abilities right now.", ConcatText(DrainRpcs(client)));
+            var deadRpcs = DrainRpcs(client);
+            Assert.Contains("You cannot change loaded abilities right now.", ConcatText(deadRpcs));
+            Assert.True(ContainsCursorRelease(deadRpcs));
             client.playerData.isDead = false;
 
             client.playerData.duelDeath = true;

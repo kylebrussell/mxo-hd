@@ -40,10 +40,11 @@ public static partial class Scenarios
         await HelperOpenTradeAsync(partner, owner.Handle, 50u);
         await owner.WaitForRpcAsync("81 84");
 
-        // 2. While trading, loading Write Code (80 ae) is refused without emitting 80 b2 or changing DB.
+        // 2. While trading, loading Write Code (80 ae) is refused with 5f 08 02 00 cursor release without emitting 80 b2 or changing DB.
         owner.SkipReceived();
         int cursor = owner.World.RpcSnapshot().Count;
         owner.SendRpc(BuildLoadoutRpc(LoadoutWriteCodeAbility, slot, LoadoutWriteCodeLevel, unload: false));
+        await owner.WaitForRpcAsync("5f 08 02 00");
         await owner.WaitForTextAsync("You cannot change loaded abilities while trading.");
         var loadRefused = owner.World.RpcSnapshot().Skip(cursor).ToArray();
         Check.That(!loadRefused.Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && (r.Bytes[1] == 0xb2 || r.Bytes[1] == 0xb3)),
@@ -64,7 +65,7 @@ public static partial class Scenarios
             $"SELECT is_loaded FROM char_abilities WHERE char_id={owner.CharId} AND slot={slot}"),
             "Write Code loaded cleanly after trade ended");
 
-        // 4. Reopen trade -> unloading Write Code is refused without emitting 80 b3 or changing DB.
+        // 4. Reopen trade -> unloading Write Code is refused with 5f 08 02 00 cursor release without emitting 80 b3 or changing DB.
         owner.SkipReceived();
         await HelperOpenTradeAsync(partner, owner.Handle, 50u);
         await owner.WaitForRpcAsync("81 84");
@@ -72,6 +73,7 @@ public static partial class Scenarios
         owner.SkipReceived();
         cursor = owner.World.RpcSnapshot().Count;
         owner.SendRpc(BuildLoadoutRpc(LoadoutWriteCodeAbility, slot, LoadoutWriteCodeLevel, unload: true));
+        await owner.WaitForRpcAsync("5f 08 02 00");
         await owner.WaitForTextAsync("You cannot change loaded abilities while trading.");
         var unloadRefused = owner.World.RpcSnapshot().Skip(cursor).ToArray();
         Check.That(!unloadRefused.Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && (r.Bytes[1] == 0xb2 || r.Bytes[1] == 0xb3)),

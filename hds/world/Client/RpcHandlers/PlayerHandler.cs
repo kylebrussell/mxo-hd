@@ -522,6 +522,9 @@ namespace hds
             }
             if (lifecycleRefusal != null)
             {
+                // Native unload 80 ae (621ded80) sets the global inventory busy flag (62019fc0);
+                // 5f 08 02 00 (621e1b30) clears it before bounding the slot without mutating archive state.
+                client.messageQueue.addRpcMessage(CentralStorage.BuildCursorRelease());
                 new ServerPackets().sendSystemChatMessage(client, lifecycleRefusal, "BROADCAST");
                 client.FlushQueue();
                 return;
