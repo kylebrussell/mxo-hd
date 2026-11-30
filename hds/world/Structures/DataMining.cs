@@ -322,9 +322,39 @@ namespace hds
         { new ServerPackets().sendDeleteViewPacket(c, v.ViewID); c.viewMan.removeViewByViewId(v.ViewID); }
         private static void Say(WorldClient c, string s) => new ServerPackets().sendSystemChatMessage(c, s, "SYSTEM");
         public static bool IsEntity(ulong entity) => entity >= 982000000000UL && entity < 983000000000UL;
+
+        internal static string GetLuggableTransferRefusal(WorldClient client, bool isDrop, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                client.playerData.DistrictIsLA())
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return isDrop
+                    ? "You cannot drop luggables while trading."
+                    : "You cannot pick up luggables while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return isDrop
+                    ? "You cannot drop luggables right now."
+                    : "You cannot pick up luggables right now.";
+            }
+
+            return null;
+        }
+
         public static bool Use(WorldClient c, ClientView v, byte action, ushort? receivedSpawn = null)
         {
-            if (!IsEntity(v.entityId)) return false;
+            if (v == null || !IsEntity(v.entityId)) return false;
+            if (c?.playerData == null) return true;
             string context = "[DATA-MINING] pickup char="+c.playerData.getCharID()+" view="+v.ViewID+" spawn="+(receivedSpawn ?? v.spawnId)+
                 " expectedSpawn="+v.spawnId+" entity="+v.entityId+" goid="+v.GoID+" use="+action;
             void Log(string outcome) => Output.WriteDebugLog(context+" "+outcome);
@@ -334,6 +364,9 @@ namespace hds
                 c.FlushQueue();
             }
             if (receivedSpawn.HasValue && receivedSpawn.Value != v.spawnId) { Log("outcome=denied_handle db=unchanged"); return true; }
+            string lifecycleRefusal = GetLuggableTransferRefusal(c, isDrop: false, out bool ignoreSilently);
+            if (ignoreSilently) { Log("outcome=denied_state db=unchanged"); return true; }
+            if (lifecycleRefusal != null) { Log("outcome=denied_lifecycle db=unchanged"); RefuseTransfer(lifecycleRefusal); return true; }
             ushort pickedGoid;
             lock (sync)
             {
@@ -377,9 +410,16 @@ namespace hds
         /// <summary>5c slot u16 + personal-inventory flag. Reject equipment/storage, stacks, arbitrary items and bad floor.</summary>
         public static void Drop(WorldClient c, byte[] body)
         {
-            if (body == null || body.Length != 3 || body[2] != 1 || c.playerData.isDead || !c.playerData.getOnWorld()) return;
+            if (c?.playerData == null || body == null || body.Length != 3 || body[2] != 1) return;
             ushort slot = BitConverter.ToUInt16(body,0); if (slot < 1 || slot > 96) return;
+            string lifecycleRefusal = GetLuggableTransferRefusal(c, isDrop: true, out bool ignoreSilently);
+            if (ignoreSilently) return;
             var publication = new AbilityAcquisition.Publication(c);
+            if (lifecycleRefusal != null)
+            {
+                InventoryHandler.RefuseSlotMove(c, publication, slot, lifecycleRefusal);
+                return;
+            }
             lock (sync)
             {
                 var item = Store.dbManager.WorldDbHandler.GetInventoryItems(publication.Character).FirstOrDefault(i => i.Slot == slot);
