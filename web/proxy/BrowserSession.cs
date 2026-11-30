@@ -48,6 +48,7 @@ public sealed class BrowserSession : IDisposable
         this.socket = socket;
         this.server = server;
         this.log = log;
+        if (RttMs > 0) outbound = StartOutbound();
     }
 
     public Task SendAsync(object? message)
@@ -58,18 +59,74 @@ public sealed class BrowserSession : IDisposable
         return SendRawAsync(bytes);
     }
 
+    /// <summary>
+    /// docs/PERF.md "Hosted load": MXO_PROXY_RTT_MS models the network between the browser and a hosted proxy. Every
+    /// frame each way is held for half of it (a delay line: order kept, frames not serialised behind each other), and
+    /// the session's first frame for one more round trip (the WebSocket's TCP and upgrade). Dev harness only; 0 = off.
+    /// </summary>
+    internal static readonly int RttMs = int.TryParse(Environment.GetEnvironmentVariable("MXO_PROXY_RTT_MS"), out int rtt) && rtt > 0 ? rtt : 0;
+
+    private static Task HoldUntil(long due)
+    {
+        long wait = due - Environment.TickCount64;
+        return wait > 0 ? Task.Delay((int)wait) : Task.CompletedTask;
+    }
+
     private async Task SendRawAsync(byte[] bytes)
     {
         if (socket.State != WebSocketState.Open) return;
+        if (RttMs > 0)
+        {
+            // Stamped now and sent by one writer when due, so a caller that awaits each send (the view pump) doesn't
+            // add half a round trip per frame: the frames are in flight together, as on a real link.
+            outbound!.Writer.TryWrite((Environment.TickCount64 + RttMs / 2, bytes));
+            return;
+        }
         await sendLock.WaitAsync();
         try { await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None); }
         catch (WebSocketException) { }
         finally { sendLock.Release(); }
     }
 
+    private System.Threading.Channels.Channel<(long Due, byte[] Bytes)>? outbound;
+
+    private System.Threading.Channels.Channel<(long Due, byte[] Bytes)> StartOutbound()
+    {
+        var line = System.Threading.Channels.Channel.CreateUnbounded<(long Due, byte[] Bytes)>();
+        _ = Task.Run(async () =>
+        {
+            await foreach ((long due, byte[] bytes) in line.Reader.ReadAllAsync())
+            {
+                await HoldUntil(due);
+                if (socket.State != WebSocketState.Open) continue;
+                await sendLock.WaitAsync();
+                try { await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None); }
+                catch (WebSocketException) { }
+                finally { sendLock.Release(); }
+            }
+        });
+        return line;
+    }
+
     public async Task RunAsync(object hello)
     {
+        if (RttMs > 0) await Task.Delay(RttMs);
         await SendAsync(hello);
+        if (RttMs <= 0) { await ReceiveLoopAsync(HandleMessageAsync); return; }
+        // A delay line: the reader stamps each frame on arrival, the handler takes it half a round trip later.
+        var line = System.Threading.Channels.Channel.CreateUnbounded<(long Due, byte[] Bytes)>();
+        Task reader = ReceiveLoopAsync(b => { line.Writer.TryWrite((Environment.TickCount64 + RttMs / 2, b)); return Task.CompletedTask; })
+            .ContinueWith(_ => line.Writer.TryComplete());
+        await foreach ((long due, byte[] bytes) in line.Reader.ReadAllAsync())
+        {
+            await HoldUntil(due);
+            await HandleMessageAsync(bytes);
+        }
+        await reader;
+    }
+
+    private async Task ReceiveLoopAsync(Func<byte[], Task> onMessage)
+    {
         byte[] buffer = new byte[64 * 1024];
         while (socket.State == WebSocketState.Open && !stop.IsCancellationRequested)
         {
@@ -83,17 +140,21 @@ public sealed class BrowserSession : IDisposable
                 message.Write(buffer, 0, result.Count);
                 if (message.Length > 1 << 20) return;
             } while (!result.EndOfMessage);
+            await onMessage(message.ToArray());
+        }
+    }
 
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(message.ToArray());
-                await HandleAsync(doc.RootElement);
-            }
-            catch (Exception ex)
-            {
-                log($"[{Id}] {ex.GetType().Name}: {ex.Message}");
-                await SendAsync(new { t = "error", text = ex.Message });
-            }
+    private async Task HandleMessageAsync(byte[] bytes)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(bytes);
+            await HandleAsync(doc.RootElement);
+        }
+        catch (Exception ex)
+        {
+            log($"[{Id}] {ex.GetType().Name}: {ex.Message}");
+            await SendAsync(new { t = "error", text = ex.Message });
         }
     }
 

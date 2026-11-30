@@ -537,15 +537,19 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   }
 
   /** Reads a sector's statics (once). */
-  async addSector(s: SectorInfo): Promise<number> {
+  /** `reader`: where the sector's records come from (play.ts passes reads it has already started). */
+  async addSector(s: SectorInfo, reader: (rid: number) => Promise<Uint8Array> = (rid) => this.store.read(rid)): Promise<number> {
     if (this.bySector.has(s.index)) return 0;
     const mark: StaticObject[] = [];
     this.bySector.set(s.index, mark);
-    const read = async (rid: number) => (rid && this.store.has(rid) ? this.store.read(rid) : null);
+    const read = async (rid: number) => (rid && this.store.has(rid) ? reader(rid) : null);
+    // docs/PERF.md "Hosted load": the three asked for together, not one after another
+    const [sidgP, sidP, sidiP] = [read(s.sidg), read(s.sid), read(s.sidi)];
+    sidP.catch(() => {}); sidiP.catch(() => {});
     // [s8social vendors] the designer statics (.sidgo) too: the merchant NPCs stand there. A bad .sidgo costs only them.
-    const sidg = await read(s.sidg).catch(() => null);
+    const sidg = await sidgP.catch(() => null);
     let list: StaticObject[];
-    try { list = sectorStatics(s, await read(s.sid), await read(s.sidi), sidg); } catch (e) {
+    try { list = sectorStatics(s, await sidP, await sidiP, sidg); } catch (e) {
       if (!sidg) throw e;
       this.log(`objects: sector ${s.index} .sidgo unreadable (${(e as Error).message}); without its designer statics`);
       list = sectorStatics(s, await read(s.sid), await read(s.sidi));
