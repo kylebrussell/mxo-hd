@@ -134,9 +134,41 @@ namespace hds
             if(result.Committed)data.setInfo(result.Cash);
             foreach(var packet in packets)client.messageQueue.AddWorldBoundRpc(packet,world,transport);
         }
+        internal static string GetTrainingRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot train abilities while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot train abilities right now.";
+            }
+
+            return null;
+        }
+
         public static void Handle(WorldClient client,byte[] body)
         {
             var request=AbilityProgression.ParseUpgrade(body);if(!request.HasValue)return;
+            string lifecycleRefusal = GetTrainingRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return;
+            if (lifecycleRefusal != null)
+            {
+                client.messageQueue.addRpcMessage(ServerPackets.BuildAbilityUpgraded(request.Value.Ability, 0, FailureStatus));
+                client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(lifecycleRefusal, "BROADCAST"));
+                client.FlushQueue();
+                return;
+            }
             var data=client.playerData;
             lock(data.trainingSync)
             {
