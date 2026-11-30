@@ -125,4 +125,19 @@ public class MissionTests
         Assert.Equal(credited, fighting + hacking);
         Assert.Equal(expectedHack, hacking);
     }
+
+    [Fact]
+    public void ComputerHackCountsOnlyANewlyDoneHackGoalOfTheSameMissionInstance()
+    {
+        // Scheduled for Deletion 201103, phase 0: goal 1 is the optional computerHack Use; goal 2 is the Talk.
+        static MissionProgress.SavedState State(string identity, int mission, params int[] everDone) =>
+            new() { Identity = identity, Mission = mission, Phase = 0, EverDone = everDone };
+        var before = State("a", 201103);
+        Assert.Equal(1, MissionPersistence.NewComputerHacks(before, State("a", 201103, 1)));
+        Assert.Equal(0, MissionPersistence.NewComputerHacks(before, State("a", 201103, 2)));
+        Assert.Equal(0, MissionPersistence.NewComputerHacks(State("a", 201103, 1), State("a", 201103, 1)));
+        Assert.Equal(0, MissionPersistence.NewComputerHacks(State("a", 201103, 1), State("a", 201103, 1, 2)));
+        Assert.Equal(0, MissionPersistence.NewComputerHacks(before, State("b", 201103, 1)));
+        Assert.Equal(0, MissionPersistence.NewComputerHacks(null, State("a", 201103, 1)));
+    }
 }
