@@ -6,12 +6,84 @@ using hds.shared;
 namespace hds{
 
     class VendorHandler{
-        private static bool HasSession(WorldClient client)
+        public const double MaxOpenHorizontalDistance = 1500.0;
+        public const double MaxOpenVerticalDistance = 1000.0;
+        public const double MaxSessionHorizontalDistance = 2500.0;
+        public const double MaxSessionVerticalDistance = 1500.0;
+
+        internal static void ClearSession(WorldClient client)
         {
-            var data = client.playerData;
-            if (data.activeVendor != null && data.activeVendor.metrId == data.getDistrictId() &&
-                data.activeVendorGeneration == data.worldGeneration && data.getOnWorld() && !data.worldChangePending) return true;
-            data.activeVendor = null;
+            if (client?.playerData == null) return;
+            client.playerData.activeVendor = null;
+            client.playerData.activeVendorHasAnchor = false;
+            client.playerData.activeCollector = null;
+        }
+
+        internal static bool IsWithinDistance(WorldClient client, double targetX, double targetY, double targetZ,
+            double maxHorizontal, double maxVertical)
+        {
+            if (client?.playerInstance == null) return false;
+            double x = 0, y = 0, z = 0;
+            NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref x, ref y, ref z);
+            double dx = x - targetX;
+            double dz = z - targetZ;
+            return Math.Abs(y - targetY) <= maxVertical &&
+                   dx * dx + dz * dz <= maxHorizontal * maxHorizontal;
+        }
+
+        internal static bool IsWithinSessionRange(WorldClient client)
+        {
+            var data = client?.playerData;
+            if (data == null || !data.activeVendorHasAnchor) return true;
+            return IsWithinDistance(client, data.activeVendorAnchorX, data.activeVendorAnchorY, data.activeVendorAnchorZ,
+                MaxSessionHorizontalDistance, MaxSessionVerticalDistance);
+        }
+
+        internal static bool CanOpenVendor(WorldClient client, StaticWorldObject merchant, out string refusal)
+        {
+            refusal = null;
+            var data = client?.playerData;
+            if (data == null || client.playerInstance == null ||
+                !data.getOnWorld() || data.worldChangePending || data.waitForRPCShutDown || data.DistrictIsLA() ||
+                data.isDead || data.duelDeath || data.isJackoutInProgress ||
+                CombatManager.GetHandler(client).isCombatRunning)
+            {
+                return false;
+            }
+
+            if (merchant != null)
+            {
+                if (merchant.metrId != data.getDistrictId() ||
+                    !IsWithinDistance(client, merchant.pos_x, merchant.pos_y, merchant.pos_z,
+                        MaxOpenHorizontalDistance, MaxOpenVerticalDistance))
+                {
+                    refusal = "Move closer to the vendor to trade.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        internal static bool HasSession(WorldClient client)
+        {
+            var data = client?.playerData;
+            if (data != null && client.playerInstance != null &&
+                data.activeVendor != null && data.activeVendor.metrId == data.getDistrictId() &&
+                data.activeVendorGeneration == data.worldGeneration &&
+                data.getOnWorld() && !data.worldChangePending && !data.waitForRPCShutDown && !data.DistrictIsLA() &&
+                !data.isDead && !data.duelDeath && !data.isJackoutInProgress &&
+                !CombatManager.GetHandler(client).isCombatRunning &&
+                IsWithinSessionRange(client))
+            {
+                return true;
+            }
+
+            if (data != null)
+            {
+                data.activeVendor = null;
+                data.activeVendorHasAnchor = false;
+            }
             return false;
         }
 
@@ -21,6 +93,7 @@ namespace hds{
         public void processBuyItem(ref byte[] packet)
         {
             WorldClient client = Store.currentClient;
+            if (client?.playerData == null) return;
             lock (client.playerData.craftingSync) BuyItem(client, packet);
         }
         private static void BuyItem(WorldClient client, byte[] packet)
@@ -100,21 +173,24 @@ namespace hds{
         public void processSellItem(ref byte[] packet)
         {
             WorldClient client=Store.currentClient;
+            if (client?.playerData == null) return;
             lock(client.playerData.craftingSync)
             {
                 if (!HasSession(client))
                 {
                     ClientActionsHandler.Notice(client, "Open a vendor before trading.");
+                    client.FlushQueue();
                     return;
                 }
                 if(!VendorTrading.TrySellRequest(packet,out bool appraise,out byte slot))return;
                 if(!appraise){VendorBuyback.Handle(client,false,slot);return;}
                 var db=Store.dbManager.WorldDbHandler;
                 Crafting.InventoryItem item=db.GetInventoryItems(client.playerData.getCharID()).FirstOrDefault(i=>i.Slot==slot);
-                if(item.Goid==0){ClientActionsHandler.Notice(client,"There is nothing to sell in that slot.");return;}
+                if(item.Goid==0){ClientActionsHandler.Notice(client,"There is nothing to sell in that slot.");client.FlushQueue();return;}
                 uint quote=VendorPricing.GetSellPrice(item.Goid);
-                if(quote==0){ClientActionsHandler.Notice(client,"This item cannot be sold.");return;}
+                if(quote==0){ClientActionsHandler.Notice(client,"This item cannot be sold.");client.FlushQueue();return;}
                 client.messageQueue.addRpcMessage(ServerPackets.BuildVendorItemSellAck(item.Goid,item.Count,quote,true));
+                client.FlushQueue();
             }
         }
     }

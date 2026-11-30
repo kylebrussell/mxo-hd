@@ -85,6 +85,7 @@ public static partial class Scenarios
         new Scenario("player-view-notices", PlayerViewNotices, StillNpcs),
         new Scenario("subway-lifecycle-parity", SubwayLifecycleParity, StillNpcs),
         new Scenario("chat-channel-parity", ChatChannelParity, StillNpcs),
+        new Scenario("vendor-lifecycle-parity", VendorLifecycleParity, StillNpcs),
         new Scenario("mission-open-floor-box", MissionOpenFloorBoxScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-standing-interior", MissionStandingInteriorScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-leave-transition", MissionLeaveTransitionScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),

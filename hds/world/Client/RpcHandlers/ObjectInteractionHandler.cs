@@ -94,15 +94,31 @@ namespace hds
 
         public void processVendorOpen(ref byte[] objectID)
         {
+            processVendorOpen(ref objectID, null);
+        }
+
+        public void processVendorOpen(ref byte[] objectID, StaticWorldObject merchant)
+        {
+            WorldClient client = Store.currentClient;
+            if (!VendorHandler.CanOpenVendor(client, merchant, out string refusal))
+            {
+                if (!string.IsNullOrEmpty(refusal))
+                {
+                    ClientActionsHandler.Notice(client, refusal);
+                    client.FlushQueue();
+                }
+                return;
+            }
+
             // ToDo: Dynamic Shop Vendors
             Vendor vendor = DataLoader.getInstance()
-                .getVendorByGoIDandMetrId(NumericalUtils.ByteArrayToUint32(objectID, 1), (UInt16)Store.currentClient.playerData.getDistrictId());
+                .getVendorByGoIDandMetrId(NumericalUtils.ByteArrayToUint32(objectID, 1), (UInt16)client.playerData.getDistrictId());
 
             if (vendor != null)
             {
                 // ToDo: send the Packet (and give it the items ?)
                 ServerPackets serverPacket = new ServerPackets();
-                serverPacket.SendVendorWindow(Store.currentClient, vendor);
+                serverPacket.SendVendorWindow(client, vendor, merchant);
             }
         }
 
@@ -279,7 +295,7 @@ namespace hds
 
                 case (int) objectTypesStatic.HUMAN_NPC:
                     Output.WriteDebugLog("[VENDOR] Use of static NPC " + StringUtils.bytesToString_NS(objectID));
-                    this.processVendorOpen(ref objectID);
+                    this.processVendorOpen(ref objectID, objectValues);
                     break;
 
                 case (int) objectTypesStatic.COLLECTOR:

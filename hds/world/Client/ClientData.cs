@@ -175,6 +175,10 @@ namespace hds
         internal uint? LoginMailNotice;
         public Vendor activeVendor;
         public int activeVendorGeneration;
+        public bool activeVendorHasAnchor;
+        public double activeVendorAnchorX;
+        public double activeVendorAnchorY;
+        public double activeVendorAnchorZ;
 
 		// Doors this client has opened; DoorLifecycle closes and removes them on the retail schedule
 		public readonly System.Collections.Generic.List<OpenDoor> openDoors = new System.Collections.Generic.List<OpenDoor>();

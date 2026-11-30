@@ -137,7 +137,11 @@ namespace hds
         }
         public static void CloseVendor(WorldClient client, byte[] body)
         {
-            if (body?.Length == 5 && body[4] == 1) client.playerData.activeVendor = null;
+            if (body?.Length == 5 && body[4] == 1)
+            {
+                client.playerData.activeVendor = null;
+                client.playerData.activeVendorHasAnchor = false;
+            }
         }
         public static void CloseContainer(WorldClient client, byte[] body)
         {
