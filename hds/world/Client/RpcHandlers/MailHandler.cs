@@ -22,6 +22,10 @@ namespace hds
 
         bool IsDead(UInt32 charId);
 
+        bool IsTrading(UInt32 charId) => false;
+
+        bool IsMissionItemSlot(UInt32 charId, ushort slot) => false;
+
         void PublishCash(UInt32 charId, UInt32 cash);
     }
 
@@ -258,6 +262,20 @@ namespace hds
         /// <summary>Client 81 fc: move attachments from one owned message into the bag.</summary>
         public void OnTake(uint character, MailRequests.Take take)
         {
+            if (host.IsTrading(character) || host.IsDead(character))
+            {
+                bool trading = host.IsTrading(character);
+                MailMessage current = null;
+                try { current = store.Get(character, take.Id); }
+                catch (DbException) { }
+                host.Send(character, MailPackets.BuildStatus(0xfd, MailPackets.BadData));
+                RefreshClaimedMessage(character, current);
+                Notice(character, trading
+                    ? "You cannot take mail attachments while trading."
+                    : "You cannot take mail attachments right now.");
+                return;
+            }
+
             var delivered = new List<(ushort Slot, MailItem Item)>();
             MailMessage message = null;
             try
@@ -389,7 +407,14 @@ namespace hds
                 string sender = MailPackets.Address(world, senderHandle);
                 string bot = toBot ? MailPackets.Address(world, BotHandle) : null;
                 bool attachments = oob.Info > 0 || oob.Items.Count > 0;
-                if (attachments && (recipients.Count + (toBot ? 1 : 0) != 1 || host.IsDead(character) ||
+                if (attachments)
+                {
+                    if (host.IsTrading(character))
+                        throw new Refusal(MailPackets.BadData, "You cannot send mail with items or information while trading.");
+                    if (host.IsDead(character))
+                        throw new Refusal(MailPackets.BadData, "You cannot send mail with items or information right now.");
+                }
+                if (attachments && (recipients.Count + (toBot ? 1 : 0) != 1 ||
                     oob.Items.Count > MaxAttachments || oob.Items.Any(item => !item.FromPersonalInventory || item.Slot < 0 ||
                         item.Slot > MyWorldDbAccess.LastBagSlot) ||
                     oob.Items.Select(item => item.Slot).Distinct().Count() != oob.Items.Count))
@@ -420,6 +445,8 @@ namespace hds
                     var bag = transfer.ReadBag(character).ToLookup(row => (int)row.Slot, row => row.Item);
                     foreach (var attachment in oob.Items)
                     {
+                        if (host.IsMissionItemSlot(character, (ushort)attachment.Slot))
+                            throw new Refusal(MailPackets.BadData, "Mission items cannot be attached to mail.");
                         var matches = bag[attachment.Slot].ToArray();
                         if (matches.Length != 1 || matches[0].Goid == 0) throw new Refusal(MailPackets.BadData);
                         if (DataMining.IsNonTradeable(matches[0].Goid))
@@ -571,7 +598,24 @@ namespace hds
             client.FlushQueue();
         }
 
-        public bool IsDead(UInt32 charId) => SocialHandler.FindOnlineByCharId(charId)?.playerData.isDead ?? false;
+        internal static bool IsDeadClient(WorldClient client) =>
+            client?.playerData != null &&
+            (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress);
+
+        internal static bool IsMissionItemSlot(WorldClient client, ushort slot)
+        {
+            if (client?.playerData == null) return false;
+            lock (client.playerData.missionSync)
+            {
+                return client.playerData.missionProgress?.itemSlots?.ContainsValue(slot) == true;
+            }
+        }
+
+        public bool IsDead(UInt32 charId) => IsDeadClient(MailClient(charId));
+
+        public bool IsTrading(UInt32 charId) => TradeHandler.HasActiveSession(MailClient(charId));
+
+        public bool IsMissionItemSlot(UInt32 charId, ushort slot) => IsMissionItemSlot(MailClient(charId), slot);
 
         public void PublishCash(uint charId, uint cash)
         {
@@ -666,6 +710,7 @@ namespace hds
 
         public static void Handle(WorldClient client, int header, byte[] data)
         {
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
             UInt32 charId = CharId(client);
             var player = client.playerData;
             var draft = player.PendingMailDraft;
