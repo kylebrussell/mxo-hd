@@ -146,6 +146,8 @@ public sealed class GroupInviteLifecycleParityTests
         Assert.True(ignore);
         Assert.Equal("That player cannot accept a faction invitation right now.",
             SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupFaction, out _));
+        Assert.Equal(SocialPackets.CrewPreviousRequestInProgress, SocialHandler.LifecycleRefusalCode(SocialPackets.GroupCrew));
+        Assert.Equal(SocialPackets.FactionPreviousRequestInProgress, SocialHandler.LifecycleRefusalCode(SocialPackets.GroupFaction));
     }
 
     [Fact]
@@ -159,20 +161,20 @@ public sealed class GroupInviteLifecycleParityTests
         {
             Store.currentClient = inviter;
 
-            // Crew invite (6e 02) while trading -> 6f 02 status=1 + broadcast notice without touching DB.
+            // Crew invite (6e 02) while trading -> neutral 6f 02 status=0x0d00001f + broadcast notice without touching DB.
             byte[] crewInvite = BuildGroupInviteBody(SocialPackets.GroupCrew, "QAFriend", "QACsrCrew");
             new SocialHandler().ProcessGroupInvite(ref crewInvite);
             var crewRpcs = DrainRpcs(inviter);
             Assert.Contains(crewRpcs, r => r.Length >= 8 && r[0] == 0x6f && r[1] == SocialPackets.GroupCrew &&
-                BitConverter.ToUInt32(r, 4) == SocialPackets.CrewRequestError);
+                BitConverter.ToUInt32(r, 4) == SocialPackets.CrewPreviousRequestInProgress);
             Assert.Contains("You cannot invite players to a crew while trading.", ConcatText(crewRpcs));
 
-            // Faction invite (6e 01) while trading -> 6f 01 status=1 + broadcast notice without touching DB.
+            // Faction invite (6e 01) while trading -> neutral 6f 01 status=0x0d00000c + broadcast notice without touching DB.
             byte[] facInvite = BuildGroupInviteBody(SocialPackets.GroupFaction, "QAOther", "QACsrFaction");
             new SocialHandler().ProcessGroupInvite(ref facInvite);
             var facRpcs = DrainRpcs(inviter);
             Assert.Contains(facRpcs, r => r.Length >= 8 && r[0] == 0x6f && r[1] == SocialPackets.GroupFaction &&
-                BitConverter.ToUInt32(r, 4) == SocialPackets.CrewRequestError);
+                BitConverter.ToUInt32(r, 4) == SocialPackets.FactionPreviousRequestInProgress);
             Assert.Contains("You cannot invite players to a faction while trading.", ConcatText(facRpcs));
         }
         finally
