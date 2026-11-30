@@ -390,13 +390,27 @@ async function login() {
   return auth;
 }
 
+/**
+ * docs/PERF.md "Laptop load": the HUD view waits for this (opened once the player has control and the first frames are
+ * drawn), so its build isn't on the select → control path. `&hudlate=0` builds it at select, as before.
+ */
+let hudGate: { promise: Promise<void>; open: () => void } | null = null;
+function openHudGate() {
+  const g = hudGate;
+  if (!g) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => g.open()));
+}
+
 /** A fresh HUD for the current proxy connection (each world session starts with clean HUD state). */
 function remountHud() {
   gameHud?.destroy();
   panelRemove = null;
   if (!client) return;
+  hudGate?.open(); // a previous gate nobody opened (a failed select): let its HUD go
+  let open!: () => void;
+  hudGate = params.get('hudlate') === '0' ? null : { promise: new Promise<void>((r) => { open = r; }), open: () => open() };
   gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain,
-    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } });
+    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -527,7 +541,7 @@ async function enterLoaded(mark: number) {
   perfMark('rpc06');
   const district = SN.loadWorldDistrict(rec.bytes);
   select?.hide();
-  await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA });
+  try { await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA }); } finally { openHudGate(); }
   session.entered();
   if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
   $<HTMLButtonElement>('jackout').disabled = false;
