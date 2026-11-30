@@ -85,6 +85,7 @@ namespace hds
             ushort sourceHL=(ushort)sourceId,destHL=(ushort)destinationId;
 
             CancelEmergencyJackout(client, notify: false);
+            DuelHandler.OnUnavailable(client);
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);
             client.playerData.setOnWorld(false);
@@ -362,6 +363,7 @@ namespace hds
         public static void GoToLoadingArea(WorldClient client)
         {
             CancelEmergencyJackout(client, notify: false);
+            DuelHandler.OnUnavailable(client);
             SaveNearestHardlineAsLocation(client);
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);

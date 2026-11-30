@@ -229,6 +229,7 @@ namespace hds
             }
             Output.WriteDebugLog("[SUBWAY] " + SocialHandler.HandleOf(client) + " rides from " + ride.From.name + " to " + to.name);
             TeleportHandler.CancelEmergencyJackout(client, notify: false);
+            DuelHandler.OnUnavailable(client);
             EmoteHandler.ClearEmoteStance(client);
             CraftingSession.End(client);
             client.playerData.setOnWorld(false);

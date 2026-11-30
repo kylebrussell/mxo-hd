@@ -369,15 +369,15 @@ namespace hds
                 SetStance(client, AnimationPackets.StanceStanding, playAnimation: false);
         }
 
-        /// <summary>Clears any non-stealth stance (sitting, dancing, typing) on world reset or death.</summary>
-        internal static void ClearEmoteStance(WorldClient client)
+        /// <summary>Clears any non-stealth stance (sitting, dancing, typing) on world reset, death, or duel start.</summary>
+        internal static void ClearEmoteStance(WorldClient client, bool playAnimation = false)
         {
             byte stance = Stance(client);
             if (stance != AnimationPackets.StanceStanding &&
                 stance != AnimationPackets.StanceSneaking &&
                 stance != AnimationPackets.StanceInvisible)
             {
-                SetStance(client, AnimationPackets.StanceStanding, playAnimation: false);
+                SetStance(client, AnimationPackets.StanceStanding, playAnimation: playAnimation);
             }
         }
 

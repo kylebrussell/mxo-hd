@@ -103,12 +103,41 @@ namespace hds
             return null;
         }
 
+        /// <summary>Districts where dueling is disabled (Tutorial and Loading Area).</summary>
+        internal static bool IsDuelDisabledDistrict(uint districtId) =>
+            districtId == (uint)MxOLocations.TUTORIAL || districtId == (uint)MxOLocations.LA;
+
+        /// <summary>Whether a player is live, in-world, living, and not transitioning worlds.</summary>
+        internal static bool IsClientAvailableForDuel(WorldClient client) =>
+            client != null && client.Alive && client.playerData != null &&
+            client.playerData.getOnWorld() && !client.playerData.DistrictIsLA() &&
+            !client.playerData.worldChangePending && !client.playerData.waitForRPCShutDown &&
+            !client.playerData.isDead && !client.playerData.duelDeath;
+
+        /// <summary>What stands in the way of accepting a pending duel challenge, as a 53 reason; null when ready.</summary>
+        internal static byte? AcceptObstacle(bool challengerAvailable, bool targetAvailable,
+            bool challengerInCombat, bool targetInCombat, bool challengerOnTeam, bool targetOnTeam,
+            bool challengerDueling, bool targetDueling, bool handlesValid, bool tooFar)
+        {
+            if (!challengerAvailable || !targetAvailable || !handlesValid) return DuelPackets.FailUnavailable;
+            if (challengerInCombat || targetInCombat) return DuelPackets.FailInCombat;
+            if (challengerOnTeam || targetOnTeam) return DuelPackets.FailOnTeam;
+            if (challengerDueling || targetDueling) return DuelPackets.FailAlreadyDueling;
+            if (tooFar) return DuelPackets.FailTooFar;
+            return null;
+        }
+
         /// <summary>
         /// RPC 50 &lt;target&gt;: the client's /duel on its target; target 0 is /duel stop. Retail answered a good challenge
         /// with 54 to the challenger and 51 to the target, and a bad one with 53.
         /// </summary>
         public static void ProcessChallenge(WorldClient client, byte[] data)
         {
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                return;
+            }
             UInt32? handle = DuelPackets.ParseChallenge(data);
             if (handle == null)
             {
@@ -120,8 +149,14 @@ namespace hds
                 return;
             }
 
+            if (IsDuelDisabledDistrict(client.playerData.getDistrictId()))
+            {
+                Send(client, DuelPackets.BuildRequestFailed(DuelPackets.FailDisabled, false, handle.Value));
+                return;
+            }
+
             WorldClient target = PvpCombat.PlayerInView(client, (UInt16)handle.Value);
-            if (target == null)
+            if (target == null || target == client)
             {
                 Send(client, DuelPackets.BuildRequestFailed(DuelPackets.FailNotPlayer, false, handle.Value));
                 return;
@@ -129,9 +164,10 @@ namespace hds
 
             (byte Reason, bool FromTarget)? obstacle;
             double wait;
+            List<Challenge> expired;
             lock (Sync)
             {
-                ExpireChallenges();
+                expired = CollectExpiredChallengesLocked();
                 Duels.TryGetValue(client, out Duel mine);
                 Challenge outgoing = Challenges.FirstOrDefault(c => c.Challenger == client);
                 DeclinedAt.TryGetValue((client.playerData.getCharID(), target.playerData.getCharID()), out double declined);
@@ -140,8 +176,8 @@ namespace hds
                     mine != null, mine != null && mine.Other(client) == target,
                     outgoing != null && outgoing.Target == target, outgoing != null && outgoing.Target != target,
                     Challenges.Any(c => c.Target == client), InCombat(client), OnTeam(client),
-                    target.Alive && target.playerData.getOnWorld() && !target.playerData.isDead && !target.playerData.duelDeath &&
-                    !client.playerData.isDead && !client.playerData.duelDeath && !IgnoreFilter.Ignores(target, client),
+                    IsClientAvailableForDuel(target) && IsClientAvailableForDuel(client) &&
+                    !IsDuelDisabledDistrict(target.playerData.getDistrictId()) && !IgnoreFilter.Ignores(target, client),
                     OnTeam(target), InCombat(target), Duels.ContainsKey(target),
                     Challenges.Any(c => c.Challenger == target), Challenges.Any(c => c.Target == target),
                     PvpCombat.MetresBetween(client, target) > ChallengeMetres, wait);
@@ -151,6 +187,7 @@ namespace hds
                     EnsureWatchdog();
                 }
             }
+            NotifyExpiredChallenges(expired);
 
             if (obstacle != null)
             {
@@ -178,19 +215,23 @@ namespace hds
         /// <summary>RPC 52 &lt;challenger&gt; &lt;accepts&gt; &lt;reason&gt;: the target's Yes or No (No also when its dialog timed out).</summary>
         public static void ProcessResponse(WorldClient client, byte[] data)
         {
-            if (!DuelPackets.TryParseResponse(data, out UInt32 challengerHandle, out bool accepts, out byte reason))
+            if (client?.playerData == null || !DuelPackets.TryParseResponse(data, out UInt32 challengerHandle, out bool accepts, out byte reason))
             {
                 return;
             }
             Challenge challenge;
+            List<Challenge> expired;
             lock (Sync)
             {
-                challenge = Challenges.FirstOrDefault(c => c.Target == client);
+                expired = CollectExpiredChallengesLocked();
+                challenge = Challenges.FirstOrDefault(c => c.Target == client &&
+                    (challengerHandle == 0 || PvpCombat.HandleOf(client, c.Challenger) == challengerHandle));
                 if (challenge != null)
                 {
                     Challenges.Remove(challenge);
                 }
             }
+            NotifyExpiredChallenges(expired);
             if (challenge == null)
             {
                 Output.WriteDebugLog("[DUEL] " + PvpFlag.Name(client) + " answered a challenge that is no longer open");
@@ -218,40 +259,62 @@ namespace hds
                 return;
             }
 
-            bool possible = challenger.Alive && challenger.playerData.getOnWorld() && !challenger.playerData.isDead &&
-                            !target.playerData.isDead && !InCombat(challenger) && !InCombat(target) && targetForChallenger != 0 &&
-                            PvpCombat.HandleOf(target, challenger) != 0;
-            if (!possible)
+            UInt32 challengerForTarget = PvpCombat.HandleOf(target, challenger);
+            bool tooFar = PvpCombat.MetresBetween(challenger, target) > ChallengeMetres;
+            bool challengerReady = IsClientAvailableForDuel(challenger) && !IsDuelDisabledDistrict(challenger.playerData.getDistrictId());
+            bool targetReady = IsClientAvailableForDuel(target) && !IsDuelDisabledDistrict(target.playerData.getDistrictId());
+            Duel duel = null;
+            byte? refusal;
+            lock (Sync)
             {
-                Send(challenger, DuelPackets.BuildRequestFailed(DuelPackets.FailUnavailable, false, targetForChallenger, PvpFlag.Name(target)));
-                Send(target, DuelPackets.BuildRequestFailed(DuelPackets.FailUnavailable, false, PvpCombat.HandleOf(target, challenger), PvpFlag.Name(challenger)));
+                refusal = AcceptObstacle(
+                    challengerReady, targetReady,
+                    InCombat(challenger), InCombat(target),
+                    OnTeam(challenger), OnTeam(target),
+                    Duels.ContainsKey(challenger), Duels.ContainsKey(target),
+                    targetForChallenger != 0 && challengerForTarget != 0,
+                    tooFar);
+                if (refusal == null)
+                {
+                    nextDuelId += 2;
+                    duel = new Duel { Challenger = challenger, Accepter = target, ChallengerId = nextDuelId, AccepterId = nextDuelId + 1 };
+                    Duels[challenger] = duel;
+                    Duels[target] = duel;
+                    EnsureWatchdog();
+                }
+            }
+            if (refusal.HasValue)
+            {
+                Output.WriteDebugLog("[DUEL] " + PvpFlag.Name(target) + " cannot accept duel from " + PvpFlag.Name(challenger) +
+                                     ": reason " + refusal.Value);
+                Send(challenger, DuelPackets.BuildRequestFailed(refusal.Value, false, targetForChallenger, PvpFlag.Name(target)));
+                Send(target, DuelPackets.BuildRequestFailed(refusal.Value, false, challengerForTarget, PvpFlag.Name(challenger)));
                 return;
             }
-            Begin(challenger, target);
+            StartDuel(duel, targetForChallenger, challengerForTarget);
         }
 
         /// <summary>
-        /// The duel begins. Retail, in one packet to each (niobe3dualduality 03:03:20): the own view's DuelID
+        /// Publishes a newly registered duel. Retail, in one packet to each (niobe3dualduality 03:03:20): the own view's DuelID
         /// (<c>02 00 02 80 80 80 80 80 01 a3 cc 00 00</c>), the opponent's on their view (<c>2d 00 02 80 80 80 20 a2 cc 00 00</c>)
         /// and <c>55 &lt;opponent&gt;</c>. In all three captures the challenger's id is the even one.
         /// </summary>
-        private static void Begin(WorldClient challenger, WorldClient accepter)
+        private static void StartDuel(Duel duel, UInt32 targetForChallenger, UInt32 challengerForTarget)
         {
-            Duel duel;
-            lock (Sync)
-            {
-                nextDuelId += 2;
-                duel = new Duel { Challenger = challenger, Accepter = accepter, ChallengerId = nextDuelId, AccepterId = nextDuelId + 1 };
-                Duels[challenger] = duel;
-                Duels[accepter] = duel;
-                EnsureWatchdog();
-            }
+            WorldClient challenger = duel.Challenger;
+            WorldClient accepter = duel.Accepter;
             Output.WriteDebugLog("[DUEL] " + PvpFlag.Name(challenger) + " and " + PvpFlag.Name(accepter) + " duel (ids " +
                                  duel.ChallengerId.ToString("x") + "/" + duel.AccepterId.ToString("x") + ")");
+            TeleportHandler.CancelEmergencyJackout(challenger, notify: true);
+            TeleportHandler.CancelEmergencyJackout(accepter, notify: true);
+            EmoteHandler.ClearEmoteStance(challenger, playAnimation: true);
+            EmoteHandler.ClearEmoteStance(accepter, playAnimation: true);
+            TradeHandler.Abort(challenger);
+            TradeHandler.Abort(accepter);
             SetDuelId(challenger, duel.ChallengerId);
             SetDuelId(accepter, duel.AccepterId);
-            Send(challenger, DuelPackets.BuildBegin(PvpCombat.HandleOf(challenger, accepter)));
-            Send(accepter, DuelPackets.BuildBegin(PvpCombat.HandleOf(accepter, challenger)));
+            Send(challenger, DuelPackets.BuildBegin(targetForChallenger));
+            Send(accepter, DuelPackets.BuildBegin(challengerForTarget));
             DuelBot.OnDuelBegan(challenger, accepter);
             DuelBot.OnDuelBegan(accepter, challenger);
         }
@@ -567,6 +630,26 @@ namespace hds
         internal static void RecordDeclineForTesting(UInt32 challengerId, UInt32 targetId, double at)
         {
             lock (Sync) DeclinedAt[(challengerId, targetId)] = at;
+        }
+
+        internal static void RecordChallengeForTesting(WorldClient challenger, WorldClient target, double at)
+        {
+            lock (Sync) Challenges.Add(new Challenge { Challenger = challenger, Target = target, At = at });
+        }
+
+        internal static void ClearStateForTesting(WorldClient client)
+        {
+            if (client == null) return;
+            lock (Sync)
+            {
+                Challenges.RemoveAll(c => c.Challenger == client || c.Target == client);
+                if (Duels.TryGetValue(client, out Duel duel))
+                {
+                    Duels.Remove(duel.Challenger);
+                    Duels.Remove(duel.Accepter);
+                }
+            }
+            client.playerData.duelId = 0;
         }
 
         internal static void PruneExpiredDeclinesForTesting(double now)
