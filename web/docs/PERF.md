@@ -1981,8 +1981,8 @@ traced 8 s standing at Mara (high, `--cpu 4`, 3 asset workers: the laptop model)
 | Nameplates draw into one canvas over the game: each plate's look is a sprite drawn once (again when its text, colour, size or health changes), and the canvas is drawn only when a plate moved, faded, came or went. A visually hidden list carries names and health for assistive technology. `?plates=dom` (or `mxoPlay.plates.domMode = true`) keeps the DOM plates | game/nameplates.ts |
 
 **Measured** (same page, 8 alternating blocks of 8 s, ABBA, traced; A = backgrounds + DOM plates, B = this; Mara
-standing, high, 1600x900, `--cpu 4` on page and workers, `workers=3`; machine 32–93% loaded, recorded per block;
-ms per frame on the main thread, medians of 4 blocks each):
+standing, high, 1600x900, the page slowed 4x (`--cpu 4`; CDP throttling doesn't reach dedicated workers),
+`workers=3`; machine 32–93% loaded, recorded per block; ms per frame on the main thread, medians of 4 blocks each):
 
 | Per frame | Before | After |
 |---|---:|---:|
