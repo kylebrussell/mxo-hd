@@ -12,6 +12,8 @@
  * - `/install/<path>`: the raw install, looked up case-insensitively (a hosted copy should be stored lower-case).
  *   Single byte ranges (206), HEAD, strong ETag, `Cache-Control: public, max-age=31536000, immutable` (the files are
  *   versioned by path on a real deploy), CORS and Timing-Allow-Origin for a page on another origin.
+ * - `/hosted/<path>`: the install's browser layout (tools/host-install.ts, `--hosted <dir>`): a file stored only as
+ *   `<file>.br` is sent with `Content-Encoding: br`.
  * - `/derived/<path>`: the prebuilt directory (tools/prebuild.ts). A `<file>.br` next to a file is sent instead with
  *   `Content-Encoding: br` when the request accepts it and has no Range.
  * - `--latency` / `--mbit`: optional shaping in the server itself (first byte held back by the RTT, every body paced
@@ -24,7 +26,9 @@ import http2 from 'node:http2';
 import https from 'node:https';
 import { createHash, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { open as openAsync } from 'node:fs/promises';
+import { brotliDecompressSync } from 'node:zlib';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -73,6 +77,8 @@ function indexTree(root) {
 const routes = [];
 if (installRoot) routes.push({ prefix: '/install/', root: resolve(installRoot), index: indexTree(resolve(installRoot)) });
 if (derivedRoot && existsSync(derivedRoot)) routes.push({ prefix: '/derived/', root: derivedRoot, index: null });
+const hostedRoot = typeof args.hosted === 'string' ? resolve(args.hosted) : null;
+if (hostedRoot && existsSync(hostedRoot)) routes.push({ prefix: '/hosted/', root: hostedRoot, index: null });
 
 // ---- shaping: one token bucket for every response body
 let tokens = 0, last = Date.now();
@@ -109,21 +115,24 @@ function lookup(route, rel) {
   if (route.index) return route.index.get(rel.toLowerCase()) ?? null;
   const full = resolve(route.root, '.' + '/' + rel);
   if (full !== route.root && !full.startsWith(route.root)) return null;
-  return existsSync(full) && statSync(full).isFile() ? full : null;
+  if (existsSync(full) && statSync(full).isFile()) return full;
+  // stored compressed only (tools/host-install.ts): sent with Content-Encoding: br
+  return existsSync(full + '.br') ? { br: full + '.br' } : null;
 }
 
 async function sendBody(res, file, start, end) {
   const CHUNK = 64 * 1024;
-  const fd = openSync(file, 'r');
+  const fh = await openAsync(file, 'r');
   try {
     for (let p = start; p <= end; p += CHUNK) {
       const n = Math.min(CHUNK, end - p + 1);
       const buf = Buffer.allocUnsafe(n);
-      readSync(fd, buf, 0, n, p);
+      await fh.read(buf, 0, n, p);
       await take(n);
-      if (!res.write(buf)) await new Promise((r) => res.once('drain', r));
+      if (res.destroyed) break;
+      if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
     }
-  } finally { closeSync(fd); }
+  } finally { await fh.close(); }
   res.end();
 }
 
@@ -147,6 +156,22 @@ async function handle(req, res) {
   let file = lookup(route, rel);
   if (latency) await new Promise((r) => setTimeout(r, latency));
   if (!file) { note(name, 0, 404); res.writeHead(404, { ...CORS, 'cache-control': 'no-store' }); return res.end(); }
+  if (typeof file === 'object') {
+    const bs = statSync(file.br);
+    const etag = `"br-${bs.size.toString(16)}-${Math.floor(bs.mtimeMs).toString(16)}"`;
+    const h = { ...CORS, 'cache-control': cacheControl, etag, 'content-type': 'application/octet-stream', vary: 'accept-encoding' };
+    if (req.headers['if-none-match'] === etag) { note(name, 0, 304); res.writeHead(304, h); return res.end(); }
+    if (!/\bbr\b/.test(req.headers['accept-encoding'] ?? '')) {
+      const body = brotliDecompressSync(readFileSync(file.br));
+      note(name, body.length, 200, rel.toLowerCase()); logReq(name, rel.toLowerCase(), 0, body.length);
+      res.writeHead(200, { ...h, 'content-length': String(body.length) });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
+    res.writeHead(200, { ...h, 'content-encoding': 'br', 'content-length': String(bs.size) });
+    if (req.method === 'HEAD') { note(name, 0, 200); return res.end(); }
+    note(name, bs.size, 200, rel.toLowerCase()); logReq(name, rel.toLowerCase(), 0, bs.size);
+    return sendBody(res, file.br, 0, bs.size - 1);
+  }
   const st = statSync(file);
   const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
   const base = { ...CORS, 'cache-control': cacheControl, etag, 'last-modified': st.mtime.toUTCString(), 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream', vary: 'accept-encoding' };

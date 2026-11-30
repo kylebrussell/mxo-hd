@@ -1165,49 +1165,121 @@ nothing. Over a network the load is bound by bytes and round trips, so this sect
 - **What still reads the raw install:** the main thread (GOB, HUD, characters, combat data, nav, the .metr), interiors
   and lightmaps (keyed by the camera cell), and HLOD clusters.
 
-**Provisional: in these runs only the page was throttled.** CDP's `Network.emulateNetworkConditions` is "Not
-supported" on dedicated workers and the harness swallowed the error, so the asset workers read at loopback speed in
-both builds. `perf-run.mjs` now throttles every target with one global `Network.emulateNetworkConditionsByRule` rule,
-saves each target's result (`throttled`), fails a run with an unthrottled target, and `--check-throttle` times 16 MiB on
-the page and in a worker (89.5 / 89.5 Mbit/s at `--down 100`). The timings below are to be replaced; the byte and
-request counts don't depend on the throttle.
+**The first numbers for this step were wrong:** CDP's `Network.emulateNetworkConditions` is "Not supported" on
+dedicated workers and the harness swallowed the error, so only the page was throttled and the asset workers read at
+loopback speed. `perf-run.mjs` now throttles every target with one global `Network.emulateNetworkConditionsByRule`
+rule, saves each target's result (`throttled`), fails a run with an unthrottled target, records the machine's CPU load
+(`machineCpu`), and `--check-throttle` times 16 MiB on the page and in a worker (89.4 / 89.5 Mbit/s at `--down 100`).
+The numbers below are re-measured that way (round 4, under "Re-measured" further down) and replace the first ones.
 
-**Paired, 100 Mbit/s, 50 ms RTT (medians of 2):**
-
-| | Baseline | Prebuilt | Factor |
-|---|---:|---:|---:|
-| Login → controllable, cold | 35,480 ms | 20,213 ms | 1.8x |
-| Select → controllable, cold | 20,304 ms | 8,113 ms | 2.5x |
-| Navigation → controllable, cold | 44,145 ms | 23,643 ms | 1.9x |
-| MiB before control, cold | 347.6 | 195.9 (3.1 prebuilt) | 1.8x |
-| MiB until settled, cold | 1,020.7 | 675.5 | 1.5x |
-| Settled (from login), cold | 95.5 s | 75.6 s | 1.3x |
-| Login → controllable, warm | 20,097 ms | 20,500 ms | same |
-| MiB before control, warm | 229.3 | 189.9 | 1.2x |
-
-| run | select screen | controllable (from navigation) | select→controllable | settled (from login) | requests to control | MiB to control | raw MiB | prebuilt MiB | requests total | MiB total |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| B-cold1 | 14,195 | 50,005 | 20,752 | 95,975 | 434 | 324.5 | 324.5 | | 1,861 | 948.7 |
-| B-cold2 | 3,384 | 38,284 | 19,856 | 95,034 | 553 | 370.6 | 370.6 | | 2,153 | 1092.7 |
-| O-cold1 | 3,383 | 23,427 | 8,828 | 70,851 | 294 | 193.6 | 190.5 | 3.1 | 2,085 | 733.5 |
-| O-cold2 | 3,696 | 23,858 | 7,398 | 80,275 | 303 | 198.1 | 195.0 | 3.1 | 1,836 | 617.5 |
-| B-warm1 | 3,366 | 24,104 | 5,596 | 53,752 | 217 | 221.5 | 221.5 | | 1,227 | 676.7 |
-| B-warm2 | 2,334 | 21,405 | 6,419 | 43,191 | 242 | 237.1 | 237.1 | | 928 | 541.7 |
-| O-warm1 | 2,813 | 26,235 | 12,557 | 46,954 | 182 | 180.5 | 180.5 | | 494 | 398.2 |
-| O-warm2 | 2,153 | 19,461 | 7,062 | 43,542 | 178 | 199.2 | 199.2 | | 830 | 494.9 |
-
-- **Cold:** the near ring comes from the host in 105 requests and 3.1 MiB (it was ~50 MiB of raw reads). The world
-  opens 40–50 ms after the spawn (was 8–10 s: the workers' install open and builds competed for the link).
-- **What bounds it now: the main thread's raw reads.** Control waits for nav, and nav waits for the 4 nearest
-  sectors' .nav files and the door models (`objects.addSector`, which opens the GOB: 44 MB). Before the world, the
-  select line-up's avatars, the combat data and the HUD art load over the same link (the e2e's select check took
-  11–15 s of the login figure at 100 Mbit/s). About 190 MiB of raw reads remain before control, cold or warm.
-- **Warm is unchanged** for the same reason: those reads are byte ranges, which the HTTP cache doesn't serve again.
-- **Standing** (3 s here) isn't a frame-time measurement in these runs: in the prebuilt build the rest of the ring was
-  still streaming in after control.
+- **What bounds step 1: the main thread's raw reads.** Control waits for nav, and nav waits for the 4 nearest
+  sectors' .nav files and the door models (`objects.addSector`, which opens the GOB: its 42 MiB tables come down twice
+  per cold load). About 200 MiB of raw reads remain before control, cold or warm: they are byte ranges, which the HTTP
+  cache doesn't serve again, so warm gains nothing.
 - **Reproduce:** build the bundle (`vite build --minify false`), `node tools/cdn-serve.mjs --port 5490 --derived
   <prebuilt dir>`, `vite preview` on a free port, then `node --experimental-websocket tools/perf-run.mjs --cdn
   https://127.0.0.1:5490 [--derived] --rtt 50 --down 100 --up 20 --query "stand=3&run=0" [--fresh]`.
+
+### Step 2: the install's browser layout (`&hosted=<url>`)
+
+Byte ranges of the raw archives can't be compressed, cached or deduplicated by the browser. So the host also serves
+the install laid out for the browser, as whole files:
+
+- **`tools/host-install.ts`** (`npx vite-node tools/host-install.ts -- --out <dir> [--jobs 8] [--quality 5]`) writes:
+  - `rec/<rid hex>`: every packed rezmap record (117,939);
+  - `files/<lower-case path>`: every loose file outside packmaps/ (2,474: rezmap.ltb, the .metr worlds, …);
+  - `extent/gameobjects.gob`: the GOB region of gameobjects.pkb, which has no rezmap record (62 MB → 2.2 MB);
+  - `files.json`: every install file's size (no HEAD request per file) and what is above.
+- Each file is stored brotli-compressed as `<name>.br` when that saves at least 10%, else as is; the host sends `.br`
+  with `Content-Encoding: br` (`cdn-serve.mjs --hosted <dir>` does). Like the derived data it is the game's data, so
+  it lives outside the repository; the tool refuses an `--out` inside it.
+- **When the host lacks a file** (a partial upload; `src/platform/asset-health.ts`):
+  - a hosted record, loose file or extent that fails (404, 5xx, network, the wrong size) is read from the raw
+    install's byte ranges instead, and reported once per file as a *fallback*;
+  - if the raw install doesn't have it either, it's reported as *failed*, and the page shows the player a notice
+    (not only a log line);
+  - workers report to the page over a BroadcastChannel, and any report fails the e2e check (`out.assets`), so an
+    incomplete layout can't pass;
+  - with `&hosted=` the page probes the layout's manifest, not the raw install, so the raw install is optional.
+  - Checked live with two records hidden (`rec/04000000`, the environment materials, and `rec/24000b8b`): with the raw
+    install served, the load fell back to it, the scene was whole (889,288 triangles), combat loaded, and the e2e
+    failed with "2 hosted fallbacks"; without a raw install, 2 failed, the notice showed, and the e2e failed.
+- **Size:** 2.47 GiB stored for the whole install (records 2,257 MiB, 77,091 of them compressed; loose files 273 MiB;
+  the GOB 2 MiB), against 5.57 GiB raw. Written in 644 s with 8 processes.
+- **The client:** `HostedFS` (src/vfs.ts) takes sizes from the manifest, reads loose files and the GOB extent whole
+  (once per file, shared with the other contexts by the HTTP cache) and gives `AssetStore.read(rid)` each record as its
+  own file (`InstallFS.readRecord`, size-checked against rezmap.ltb). Anything else is still a byte range of the raw
+  install. In these runs nothing was: the raw install saw one HEAD request (the page's install probe).
+
+### Re-measured: steps 1 and 2, all targets throttled (2026-11-29, round 4)
+
+- **Builds** (one rotation per round: `B0`, `P1`, `P2` and a fourth build (step 3, the next PR) cold on fresh profiles, then each warm; three rounds;
+  medians of 3; every run had all 7 targets (page and 6 workers) throttled):
+  - `B0`: master `1f545e3` with only the harness hunks of `play.ts` and `perf-e2e.ts` (`?assets=`, the marks, the
+    CDN stats);
+  - `P1`: step 1 (#1359), `&derived=`;
+  - `P2`: step 2 (this layout), `&derived=&hosted=`.
+- **Link:** 100 Mbit/s down, 20 up, 50 ms RTT, page and workers on one link. `stand=3&run=0`, medium.
+- **The machine was busy:** other agents kept it at 86–99% CPU through every run (`machine CPU %`, mean of 2 s
+  samples). Treat small differences as noise; the large ones are bytes, which don't depend on it.
+- **Headline: select → controllable** (the player's wait after clicking a character; the login figure also holds the
+  e2e's wait for the select line-up's avatars).
+
+| | master + harness | Step 1 | Step 2 | Step 2 vs step 1 | Step 2 vs master |
+|---|---:|---:|---:|---:|---:|
+| **Select → controllable, cold** | 15,873 ms | 6,390 ms | **2,537 ms** | 2.5x | **6.3x** |
+| **Select → controllable, warm** | 6,612 ms | 6,716 ms | **1,014 ms** | 6.6x | **6.5x** |
+| Login → controllable, cold | 30,309 ms | 16,377 ms | 7,577 ms | 2.2x | 4.0x |
+| Login → controllable, warm | 19,955 ms | 18,046 ms | 2,689 ms | 6.7x | 7.4x |
+| Navigation → controllable, cold | 32,708 ms | 19,247 ms | 10,449 ms | 1.8x | 3.1x |
+| Settled (from login), cold | 90.3 s | 58.8 s | 29.6 s | 2.0x | 3.1x |
+| MiB before control, cold | 327.2 | 201.9 | 12.8 | 16x | 26x |
+| MiB until settled, cold | 1,176.6 | 724.3 | 81.0 | 8.9x | 14.5x |
+| MiB before control, warm | 229.8 | 197.2 | 0 | | |
+| Requests until settled, warm | 691 | 494 | 4 | | |
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B0-cold1 | 2,683 | 32,708 | 15,873 | 90,327 | 472 | 343.6 | 343.6 |  | 2,328 | 1180.5 | 92.8 |
+| B0-cold2 | 3,489 | 34,694 | 17,131 | 91,585 | 438 | 327.2 | 327.2 |  | 2,326 | 1176.6 | 97.7 |
+| B0-cold3 | 4,076 | 32,319 | 14,237 | 88,333 | 421 | 322.0 | 322.0 |  | 2,203 | 1142.9 | 93.9 |
+| B0-warm1 | 2,778 | 23,012 | 6,612 | 36,623 | 235 | 229.8 | 229.8 |  | 691 | 433.1 | 96.4 |
+| B0-warm2 | 2,242 | 22,102 | 7,914 | 33,628 | 257 | 240.3 | 240.3 |  | 610 | 429.8 | 93.4 |
+| B0-warm3 | 2,742 | 19,436 | 5,222 | 40,320 | 233 | 229.2 | 229.2 |  | 923 | 550.3 | 91.2 |
+| P1-cold1 | 2,476 | 18,160 | 6,390 | 56,766 | 303 | 201.9 | 198.9 | 3.1 | 2,057 | 724.3 | 92.0 |
+| P1-cold2 | 4,524 | 21,522 | 6,919 | 58,813 | 295 | 197.9 | 194.9 | 3.1 | 2,061 | 714.6 | 90.0 |
+| P1-cold3 | 3,204 | 19,247 | 5,791 | 67,489 | 303 | 206.8 | 203.8 | 3.1 | 2,081 | 734.0 | 99.0 |
+| P1-warm1 | 5,758 | 22,821 | 7,209 | 33,189 | 180 | 194.8 | 194.8 |  | 494 | 390.7 | 95.4 |
+| P1-warm2 | 2,637 | 18,199 | 6,520 | 31,911 | 172 | 197.2 | 197.2 |  | 496 | 399.7 | 93.0 |
+| P1-warm3 | 2,306 | 20,266 | 6,716 | 34,912 | 170 | 200.0 | 200.0 |  | 481 | 373.3 | 95.2 |
+| P2-cold1 | 2,412 | 9,301 | 2,466 | 26,983 | 448 | 12.7 | 9.6 | 3.1 | 2,413 | 81.8 | 98.4 |
+| P2-cold2 | 2,411 | 11,281 | 2,537 | 29,614 | 430 | 12.8 | 9.7 | 3.1 | 2,403 | 80.3 | 97.3 |
+| P2-cold3 | 3,008 | 10,449 | 2,870 | 29,649 | 428 | 13.2 | 10.2 | 3.1 | 2,405 | 81.0 | 98.6 |
+| P2-warm1 | 1,680 | 4,360 | 1,083 | 5,811 | 1 |  |  |  | 4 | 0.1 | 95.5 |
+| P2-warm2 | 1,405 | 3,993 | 1,014 | 5,866 | 1 |  |  |  | 4 | 0.1 | 95.7 |
+| P2-warm3 | 1,336 | 3,621 | 958 | 5,275 | 1 |  |  |  | 4 | 0.1 | 93.4 |
+| **B0-cold (median of 3)** | 3,489 | 32,708 | 15,873 | 90,327 | 438 | 327.2 | 327.2 |  | 2,326 | 1176.6 | 93.9 |
+| **B0-warm (median of 3)** | 2,742 | 22,102 | 6,612 | 36,623 | 235 | 229.8 | 229.8 |  | 691 | 433.1 | 93.4 |
+| **P1-cold (median of 3)** | 3,204 | 19,247 | 6,390 | 58,813 | 303 | 201.9 | 198.9 | 3.1 | 2,061 | 724.3 | 92.0 |
+| **P1-warm (median of 3)** | 2,637 | 20,266 | 6,716 | 33,189 | 172 | 197.2 | 197.2 |  | 494 | 390.7 | 95.2 |
+| **P2-cold (median of 3)** | 2,412 | 10,449 | 2,537 | 29,614 | 430 | 12.8 | 9.7 | 3.1 | 2,405 | 81.0 | 98.4 |
+| **P2-warm (median of 3)** | 1,405 | 3,993 | 1,014 | 5,811 | 1 |  |  |  | 4 | 0.1 | 95.5 |
+
+- **Cold, step 2:** 430 requests and 12.8 MiB before control (9.7 MiB of records and whole files, 3.1 MiB prebuilt),
+  mostly records of a few KB to 400 KB; the largest are the GOB extent (2.2 MiB) and rezmap.ltb (0.8 MiB).
+- **Warm, step 2:** everything comes from OPFS (derived data) and the HTTP cache (whole files): 4 requests in all.
+- **Reproduce** (from web/, MXO_INSTALL in .env.local, the dev proxy on a free port, nothing written in the repo):
+  `npx vite-node tools/prebuild.ts -- --out <tmp>/derived --around 17020,2693 --jobs 8`,
+  `npx vite-node tools/host-install.ts -- --out <tmp>/hosted --jobs 8`,
+  `node tools/cdn-serve.mjs --port 5490 --derived <tmp>/derived --hosted <tmp>/hosted`, one `vite build --minify false
+  --outDir <tmp>/dist-X` and `vite preview --outDir <tmp>/dist-X` per build (`MXO_VITE_PORT`, `MXO_PROXY_PORT`), then
+  per run `node --experimental-websocket tools/perf-run.mjs --url <preview> --cdn https://127.0.0.1:5490 [--derived]
+  [--hosted] --rtt 50 --down 100 --up 20 --query "stand=3&run=0" --delay 35 [--fresh] --out <tmp>/runs --label X-cold1`,
+  and `node tools/perf-table.mjs <tmp>/runs <labels…>`. `--check-throttle` first confirms the page and a worker
+  share the link.
+- **What bounds step 2, cold (select → controllable 2.5 s):** the world opens 10–50 ms after the spawn and the near
+  ring is shown about 1.8 s after that; nav takes 1.4 s from the elevators file, as a chain of record reads, one after another per sector.
+  Before the select screen: the page's boot and install open, about 2.4 s from navigation.
 
 ## Next
 
@@ -1221,9 +1293,10 @@ request counts don't depend on the throttle.
 4. ~~Re-check the Claude browser pane (3072x2304) on the built bundle.~~ Done in frame round 1: the pane's hidden-page
    throttling (a plain page runs at 3 fps there too). The high-resolution cost itself is addressed by the resolution
    cap.
-5. Hosted load: serve the install in a browser layout (each record and loose file whole and compressed, sizes in a
-   manifest), so the main thread's raw reads are compressed, fetched once and cached; then the GOB tables, nav and
-   the .metr index as prebuilt derived data, and the login's round trips at 50–100 ms RTT.
+5. Hosted load: ~~the install in a browser layout~~ (step 2). Next: fewer serial round trips before control (a
+   sector's nav records together, empty "not in the install" entries), nav and statics as one prebuilt entry per
+   sector, a prebuilt pack per select line-up look, the login's round trips at 50–100 ms RTT, the app bundle served
+   compressed, and a 4-core laptop model (`--cpu 4 --query workers=3`).
 
 ## Frame round 3: character poses in one upload, still props' shadows recorded (2026-11-29)
 
