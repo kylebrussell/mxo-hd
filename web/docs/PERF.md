@@ -2039,3 +2039,11 @@ machine 60–96% loaded per block; ms of main thread, medians of 4 blocks):
   are what the change touches.
 - The largest timer left is the flip-books' 50 ms tick (~0.85 ms a call, ~0.8 ms a frame: the toolbar's 22 empty-slot
   icons change frame every 62–68 ms; measured before HUD round 1 drew them into canvases).
+
+## Render worker, step 2 (2026-11-30)
+
+The renderer, post chain and world streaming can run in a dedicated worker (`settings.renderWorker`, off by default,
+or `&worker=1`). The design, the measurements and the laptop model for a worker (`&workerslow=N`) are in
+docs/RENDER-WORKER.md "Step 2". CDP's CPU throttling (`--cpu`) doesn't reach dedicated workers, so asset-worker
+timings under `--cpu 4` are at desktop speed. The lower-mips-first texture item held above can now go ahead: in worker
+mode the textures upload from the render worker, in page mode as before.

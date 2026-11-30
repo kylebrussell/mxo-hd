@@ -177,3 +177,83 @@ opened through one function both sides share.
 | Garbage collection | 1.6 (minor 0.7, scavenger 0.6, major 0.3) | per-frame allocations: `drawEntities`' map and plate objects, the plate anchor list, `[...drawables].sort`, per-frame `Float32Array`s | reuse the per-frame maps and arrays |
 | Timers | 3.6 | the HUD's 250 ms timer, the props refresh timer, the debug readout | the HUD timer's work only when values change |
 | Style and layout | 0.9 | as above | — |
+
+## Step 2: the world in the render worker (2026-11-30)
+
+Behind `settings.renderWorker` (`'off'` by default; the setting isn't part of a preset) or `&worker=1` / `&worker=0`:
+
+- **Worker** (`src/render/render-worker.ts`): gets the transferred `OffscreenCanvas` and creates the GPU device, the
+  `Renderer` and its post chain (`RendererOptions.offscreenHost`). It opens its own install reader from the page's
+  `installSource(fs)`, its own `AssetStore` and asset workers (`openExecutor`, the load agent's stable seam; the
+  near-ring hold is forwarded as `hold`). It streams the `World` and its sky. Each `frame` message (camera, send
+  time) runs `world.update` and `renderer.render`, then reports back: CPU and GPU times, parts, passes, chain stats,
+  and the world's stats every 4th frame. Frames skip the message queue's promise chain, so a world opening doesn't
+  hold them up.
+- **Page** (`src/render/worker-backend.ts`): `WorkerBackend` implements the step-1 `RenderBackend`. A frame sends
+  one message; while one is in flight, the newest camera replaces the waiting one, so the worker never works through
+  a backlog. It mirrors the settings and sends the output size: `CanvasSizer.peek()` measures with the page's
+  `ResizeObserver` and the worker's `FixedSizer` writes the size to its canvas. The page computes the same view
+  projection (`cameraMatrices`, shared with `FrameHost`) for nameplates and picking, so there's no round trip.
+  `WorldProxy` stands in for the `World` that play.ts held: `ready`, `stats`, `setQuality`, `dispose`, the A/B
+  flags and `sky.night`. The page keeps input, HUD, net and a small asset pool (2 workers) for its own jobs (nav,
+  GOB tables).
+- **Not drawn yet in worker mode** (step 3): characters, doors, props, markers and combat FX. The page keeps them on
+  a headless renderer (`OffscreenCanvas(1, 1)`, no post chain) so play.ts runs unchanged, but they aren't drawn.
+  `&noentities=1` does the same in page mode: the fair A/B for this step.
+- **Fallback**: if the worker fails after the canvas has been handed over, the page turns the setting off and
+  reloads (`&worker=1` forced: it throws instead). If `renderWorkerSupport()` says no, the page draws on its own
+  canvas.
+- **Perf numbers**: `FrameWindow.presented` counts the frames that reached the screen. In page mode those are the
+  page's frames; in worker mode they are the worker's submits, with the page-to-submit latency and the worker's CPU
+  time. Reports from frames sent before the window opened are left out. `perf.render.backend` says which thread drew.
+
+### Measuring
+
+CDP's `Emulation.setCPUThrottlingRate` does not reach dedicated workers. On a worker session it answers "only
+supported for pages, not workers", and perf-run swallows the error. A 2e7-iteration busy loop takes 577 ms on the
+page and 58 ms in a worker at rate 1; at rate 4 it takes 2040 ms on the page and 43 ms in the worker. With `--cpu 4`
+the render worker (and every asset worker, in either mode) runs at desktop speed. `&workerslow=N` is the render
+worker's laptop model: after each frame it waits out (N-1) times that frame's CPU time, as an N-times slower core
+would. It doesn't slow the worker's other tasks (asset-worker results, world opening).
+
+### Results (high preset, Mara `stand=20` then the route; machine CPU recorded per run, loaded by other agents)
+
+Page mode is `&worker=0&noentities=1`: the same things drawn as worker mode in this step. Worker mode is
+`&worker=1`, plus `&workerslow=4` for the laptop model. Uncapped (`--uncapped`: no vsync, no frame-rate limit).
+"Presented" counts frames that reached the screen. "Page" is the page's `frame()` CPU time. "Draw CPU" is the
+world update plus render, on whichever thread draws.
+
+| Run (machine CPU) | Presented fps standing / running | 1 % low standing / running | Page CPU p50 standing / running | Draw CPU p50 standing / running | Page busy s standing / running |
+|---|---|---|---|---|---|
+| Laptop model, page (71 %) | 44.1 / 36.5 | 17.6 / 9.9 | 13.0 / 11.0 ms | 6.6 / 6.5 ms | 11.8 / 19.2 |
+| Laptop model, page (86 %) | 35.2 / 31.8 | 14.4 / 7.8 | 16.6 / 11.5 ms | 8.5 / 6.6 ms | 11.4 / 20.9 |
+| Laptop model, worker + `workerslow=4` (75 %) | 52.4 / 56.6 | 11.2 / 10.2 | 3.9 / 1.5 ms | 5.6 / 4.8 ms | 7.0 / 11.4 |
+| Desktop, page (89 %) | 242 / 209 | 93.5 / 64.1 | 2.2 / 2.1 ms | 1.1 / 1.4 ms | 9.6 / 27.9 |
+| Desktop, worker (87 %) | 165 / 98 | 52.4 / 29.7 | 0.8 / 0.4 ms | 1.6 / 1.9 ms | 2.7 / 3.0 |
+| Desktop, page with entities (77 %) | 172 / 207 | 58.1 / 38.3 | 3.5 / 2.6 ms | 2.0 / 1.8 ms | 13.5 / 24.1 |
+
+Findings:
+
+- **The laptop model gains, the desktop loses throughput.** On the laptop model, worker mode presents 19–49 % more frames
+  standing and 55–78 % more running. The page's `frame()` drops from 11–17 ms to 1.5–4 ms, and the page is busy
+  for about 40 % less time. The 1 % lows don't improve. They come from hitches on both threads while the machine is
+  70–86 % loaded.
+- **Desktop uncapped, worker mode presents fewer frames** (165 vs 242 standing, 98 vs 209 running). With
+  vsync it holds the display's 120 Hz (the e2e). The worker's draw CPU is 1.6–1.9 ms and page-to-submit is 2.3–2.5 ms
+  p50. So the limit beyond the refresh rate is the frame round trip: the page frame, the message, the worker, the
+  report. One frame is in flight at a time, and an uncapped page frame doesn't line up with the worker's
+  presentation. Frames past the refresh rate are dropped by the compositor anyway. Step 4 measures the vsync case
+  that decides the flip.
+- The laptop model's `workerslow=4` matches: worker-mode draw CPU of 4.8–5.6 ms against the page path's 6.5–8.5 ms
+  for the same draw at 4x. The model is close but slightly kind to the worker; the rest of the gap isn't broken down.
+- One worker-mode laptop run of the first series (without `workerslow`) showed a 1.4 s presented-frame gap. The
+  page's longest frame was 333 ms and page-to-submit never exceeded 66 ms. That is a report from a frame sent
+  before the perf window opened, counted against the window's first interval. `presented()` now leaves such
+  frames out.
+
+### E2E in worker mode
+
+`tools/perf-run.mjs --query worker=1` (desktop, vsync): load, standing and the route pass; controllable at 4626 ms.
+Presented 120 fps (the display's rate), page-to-submit p50 1.7 ms. The console shows the same messages as master
+(powerPreference, AudioContext, the one 404). The offline walk (`&offline=1&worker=1`) draws the same frames as the
+page.
