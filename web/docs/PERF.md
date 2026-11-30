@@ -1949,5 +1949,14 @@ throttled, machine CPU recorded; laptop model `--cpu 4 --query workers=3` 5 cold
   was 1,113–1,985 ms and 973–1,632 ms (desktop runs at 56–95% machine CPU).
 - Blocking time and the longest task stay within the noise. The worker's I/O was never on the main thread; what changes is how
   soon the workers hand over what the near ring waits for.
-- **Next bound:** the main thread during the near ring (see the traced pair). Drawing at full rate while the world
-  loads is about half of its JavaScript; that is in `play.ts` `frame()`, which the render-worker change owns.
+- **After this, two tries that didn't help** (paired against this change's build, so not part of it):
+  - **Drawing the world at 4 Hz while it loads** (a gate in `play.ts` `frame()`): the traced main thread spends
+    about half of its JavaScript on frames in the near ring. Laptop model cold near ring 1,269 → 1,376 ms, warm 360 →
+    509 ms; desktop cold 1,326 → 1,796 ms (3 laptop pairs, 2 desktop, CPU 64–96%). Not kept.
+  - **The asset worker starts fetching a near-tier bundle's textures as soon as it reads the bundle**, before the main
+    thread stages it and asks for them. Laptop model cold near ring 1,158 → 1,417 ms (5 pairs); desktop 1,017 → 1,620
+    ms (3 pairs). Not kept. Not traced why; the likely causes are the early fetches competing with the near ring's
+    other reads, and a texture job on another worker fetching the same entry again.
+  - From `readyTrace`, the cold near ring is roughly half bundles (read, staged: `built` at 300–800 ms) and half the
+    100 textures (2.8 MiB, then the uploads).
+    Fewer texture bytes first (lower mips first) is the next lever. It's held until the render worker's step 2.
