@@ -96,6 +96,7 @@ export class FrameHost {
     this.last = now;
     const d = this.device;
     const s = this.s;
+    this.sizer.maxPixels = s.maxPixels;
     this.sizer.apply();
     const ow = this.canvas.width, oh = this.canvas.height;
     const f = this.chain.begin(ow, oh, dt, s);

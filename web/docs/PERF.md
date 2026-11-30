@@ -868,6 +868,86 @@ while running, with 66 hitches a minute.
   - 1.6x wasn't a step: the standing cost is close to linear between 1.4x and 1.75x, and nothing in the shots
     appears only at 1.6x.
 
+## Frame round 1: high resolution and the resolution cap (2026-11-29)
+
+**The ~1 s frames ("Next" item 4) are the Claude browser pane, not the client.**
+
+- Reproduced in the pane at 2048x1536 CSS px x 1.5 DPR = 3072x2304, high preset, production build: standing 30 fps
+  with a 1 s worst frame, running 3.2 fps (frame p50 317 ms). Main-thread CPU was 18 ms a frame and the GPU timestamps
+  11 ms (p50), so neither explains it. Long animation frames covered 30.8 s of the 32 s route, but scripts only 2.4 s.
+- A minimal WebGPU page in the same hidden pane (one full-screen pass a frame, nothing else) ran at 2–3 fps at every
+  canvas size from 3072x2304 down to 369x276, and a plain page with no WebGPU at all ran at 3 fps too. That's the
+  pane's frame throttling while it is hidden.
+- In Chrome with a real 3072x2304 canvas the client holds vsync: high preset, GPU 2.5 ms p50, no hitches standing.
+
+**Harness:**
+
+- `tools/perf-run.mjs --size 1536x1152 --dpr 2` renders 3072x2304 device pixels. The ratio comes from Chrome's
+  `--force-device-scale-factor`: an emulated one (`Emulation.setDeviceMetricsOverride`) changes `devicePixelRatio` but
+  not ResizeObserver's `device-pixel-content-box`, so the canvas stayed at its CSS size (my first "DPR 2" run measured
+  1536x1152).
+- `--throttle N` slows the page's main thread N times (`Emulation.setCPUThrottlingRate`).
+- Each window now has `gpuPassMs` (median GPU ms per post-chain pass), and the scene record has the render and output
+  sizes. `&maxpx=` sets the resolution cap for a run (0 = native).
+
+**What grows with pixels.** GPU p50 standing at Mara (RTX 3080 Ti, uncapped, native output, `S-*`):
+
+| Preset | 1600x900 (1.4 MP) | 3072x2304 (7.1 MP) | 7680x4320 (33.2 MP) | Slope 7→33 MP |
+|---|---:|---:|---:|---:|
+| High | 1.53 ms | 2.12 ms | 8.06 ms | 0.23 ms/MP |
+| Medium | 1.58 ms | 1.74 ms | 6.42 ms | 0.18 ms/MP |
+| Low (render scale 0.75, FXAA) | 0.98 ms | 1.57 ms | 3.30 ms | 0.07 ms/MP |
+
+- Below about 7 MP this GPU is mostly paying fixed per-pass costs, so its frame barely changes with resolution. At
+  33 MP every pass is fill-bound. High at 33 MP: scene 1.84 ms, TAA 1.55, SSAO and blurs 1.5, bloom 0.58, tonemap 0.59,
+  final 0.49.
+- With TAA, the TAA resolve, the bloom chain, tonemap and the final pass all run at the **output** resolution. Dynamic
+  resolution lowers only the render resolution (and floors at 0.5–0.67), so at a high DPR roughly half the GPU work
+  (TAA, bloom, tonemap, final at 33 MP: 3.2 of 8.1 ms) doesn't scale down with it. Presenting and compositing the
+  canvas is also per output pixel, and the timestamps don't count it.
+- A laptop's integrated GPU has about a twelfth of this card's memory bandwidth (68 vs 912 GB/s for an Iris Xe). Not
+  measured here (no such GPU on this machine), but scaling the slopes by that ratio puts high at 3072x2304 over
+  20 ms of GPU a frame, and medium near 17 ms.
+
+**The fix: a resolution cap** (`settings.maxPixels`, "Resolution cap" in the Resolution section of the settings panel):
+
+- The output (the canvas's backing store, and with it the post chain's output-resolution passes) holds at most that
+  many pixels, same aspect. The canvas keeps its CSS size, so the browser scales the image up to the screen. The HUD
+  and nameplates are DOM and stay at device resolution.
+- Steps: native, then the pixel counts of 4K, 1440p, 1080p, 900p and 720p. Presets: low 720p, medium 1080p, high 4K
+  (a 4K screen is unaffected; a 5K or 6K one renders 4K), classic and remastered native.
+- Dynamic resolution works under the cap as before.
+- Settings saved before the cap take their preset's value, so they still match their preset.
+
+**Measured, uncapped, medium preset, 1536x1152 at DPR 2, standing 20 s then the route, two alternating rounds each:**
+
+- `A-*`: the same build and profile, `&maxpx=0` (native) against the default 1080p cap. This isolates the cap.
+- `M2-*`: master + harness (`base`) against this branch (`opt`), separate profiles.
+
+| | A native | A cap | M2 base | M2 opt |
+|---|---:|---:|---:|---:|
+| Output (canvas) | 3072x2304 | 1662x1247 | 3072x2304 | 1662x1247 |
+| GPU p50 standing | 1.55–1.63 ms | 0.95 ms | 1.53–1.73 ms | 1.49–1.53 ms |
+| Output-resolution passes (TAA + bloom + tonemap + final), standing | 0.64 ms | 0.23–0.24 ms | 0.75–0.87 ms | 0.55–0.64 ms |
+| Scene pass, standing | 0.44–0.45 ms | 0.23–0.24 ms | 0.45–0.54 ms | 0.41–0.46 ms |
+| fps p50 / 1% low standing | 149–167 / 52–54 | 154–164 / 37–42 | 185–192 / 68–70 | 135–172 / 55–65 |
+| fps p50 / 1% low running | 179–192 / 35–42 | 213–222 / 38–54 | 208 / 45–51 | 164–196 / 36–40 |
+| CPU p95 standing / running | 7.3–7.8 / 7.8–8.5 ms | 8.1–8.4 / 6.6–7.3 ms | 5.4–6.5 / 6.7–6.9 ms | 6.6–8.0 / 7.2–9.0 ms |
+
+- **GPU:** with the cap, the GPU frame is 1.7x cheaper and the output-resolution passes 2.7x, on a GPU that is
+  mostly paying fixed per-pass costs at this size (see the sweep). The cap removes 70% of the output pixels at
+  3072x2304 (3.4x fewer), so on a fill-bound GPU the gain approaches 3.4x for the output passes and, with dynamic
+  resolution under the cap, for the scene too (its floor is now 0.5 of 1080p, not 0.5 of 3072x2304).
+- **fps and CPU:** mostly within the run-to-run spread of this shared machine; this rig's uncapped fps is bound by
+  main-thread CPU, which the cap doesn't touch. One thing is consistent across both `A` rounds and goes the wrong way:
+  the standing 1% low (37–42 fps capped vs 52–54 native) with CPU p95 standing 0.3–1.1 ms higher. Nothing in the cap
+  runs on the CPU per frame beyond one size calculation, so I read it as noise, but it's unexplained. (The cross-build `M2` GPU numbers are closer together than the
+  same-build `A` ones; the `M2-opt` profile was newer. `A` is the like-for-like comparison.)
+- **What a player sees:** at medium on a DPR-2 screen the 3D view is about as sharp as 1080p shown full screen;
+  in a 2x zoom of the same view, leaves and brick are slightly softer and nothing aliases. High and remastered look
+  as before on anything up to 4K. Screenshot pairs are in the session's scratch folder (game textures, not in the
+  repo).
+
 ## Where 10x is reached, and what bounds the rest (after round 3)
 
 - **Select → controllable, warm: 6.9 s → 0.69 s (9.9x, paired).** That's the client's load as a player sees it (they
@@ -897,5 +977,6 @@ while running, with 66 hitches a minute.
    flip-books, and the remaining character shadow draws.
 3. The JS heap: the character library keeps every raw file it reads (`CharacterLibrary.bytes`), and the 512 KB read
    blocks hold up to 32 MiB per reader. It didn't show as a cost in the profiles.
-4. Re-check the Claude browser pane (3072x2304, its hidden-pane 30 Hz cap) on the built bundle: on the dev server it
-   showed 1 s frames while running, with little script time (GPU or presentation).
+4. ~~Re-check the Claude browser pane (3072x2304) on the built bundle.~~ Done in frame round 1: the pane's hidden-page
+   throttling (a plain page runs at 3 fps there too). The high-resolution cost itself is addressed by the resolution
+   cap.

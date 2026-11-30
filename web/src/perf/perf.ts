@@ -47,8 +47,16 @@ export class FrameWindow {
   /** Frames whose CPU time went over 25 ms, with how long each part took (play.ts frameParts). */
   slow: { at: number; cpu: number; parts: Record<string, number> }[] = [];
 
-  frame(now: number, cpuMs: number, gpuMs: number | null, parts?: Record<string, number>, render?: Record<string, number>) {
+  /** GPU ms per post-chain pass (timestamp queries), one sample per readback. */
+  passes: Record<string, number[]> = {};
+  private lastPasses: unknown = null;
+
+  frame(now: number, cpuMs: number, gpuMs: number | null, parts?: Record<string, number>, render?: Record<string, number>, gpuPasses?: Record<string, number> | null) {
     if (this.t1) return;
+    if (gpuPasses && gpuPasses !== this.lastPasses) {
+      this.lastPasses = gpuPasses;
+      for (const [k, v] of Object.entries(gpuPasses)) (this.passes[k] ??= []).push(v);
+    }
     if (this.last) this.intervals.push(now - this.last);
     this.last = now;
     this.cpu.push(cpuMs);
@@ -75,6 +83,7 @@ export class FrameWindow {
       // docs/PERF.md: fps at the median frame and the 1 % low (the 99th-percentile frame time); uncapped runs show real costs
       fpsP50: +(1000 / Math.max(0.01, dist(this.intervals).p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, dist(this.intervals).p99)).toFixed(1),
       frameMs: dist(this.intervals), cpuMs: dist(this.cpu), gpuMs: this.gpu.length ? dist(this.gpu) : null,
+      gpuPassMs: Object.fromEntries(Object.entries(this.passes).map(([k, v]) => [k, dist(v).p50])),
       hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +maxOf(this.intervals).toFixed(1),
       longFrames: loafSummary(this.loafs), slowFrames: this.slow,
     };
