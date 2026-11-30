@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
@@ -232,9 +233,12 @@ public sealed class ThrowawayDatabase : IDisposable
 public sealed class ServerInstance : IDisposable
 {
     private const string Host = "127.0.0.1";
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(120);
     private readonly Process process;
+    private readonly ServerPortLeases ports;
     private readonly StringBuilder output = new();
     private readonly TaskCompletionSource running = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile string? consoleBindFailure;
 
     public ServerAddress Address { get; }
     public string WorkingDirectory { get; }
@@ -246,9 +250,10 @@ public sealed class ServerInstance : IDisposable
         int.Parse(process.StartInfo.Environment["MXO_MARGIN_PORT"]!,CultureInfo.InvariantCulture),
         int.Parse(process.StartInfo.Environment["MXO_WORLD_PORT"]!,CultureInfo.InvariantCulture));
 
-    private ServerInstance(Process process, ServerAddress address, string workingDirectory)
+    private ServerInstance(Process process, ServerAddress address, string workingDirectory, ServerPortLeases ports)
     {
         this.process = process;
+        this.ports = ports;
         Address = address;
         WorkingDirectory = workingDirectory;
         SourceAssemblySha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(SourceAssembly)));
@@ -304,7 +309,50 @@ public sealed class ServerInstance : IDisposable
             node.InnerText=upload=="1"?"true":"false";xml.Save(target);
         }
 
-        ServerAddress address = new(Host, FreeTcpPort(), FreeTcpPort(), FreeUdpPort());
+        var attempted = new HashSet<int>();
+        try
+        {
+            return await StartAttemptAsync(serverDll, databaseName, workingDirectory, extraEnvironment, attempted);
+        }
+        catch (ServerStartException error) when (error.BindFailed)
+        {
+            Console.WriteLine($"[HEADLESS] Bind failed for {databaseName}; retrying startup once: {error.BindDiagnostic}");
+            return await StartAttemptAsync(serverDll, databaseName, workingDirectory, extraEnvironment, attempted);
+        }
+    }
+
+    private static async Task<ServerInstance> StartAttemptAsync(string serverDll, string databaseName, string workingDirectory,
+        IReadOnlyDictionary<string, string>? extraEnvironment, HashSet<int> attempted)
+    {
+        var ports = new ServerPortLeases();
+        ServerInstance? server = null;
+        try
+        {
+            server = CreateAttempt(serverDll, databaseName, workingDirectory, extraEnvironment, attempted, ports);
+            await server.WaitForStartAsync();
+            return server;
+        }
+        catch (Exception error)
+        {
+            if (server == null)
+            {
+                ports.Dispose();
+                throw;
+            }
+
+            server.Dispose();
+            string output = server.FullOutput();
+            string? diagnostic = BindDiagnosticFrom(output);
+            throw new ServerStartException($"Server didn't start ({error.Message}). Output:\n{server.OutputTail(20)}",
+                error, diagnostic);
+        }
+    }
+
+    private static ServerInstance CreateAttempt(string serverDll, string databaseName, string workingDirectory,
+        IReadOnlyDictionary<string, string>? extraEnvironment, HashSet<int> attempted, ServerPortLeases ports)
+    {
+        ServerAddress address = new(Host, ports.Take(SocketType.Stream, attempted), ports.Take(SocketType.Stream, attempted),
+            ports.Take(SocketType.Dgram, attempted));
         ProcessStartInfo start = new("dotnet")
         {
             WorkingDirectory = workingDirectory,
@@ -318,7 +366,7 @@ public sealed class ServerInstance : IDisposable
         start.Environment["MXO_AUTH_PORT"] = address.AuthPort.ToString();
         start.Environment["MXO_MARGIN_PORT"] = address.MarginPort.ToString();
         start.Environment["MXO_WORLD_PORT"] = address.WorldPort.ToString();
-        start.Environment["MXO_CONSOLE_PORT"] = FreeTcpPort().ToString();
+        start.Environment["MXO_CONSOLE_PORT"] = ports.Take(SocketType.Stream, attempted).ToString(CultureInfo.InvariantCulture);
         start.Environment["MXO_DB_NAME"] = databaseName;
         start.Environment["MXO_DEV_ANY_PASSWORD"] = "1";
         start.Environment["MXO_DEV_COMMANDS"] = "1";
@@ -332,26 +380,61 @@ public sealed class ServerInstance : IDisposable
         }
 
         start.Environment.Remove(EngageFoesFixture.InitialNpcsEnvironment);
-        Process process = new() { StartInfo = start };
-        ServerInstance server = new(process, address, workingDirectory);
+        Process process = new() { StartInfo = start, EnableRaisingEvents = true };
+        ServerInstance server = new(process, address, workingDirectory, ports);
+        process.Exited += (_, _) => server.running.TrySetException(new IOException("Server exited during startup."));
         process.OutputDataReceived += (_, line) => server.Capture(line.Data);
         process.ErrorDataReceived += (_, line) => server.Capture(line.Data);
+        return server;
+    }
+
+    private async Task WaitForStartAsync()
+    {
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
+        using var deadline = new CancellationTokenSource(StartupTimeout);
+        await running.Task.WaitAsync(deadline.Token);
 
-        try
+        // Auth and Margin bind synchronously, but the world listener can still be scheduled
+        // after the startup banner. Wait for the UDP endpoint without binding a probe to it.
+        var configured = ConfiguredAddress;
+        var world = new IPEndPoint(hds.NetworkBind.Parse(configured.Host), configured.WorldPort);
+        var listeners = IPGlobalProperties.GetIPGlobalProperties();
+        await Task.Delay(100, deadline.Token); // Let a fatal bind following the banner reach the parent.
+        while (true)
         {
-            await server.running.Task.WaitAsync(TimeSpan.FromSeconds(120));
+            if (process.HasExited) throw new IOException("Server exited during startup.");
+            if (consoleBindFailure is { } failure) throw new IOException(failure);
+            if (listeners.GetActiveUdpListeners().Contains(world)) return;
+            await Task.Delay(25, deadline.Token);
         }
-        catch (Exception ex)
-        {
-            string tail = server.OutputTail(20);
-            server.Dispose();
-            throw new InvalidOperationException($"Server didn't start ({ex.Message}). Output:\n{tail}");
-        }
-        return server;
     }
+
+    private sealed class ServerStartException(string message, Exception inner, string? bindDiagnostic)
+        : InvalidOperationException(message, inner)
+    {
+        public string? BindDiagnostic => bindDiagnostic;
+        public bool BindFailed => bindDiagnostic != null;
+    }
+
+    private static string? BindDiagnosticFrom(string output)
+    {
+        var lines = output.Split('\n');
+        string? addressInUse = lines.FirstOrDefault(line => line.Contains("SocketException (10048)", StringComparison.Ordinal) ||
+            line.Contains("SocketException (98)", StringComparison.Ordinal) ||
+            line.Contains("SocketException (48)", StringComparison.Ordinal));
+        if (addressInUse != null) return addressInUse.Trim();
+        if (output.Contains("System.Net.Sockets.Socket.Bind(", StringComparison.Ordinal) ||
+            output.Contains("System.Net.Sockets.Socket.DoBind(", StringComparison.Ordinal))
+            return lines.FirstOrDefault(line => line.Contains("SocketException (", StringComparison.Ordinal))?.Trim();
+        return lines.FirstOrDefault(IsConsoleBindFailure)?.Trim();
+    }
+
+    private static bool IsConsoleBindFailure(string line) =>
+        line.Contains("[Console] Failed to start listener on port", StringComparison.Ordinal) &&
+        (line.Contains("Address already in use", StringComparison.OrdinalIgnoreCase) ||
+         line.Contains("Only one usage of each socket address", StringComparison.OrdinalIgnoreCase));
 
     private void Capture(string? line)
     {
@@ -363,6 +446,7 @@ public sealed class ServerInstance : IDisposable
         {
             output.AppendLine(line);
         }
+        if (IsConsoleBindFailure(line)) consoleBindFailure = line;
         if (line.Contains("Im'running"))
         {
             running.TrySetResult();
@@ -428,38 +512,6 @@ public sealed class ServerInstance : IDisposable
         return newest ?? throw new FileNotFoundException("Build the server first: no hds.dll under " + binRoot);
     }
 
-    // Ask the OS for a free port and let it go. Another run can take it in between, but then the server fails its bind
-    // and the scenario fails loudly. Keeping a short global list stops two servers in this run getting the same one.
-    private static readonly HashSet<int> Handed = new();
-
-    private static int FreeTcpPort() => Unused(() =>
-    {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    });
-
-    private static int FreeUdpPort() => Unused(() =>
-    {
-        using UdpClient udp = new(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
-    });
-
-    private static int Unused(Func<int> pick)
-    {
-        lock (Handed)
-        {
-            while (true)
-            {
-                int port = pick();
-                if (Handed.Add(port))
-                {
-                    return port;
-                }
-            }
-        }
-    }
-
     public void Dispose()
     {
         try
@@ -467,12 +519,18 @@ public sealed class ServerInstance : IDisposable
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
-                process.WaitForExit(5000);
+                if (!process.WaitForExit(5000)) throw new TimeoutException("Disposable server did not exit.");
             }
+            // Drain redirected streams before releasing port claims or classifying startup failures.
+            process.WaitForExit();
         }
         catch (InvalidOperationException)
         {
         }
-        process.Dispose();
+        finally
+        {
+            process.Dispose();
+            ports.Dispose();
+        }
     }
 }
