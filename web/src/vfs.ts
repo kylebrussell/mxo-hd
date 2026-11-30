@@ -153,8 +153,6 @@ export class HostedFS extends HttpRangeFS {
     this.wholeSet = new Set(manifest.whole);
   }
   get label(): string { return `hosted ${this.hosted}`; }
-  /** docs/PERF.md "Hosted load" (experiment): the fetch priority of record reads (`&recprio=`). */
-  static recordPriority: 'high' | 'low' | 'auto' = 'auto';
 
   static async open(base: string, hosted: string): Promise<HostedFS> {
     const h = hosted.replace(/\/*$/, '/');
@@ -218,7 +216,7 @@ export class HostedFS extends HttpRangeFS {
     if (!this.manifest.records) return null;
     const file = 'rec/' + (rid >>> 0).toString(16).padStart(8, '0');
     // not kept here: AssetStore callers keep what they parse, and the HTTP cache has the bytes
-    return fetch(this.hosted + file, { priority: HostedFS.recordPriority } as RequestInit).then(async (r) => {
+    return fetch(this.hosted + file).then(async (r) => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return new Uint8Array(await r.arrayBuffer());
     }).catch((e) => { reportAsset('fallback', file, e); return null; });

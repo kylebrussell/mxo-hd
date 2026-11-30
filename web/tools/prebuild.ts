@@ -131,6 +131,8 @@ for (const k of cache.written) {
 }
 console.log(`${tag}done: ${built} bundles (${failed} failed), ${textures.size} textures, ${cache.written.length} entries written, ${(raw / 1048576).toFixed(1)} MiB -> ${(packed / 1048576).toFixed(1)} MiB brotli, ${((performance.now() - t0) / 1000).toFixed(0)} s`);
 if (!shard) await writeIndex();
+// open install handles (NodeFS) can keep a shard alive after its work; it's done
+process.exit(failed && !built ? 1 : 0);
 
 async function writeIndex() {
   const names = (await readdir(dir)).filter((n) => n.endsWith('.bin'));

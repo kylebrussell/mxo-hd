@@ -1383,3 +1383,60 @@ CPU from other agents throughout, recorded per load):
 - **Screens:** the same view offline (props, booth, lamppost) is identical between the builds, and online the NPCs
   and the third-person avatar are posed and skinned as before (screenshots in the session's scratch folder, not in
   the repo). Tests: `tests/pose-arena.test.ts` (alignment, reuse, one `writeBuffer` per flush, growth keeps the data).
+
+## Hosted load, round 5: the cold near ring, nav packs, a 4-core laptop (2026-11-29)
+
+Same hosted harness (100 Mbit/s, 50 ms RTT, every target throttled, the machine's CPU recorded), build = #1373.
+
+### Where the cold near ring's time goes (trace)
+
+One traced cold run (`perf-run.mjs --trace`, machine at 59% CPU): select → controllable 1.82 s; the world opened 10 ms
+after the spawn and was ready 1,243 ms later.
+
+- **Requests in that window (291):** the 2 exterior bundles (136 ms), 100 near textures (2.81 MiB, all asked for
+  within ~150 ms of each other), 181 records on the main thread (1.79 MiB: character models and textures of the NPCs
+  at Mara, door models, props) and 6 records in the workers (0.67 MiB: interiors and lightmaps, which aren't
+  prebuilt).
+- **The textures bound it:** the first finished 300 ms after the world opened, the median 430 ms, the 90th 845 ms and
+  the last 1,197 ms; the world was ready 46 ms after the last one. About 5.3 MiB were in flight in the window, ~0.45 s
+  of the link; the tail is the textures sharing the link with the main thread's record chains (20–30 new requests per
+  100 ms right up to ready).
+- **The main thread** was busy 712 ms of the 1,243 (frames 358 ms, promise callbacks 150 ms, the rest compositor and
+  message handling): not the bound on this rig.
+- **Tried: fetch priorities** (prebuilt entries `high`, records `low`): no gain (cold select → controllable 1,627 →
+  1,927 ms, warm 567 → 619 ms; 3 pairs), reverted. CDP's throttle doesn't appear to honour them.
+- **What would cut it:** fewer bytes on the ring's critical path (the near textures' lower mips first, the full chain
+  after control: about a quarter of the bytes), and holding the NPC model loads until the near ring is shown.
+
+### Nav and statics as one prebuilt entry per sector (measured, not merged)
+
+`src/world/sector-nav-pack.ts` (branch `opus/web-load-4`): a sector's nav regions (with the interiors placed) and its
+statics as one derived entry, prebuilt by `tools/prebuild.ts` (1,493 sectors) or kept in OPFS after the first build.
+
+| (3 pairs, medians) | #1373 | nav packs (JSON form) |
+|---|---:|---:|
+| Nav (from the elevators file), cold / warm | 1,185 / 160 ms | 728 / 84 ms |
+| Select → controllable, cold / warm | 2,169 / 679 ms | 2,359 / 697 ms (same: the near ring bounds it) |
+| MiB until settled, cold | 80.6 | 65.4 |
+| Long frames during the load, total / blocking | 1,262 / 417 ms | 2,281 / 691 ms |
+
+- The packs are large as JSON: 1,992 MiB raw for the district (98 MiB brotli), ~1 MB for the Mara sector. Decoding
+  the 49-sector nav ring's packs on the main thread added ~1 s of long frames while the world settles.
+- A binary form (flat Float64/Int32 arrays, exact) shrinks the Mara sector to 682 KB and decodes it in 10 ms; the
+  largest sector (47: 11,363 polygons, 2,973 statics) is 3.6 MB and 53 ms. Creating the polygon objects is the cost
+  either way. Not proposed until `Nav` can use the arrays directly (or the packs are decoded off the main thread).
+
+### A 4-core laptop model
+
+`--cpu 4 --query workers=3` (page and workers 4x slower, 3 asset workers; the GPU isn't slowed), 2 runs each:
+
+| | This rig | Laptop model |
+|---|---:|---:|
+| Select → controllable, cold / warm | 2,169 / 679 ms | 4,258 / 4,433 ms |
+| Login → controllable, cold / warm | 6,225 / 2,072 ms | 15,122 / 10,073 ms |
+| Long frames during the load, total / blocking | 1,262 / 417 ms | 27,678 / 7,859 ms (cold) |
+
+- On a laptop-class CPU the load is bound by the main thread, not the link: 18–28 s of long frames during the load,
+  and warm is no faster than cold. Nav packs helped warm there (select → controllable 4.4 → 3.0 s) but not cold.
+- The biggest main-thread costs to chase next are the HUD build, the character models' parse and upload, and nav;
+  a profile under `--cpu 4` is the next step.

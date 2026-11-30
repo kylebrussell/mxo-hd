@@ -14,7 +14,7 @@ describe('sector nav pack', () => {
   });
 
   it('keys by world and sector, versioned', () => {
-    expect(navPackKey('resource/worlds/final_world/slums_barrens_full.metr', 915)).toBe('navpack-ource_worlds_final_world_slums_barrens_full_metr-915-v1' /* last 48 chars, as bundle keys */);
+    expect(navPackKey('resource/worlds/final_world/slums_barrens_full.metr', 915)).toBe('navpack-ource_worlds_final_world_slums_barrens_full_metr-915-v2' /* last 48 chars, as bundle keys */);
   });
 
   it('asks for the sector records together and fails without a .nav', async () => {

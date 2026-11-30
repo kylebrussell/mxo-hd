@@ -2165,7 +2165,6 @@ onAssetEvent((e) => {
 // compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest (and as the fallback for
 // a hosted file that's missing). The layout's manifest is the probe then: the raw install is optional.
 const hostedBase = params.get('hosted');
-if (params.has('recprio')) HostedFS.recordPriority = params.get('recprio') as 'high' | 'low' | 'auto';
 (hostedBase ? HostedFS.open(installBase, hostedBase).then((fs) => ({ ok: true, fs }), (e) => { log('error: ' + (e as Error).message); return { ok: false, fs: null }; })
   : fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then((r) => ({ ok: r.ok, fs: null as HostedFS | null }))).then(async (r) => {
   if (!r.ok) return;
