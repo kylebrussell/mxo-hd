@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Collections;
@@ -23,15 +23,46 @@ namespace hds
             return !combat.isCombatRunning && !combat.HasActiveInterlock;
         }
 
+        internal static string GetInventoryMutationRefusal(WorldClient client, bool isRecycle)
+        {
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return isRecycle
+                    ? "You cannot recycle items while trading."
+                    : "You cannot move inventory items while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress ||
+                (isRecycle && CombatManager.GetHandler(client).isCombatRunning))
+            {
+                return isRecycle
+                    ? "You cannot recycle items right now."
+                    : "You cannot move inventory items right now.";
+            }
+
+            return null;
+        }
+
         public void processItemMove(ref byte[] packet)
         {
             WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending)
+            {
+                return;
+            }
             var publication = new AbilityAcquisition.Publication(client);
             ushort source = packet?.Length >= 2 ? BitConverter.ToUInt16(packet, 0) : (ushort)0;
             if (packet == null || (packet.Length != 4 && packet.Length != 5) ||
                 (packet.Length == 5 && packet[4] != 0))
             {
                 RefuseSlotMove(client, publication, source, "That inventory move is unavailable.");
+                return;
+            }
+
+            string moveRefusal = GetInventoryMutationRefusal(client, isRecycle: false);
+            if (moveRefusal != null)
+            {
+                RefuseSlotMove(client, publication, source, moveRefusal);
                 return;
             }
 
@@ -166,33 +197,54 @@ namespace hds
             }
         }
 
+        private static void RefuseRecycle(WorldClient client, string text)
+        {
+            ClientActionsHandler.Notice(client, text);
+            client.FlushQueue();
+        }
+
         public void processItemDelete(ref byte[] packet)
         {
-            WorldClient client=Store.currentClient;
-            if(!VendorTrading.TryRecycleRequest(packet,out UInt16 slot,out bool personal,out bool recycle))return;
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending) return;
+            if (!VendorTrading.TryRecycleRequest(packet, out UInt16 slot, out bool personal, out bool recycle)) return;
             // No current native UI producer of RecycleItem0 has been recovered. Refuse rather than guess destructive semantics.
-            if(!recycle){ClientActionsHandler.Notice(client,"Non-recycle removal is not supported.");return;}
-            lock(client.playerData.craftingSync)
+            if (!recycle) { RefuseRecycle(client, "Non-recycle removal is not supported."); return; }
+            string refusal = GetInventoryMutationRefusal(client, isRecycle: true);
+            if (refusal != null) { RefuseRecycle(client, refusal); return; }
+            lock (client.playerData.craftingSync)
             {
-                if(!personal){CentralStorageHandler.ProcessRecycle(client,slot);return;}
-                var db=Store.dbManager.WorldDbHandler;
-                Crafting.InventoryItem item=db.GetInventoryItems(client.playerData.getCharID()).Find(i=>i.Slot==slot);
-                if(item.Goid==0){ClientActionsHandler.Notice(client,"There is nothing to recycle in that slot.");return;}
-                UInt32 quote=VendorPricing.GetRecyclePrice(item.Goid,item.Count);
+                if (!personal) { CentralStorageHandler.ProcessRecycle(client, slot); return; }
+                lock (client.playerData.missionSync)
+                {
+                    if (client.playerData.missionProgress?.itemSlots?.ContainsValue(slot) == true)
+                    {
+                        RefuseRecycle(client, "You cannot recycle a mission item.");
+                        return;
+                    }
+                }
+                var publication = new AbilityAcquisition.Publication(client);
+                var db = Store.dbManager.WorldDbHandler;
+                Crafting.InventoryItem item = db.GetInventoryItems(publication.Character).Find(i => i.Slot == slot);
+                if (item.Goid == 0) { RefuseRecycle(client, "There is nothing to recycle in that slot."); return; }
+                UInt32 quote = VendorPricing.GetRecyclePrice(item.Goid, item.Count);
                 try
                 {
-                    InventoryPayout result=db.ExchangeInventoryForInfo(client.playerData.getCharID(),slot,item.Goid,item.Count,quote);
-                    if(result==null){ClientActionsHandler.Notice(client,"That inventory item changed; try again.");return;}
-                    client.playerData.setInfo(result.Cash);
-                    var packets=new ServerPackets();
-                    packets.SendInfoDelta(client,result.Credited,ServerPackets.InfoReasonRecycle);
-                    packets.SendInfoCurrent(client,result.Cash,ServerPackets.InfoReasonRecycle);
-                    packets.sendInventoryItemDelete(slot,client);
+                    InventoryPayout result = db.ExchangeInventoryForInfo(publication.Character, slot, item.Goid, item.Count, quote);
+                    if (result == null) { RefuseRecycle(client, "That inventory item changed; try again."); return; }
+                    const uint reason = ServerPackets.InfoReasonRecycle;
+                    if (publication.PublishPurchase(client, result.Cash,
+                        ServerPackets.BuildInfoDelta(result.Credited, reason),
+                        ServerPackets.BuildInfoCurrent(result.Cash, reason),
+                        ServerPackets.BuildInventoryItemDelete(slot)))
+                    {
+                        client.FlushQueue();
+                    }
                 }
-                catch(Exception e)
+                catch (Exception e)
                 {
-                    Output.WriteDebugLog("[INVENTORY] Recycle rolled back: "+e.Message);
-                    ClientActionsHandler.Notice(client,"The recycle could not be completed. Your item and information were kept.");
+                    Output.WriteDebugLog("[INVENTORY] Recycle rolled back: " + e.Message);
+                    RefuseRecycle(client, "The recycle could not be completed. Your item and information were kept.");
                 }
             }
         }

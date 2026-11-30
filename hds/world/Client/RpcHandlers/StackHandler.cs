@@ -172,6 +172,30 @@ namespace hds
                 $"source={sourceSlot} count={plan.SourceCount} destination={plan.DestSlot} count={plan.DestCount}");
         }
 
+        private static bool GuardBagStackMutation(WorldClient client)
+        {
+            if (client?.playerData == null || client.playerData.worldChangePending)
+            {
+                return false;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                new ServerPackets().sendSystemChatMessage(client, "You cannot split or merge inventory stacks while trading.", "BROADCAST");
+                client.FlushQueue();
+                return false;
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                new ServerPackets().sendSystemChatMessage(client, "You cannot split or merge inventory stacks right now.", "BROADCAST");
+                client.FlushQueue();
+                return false;
+            }
+
+            return true;
+        }
+
         /// <summary>Client 68: split a stack.</summary>
         public static void ProcessSplit(WorldClient client, byte[] rpcData)
         {
@@ -182,6 +206,10 @@ namespace hds
             if (split.CentralStorage)
             {
                 CentralStorageHandler.ProcessSplit(client, split.Source, split.Dest, split.Amount);
+                return;
+            }
+            if (!GuardBagStackMutation(client))
+            {
                 return;
             }
             var result = Store.dbManager.WorldDbHandler.SplitBagStack(client.playerData.getCharID(), split);
@@ -198,6 +226,10 @@ namespace hds
             if (merge.CentralStorage)
             {
                 CentralStorageHandler.ProcessMerge(client, merge.Source, merge.Dest);
+                return;
+            }
+            if (!GuardBagStackMutation(client))
+            {
                 return;
             }
             var result = Store.dbManager.WorldDbHandler.MergeBagStack(client.playerData.getCharID(), merge);
