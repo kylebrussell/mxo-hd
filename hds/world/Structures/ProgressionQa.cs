@@ -14,7 +14,7 @@ namespace hds
     /// </summary>
     public static class ProgressionQa
     {
-        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | unsync | info <amount>";
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | unsync | lock | panel | info <amount>";
 
         /// <summary>
         /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
@@ -153,6 +153,16 @@ namespace hds
                         // list holds every hardline unless HardlineUploadRequired is on.
                         (Store.worldConfig.HardlineUploadRequired ? " Relog so the booth offers Synchronize."
                             : " HardlineUploadRequired is off, so the booth will not offer Synchronize."));
+                    return true;
+
+                case "lock":
+                case "panel":
+                    // A locked Wall Safe (1416 in LockedState) or a Security Panel (466) at the player's feet, through the
+                    // ?objstate spawner, so Pick Lock or Disable Security Devices runs its rule and pays as in the world.
+                    if (words.Length != 2) break;
+                    ObjectStates.DevCommand(client, verb == "lock" ? new[] { "?objstate", "1416", "836" } : new[] { "?objstate", "466" });
+                    Notice(client, (verb == "lock" ? "Pick Lock (Open Locks loaded, a lockpick carried)" : "Disable (Disable Security Devices loaded, a disable tool carried)") +
+                        " pays " + UtilityAbilities.DeviceExperience(level) + " XP at level " + level + ".");
                     return true;
 
                 case "info":

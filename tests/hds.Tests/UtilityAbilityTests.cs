@@ -285,4 +285,27 @@ public class UtilityAbilityTests
         Assert.True(mission.phases[0].objects[0].locked);
         Assert.False(mission.phases[0].objects[1].locked);
     }
+
+    [Theory]
+    [InlineData(1, 0u)]
+    [InlineData(2, 335u)]
+    [InlineData(3, 670u)]
+    [InlineData(19, 6030u)]
+    [InlineData(50, 16415u)]
+    public void PickLockAndDisableDevicePayTheHackComputerAmountAboveLevelOne(int level, uint expected)
+    {
+        // serverrules DoorPickLock/SecurityPBXDisable: int(67 + 1 x (L x 67 x 5 - 67)), L = level - 1; level 1 raises first.
+        Assert.Equal(expected, UtilityAbilities.DeviceExperience(level));
+    }
+
+    [Fact]
+    public void DeviceExperienceOnlyForAUseTheCurrentStateOffers()
+    {
+        Load();
+        Assert.Contains((byte)1, ObjectStates.Offered(466, ObjectStates.DefaultState(466))); // armed panel: Disable
+        Assert.Empty(ObjectStates.Offered(466, 0x83a));                                      // disarmed: nothing to farm
+        Assert.Empty(ObjectStates.Offered(466, 0x83b));                                      // alarm tripped
+        Assert.Contains((byte)8, ObjectStates.Offered(1416, 0x836));                         // locked safe: Pick Lock
+        Assert.DoesNotContain((byte)8, ObjectStates.Offered(1416, 0x841));                   // unlocked: no Pick Lock
+    }
 }

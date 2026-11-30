@@ -28,7 +28,7 @@ On success the object takes its script's result-1 state:
 - a door (AttributeClass363/364/365, or TestLockedDoor 638) goes from LockedState `0x836` to ClosedState `0x835`, which offers Open;
 - a container (safe, cabinet, desk, dresser, box) goes to UnlockedState `0x841`, which offers Open.
 
-The progress bar is the usable's own data (`PickLockUsage/ActivationTime_BaseDuration` 5 s for doors and 15 s for the Wall Safe, shortened by LockPicking × `ModMult`). We take it that the client runs the bar before it sends the use, as for Hack, so the server answers at once (**ours**, untried). Retail's XP for picking a lock (`RST.LOCKPICK`) uses console variables we don't have, so none is given.
+The progress bar is the usable's own data (`PickLockUsage/ActivationTime_BaseDuration` 5 s for doors and 15 s for the Wall Safe, shortened by LockPicking × `ModMult`). We take it that the client runs the bar before it sends the use, as for Hack, so the server answers at once (**ours**, untried). Picking a lock pays the rule's `addExperience`: the Hack Computer amount, 335 per level above 1 (see [PROGRESSION-PARITY.md](PROGRESSION-PARITY.md) 1.4).
 
 **Mission objects.** `<object id="1" kind="Safe" locked="1" />` spawns a lockable object (one whose LockedState has a rule-4000 Pick Lock) in `0x836`. Until its lock is picked, every other use of it is ignored. Unlock wants a mission key item, which isn't built. Once picked it is an ordinary mission container: Open, then the Search goal. `?missionobject` respawns it unlocked. No shipped mission uses `locked` yet; `tools/HeadlessClient/Fixtures/locked-safe.xml` does.
 

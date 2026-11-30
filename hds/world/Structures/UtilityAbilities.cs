@@ -269,6 +269,27 @@ namespace hds
         }
 
         /// <summary>
+        /// Experience for a picked lock or a disabled security device. serverrules.DoorPickLock (4000) and SecurityPBXDisable
+        /// (1012) both end with addExperience(int(67 + XPKnob x (L x 67 x 5 - 67))), L = level - 1 (RST.LOCKPICK,
+        /// RST.DISABLEDEVICE): the Hack Computer amount, 335 per level above 1. SecurityPBXDisable pays for an alarm as well as
+        /// for access. In both decompiled rules the multiplier is assigned only inside <c>if level != 1</c>, so at level 1 the
+        /// rule raises before addExperience: nothing is paid.
+        /// </summary>
+        public static UInt32 DeviceExperience(int level) => level <= 1 ? 0u : MissionPersistence.ComputerHackExperience(level);
+
+        /// <summary>
+        /// Pays <see cref="DeviceExperience"/> through the ordinary gain. Called only for a use the object's current state
+        /// offers (OURS guard), so re-sending Pick Lock or Disable to an opened or disarmed object cannot farm experience.
+        /// </summary>
+        private static void RewardDevice(WorldClient client, string what)
+        {
+            byte[] level = client.playerInstance?.Level.getValue();
+            UInt32 experience = DeviceExperience(level != null && level.Length > 0 ? level[0] : 1);
+            Output.WriteDebugLog("[UTILITY] " + what + ": " + experience + " experience");
+            if (experience > 0) PlayerRewards.GrantExperience(client, experience);
+        }
+
+        /// <summary>
         /// A use (80 c7) of a locked mission object or of a followed object whose usable runs one of these rules (Pick Lock,
         /// Disable Security Devices). Applies the rule and, as its script does, moves the object on the result. True when the
         /// use was handled here and nothing else should see it.
@@ -307,6 +328,7 @@ namespace hds
                 {
                     UInt32 to = After(goid, state, use, 1);
                     if (to != 0) SendState(client, entity, goid, to);
+                    if (to != 0 && ObjectStates.Offered(goid, state).Contains(use)) RewardDevice(client, "Pick Lock on " + goid);
                     if (mission != null)
                     {
                         lock (map) map.Remove(entity);
@@ -330,6 +352,7 @@ namespace hds
                 Output.WriteDebugLog("[UTILITY] Disable Security Devices on " + goid + ": result " + result + " (" + chat + ")");
                 UInt32 to = result == DsdNothing ? 0 : After(goid, state, use, result);
                 if (to != 0) SendState(client, entity, goid, to);
+                if (to != 0 && ObjectStates.Offered(goid, state).Contains(use)) RewardDevice(client, "Disable Security Devices on " + goid);
                 client.FlushQueue();
                 return true;
             }
