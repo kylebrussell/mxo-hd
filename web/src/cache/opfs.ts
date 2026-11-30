@@ -134,14 +134,16 @@ export class DerivedCache implements DerivedStore {
     this.pending.set(key, bytes);
     try {
       const fh = await this.dir.getFileHandle(key + '.bin', { create: true });
-      // Workers: the synchronous access handle is the fast path; elsewhere a writable stream.
-      if (typeof fh.createSyncAccessHandle === 'function' && typeof (globalThis as any).WorkerGlobalScope !== 'undefined') {
-        const h = await fh.createSyncAccessHandle();
-        try { h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); } finally { h.close(); }
-      } else {
+      // A writable stream does the file I/O off this thread. The synchronous access handle (workers only) blocked the
+      // asset worker for 8–10 ms a file, 2.3 s of worker time in the cold near ring on the laptop model (docs/PERF.md
+      // "Laptop load, step 6"), so it is only the fallback where streams are missing.
+      if (typeof fh.createWritable === 'function') {
         const w = await fh.createWritable();
         await w.write(bytes); await w.close();
-      }
+      } else if (typeof fh.createSyncAccessHandle === 'function' && typeof (globalThis as any).WorkerGlobalScope !== 'undefined') {
+        const h = await fh.createSyncAccessHandle();
+        try { h.truncate(0); h.write(bytes, { at: 0 }); } finally { h.close(); }
+      } else return;
       this.writes++; this.bytesWritten += bytes.length;
     } catch { /* quota or contention: the cache is best-effort */ } finally { if (this.pending.get(key) === bytes) this.pending.delete(key); }
   }
