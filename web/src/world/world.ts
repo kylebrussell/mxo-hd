@@ -118,6 +118,14 @@ export const HORIZON_OTHERS = 1400000;
 /** [lod] Skyline stand-ins per other district (settings.skylineMeshes): its sectors with the tallest buildings. */
 const LANDMARKS = 24;
 
+/** docs/PERF.md frame round 5: how far the eye moves before the merged recordings are made again (world units). */
+const MERGE_MOVE = 2000;
+/** The eye counts as still while it stays within this of where it settled; recordings start MERGE_SETTLE_MS after. */
+const MERGE_STILL = 100;
+const MERGE_SETTLE_MS = 500;
+/** Sectors encoded into a merged recording per cascade per frame (spreads the cost: ~110 shown at Mara). */
+const MERGE_STEP = 12;
+
 interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
 
 interface LayerState { shown?: GpuBundle; staged?: GpuBundle; pending?: { variant: string; key: string; at: number } }
@@ -132,6 +140,8 @@ interface SectorState {
 }
 
 export interface WorldStats {
+  /** docs/PERF.md frame round 5: merged shadow recordings made (settings.worldBundles). */
+  merged?: { shadowRecords: number; shadowRecordMs: number; shadowRecordMaxMs: number; recordMs: number; encodeMs: number };
   sectors: number;
   resident: { ext: number[]; int: number; slod: number };
   pending: number; queued: number; running: number;
@@ -177,6 +187,24 @@ export class World implements Drawable {
   private drawn = { drawCalls: 0, triangles: 0 };
   /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
   useBundles = true;
+  /**
+   * docs/PERF.md frame round 5: bumped whenever a shown bundle comes, goes or is destroyed, so merged recordings
+   * (settings.worldBundles) know to record again.
+   */
+  private shownVersion = 0;
+  /** Bumped on any change of a shown exterior (the cached list the shadow pass walks). */
+  private extVersion = 0;
+  /** The merged shadow recording per cascade (settings.worldBundles) and where / for what it was recorded. */
+  private mergedShadow: ({ bundle: GPURenderBundle; group: GPUBindGroup; version: number; epoch: number; ver: number; complete: boolean; at: number[]; radius: number; draws: number; tris: number } | undefined)[] = [];
+  /** Merged recordings made (perf runs and checks): count, total and longest ms. */
+  readonly mergedStats = { shadowRecords: 0, shadowRecordMs: 0, shadowRecordMaxMs: 0, encodeMs: 0 };
+  /** The bundles some merged recording draws (destroying one of them, or a change within reach, records again). */
+  private inMerged = new Set<GpuBundle>();
+  /** The shadows' reach around the eye last used (world units). */
+  private mergedReach = 0;
+  private inReach(g: GpuBundle): boolean {
+    return this.mergedShadow.length > 0 && boxDistanceXZ(this.camera, g.min, g.max) <= this.mergedReach + MERGE_MOVE;
+  }
   /** docs/PERF.md: read / write the near-ring cache file in ready() (false: the sectors load one by one). */
   useRing = true;
   /** [lod] GPU frustum + Hi-Z occlusion culling of the batches (settings.gpuCulling); made when first switched on. */
@@ -433,6 +461,7 @@ export class World implements Drawable {
   /** [lod] A bundle leaving: drawn fading out for FADE_MS (`keep`: it stays the sector's, just not drawn after). */
   private fadeOut(s: SectorState, g: GpuBundle, keep: boolean): void {
     (s.outs ??= []).push({ g, start: performance.now(), keep });
+    this.extVersion++;
   }
 
   /** [lod] Draws a bundle dithered (fading in or out at `t`); false when its dithered pipelines aren't ready. */
@@ -675,6 +704,8 @@ export class World implements Drawable {
         // [lod] the exterior leaving: it fades out while the silhouette under it fades in
         if (layer === 'ext' && this.fadeOn()) { this.fadeOut(s, L.shown, false); if (s.slod.shown) s.slod.shown.fadeIn = performance.now(); }
         else this.destroy(L.shown);
+        if (L.shown && this.inMerged.has(L.shown)) this.shownVersion++;
+        this.extVersion++;
         L.shown = undefined;
       }
       return;
@@ -753,6 +784,8 @@ export class World implements Drawable {
         } else if (L.shown) this.destroy(L.shown);
         L.shown = g; L.staged = undefined; g.stagedAt = undefined;
         this.cullScan = true;
+        this.extVersion++;
+        if (this.inReach(g)) this.shownVersion++;
         if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
         const req = (g as any).requestedAt as number | undefined;
         if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
@@ -825,6 +858,8 @@ export class World implements Drawable {
   }
 
   private destroy(g: GpuBundle): void {
+    this.extVersion++;
+    if (this.inMerged.has(g)) this.shownVersion++; // a merged recording references its buffers: record again
     for (const x of [g.vbuf, g.ibuf, g.lvbuf, g.libuf]) x?.destroy();
     this.r.bufferBytes -= g.bytes;
     this.r.textures.release(g.keys);
@@ -1020,13 +1055,32 @@ export class World implements Drawable {
    * [render] Sun shadows (post/shadows.ts): the shown exterior tiers' opaque and alpha-tested batches, depth only.
    * Far-LOD silhouettes and interiors do not cast.
    */
+  /** The shown exteriors with batches (rebuilt when extVersion changes). */
+  private shownExt: { version: number; list: GpuBundle[] } = { version: -1, list: [] };
+  /** Test switch for same-page A/B (-1: the setting decides; 0: per sector; 2: merged when settled). */
+  shadowMode = -1;
+  /** Test switch for same-page A/B: the shadow pass walks every sector as before frame round 5. */
+  walkAll = false;
+  /** Where and since when the eye has been still (merged shadow recordings are made only while it is). */
+  private still = { at: [0, 0, 0] as number[], since: 0, version: -1 };
+  /** A merged recording per cascade being encoded a few sectors per frame (MERGE_STEP). */
+  private building: ({ enc: GPURenderBundleEncoder; group: GPUBindGroup; version: number; epoch: number; ver: number; at: number[]; radius: number; next: number; list: GpuBundle[]; draws: number; tris: number; complete: boolean; pipe?: GPURenderPipeline; ms: number } | undefined)[] = [];
+
   drawShadow(ctx: ShadowContext): void {
+    const mode = this.shadowMode >= 0 ? this.shadowMode : this.r.settings?.settings.worldBundles ? 2 : 0;
+    if (this.useBundles && mode === 2 && this.drawShadowMerged(ctx)) return;
     const pass = ctx.pass;
     pass.setBindGroup(0, ctx.group);
     let cur: GPURenderPipeline | undefined;
     const recorded: GPURenderBundle[] = [];
-    for (const s of this.sectors) {
-      const g = s.ext.shown;
+    // docs/PERF.md frame round 5: the shown exteriors, listed once per change (not all ~1,500 sectors per cascade)
+    if (this.shownExt.version !== this.extVersion) {
+      this.shownExt = { version: this.extVersion, list: this.sectors.map((s) => s.ext.shown).filter((g): g is GpuBundle => !!g && g.batches.length > 0) };
+    }
+    const list = this.shownExt.list, all = this.walkAll;
+    const n = all ? this.sectors.length : list.length;
+    for (let i = 0; i < n; i++) {
+      const g = all ? this.sectors[i].ext.shown : list[i];
       if (!g || !g.batches.length || !ctx.visible(g.min, g.max)) continue;
       const sb = this.useBundles ? this.shadowBundle(g, ctx) : null;
       if (sb) { recorded.push(sb.bundle); ctx.stats.drawCalls += sb.draws; ctx.stats.triangles += sb.tris; continue; }
@@ -1049,6 +1103,71 @@ export class World implements Drawable {
       }
     }
     if (recorded.length) pass.executeBundles(recorded);
+  }
+
+  /**
+   * docs/PERF.md frame round 5 (settings.worldBundles): while the eye stays put and nothing changes within the
+   * shadows' reach, every shown exterior sector in reach replays from one recording per cascade (one executeBundles).
+   * The recording is encoded a few sectors per frame (MERGE_STEP) once things have been still for MERGE_SETTLE_MS, and
+   * dropped when a sector in reach changes, a sector it draws is destroyed, the eye moves MERGE_MOVE, or the cascade's
+   * group or the textures change; until then the per-sector path draws. Returns false when it didn't draw.
+   */
+  private drawShadowMerged(ctx: ShadowContext): boolean {
+    const t = this.r.textures, eye = this.camera, now = performance.now();
+    const reach = (this.r.features?.shadows.config?.distance ?? 10000) * Math.max(1, Math.sqrt(this.r.settings?.settings.drawDistance ?? 1)) + MERGE_MOVE * 2;
+    this.mergedReach = reach;
+    if (ctx.cascade === 0 && (Math.hypot(eye[0] - this.still.at[0], eye[2] - this.still.at[2]) > MERGE_STILL || this.still.version !== this.shownVersion)) {
+      this.still = { at: [eye[0], eye[1], eye[2]], since: now, version: this.shownVersion };
+    }
+    const valid = (m: { group: GPUBindGroup; version: number; epoch: number; ver: number; at: number[]; radius: number }, complete: boolean) =>
+      m.group === ctx.group && m.version === this.shownVersion && m.epoch === t.epoch && (complete || m.ver === t.version)
+      && Math.hypot(eye[0] - m.at[0], eye[2] - m.at[2]) <= MERGE_MOVE && m.radius === reach;
+    const m = this.mergedShadow[ctx.cascade];
+    if (m && valid(m, m.complete)) {
+      ctx.pass.executeBundles([m.bundle]);
+      ctx.stats.drawCalls += m.draws; ctx.stats.triangles += m.tris;
+      return true;
+    }
+    this.mergedShadow[ctx.cascade] = undefined;
+    // encode a few more sectors of the next recording, once things have been still for a while
+    let b = this.building[ctx.cascade];
+    if (b && !valid(b, true)) b = this.building[ctx.cascade] = undefined;
+    if (now - this.still.since < MERGE_SETTLE_MS) return false;
+    const t0 = performance.now();
+    if (!b) {
+      const list = this.sectors.map((s) => s.ext.shown).filter((g): g is GpuBundle => !!g && g.batches.length > 0 && boxDistanceXZ(eye, g.min, g.max) <= reach);
+      const enc = this.r.device.createRenderBundleEncoder({ colorFormats: [], depthStencilFormat: SHADOW_FORMAT, sampleCount: 1 });
+      enc.setBindGroup(0, ctx.group);
+      b = this.building[ctx.cascade] = { enc, group: ctx.group, version: this.shownVersion, epoch: t.epoch, ver: t.version, at: [eye[0], eye[1], eye[2]], radius: reach, next: 0, list, draws: 0, tris: 0, complete: true, ms: 0 };
+      if (ctx.cascade === 0) this.inMerged.clear();
+      for (const g of list) this.inMerged.add(g);
+    }
+    const stop = Math.min(b.list.length, b.next + MERGE_STEP);
+    for (; b.next < stop; b.next++) {
+      const g = b.list[b.next];
+      let boundV = -1;
+      for (const x of g.batches) {
+        if (x.blended || x.desc.flat || !x.desc.depthWrite) continue;
+        const p = x.caster ??= this.r.casterPipeline(x.layout, x.desc);
+        if (p !== b.pipe) { b.enc.setPipeline(p); b.pipe = p; }
+        if (boundV !== x.layout) { this.bindBuffers(b.enc, g, x.layout); boundV = x.layout; }
+        if (!x.mg || x.mgEpoch !== t.epoch || (!x.mgOk && x.mgVer !== t.version)) {
+          const mg = this.r.materialGroup(x.texture, x.env, x.bump ?? 0);
+          x.mg = mg.group; x.mgOk = mg.complete; x.mgEpoch = t.epoch; x.mgVer = t.version;
+        }
+        b.complete &&= !!x.mgOk;
+        b.enc.setBindGroup(1, x.mg);
+        b.enc.drawIndexed(x.indexCount, 1, x.firstIndex, x.baseVertex);
+        b.draws++; b.tris += x.indexCount / 3;
+      }
+    }
+    b.ms += performance.now() - t0;
+    this.mergedStats.encodeMs += performance.now() - t0;
+    if (b.next < b.list.length) return false;
+    this.mergedShadow[ctx.cascade] = { bundle: b.enc.finish(), group: b.group, version: b.version, epoch: b.epoch, ver: b.ver, complete: b.complete, at: b.at, radius: b.radius, draws: b.draws, tris: b.tris };
+    this.building[ctx.cascade] = undefined;
+    this.mergedStats.shadowRecords++; this.mergedStats.shadowRecordMs += b.ms; this.mergedStats.shadowRecordMaxMs = Math.max(this.mergedStats.shadowRecordMaxMs, b.ms);
+    return false; // drawn per sector this frame; the recording replays from the next
   }
 
   /** Record (or reuse) a bundle's opaque batches for the scene pass. Null while it can't be recorded. */
@@ -1156,7 +1275,7 @@ export class World implements Drawable {
     }
     const lat = [...this.latencies].sort((a, b) => a - b);
     const pct = (p: number) => (lat.length ? Math.round(lat[Math.min(lat.length - 1, Math.floor(lat.length * p))]) : 0);
-    return {
+    return { merged: { ...this.mergedStats, recordMs: +this.mergedStats.shadowRecordMs.toFixed(1), encodeMs: +this.mergedStats.encodeMs.toFixed(1) }, 
       sectors: this.sectors.length, resident: { ext, int, slod }, pending, queued: this.exec.queued, running: this.exec.running,
       triangles: tris, drawCalls: this.drawn.drawCalls,
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,

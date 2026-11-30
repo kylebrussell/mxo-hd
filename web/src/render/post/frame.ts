@@ -68,6 +68,8 @@ export class FrameHost {
   lastViewProj: Float32Array | null = null;
   lastFovY = 1.1;
   private last = performance.now();
+  /** docs/PERF.md frame round 5: CPU ms of each step of the last frame (the perf run's render:host.* parts). */
+  readonly parts: Record<string, number> = {};
   private frameNo = 0;
   private t0 = performance.now();
   /** Extra caller tweakables. */
@@ -96,10 +98,14 @@ export class FrameHost {
     this.last = now;
     const d = this.device;
     const s = this.s;
+    const P = this.parts;
+    let tp = t0;
+    const mark = (k: string) => { const n = performance.now(); P[k] = n - tp; tp = n; };
     this.sizer.maxPixels = s.maxPixels;
     this.sizer.apply();
     const ow = this.canvas.width, oh = this.canvas.height;
     const f = this.chain.begin(ow, oh, dt, s);
+    mark('begin');
     const aspect = ow / oh;
     const near = input.near ?? 10;
     const fovY = horPlusFovY((s.fovDeg * Math.PI) / 180, aspect);
@@ -125,12 +131,14 @@ export class FrameHost {
       shadowStrength: this.hdr.shadowStrength, specular: this.hdr.specular, frame: this.frameNo, time,
     });
 
+    mark('setup');
     const enc = d.createCommandEncoder();
     let shadowDraws = 0;
     if (shadowCfg && input.drawShadows) {
       const st = this.features.shadows.encode(enc, input.drawShadows, (l) => f.timed?.pass(l));
       shadowDraws = st.drawCalls;
     }
+    mark('shadows');
     const clear = input.clearColor ?? input.fogColor;
     const cc = linear ? clear.map((c) => Math.pow(c, 2.2)) : [...clear];
     f.color.clearValue = [cc[0], cc[1], cc[2], 1];
@@ -141,12 +149,16 @@ export class FrameHost {
       viewProj: vp, viewProjStable: vpStable, eye: [...cam.pos], planes: frustumPlanes(vpStable), features: this.features.group,
       linear, mipBias: f.mipBias, setup: f, stats: { drawCalls: 0, triangles: 0 },
     };
+    mark('preScene');
     input.drawScene(pass, sf);
     pass.end();
+    mark('scene');
     this.chain.end(enc, f, { view, proj, eye: cam.pos, near, sunDir: sun, fogColor: input.fogColor, fogRange: input.fogRange, linear, time }, input.motion ?? [], this.ctx.getCurrentTexture());
+    mark('post');
     this.chain.resolveTimestamps(enc, f);
     d.queue.submit([enc.finish()]);
     this.chain.submitted(f);
+    mark('submit');
     this.frameNo++;
     return { drawCalls: sf.stats.drawCalls, triangles: sf.stats.triangles, shadowDrawCalls: shadowDraws, cpuMs: performance.now() - t0 };
   }

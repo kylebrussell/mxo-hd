@@ -1408,3 +1408,60 @@ CPU from other agents throughout, recorded per load):
   thread slowed 4x), in tasks between frames. It is now under 1 ms a second while moving.
 - **The same props:** `tests/props-refresh.test.ts` checks that the selection equals the full scan's (and the skips,
   rebuilds and live-view exclusion) over 20,000 synthetic statics; at Mara both builds show the same 63.
+
+## Frame round 5: the world's shadow casters (2026-11-30)
+
+**Where it went.** With the main thread slowed 4x, standing at Mara on high, `World.drawShadow` cost 2.2–2.9 ms of
+CPU a frame, and 2.9–4.1 ms running. Each of the three cascades walked all 1,493 sectors of the district (110 had an
+exterior shown), tested each shown one against the cascade and replayed its recorded bundle.
+
+**What changed** (`world/world.ts`):
+
+- **Always on:** the shadow pass walks a list of the shown exteriors, rebuilt only when one comes, goes or is destroyed,
+  instead of every sector of the district per cascade. The same bundles are drawn.
+- **Behind a setting, off in every preset** (`settings.worldBundles`, "Merged world shadows when still (experimental)",
+  World section; `&wb=1` for runs):
+  - Once the eye has stayed within 100 units for 0.5 s with nothing changing within the shadows' reach, every shown
+    exterior in reach is encoded into one recording per cascade, 12 sectors per cascade per frame. From then on each
+    cascade replays it with one `executeBundles`.
+  - It's dropped, and the per-sector path draws again, when a sector in reach changes or a sector it draws is
+    destroyed, the eye moves 2,000 units, or the cascade's group or the textures change.
+  - Casters aren't culled per cascade on the CPU any more; the GPU clips what lies outside. Off-screen casters in reach
+    are drawn too, a superset of before.
+- Test switches for same-page A/B: `streaming.shadowMode` (0 per sector, 2 merged) and `streaming.walkAll` (the old
+  walk over every sector).
+
+**Measured.** The machine was shared (40–85% CPU from other agents), so the same-page A/B comes first: one page
+toggles the path every 60 directly drawn frames, 8 times, at Mara on high.
+
+| CPU ms per frame in `World.drawShadow` (median of 8 blocks) | Unthrottled | Main thread slowed 4x |
+|---|---:|---:|
+| Every sector (before) | 0.31–0.34 | 2.01–2.16 |
+| List of shown exteriors (always on now) | 0.22–0.25 | 1.19–1.49 |
+| Merged recording, standing (`worldBundles`) | **0.015–0.037** | **0.14–0.29** |
+
+- Standing with the 4x slowdown, the frame went from 21.6 to 19.8 ms with the merged recording (per-sector list
+  against merged, same page). The GPU time didn't change (1.33 vs 1.32 ms unthrottled).
+- **Recording cost:** a cascade's recording took 0.75 ms of encoding on average unthrottled and 10 ms with the 4x
+  slowdown (27 ms at most), spread over about ten frames at 12 sectors per cascade per frame.
+- **Perf route** (4x slowdown, two alternating rounds; mean CPU of `World.drawShadow` per frame from `partsMeanMs`;
+  machine 62–74%):
+
+| | Master | List | List + merged (`wb=1`) |
+|---|---:|---:|---:|
+| Standing | 2.95 / 2.23 ms | 1.24 / 1.15 ms | **0.33 / 0.28 ms** |
+| Running the route | 4.07 / 2.90 ms | 1.65 / 2.11 ms | 2.31 / 2.16 ms |
+| Merged recordings made while running (32 s) | – | – | 0 (encoding 8–25 ms in all) |
+
+  Running, the merged path falls back to the list almost all the time (streaming keeps changing sectors in reach), so
+  it matches the list. An earlier version that recorded everything at once on every change made 417 recordings on the
+  route (14 ms each with the slowdown) and was slower running than the per-sector path; that's why it now waits for the
+  eye to settle and spreads the encoding.
+- **What a player sees:** nothing. An offline view at Mara differs between the paths by less than two loads of the
+  same path differ from each other (mean 3.2 vs 6.5 out of 255, from the animated sky). The setting stays off until it
+  has been looked at on more scenes (and an integrated GPU, where drawing casters outside a cascade's frustum costs
+  vertex work).
+- **Not done:** the scene pass (`World.draw`, 3.2–3.7 ms with the slowdown). Walking only the sectors with something
+  shown made no difference there (same-page: 3.62 vs 3.62 and 3.71 vs 3.23 ms): its cost is per shown sector
+  (visibility, bundle checks, the blended and decal lists), so a merged scene recording needs GPU culling to keep
+  per-batch culling. That's next.
