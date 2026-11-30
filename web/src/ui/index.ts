@@ -83,12 +83,13 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame, 
 
   // The install may open after the HUD is mounted: poll for it, then swap to the .uia view once its layouts load.
   /** Replaces the current view (the empty one, or the CSS HUD) and re-adds the panels. */
-  const swap = (next: () => HudView) => {
+  const swap = (next: () => HudView) => install(next());
+  const install = (next: HudView, notify = true) => {
     for (const id of panels.keys()) view.removePanel(id);
     view.destroy();
-    view = next();
+    view = next;
     for (const [id, p] of panels) view.addPanel(id, p.el, p.opts);
-    for (const f of viewListeners) f(view.kind);
+    if (notify) for (const f of viewListeners) f(view.kind);
   };
   const cssFallback = () => { if (!destroyed && view.kind === 'empty' as string) swap(() => mountCssHud(root, core)); };
   const tryUia = async () => {
@@ -98,7 +99,12 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame, 
     try {
       const layouts = await loadHudLayouts(game.store);
       if (destroyed) return;
-      swap(() => mountUiaHud(root, core, layouts));
+      // docs/PERF.md "Laptop load": built in steps (src/ui/uia/hud.ts buildUiaHud). The old view goes first (both
+      // draw into `root`); until the new one is complete there is none, and panels added meanwhile are kept.
+      install(emptyView(), false);
+      const next = await mountUiaHud(root, core, layouts);
+      if (destroyed) { next.destroy(); return; }
+      install(next);
       reason = '';
     } catch (e) {
       reason = 'uia layouts unavailable: ' + (e as Error).message;

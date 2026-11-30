@@ -1783,3 +1783,72 @@ time); it was the longest task of the load:
 
 - **The longest task now** (1.7 s on the laptop model) is the HUD's `.uia` build right after control; splitting it
   is in the HUD's code.
+
+## Laptop load, step 5: the HUD's `.uia` view built in steps (2026-11-30)
+
+**What changed:** after step 1 the HUD is mounted once the player has control, and its `.uia` view was built in one
+task: 1.3–1.5 s of main thread on the laptop model right after control (the longest task of the load), with input,
+frames and the world's uploads waiting behind it. `buildUiaHud` is now async and yields to the event loop
+(`scheduler.yield()`, else `setTimeout(0)`) between its sections: vitals, target, ability bar, chat, buddy list,
+map, the common status windows, the decorative layer, the windows, each feature module, the toggles and the options
+window. The screen stays hidden until the last section is built and the first `renderAll()` has run, so the player
+never sees a half-built HUD. `mountUiaHud` returns a promise; `ui/index.ts` tears the old view down before awaiting
+it (both draw into the same root) and drops a build that finishes after the UI was destroyed; a prefs-change rebuild
+discards a build that a newer one has overtaken. No change to what is drawn.
+
+**Paired** (master `5b23043` vs this; 100 Mbit/s, 50 ms RTT, every target throttled, machine CPU recorded; laptop
+model `--cpu 4 --query workers=3` 3 pairs, desktop 4 cold pairs and 2 warm pairs). All runs passed; the end screenshot
+shows the full .uia HUD.
+
+| | master | this |
+|---|---:|---:|
+| Laptop model: longest task, cold / warm | 1,333 / 1,546 ms | 427 / 442 ms |
+| Laptop model: select → controllable, cold / warm | 2,586 / 1,528 ms | 2,523 / 1,502 ms (same) |
+| Laptop model: blocking time, cold / warm | 3,978 / 3,005 ms | 3,828 / 3,565 ms (same work, within the noise) |
+| Laptop model: long frames total, cold / warm | 18,029 / 12,403 ms | 20,460 / 13,390 ms (same, see below) |
+| Desktop: longest task, cold / warm | 577 / 190 ms | 549 / 119 ms |
+| Desktop: blocking time, cold / warm | 378 / 153 ms | 129 / 49 ms |
+| Desktop: select → controllable, cold / warm | 1,967 / 378 ms | 1,872 / 385 ms (same) |
+
+- Per run, the laptop model's longest task was 868–1,769 ms on master and 403–508 ms with this.
+- The work isn't smaller, it's cut up: blocking time and the long-frame total stay where they were (the steps still
+  run in frames that count as long on a 4x slowed CPU). What changes is that input and frames get in between steps,
+  so nothing waits more than ~0.4–0.5 s.
+- What's left as the longest tasks after control on the laptop model (from a trace of a cold run with this): the
+  music engine's timer callback (`audio/music-host.ts`, 220–380 ms) and the `MutationObserver` callbacks that
+  watch for `.uia-options` (key bindings in `play.ts`, music in `audio/music-host.ts`, 85–185 ms each).
+
+| run | select screen | controllable | select→controllable | settled (from login) | requests to control | MiB to control | install MiB (raw + hosted layout) | prebuilt MiB | requests total | MiB total | machine CPU % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LB-cold1 | 3,040 | 13,553 | 3,770 | 34,159 | 308 | 11.2 | 8.1 | 3.1 | 2,143 | 64.7 | 75.3 |
+| LB-cold2 | 2,749 | 11,838 | 2,586 | 25,640 | 324 | 12.8 | 8.3 | 4.5 | 2,136 | 64.5 | 55.6 |
+| LB-cold3 | 2,748 | 12,161 | 2,391 | 24,937 | 331 | 12.7 | 8.2 | 4.5 | 2,137 | 64.5 | 48.4 |
+| LH-cold1 | 3,087 | 13,664 | 2,850 | 29,594 | 512 | 14.6 | 10.1 | 4.5 | 2,136 | 64.6 | 70.5 |
+| LH-cold2 | 2,596 | 12,633 | 2,523 | 26,846 | 305 | 12.6 | 8.1 | 4.5 | 2,134 | 64.6 | 62.4 |
+| LH-cold3 | 2,539 | 17,290 | 2,076 | 33,228 | 319 | 12.2 | 8.1 | 4.2 | 2,138 | 64.8 | 83.8 |
+| LB-warm1 | 2,658 | 8,222 | 1,933 | 19,585 | 0 |  |  |  | 3 | 0.2 | 65.5 |
+| LB-warm2 | 2,580 | 7,725 | 1,528 | 14,823 | 0 |  |  |  | 3 | 0.1 | 50.0 |
+| LB-warm3 | 2,829 | 6,936 | 1,310 | 14,325 | 3 | 0.4 | 0.4 |  | 16 | 1.6 | 57.7 |
+| LH-warm1 | 2,959 | 8,160 | 1,626 | 16,902 | 0 |  |  |  | 3 | 0.1 | 54.4 |
+| LH-warm2 | 2,678 | 7,657 | 1,502 | 15,039 | 0 |  |  |  | 3 | 0.1 | 50.6 |
+| LH-warm3 | 3,125 | 8,830 | 1,470 | 15,967 | 0 |  |  |  | 3 | 0.1 | 54.0 |
+| B-cold1 | 1,854 | 7,605 | 1,777 | 20,934 | 462 | 12.2 | 9.0 | 3.2 | 2,144 | 64.8 | 78.3 |
+| B-cold2 | 2,274 | 8,180 | 2,044 | 25,944 | 461 | 12.3 | 9.0 | 3.2 | 2,140 | 64.9 | 90.8 |
+| B-cold3 | 1,652 | 7,410 | 1,954 | 19,072 | 490 | 13.0 | 9.7 | 3.2 | 2,141 | 64.9 | 67.3 |
+| B-cold4 | 1,718 | 7,624 | 1,980 | 20,106 | 473 | 12.4 | 9.2 | 3.2 | 2,146 | 65.0 | 76.7 |
+| H-cold1 | 1,743 | 7,784 | 2,208 | 20,673 | 481 | 13.5 | 9.3 | 4.2 | 2,146 | 64.9 | 75.2 |
+| H-cold2 | 1,775 | 10,186 | 3,421 | 23,209 | 486 | 12.9 | 9.6 | 3.2 | 2,145 | 64.9 | 84.0 |
+| H-cold3 | 1,761 | 7,196 | 1,535 | 19,062 | 432 | 11.5 | 8.3 | 3.2 | 2,151 | 65.2 | 66.3 |
+| H-cold4 | 1,683 | 7,794 | 1,519 | 26,388 | 442 | 11.5 | 8.3 | 3.2 | 2,140 | 64.8 | 88.7 |
+| B-warm1 | 1,260 | 2,426 | 376 | 4,212 | 0 |  |  |  | 3 | 0.1 | 69.5 |
+| B-warm2 | 1,336 | 2,608 | 380 | 4,132 | 0 |  |  |  | 3 | 0.1 | 65.1 |
+| H-warm1 | 1,238 | 2,494 | 401 | 4,315 | 0 |  |  |  | 3 | 0.1 | 73.4 |
+| H-warm2 | 1,317 | 2,465 | 369 | 3,581 | 0 |  |  |  | 3 | 0.2 | 57.8 |
+| **LB-cold (median of 3)** | 2,749 | 12,161 | 2,586 | 25,640 | 324 | 12.7 | 8.2 | 4.5 | 2,137 | 64.5 | 55.6 |
+| **LH-cold (median of 3)** | 2,596 | 13,664 | 2,523 | 29,594 | 319 | 12.6 | 8.1 | 4.5 | 2,136 | 64.6 | 70.5 |
+| **LB-warm (median of 3)** | 2,658 | 7,725 | 1,528 | 14,823 | 0 | 0.4 | 0.4 |  | 3 | 0.2 | 57.7 |
+| **LH-warm (median of 3)** | 2,959 | 8,160 | 1,502 | 15,967 | 0 |  |  |  | 3 | 0.1 | 54.0 |
+| **B-cold (median of 4)** | 1,786 | 7,615 | 1,967 | 20,520 | 468 | 12.3 | 9.1 | 3.2 | 2,143 | 64.9 | 77.5 |
+| **H-cold (median of 4)** | 1,752 | 7,789 | 1,872 | 21,941 | 462 | 12.2 | 8.8 | 3.2 | 2,146 | 64.9 | 79.6 |
+| **B-warm (median of 2)** | 1,298 | 2,517 | 378 | 4,172 | 0 |  |  |  | 3 | 0.1 | 67.3 |
+| **H-warm (median of 2)** | 1,278 | 2,480 | 385 | 3,948 | 0 |  |  |  | 3 | 0.1 | 65.6 |
