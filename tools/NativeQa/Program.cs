@@ -501,6 +501,8 @@ try
                     result = await NativeQa.Modes.AttributeLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.LoadoutLifecycleParityMode && action == "loadout-lifecycle")
                     result = await NativeQa.Modes.LoadoutLifecycleParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.EmoteLifecycleParityMode && action == "emote-lifecycle")
+                    result = await NativeQa.Modes.EmoteLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")

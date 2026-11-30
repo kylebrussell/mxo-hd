@@ -46,6 +46,8 @@ namespace hds
         public const byte ResultCannotReach = 3;
         public const byte ResultCannotPerform = 4;
         public const byte ResultNotAPlayer = 5;
+        public const byte ResultIgnoring = 7;
+        public const byte ResultOpponent = 8;
 
         /// <summary>How long a request waits for the target (the client registers EmoteQueryDurationMS = 20000).</summary>
         public static readonly TimeSpan RequestLifetime = TimeSpan.FromSeconds(20);
@@ -139,7 +141,7 @@ namespace hds
             }
 
             if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending ||
-                !client.playerData.getOnWorld())
+                client.playerData.isJackoutInProgress || !client.playerData.getOnWorld())
             {
                 return;
             }
@@ -179,6 +181,58 @@ namespace hds
             return Math.Sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by) + (az - bz) * (az - bz));
         }
 
+        private static bool InCombat(WorldClient client) =>
+            CombatManager.FindHandler(client)?.isCombatRunning == true;
+
+        private static bool IsUnavailableForPairedEmote(WorldClient client) =>
+            client == null ||
+            !client.playerData.getOnWorld() ||
+            client.playerData.worldChangePending ||
+            client.playerData.isDead ||
+            client.playerData.duelDeath ||
+            client.playerData.isJackoutInProgress ||
+            Stance(client) != AnimationPackets.StanceStanding ||
+            TradeHandler.HasActiveSession(client) ||
+            InCombat(client) ||
+            DuelHandler.DuelOf(client) != null;
+
+        internal static byte EvaluatePairedEmoteRefusal(WorldClient requester, WorldClient target)
+        {
+            if (target == null)
+            {
+                return ResultNotAPlayer;
+            }
+
+            if (requester == null || !requester.playerData.getOnWorld() || requester.playerData.worldChangePending ||
+                !target.playerData.getOnWorld() || target.playerData.worldChangePending)
+            {
+                return ResultCannotPerform;
+            }
+
+            if (IgnoreFilter.Ignores(target, requester))
+            {
+                return ResultIgnoring;
+            }
+
+            if (DuelHandler.AreDuelling(requester, target))
+            {
+                return ResultOpponent;
+            }
+
+            if (requester.playerData.getDistrictId() != target.playerData.getDistrictId() ||
+                Distance(requester, target) > MaxSeparation)
+            {
+                return ResultCannotReach;
+            }
+
+            if (IsUnavailableForPairedEmote(requester) || IsUnavailableForPairedEmote(target))
+            {
+                return ResultCannotPerform;
+            }
+
+            return 0xff;
+        }
+
         /// <summary>
         /// A paired emote's request: the target's client gets 31 and asks its player; the requester beckons, in their own
         /// view and everyone else's. Retail two-person capture: 30, then the own view's request animation, then (7 s
@@ -186,22 +240,7 @@ namespace hds
         /// </summary>
         internal static void RequestEmote(WorldClient requester, WorldClient target, UInt32 emoteId)
         {
-            byte refusal = 0xff;
-            if (target == null)
-            {
-                refusal = ResultNotAPlayer;
-            }
-            else if (Distance(requester, target) > MaxSeparation)
-            {
-                refusal = ResultCannotReach;
-            }
-            else if (requester.playerData.isDead || requester.playerData.duelDeath ||
-                     target.playerData.isDead || target.playerData.duelDeath ||
-                     Stance(requester) != AnimationPackets.StanceStanding ||
-                     Stance(target) != AnimationPackets.StanceStanding)
-            {
-                refusal = ResultCannotPerform;
-            }
+            byte refusal = EvaluatePairedEmoteRefusal(requester, target);
 
             lock (Sync)
             {
@@ -251,8 +290,11 @@ namespace hds
                 }
             }
 
-            SocialHandler.Send(request.Requester, AnimationPackets.EmoteAnswer(ResultNoAnswer, request.EmoteId,
-                Seen(request.Requester, request.Target), 0, true));
+            if (request.Requester != null && request.Requester.playerData.getOnWorld())
+            {
+                SocialHandler.Send(request.Requester, AnimationPackets.EmoteAnswer(ResultNoAnswer, request.EmoteId,
+                    Seen(request.Requester, request.Target), 0, true));
+            }
         }
 
         /// <summary>Client 32 &lt;Result&gt; &lt;EmoteID&gt; &lt;Partner&gt; &lt;WaitTime&gt; &lt;IsRequester&gt;: the target's
@@ -285,6 +327,15 @@ namespace hds
             }
 
             WorldClient requester = request.Requester;
+            if (result == ResultAccepted)
+            {
+                byte refusal = EvaluatePairedEmoteRefusal(requester, target);
+                if (refusal != 0xff)
+                {
+                    result = refusal;
+                }
+            }
+
             SocialHandler.Send(requester, AnimationPackets.EmoteAnswer(result, emoteId, Seen(requester, target), 0, true));
             if (result == ResultRefused && emoteId == Hug)
             {
@@ -319,6 +370,12 @@ namespace hds
                 return;
             }
 
+            if (stance != AnimationPackets.StanceStanding &&
+                (client.playerData.isJackoutInProgress || InCombat(client)))
+            {
+                return;
+            }
+
             SetStance(client, stance);
         }
 
@@ -333,7 +390,8 @@ namespace hds
         internal static void SetStance(WorldClient client, byte stance, bool respectStealth = false, bool playAnimation = true)
         {
             if (stance != AnimationPackets.StanceStanding &&
-                (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending))
+                (client.playerData.isDead || client.playerData.duelDeath || client.playerData.worldChangePending ||
+                 client.playerData.isJackoutInProgress))
             {
                 return;
             }
@@ -415,12 +473,35 @@ namespace hds
             AnimationPackets.Own(Next(client, AnimationPackets.KindPlain, Stance(client), null), 0,
                 (UInt32)(TimeUtils.GetSimTimeSeconds() * 1000)), false);
 
-        /// <summary>A player left the world: their requests go, and so do requests to them.</summary>
+        /// <summary>A player left the world: their requests go, and any requester waiting on them hears the refusal.</summary>
         public static void PlayerLeftWorld(WorldClient client)
         {
+            List<Request> cancelled = null;
             lock (Sync)
             {
-                Requests.RemoveAll(r => r.Requester == client || r.Target == client);
+                for (int i = Requests.Count - 1; i >= 0; i--)
+                {
+                    Request r = Requests[i];
+                    if (r.Requester == client || r.Target == client)
+                    {
+                        if (r.Target == client && r.Requester != null && r.Requester != client)
+                        {
+                            cancelled ??= new List<Request>();
+                            cancelled.Add(r);
+                        }
+                        Requests.RemoveAt(i);
+                    }
+                }
+            }
+
+            if (cancelled == null) return;
+            foreach (Request r in cancelled)
+            {
+                if (r.Requester.playerData.getOnWorld())
+                {
+                    SocialHandler.Send(r.Requester, AnimationPackets.EmoteAnswer(ResultCannotPerform, r.EmoteId,
+                        Seen(r.Requester, r.Target), 0, true));
+                }
             }
         }
     }
