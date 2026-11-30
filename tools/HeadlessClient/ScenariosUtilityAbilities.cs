@@ -47,7 +47,7 @@ public static partial class Scenarios
         Check.Equal(0, player.Received("80 e6").Count, "Failed picks pay no experience");
         await player.WaitForRpcAsync(AbilityLine(0x7a000145)); // "Lock Picked Successfully!"
         // DoorPickLock's addExperience: (50 - 1) x 335, the Hack Computer amount (RST.LOCKPICK)
-        await player.WaitForRpcAsync(r => OpenWorldFirstLevelFixture.FightingGain(r.Bytes, 16415), "Pick Lock experience", TimeSpan.FromSeconds(5));
+        await player.WaitForRpcAsync("80 e6 1f 40 00 00 1d 00 00 00"); // 16,415 "from lock picking" (reason 29)
         await player.WaitForViewUpdateAsync(safe.ViewId, "01 20 41 08 00 00");
         Check.Equal(hds.PlayerProgression.ExperienceForLevel(50) + 16415, await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={player.CharId}"), "Pick Lock experience saved");
         player.SendRpc($"80 c7 {MissionNpcId(safe)} 03 00");
@@ -138,7 +138,7 @@ public static partial class Scenarios
         bool granted = context.Server.DebugLog().Contains("Disable Security Devices on 466: result 1");
         await player.WaitForViewUpdateAsync(panel.ViewId, granted ? "01 02 3a 08 00 00" : "01 02 3b 08 00 00");
         // SecurityPBXDisable pays (50 - 1) x 335 for access and for an alarm alike (RST.DISABLEDEVICE)
-        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Count(r => OpenWorldFirstLevelFixture.FightingGain(r.Bytes, 16415)) == 1,
+        await player.WaitUntilAsync(() => player.Received("80 e6 1f 40 00 00 1f 00 00 00").Count == 1,
             "Disable Security Devices experience", TimeSpan.FromSeconds(5));
         Check.Equal(16415L, await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={player.CharId}"), "Disable experience saved");
         player.SendRpc($"80 c7 {MissionNpcId(panel)} 01 00"); // the disarmed or alarmed panel no longer offers Disable
@@ -151,7 +151,7 @@ public static partial class Scenarios
         await player.WaitForTextAsync("pays 16415 XP at level 50");
         await player.WaitUntilAsync(() => player.ViewsOfGoid(466).Count > panels, "Fixture security panel", TimeSpan.FromSeconds(10));
         player.SendRpc($"80 c7 {MissionNpcId(player.ViewsOfGoid(466).Last())} 01 00");
-        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Count(r => OpenWorldFirstLevelFixture.FightingGain(r.Bytes, 16415)) == 2,
+        await player.WaitUntilAsync(() => player.Received("80 e6 1f 40 00 00 1f 00 00 00").Count == 2,
             "Fixture panel experience", TimeSpan.FromSeconds(5));
 
         player.SendChat("?trapobj 1416");
