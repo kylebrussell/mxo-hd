@@ -25,8 +25,9 @@ public class TradeLifecycleParityTests
         client.playerInstance = new PlayerCharacter();
         client.playerInstance.CharacterName.setValue("TradeUser" + charId);
         client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(x, y, z));
+        // This client has no transport. Keep RPCs queued for assertions even if the test is descheduled.
         typeof(WorldClient).GetField("lastFlushTick", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(client, Environment.TickCount64);
+            .SetValue(client, long.MaxValue);
         typeof(WorldClient).GetField("lastUsedTime", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(client, TimeUtils.getUnixTimeUint32());
         return client;
