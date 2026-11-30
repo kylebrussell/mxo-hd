@@ -31,7 +31,8 @@ export function chunkRoot(bytes: Uint8Array): number {
   return 0x20;
 }
 
-export function readChunks(bytes: Uint8Array, start: number, end: number, depth = 0): Chunk[] {
+/** `maxDepth`: node chunks at that depth keep `children` empty (read them later with readChunks on their payload). */
+export function readChunks(bytes: Uint8Array, start: number, end: number, depth = 0, maxDepth = Infinity): Chunk[] {
   if (depth > 32) throw new Error('chunk tree too deep');
   const out: Chunk[] = [];
   let p = start;
@@ -44,7 +45,7 @@ export function readChunks(bytes: Uint8Array, start: number, end: number, depth 
     if (offset + size > end) throw new Error(`chunk ${tag} at 0x${p.toString(16)} overruns its parent`);
     const leaf = (word & 0x80000000) !== 0;
     const c: Chunk = { tag, offset, size, leaf, flags: leaf ? (word >>> 24) & 0x7f : 0, count: leaf ? 0 : word, children: [] };
-    if (!leaf && size > 0) c.children = readChunks(bytes, offset, offset + size, depth + 1);
+    if (!leaf && size > 0 && depth + 1 < maxDepth) c.children = readChunks(bytes, offset, offset + size, depth + 1, maxDepth);
     out.push(c);
     p = offset + size;
   }

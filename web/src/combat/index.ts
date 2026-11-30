@@ -32,7 +32,9 @@ export const ANIMATIONS_TBL_RID = 0x2400002d;
 
 /** A MoveSource from the shipped data: the combat master ILDB and the animation table. */
 export async function loadInterlock(store: AssetStore): Promise<MoveSource & { library: InterlockLibrary; table: AnimationTable }> {
-  const library = new InterlockLibrary().add(COMBAT_MASTER_RID, parseIldb(await store.read(COMBAT_MASTER_RID)));
+  // docs/PERF.md "Laptop load": moves parsed when a fight first uses them (2 s of main thread at character select on a
+  // 4-core laptop when all 25,695 were parsed up front)
+  const library = new InterlockLibrary().add(COMBAT_MASTER_RID, parseIldb(await store.read(COMBAT_MASTER_RID), { lazy: true }));
   const table = parseAnimationTable(await store.read(ANIMATIONS_TBL_RID));
   return { library, table, move: (id, rid) => library.move(id, rid), clipName: (id) => table.names.get(id) };
 }

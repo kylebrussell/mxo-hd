@@ -453,12 +453,47 @@ export function parseExchangeKey(name: string): IlExchangeKey | undefined {
   return { short: !!m[1], aggressor: { style: m[2], tactic: m[3] }, defender: { style: m[4], tactic: m[5] }, key: `${m[2]}${m[3]} vs ${m[4]}${m[5]}` };
 }
 
-/** Parse an ILDB (`.ilb` or `.ilmb`). Throws on a malformed container; keeps unknown chunks and bytes. */
-export function parseIldb(bytes: Uint8Array): Ildb {
+/**
+ * docs/PERF.md "Laptop load": a move parsed when first used. The groups and the move list are built up front from the
+ * chunk headers only (GRP / NAME / DATA / MOVE); a move's own chunks (DATA, GRID, RULS, AGGR, DEFE) are read on first
+ * access to any of its parsed fields. Combat asks for the few moves a fight uses, by id.
+ */
+class LazyMove implements IlMove {
+  id?: number;
+  private parsed?: IlMove;
+  constructor(private readonly bytes: Uint8Array, private readonly mc: Chunk, readonly index: number, readonly groupIndex: number, readonly groupName: string) {}
+  private get p(): IlMove {
+    if (!this.parsed) {
+      if (!this.mc.leaf && this.mc.size > 0 && !this.mc.children.length) this.mc.children = readChunks(this.bytes, this.mc.offset, this.mc.offset + this.mc.size, 3);
+      this.parsed = parseMove(this.bytes, this.mc, this.index, this.groupIndex, this.groupName);
+    }
+    return this.parsed;
+  }
+  get name() { return this.p.name; }
+  get flags() { return this.p.flags; }
+  get flagInfo() { return this.p.flagInfo; }
+  get durationMs() { return this.p.durationMs; }
+  get grid() { return this.p.grid; }
+  get rules() { return this.p.rules; }
+  get aggressor() { return this.p.aggressor; }
+  get defender() { return this.p.defender; }
+  get extra() { return this.p.extra; }
+  get dataExtra() { return this.p.dataExtra; }
+  get raw() { return whole(this.bytes, this.mc); }
+  /** A plain copy (JSON, logs): the parsed move with its id. */
+  toJSON(): IlMove { return { ...this.p, id: this.id }; }
+}
+
+/**
+ * Parse an ILDB (`.ilb` or `.ilmb`). Throws on a malformed container; keeps unknown chunks and bytes.
+ * `lazy`: moves are parsed on first use (LazyMove); the result has the same shape.
+ */
+export function parseIldb(bytes: Uint8Array, o: { lazy?: boolean } = {}): Ildb {
   if (bytes.length < 32 || bytes[0] !== 0x49 || bytes[1] !== 0x4c || bytes[2] !== 0x44 || bytes[3] !== 0x42) throw new Error('not an ILDB file');
   const h = new Reader(bytes, 4);
   const header: IldbHeader = { size: h.u32(), groupCount: h.u32(), version: h.u32(), magic: h.u32() };
-  const roots = readChunks(bytes, chunkRoot(bytes), bytes.length);
+  // lazy: GRP (depth 0) > NAME, DATA (1) > MOVE (2); a MOVE's own chunks are read when it's first used
+  const roots = readChunks(bytes, chunkRoot(bytes), bytes.length, 0, o.lazy ? 3 : Infinity);
   const groups: IlGroup[] = [];
   const moves: IlMove[] = [];
   for (const g of roots) {
@@ -473,7 +508,7 @@ export function parseIldb(bytes: Uint8Array): Ildb {
       if (d.tag !== 'DATA') continue;
       for (const mc of d.children) {
         if (mc.tag !== 'MOVE') continue;
-        const m = parseMove(bytes, mc, moves.length, group.index, name);
+        const m = o.lazy ? new LazyMove(bytes, mc, moves.length, group.index, name) : parseMove(bytes, mc, moves.length, group.index, name);
         group.moves.push(m);
         moves.push(m);
       }
