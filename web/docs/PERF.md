@@ -1224,3 +1224,40 @@ request counts don't depend on the throttle.
 5. Hosted load: serve the install in a browser layout (each record and loose file whole and compressed, sizes in a
    manifest), so the main thread's raw reads are compressed, fetched once and cached; then the GOB tables, nav and
    the .metr index as prebuilt derived data, and the login's round trips at 50–100 ms RTT.
+
+## Frame round 3: character poses in one upload, still props' shadows recorded (2026-11-29)
+
+(Frame-time sections from here on go at the end of this file, so they don't collide with the load-time sections.)
+
+**What changed:**
+
+| Change | Where |
+|---|---|
+| Every character instance's pose (model matrix and bone palette, current and previous) lives in one arena buffer per `CharacterRenderer` with a CPU mirror. Uploads write the mirror; the first draw entry of the frame sends the changed span in one `writeBuffer`. It was four `writeBuffer` calls per animated character per frame. Slots are aligned to the device's offset alignment and bound with offsets; a full arena grows into a buffer twice the size and the bind groups are rebuilt | render/skinned.ts `PoseArena` |
+| Still props (`WorldProps.still`) cast shadows from one render bundle per cascade, recorded again only when props come or go. They were encoded per instance into every cascade every frame, with a box test per instance. Off-screen props now cast too (before, the main view's culling from the previous frame decided) | render/skinned.ts `staticShadows`, world/props.ts |
+| The other renderers' caster box test reuses two arrays instead of allocating two per instance per cascade | render/skinned.ts |
+
+**Measured** (base: master after #1367; standing at Mara, high, 1600x900; in-page `mxoPlay.tick(120)` for the counts,
+then five blocks of 60 directly drawn frames per load; three loads per build, alternating; the machine was at 77–100%
+CPU from other agents throughout, recorded per load):
+
+| Per frame | Master | This build |
+|---|---:|---:|
+| `writeBuffer` | 92.9–98.1 | **27.9–28.9** |
+| `drawIndexed` encoded | 507–533 | **322–367** |
+| `setBindGroup` | 625–653 | 431–485 |
+| `setVertexBuffer` | 386–410 | 219–232 |
+| render passes | 28.8–30.1 | 28.8–29.7 |
+
+| CPU per directly drawn frame (median of 15 blocks) | Master | This build | Machine load |
+|---|---:|---:|---|
+| Unthrottled | 5.03 ms (4.37–6.34) | 4.92 ms (4.30–5.32) | 96–100% / 91–98% |
+| Main thread slowed 4x | 29.4 ms (23.1–106.6) | 28.3 ms (14.4–42.2) | 77–87% / 79–89% |
+
+- The call counts fall by 70% (`writeBuffer`) and 30–40% (encoder calls). The frame-time change is within the noise
+  of this loaded machine: −2% unthrottled and −4% at the median with the 4x slowdown (−15% at the 25th percentile,
+  and no 100 ms outlier block). On this rig these calls are cheap; the gain is expected where each call costs more
+  (a slower CPU), but I couldn't show it here.
+- **Screens:** the same view offline (props, booth, lamppost) is identical between the builds, and online the NPCs
+  and the third-person avatar are posed and skinned as before (screenshots in the session's scratch folder, not in
+  the repo). Tests: `tests/pose-arena.test.ts` (alignment, reuse, one `writeBuffer` per flush, growth keeps the data).

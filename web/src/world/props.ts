@@ -205,7 +205,8 @@ export class WorldProps implements Drawable {
   constructor(device: GPUDevice, format: GPUTextureFormat, readonly store: AssetStore, readonly objects: PropSource, private o: WorldPropsOptions = {}) {
     this.lib = new CharacterLibrary(store);
     const ro = { depthFormat: 'depth32float' as GPUTextureFormat, depthCompare: 'greater' as GPUCompareFunction, decodeBC: o.decodeBC, cullBackFaces: false };
-    this.still = new CharacterRenderer(device, format, ro);
+    // docs/PERF.md frame round 3: still props cast shadows from recorded bundles
+    this.still = new CharacterRenderer(device, format, { ...ro, staticShadows: true });
     this.moving = new CharacterRenderer(device, format, ro);
     this.drawRadius = o.drawRadius ?? 2500;
     this.heightRadius = o.heightRadius ?? 1500;
