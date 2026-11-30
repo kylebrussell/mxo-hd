@@ -372,7 +372,7 @@ def server(i):
     elif i in LANE_THROWN_DAMAGE:
         parts.append(LANE_THROWN_DAMAGE[i])
     elif i == 505:
-        parts.append('stored fixed ballistic base 47 (legacy CSV endpoints 4..0) before influence and typed resistance; stock 52 neutral / 47 under +20 Ballistic, rank-50 57/57/54; archived 1660 with 182 absorbed lacks a caster/target profile, so historical magnitude unresolved')
+        parts.append('stored fixed ballistic base 47 (legacy CSV endpoints 4..0) before influence and typed resistance; stock 52 neutral / 47 under +20 Ballistic, rank-50 57/57/54; the archived July 2009 PvP hit (1660 landed, 182 absorbed) fits the shipped reduction curve at 50 vs 50, but its 1842 pre-mitigation magnitude comes from the server-only GetFullAbilityDamage inputs, so the absolute scale is a server choice; [evidence](ABILITY-SNIPER-SHOT.md)')
     elif i == 153:
         parts.append('stored fixed thrown base 52 (plus the stealth-started bonus) before typed influence and resistance; stock rear opener 311 neutral, 255 under +75 Thrown; wider damage scaling unresolved')
     elif i == 287:
@@ -687,6 +687,12 @@ def remaining_items(i, current_status, runtime_summary):
         open_items['script'] = 'Verify callback coverage for ' + ', '.join(hooks)
     if 'OURS' in runtime_summary or 'unresolved' in runtime_summary:
         open_items['source-parity'] = 'Resolve the inferred or unresolved behavior identified in the server column'
+    if i == 505:
+        open_items['source-parity'] = ('Server-only: retail Sniper Shot landed 1842 before mitigation where the stored base gives about 55, and '
+                                       'GetFullAbilityDamage is called only by the unshipped server, and no archived hit records its weapon, bonus, influence and tactic inputs')
+    if i == 1025:
+        open_items['source-parity'] = ('Server-only: NPC owners of grant 1026, the MISSIONREWARDS_EMCP reward-table contents and the '
+                                       'EMPDevice 43046 use contract are not shipped, and no capture uses the device')
     if i == 52 and r.get('utility'):
         open_items['source-parity'] = 'Verify Hack-specific cast progress and the stock rendering of the shipped Hack lines, and recover Camillo’s movement, which no shipped script drives'
     if i == 86:

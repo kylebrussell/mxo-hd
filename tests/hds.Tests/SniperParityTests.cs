@@ -93,6 +93,32 @@ public class SniperParityTests
     }
 
     [Theory]
+    // July 2009 retail PvP, level 50 vs 50: Sniper Shot 505 landed 1660 with 182 absorbed, then Immobilizing Shot 254
+    // landed 428 with 46 absorbed. Both shares fit the shipped GetDamageReductionValue at toughness 123, rounded down.
+    [InlineData(1660, 182)]
+    [InlineData(428, 46)]
+    public void ArchivedSniperAndImmobilizingHitsAbsorbOnTheShippedCurve(int landed, int absorbed)
+    {
+        double share = CombatCalculator.DamageReduction(50, 50, 123);
+        Assert.Equal(absorbed, (int)((landed + absorbed) * share));
+    }
+
+    [Fact]
+    public void ArchivedPairCannotShareANonNegativeWeaponTermWithTheStoredBases()
+    {
+        // GetFullAbilityDamage: int((base + bonus + int(weapon * influence)) * tactic). The same caster and weapon give
+        // both hits the same non-negative added term C; no tactic pair leaves Immobilizing Shot a non-negative base.
+        double[] tactics = { 1.0, 1.2, 0.85 };
+        foreach (double sniper in tactics)
+        foreach (double immobilizing in tactics)
+        {
+            double c = 1842 / sniper - 47;
+            Assert.True(c >= 0);
+            Assert.True(474 / immobilizing - c < 0);
+        }
+    }
+
+    [Theory]
     [InlineData(504, .30f, .10f)]
     [InlineData(505, .50f, .01f)]
     public void ConcealedAndSniperShotsUseTheirOwnDelayedStunProbabilities(ushort id, float chance, float delay)
