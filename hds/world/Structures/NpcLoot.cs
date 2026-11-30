@@ -151,9 +151,40 @@ namespace hds
             return true;
         }
 
+        internal static string GetLootRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot loot while trading.";
+            }
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot loot right now.";
+            }
+            return null;
+        }
+
         /// <summary>Reopens the killer's saved contents for this corpse, including a partially looted full bag.</summary>
         public static void Open(WorldClient client, UInt64 entity)
         {
+            string refusal = GetLootRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (refusal != null)
+            {
+                new ServerPackets().sendSystemChatMessage(client, refusal, "BROADCAST");
+                client.FlushQueue();
+                return;
+            }
             lock (client.playerData.loot)
             {
                 SendWindow(client, client.playerData.loot.Select(entity));
@@ -246,6 +277,7 @@ namespace hds
         /// <summary>Grants the selected corpse once, retaining every item that does not fit.</summary>
         public static bool TryTakeAll(WorldClient client)
         {
+            if (client?.playerData == null) return false;
             lock(client.playerData.missionSync)
             {
                 Mob source;
@@ -257,6 +289,21 @@ namespace hds
         }
         private static bool TryTakeAllCore(WorldClient client)
         {
+            string refusal = GetLootRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return true;
+            if (refusal != null)
+            {
+                lock (client.playerData.loot)
+                {
+                    if (!client.playerData.loot.WindowOpen) return false;
+                    if (client.playerData.loot.Replacement != null) return true;
+                    NpcLootCache.Corpse refusedCorpse = client.playerData.loot.Current;
+                    client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(refusal, "BROADCAST"));
+                    if (refusedCorpse != null) SendWindow(client, refusedCorpse);
+                }
+                client.FlushQueue();
+                return true;
+            }
             Mob emptied = null;
             ServerPackets packets = new ServerPackets();
             lock (client.playerData.loot)
@@ -368,6 +415,7 @@ namespace hds
         /// </summary>
         public static bool TryTakeOne(WorldClient client, UInt32 goid, UInt32 instanceData)
         {
+            if (client?.playerData == null) return false;
             lock(client.playerData.missionSync)
             {
                 Mob source;
@@ -379,6 +427,21 @@ namespace hds
         }
         private static bool TryTakeOneCore(WorldClient client, UInt32 goid, UInt32 instanceData)
         {
+            string refusal = GetLootRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return true;
+            if (refusal != null)
+            {
+                lock (client.playerData.loot)
+                {
+                    if (!client.playerData.loot.WindowOpen) return false;
+                    if (client.playerData.loot.Replacement != null) return true;
+                    NpcLootCache.Corpse refusedCorpse = client.playerData.loot.Current;
+                    client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(refusal, "BROADCAST"));
+                    if (refusedCorpse != null) SendWindow(client, refusedCorpse);
+                }
+                client.FlushQueue();
+                return true;
+            }
             Mob emptied = null;
             lock (client.playerData.loot)
             {
