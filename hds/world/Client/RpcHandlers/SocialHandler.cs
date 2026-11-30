@@ -137,7 +137,7 @@ namespace hds
 
             // Players who can see me get the change on their view of me (crew/faction name tags).
             byte[] others = SocialPackets.OtherViewUpdate(client.playerInstance.GetUpdateAttributes(changed));
-            Store.world.SendViewPacketToAllPlayers(others, client.playerData.getCharID(),
+            Store.world?.SendViewPacketToAllPlayers(others, client.playerData.getCharID(),
                 NumericalUtils.ByteArrayToUint16(client.playerInstance.GetGoid(), 1), client.playerData.getEntityId());
         }
 
@@ -585,18 +585,31 @@ namespace hds
 
             if (founded)
             {
-                if (invite.FromCrewCreation)
-                {
-                    Send(inviter, SocialPackets.CrewCreated(crewId, invite.GroupName, invite.Org, SocialPackets.ResultOk));
-                }
-
-                SetOwnGroupIds(inviter, factionId, crewId, null);
-                SendCrewInfo(inviter, crewId);
+                NotifyCrewFoundingToFounder(inviter, invitee, invite, crewId, factionId);
                 return;
             }
 
             byte[] joined = SocialPackets.JoinedGroup(SocialPackets.GroupCrew, charId, 0, HandleOf(invitee));
             SendToAll(OnlineWhere(c => CrewIdOf(c) == crewId && c != invitee), joined);
+        }
+
+        internal static void NotifyCrewFoundingToFounder(WorldClient inviter, WorldClient invitee, PendingInvite invite,
+            UInt32 crewId, UInt32 factionId)
+        {
+            SetOwnGroupIds(inviter, factionId, crewId, null);
+            if (invite.FromCrewCreation)
+            {
+                // Stock 80 85 (0x621a9520) transitions CrewManager state (0x621a39c0), adds the creator as captain,
+                // closes ViewCrewCreation and opens ViewCrew. Sending 80 86 (0x621a6fb0) afterwards skips the state
+                // transition and calls CrewManager::AddMember (0x621a9820 -> ViewCrew::AddMember 0x6208f0f0) again
+                // for the creator while ViewCrew is open, duplicating the founder row. Send 70 02 for the joining
+                // invitee instead so ViewCrew displays one row per member.
+                Send(inviter, SocialPackets.CrewCreated(crewId, invite.GroupName, invite.Org, SocialPackets.ResultOk));
+                Send(inviter, SocialPackets.JoinedGroup(SocialPackets.GroupCrew, invitee.playerData.getCharID(), 0, HandleOf(invitee)));
+                return;
+            }
+
+            SendCrewInfo(inviter, crewId);
         }
 
         private static uint? AdmitInvitedCrewMember(WorldClient invitee, WorldClient inviter, PendingInvite invite,

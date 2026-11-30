@@ -63,7 +63,12 @@ public static partial class Scenarios
         var crewCreated = await founder.WaitForRpcAsync("80 85 ?? ?? ?? ?? 0d 00 01 00 00 00 00");
         uint crewId = BitConverter.ToUInt32(crewCreated.Bytes, 2);
         Check.That(crewId != 0, "Crew founding succeeds after trade cancellation");
-        await founder.WaitForRpcAsync($"80 86 {Le(founder.CharId)} {Le(crewId)}");
+        var friendJoined = await founder.WaitForRpcAsync($"70 02 {Le(friend.CharId)} 09 00 00");
+        Check.That(friendJoined.Bytes.Skip(9).SequenceEqual(Sized(friend.Handle)),
+            "Founder receives 70 02 for the joining friend after 80 85");
+        await friend.WaitForRpcAsync($"80 86 {Le(friend.CharId)} {Le(crewId)}");
+        Check.Equal(0, founder.Received($"80 86 {Le(founder.CharId)} {Le(crewId)}").Count,
+            "Founder does not receive 80 86 after 80 85");
 
         // 2. Active Secure Trade refuses Faction Founding (7a) with 7b error + notice, zero 6e 01 invite to peerCaptain, zero factions row.
         founder.SkipReceived();
