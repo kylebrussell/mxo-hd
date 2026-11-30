@@ -13,6 +13,7 @@
  * now nearest (src/ui/prefs.ts), like the client's `<SnapTo loc>` + `<Rect>`.
  */
 import type { AssetStore } from '../../assets';
+import { HudRebuilds } from './rebuild';
 import { parseUia, UIA_SNAP, UIA_FONT, type UiaLayout, type UiaWidget } from '../../formats/uia';
 import * as G from '../../net/game';
 import { hexAttrUint } from '../../net/attrs';
@@ -180,42 +181,48 @@ export interface UiaHotbar { readonly pane: number; setPane(n: number): void; st
  * Mounts the .uia HUD. Switching the bitmap fonts on or off rebuilds it in place (panels from other modules and the
  * open windows survive).
  */
-export function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar } {
+export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar }> {
   const prefs = hudPrefs();
   const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
   let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar;
-  let inner = buildUiaHud(root, core, L);
+  let open: string[] = [];
+  const hud = new HudRebuilds(await buildUiaHud(root, core, L), () => buildUiaHud(root, core, L), {
+    leave(old) { open = old.openWindows(); for (const id of panels.keys()) old.removePanel(id); },
+    enter(next) { for (const [id, pn] of panels) next.addPanel(id, pn.el, pn.opts); next.restoreWindows(open); },
+  });
   const off = prefs.subscribe((p) => {
     if (p.bitmapFonts === fontsOn && p.secondHotbar === secondOn) return;
     fontsOn = p.bitmapFonts; secondOn = p.secondHotbar;
-    const open = inner.openWindows();
-    for (const id of panels.keys()) inner.removePanel(id);
-    inner.close(true);
-    inner = buildUiaHud(root, core, L);
-    for (const [id, pn] of panels) inner.addPanel(id, pn.el, pn.opts);
-    inner.restoreWindows(open);
+    void hud.request();
   });
   return {
     kind: 'uia',
-    toggle: (w, o) => inner.toggle(w, o),
-    focusChat: () => inner.focusChat(),
-    get skin() { return inner.skin; },
-    addPanel(id, el, o) { panels.set(id, { el, opts: o }); inner.addPanel(id, el, o); },
-    removePanel(id) { panels.delete(id); inner.removePanel(id); },
-    barAbility: (i) => inner.barAbility(i),
-    layoutFrames: () => inner.layoutFrames?.() ?? [],
-    hotbar: { get pane() { return inner.hotbar.pane; }, setPane: (n) => inner.hotbar.setPane(n), step: (d) => inner.hotbar.step(d), cast: (r, i) => inner.hotbar.cast(r, i) },
-    destroy() { off(); inner.close(false); },
+    toggle: (w, o) => hud.view.toggle(w, o),
+    focusChat: () => hud.view.focusChat(),
+    get skin() { return hud.view.skin; },
+    addPanel(id, el, o) { panels.set(id, { el, opts: o }); hud.view.addPanel(id, el, o); },
+    removePanel(id) { panels.delete(id); hud.view.removePanel(id); },
+    barAbility: (i) => hud.view.barAbility(i),
+    layoutFrames: () => hud.view.layoutFrames?.() ?? [],
+    hotbar: { get pane() { return hud.view.hotbar.pane; }, setPane: (n) => hud.view.hotbar.setPane(n), step: (d) => hud.view.hotbar.step(d), cast: (r, i) => hud.view.hotbar.cast(r, i) },
+    destroy() { off(); hud.destroy(); },
   };
 }
 
-function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudView {
+/**
+ * docs/PERF.md "Laptop load": the build yields to the event loop between its sections (vitals, target, hotbar, chat,
+ * the windows, each feature module, the first render), so the page keeps drawing and taking input while the HUD is
+ * built; it was one 1.5–1.7 s task right after control on a 4-core laptop. The HUD stays hidden until it's complete.
+ */
+async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<UiaHudView> {
+  const yieldNow = () => new Promise<void>((r) => { const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler; if (s?.yield) s.yield().then(r, r); else setTimeout(r, 0); });
   if (!cssInjected) { document.head.append(h('style', {}, UIA_CSS + FONT_CSS + HUD_UIA_CSS)); cssInjected = true; }
   const prefs = hudPrefs();
   const { state, data, send, named, game } = core;
   root.innerHTML = '';
   root.classList.add('mxo-hud', 'mxo-hud-uia');
   const screen = h('div', { class: 'uia-screen' });
+  screen.style.visibility = 'hidden'; // shown once every section is built
   root.append(screen);
   const fonts = prefs.prefs.bitmapFonts ? L.fonts : undefined;
   const ctx: UiaCtx = {
@@ -433,6 +440,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     return b;
   }
 
+  await yieldNow();
   // ================================================================ vitals (Player.uia)
   const player = mount('player', ['Player_Window'])!;
   player.show('Player_PVP_Flag', false);
@@ -471,6 +479,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     respawn.classList.toggle('uia-hidden', !(s.isDead || (s.maxHealth > 0 && !s.health)));
   }
 
+  await yieldNow();
   // ================================================================ target (Target.uia) and the nearby list
   const CHEVRONS = ['chevron01_weakling', 'chevron02_tough', 'chevron03_boss'];
   const target = mount('target', ['Target_Window', ...CHEVRONS])!;
@@ -523,6 +532,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     if (rows.length !== kids.length || rows.some((r, i) => kids[i] !== r)) nearbyEl.replaceChildren(...rows);
   }
 
+  await yieldNow();
   // ================================================================ ability bar (ToolBar.uia, both rows) and cast bar (Casting.uia)
   const toolbar = mount('toolbar', ['ToolBar_Background'])!;
   const second = prefs.prefs.secondHotbar;
@@ -580,6 +590,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     }
   }
 
+  await yieldNow();
   // ================================================================ chat (Chat_Text.uia, Chat_Toolbar.uia, Chat_BuddyList.uia, Chat_Streams.uia)
   const chat = mount('chat', ['Chat_Window_Main'])!;
   const chatTb = mount('chatToolbar', undefined, false, 'chatToolbar', false);
@@ -729,6 +740,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   if (prefs.prefs.chatSize) sizeChat(prefs.prefs.chatSize.w, prefs.prefs.chatSize.h, false);
 
   // ---------------------------------------------------------------- buddy list (Chat_BuddyList.uia; 80 d6 / 80 da, 80 d7 / de / df / db)
+  await yieldNow();
   const buddy = mount('buddy', ['Chat_Window_BuddyList'], false);
   const buddyInput = h('input', { class: 'uia-input uia-invite', placeholder: 'add a buddy…', maxLength: 32 }) as HTMLInputElement;
   buddyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && buddyInput.value.trim()) { send.addBuddy(buddyInput.value.trim()); buddyInput.value = ''; } });
@@ -788,6 +800,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     }
   }
 
+  await yieldNow();
   // ================================================================ decorative HUD with buttons: compass, tabs, lag meter
   const compass = mount('compass', ['Compass_ButtonHide'], true, 'compass', false);
   if (compass) {
@@ -815,6 +828,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   const pingTimer = setInterval(() => send.ping(), 3000);
   send.ping();
 
+  await yieldNow();
   // ================================================================ windows
   // The HUD's own windows and the modules' (./modules.ts), by name.
   const windows: Record<string, ModuleWindow> = {};
@@ -870,6 +884,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   windows.team = { ids: ['team', 'crew'], render: renderTeam };
 
   // ---------------------------------------------------------------- map (Map.uia)
+  await yieldNow();
   const map = mount('map', ['Map_Base'], false);
   let zoom = 1;
   const mapCanvas = h('canvas', { width: 476, height: 460, class: 'uia-map' }) as HTMLCanvasElement;
@@ -919,6 +934,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   windows.map = { ids: ['map'], render: renderMap };
 
   // ---------------------------------------------------------------- character (Status_Common.uia + Status_Base.uia)
+  await yieldNow();
   const stCommon = mount('statusCommon', ['CUIWindow-frame'], false);
   const stBase = mount('statusBase', ['Status_MainWnd'], false, 'statusBase', false);
   // Status_Base is a page the client draws inside Status_Common: it follows the frame wherever that goes.
@@ -960,6 +976,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
 
   // Abilities (InGame_Abilities.uia, the loadout and memory) is a window module: src/ui/items/abilities.ts.
 
+  await yieldNow();
   // ================================================================ feature modules (./modules.ts: Stage 8 missions, items …)
   const host: UiaModuleHost = {
     core, ctx, art: L.art, fonts, strings: L.strings,
@@ -981,8 +998,10 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
   for (const m of uiaModules()) {
     try { const inst = m.build(host); mods.push(inst); Object.assign(windows, inst.windows ?? {}); }
     catch (e) { console.warn(`[hud] module ${m.id}:`, e); }
+    await yieldNow();
   }
 
+  await yieldNow();
   // ================================================================ toggling, render loop
   function toggle(name: ModuleWindowName, open?: boolean) {
     const w = windows[name];
@@ -1079,6 +1098,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     placed.delete(p.key); frames.delete(p.key);
   }
 
+  await yieldNow();
   // ================================================================ the options window (Tabs.uia's options button, O)
   let gfx: SettingsPanel | undefined;
   let optionsBuilt = false;
@@ -1118,7 +1138,9 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
     if (v && document.pointerLockElement) document.exitPointerLock();
   }
 
+  await yieldNow();
   renderAll();
+  screen.style.visibility = '';
   (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
@@ -1149,7 +1171,7 @@ function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): UiaHudVie
       if (!keepArt && !L.shared) L.art.destroy();
       root.innerHTML = ''; root.classList.remove('mxo-hud', 'mxo-hud-uia');
     },
-    destroy() { this.close(false); },
+    destroy() { (this as UiaHudView).close(false); },
   };
 }
 
