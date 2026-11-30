@@ -142,7 +142,24 @@ public sealed class ThrowawayDatabase : IDisposable
     public Task<string> RemoveCreationFailureAsync() => RunInContainerAsync(
         "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot \"$1\"",Name,"DROP TRIGGER IF EXISTS creation_test_late_write");
 
-    public async Task<string> ScalarAsync(string sql) => (await ExecuteAsync(sql)).Trim();
+    /// <summary>
+    /// One value. A single plain SELECT goes through this database's long-lived mysql session (MysqlPollSession):
+    /// sweep waits poll the mission checkpoint this way many times a second, and a docker exec per poll cost a process
+    /// start each time. Anything else, or a session failure, runs as its own docker exec as before.
+    /// </summary>
+    public async Task<string> ScalarAsync(string sql)
+    {
+        if (MysqlPollSession.Pollable(sql))
+        {
+            string? polled = await Poll.TryQueryAsync(sql);
+            if (polled != null) return polled.Trim();
+        }
+        return (await ExecuteAsync(sql)).Trim();
+    }
+
+    private MysqlPollSession? poll;
+    private readonly object pollLock = new();
+    private MysqlPollSession Poll { get { lock (pollLock) return poll ??= new MysqlPollSession(Container, Name); } }
 
     public async Task<long> LongAsync(string sql) => long.Parse(await ScalarAsync(sql), CultureInfo.InvariantCulture);
 
@@ -183,6 +200,7 @@ public sealed class ThrowawayDatabase : IDisposable
 
     public void Dispose()
     {
+        lock (pollLock) { poll?.Dispose(); poll = null; }
         RunInContainerAsync("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot -e \"DROP DATABASE IF EXISTS \\`$1\\`;\"", Name, null)
             .GetAwaiter().GetResult();
     }
