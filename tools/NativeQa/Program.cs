@@ -505,6 +505,8 @@ try
                     result = await NativeQa.Modes.EmoteLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.DuelTradeLifecycleParityMode && action == "duel-trade-lifecycle")
                     result = await NativeQa.Modes.DuelTradeLifecycleParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.JackoutLifecycleParityMode && action == "jackout-lifecycle")
+                    result = await NativeQa.Modes.JackoutLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")

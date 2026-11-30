@@ -125,6 +125,10 @@ namespace hds
                     // with 80 fe 00.
                     CancelEmergencyJackout(client, notify: false);
                     TradeHandler.Abort(client, "Trade cancelled: your partner is gone.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
+                    CraftingSession.End(client);
+                    VendorHandler.ClearSession(client);
+                    client.playerData.activeCollector = null;
+                    client.playerData.elevatorPanel = null;
                     Output.WriteDebugLog("[HARDLINE] Jack out at a hardline");
                     packets.sendExitGame(client);
                     break;
@@ -134,20 +138,47 @@ namespace hds
                     // and only then was the Loading Area loaded (see processGameFinish).
                     CancelEmergencyJackout(client, notify: false);
                     TradeHandler.Abort(client, "Trade cancelled: your partner left the district.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
+                    CraftingSession.End(client);
+                    VendorHandler.ClearSession(client);
+                    client.playerData.activeCollector = null;
+                    client.playerData.elevatorPanel = null;
                     Output.WriteDebugLog("[LA] Exit to the Loading Area requested at a hardline");
                     client.messageQueue.addRpcMessage(ServerPackets.BuildJackoutToLoadingArea());
                     client.FlushQueue();
                     break;
 
                 case 0x02:
-                    if (!client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
-                        client.playerData.isDead || client.playerData.duelDeath ||
-                        client.playerData.worldChangePending || client.playerData.isJackoutInProgress)
-                        return;
-                    client.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
-                    packets.sendJackoutEffect(client);
+                    StartEmergencyJackout(client);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Starts a 30 s emergency jack-out after tearing down any open trade, emote stance, crafting, vendor,
+        /// collector, or elevator session. Returns false when the player cannot start emergency jack-out.
+        /// </summary>
+        internal static bool StartEmergencyJackout(WorldClient client)
+        {
+            if (client?.playerData == null || !client.Alive ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                client.playerData.isDead || client.playerData.duelDeath ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                client.playerData.isJackoutInProgress)
+            {
+                return false;
+            }
+
+            TradeHandler.Abort(client, "Trade cancelled: your partner is jacking out.",
+                "Trade cancelled: you are jacking out.", TradePackets.StatusCancelled);
+            CraftingSession.End(client);
+            EmoteHandler.ClearEmoteStance(client, playAnimation: true);
+            VendorHandler.ClearSession(client);
+            client.playerData.activeCollector = null;
+            client.playerData.elevatorPanel = null;
+
+            client.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
+            new ServerPackets().sendJackoutEffect(client);
+            return true;
         }
 
         /// <summary>
@@ -181,13 +212,7 @@ namespace hds
 
         public void processHardlineExitRequest()
         {
-            WorldClient client = Store.currentClient;
-            if (client == null || !client.playerData.getOnWorld() || client.playerData.isJackoutInProgress)
-                return;
-
-            client.playerData.jackoutStartTime = TimeUtils.getUnixTimeUint32();
-            ServerPackets packets = new ServerPackets();
-            packets.sendJackoutEffect(client);
+            StartEmergencyJackout(Store.currentClient);
         }
 
         /// <summary>
