@@ -78,7 +78,7 @@ namespace hds
             return team != null && team.Length >= 4 && NumericalUtils.ByteArrayToUint32(team, 1) != 0;
         }
 
-        private static bool InCombat(WorldClient client) => CombatManager.GetHandler(client).isCombatRunning;
+        private static bool InCombat(WorldClient client) => CombatManager.FindHandler(client)?.isCombatRunning == true;
 
         /// <summary>What stands in the way of a challenge, as a 53 reason and whose condition it is; null when nothing does.</summary>
         public static (byte Reason, bool FromTarget)? Obstacle(bool selfDueling, bool selfDuelingTarget, bool selfChallengingTarget,
@@ -107,12 +107,13 @@ namespace hds
         internal static bool IsDuelDisabledDistrict(uint districtId) =>
             districtId == (uint)MxOLocations.TUTORIAL || districtId == (uint)MxOLocations.LA;
 
-        /// <summary>Whether a player is live, in-world, living, and not transitioning worlds.</summary>
+        /// <summary>Whether a player is live, in-world, living, not trading, and not jacking out or transitioning worlds.</summary>
         internal static bool IsClientAvailableForDuel(WorldClient client) =>
             client != null && client.Alive && client.playerData != null &&
             client.playerData.getOnWorld() && !client.playerData.DistrictIsLA() &&
             !client.playerData.worldChangePending && !client.playerData.waitForRPCShutDown &&
-            !client.playerData.isDead && !client.playerData.duelDeath;
+            !client.playerData.isDead && !client.playerData.duelDeath &&
+            !client.playerData.isJackoutInProgress && !TradeHandler.HasActiveSession(client);
 
         /// <summary>What stands in the way of accepting a pending duel challenge, as a 53 reason; null when ready.</summary>
         internal static byte? AcceptObstacle(bool challengerAvailable, bool targetAvailable,

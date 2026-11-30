@@ -85,7 +85,8 @@ namespace hds
 
         private static bool InCombat(WorldClient client)
         {
-            return CombatManager.GetHandler(client).isCombatRunning;
+            return CombatManager.FindHandler(client)?.isCombatRunning == true ||
+                   DuelHandler.DuelOf(client) != null;
         }
 
         /// <summary>Reads an item out of the bag for an offer; null when the slot doesn't hold enough of it.</summary>
@@ -168,6 +169,7 @@ namespace hds
                 else if (IsDead(target)) refusal = TradePackets.RequestDead;
                 else if (IgnoreFilter.Ignores(target, client)) refusal = TradePackets.RequestInProgress;
                 else if (Sessions.ContainsKey(client) || Sessions.ContainsKey(target)) refusal = TradePackets.RequestInProgress;
+                else if (client.playerData.isJackoutInProgress || target.playerData.isJackoutInProgress) refusal = TradePackets.RequestInProgress;
                 else if (InCombat(client) || InCombat(target)) refusal = TradePackets.RequestInCombat;
                 else if (!SameDistrictAndInRange(client, target)) refusal = TradePackets.RequestTooFar;
                 else if (request.Info > client.playerData.getInfo()) refusal = TradePackets.RequestNoSuchItem;
@@ -395,6 +397,8 @@ namespace hds
                 return "Trade cancelled: a participant was defeated.";
             if (InCombat(client) || (partner != null && InCombat(partner)))
                 return "Trade cancelled: a participant entered combat.";
+            if (client.playerData.isJackoutInProgress || (partner != null && partner.playerData.isJackoutInProgress))
+                return "Trade cancelled: a participant is jacking out.";
             if (!IsInWorld(client) || (partner != null && !IsInWorld(partner)))
                 return "Trade cancelled: your partner is gone.";
             if (partner != null && !SameDistrictAndInRange(client, partner))
