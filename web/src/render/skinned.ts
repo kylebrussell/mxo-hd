@@ -150,10 +150,93 @@ interface GpuPiece { piece: CharacterPiece; first: number; mu: GPUBuffer; count:
  * them in one call (`solid` indices from 0), the main pass per piece for its material, without rebinding buffers.
  */
 interface GpuModel { model: CharacterModel; pieces: GpuPiece[]; refs: number; vbuf: GPUBuffer; ibuf: GPUBuffer; solid: number }
+
+/**
+ * docs/PERF.md frame round 3: every instance's pose (model matrix and bone palette, current and previous) lives in one
+ * GPU buffer with a CPU mirror. Uploads write the mirror; flush() sends the changed span in one writeBuffer, instead
+ * of four writeBuffer calls per animated character every frame. Slots are aligned to the device's buffer-offset
+ * alignment and bound with offsets. When it fills up, a buffer twice the size replaces it (`version` changes, and
+ * the instances' bind groups are rebuilt); the old one is dropped, not destroyed, since this frame's commands may
+ * still use it.
+ */
+export class PoseArena {
+  buffer: GPUBuffer;
+  data: Float32Array;
+  /** Bumped when the buffer is replaced: bind groups made against an older version must be rebuilt. */
+  version = 0;
+  readonly align: number;
+  private top = 0;
+  private free = new Map<number, number[]>();
+  private lo = Infinity;
+  private hi = 0;
+  /** writeBuffer calls made (tests and docs/PERF.md). */
+  writes = 0;
+
+  constructor(private device: GPUDevice, bytes = 64 * 1024) {
+    const l = device.limits as GPUSupportedLimits | undefined;
+    this.align = Math.max(256, l?.minUniformBufferOffsetAlignment ?? 256, l?.minStorageBufferOffsetAlignment ?? 256);
+    this.buffer = this.make(bytes);
+    this.data = new Float32Array(bytes / 4);
+  }
+
+  private make(bytes: number): GPUBuffer {
+    return this.device.createBuffer({ size: bytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  }
+
+  /** Round up to the slot alignment. */
+  up(n: number): number { return Math.ceil(n / this.align) * this.align; }
+
+  /** A slot of `size` bytes (a multiple of align); its byte offset. */
+  alloc(size: number): number {
+    const reuse = this.free.get(size)?.pop();
+    if (reuse !== undefined) return reuse;
+    if (this.top + size > this.data.byteLength) this.grow(Math.max(this.data.byteLength * 2, this.top + size));
+    const off = this.top;
+    this.top += size;
+    return off;
+  }
+
+  release(off: number, size: number): void {
+    let l = this.free.get(size);
+    if (!l) this.free.set(size, (l = []));
+    l.push(off);
+  }
+
+  private grow(bytes: number): void {
+    const n = this.up(bytes);
+    const data = new Float32Array(n / 4);
+    data.set(this.data);
+    this.data = data;
+    this.buffer = this.make(n); // the old buffer is left to the garbage collector (see above)
+    this.version++;
+    this.lo = 0; this.hi = this.top;
+  }
+
+  /** Copy floats into the mirror at a byte offset; flush() sends them. */
+  write(byteOffset: number, src: ArrayLike<number>): void {
+    this.data.set(src, byteOffset / 4);
+    if (byteOffset < this.lo) this.lo = byteOffset;
+    const end = byteOffset + src.length * 4;
+    if (end > this.hi) this.hi = end;
+  }
+
+  /** One writeBuffer of everything written since the last flush (call before the GPU reads it; cheap when clean). */
+  flush(): void {
+    if (this.hi <= this.lo) return;
+    this.device.queue.writeBuffer(this.buffer, this.lo, this.data.buffer, this.data.byteOffset + this.lo, this.hi - this.lo);
+    this.writes++;
+    this.lo = Infinity; this.hi = 0;
+  }
+}
+
+/** A character's slot in the arena: byte offsets of its current and previous matrix and palette. */
+interface PoseSlot { off: number; size: number; boneBytes: number; mat: number; bones: number; prevMat: number; prevBones: number }
 interface GpuInstance {
-  character: Character; gpu: GpuModel; uniform: GPUBuffer; bones: GPUBuffer; group: GPUBindGroup; matrix: Float32Array;
+  character: Character; gpu: GpuModel; matrix: Float32Array;
+  /** Its pose slot in the renderer's arena, and the bind group over it (rebuilt when the arena's version changes). */
+  slot: PoseSlot; group: GPUBindGroup; groupVersion: number;
   /** previous frame's model matrix and palette (motion vectors) */
-  prevUniform: GPUBuffer; prevBones: GPUBuffer; prevMatrix: Float32Array; prevPalette: Float32Array;
+  prevMatrix: Float32Array; prevPalette: Float32Array;
   lastPalette: Float32Array | null; uploaded: boolean;
   /** The player's poseVersion at the last upload (docs/PERF.md frame round 2). */
   lastPose?: number;
@@ -195,6 +278,8 @@ export class CharacterRenderer {
   private black: TexViews;
   private clear: TexViews;
   private bc: boolean;
+  /** Every instance's pose in one buffer (docs/PERF.md frame round 3). */
+  readonly arena: PoseArena;
   gpuBytes = 0;
   sun: [number, number, number] = [0.4, 0.8, -0.3];
   /** ambient, direct, sky terms of the simple lighting model */
@@ -203,6 +288,7 @@ export class CharacterRenderer {
   constructor(readonly device: GPUDevice, format: GPUTextureFormat, private o: CharacterRendererOptions = {}) {
     const d = device;
     this.bc = d.features.has('texture-compression-bc');
+    this.arena = new PoseArena(d);
     const module = d.createShaderModule({ code: SHADER });
     const bgl0 = d.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -277,19 +363,15 @@ export class CharacterRenderer {
     if (model instanceof Character) character.setTransform(t);
     const gpu = this.modelGpu(character.model);
     gpu.refs++;
-    const d = this.device;
-    const uniform = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const a = this.arena;
     const boneBytes = Math.max(64, character.model.rig.bones.length * 64);
-    const bones = d.createBuffer({ size: boneBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const prevUniform = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const prevBones = d.createBuffer({ size: boneBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const group = d.createBindGroup({ layout: this.bgl1, entries: [
-      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: bones } },
-      { binding: 2, resource: { buffer: prevUniform } }, { binding: 3, resource: { buffer: prevBones } },
-    ] });
+    const half = a.up(64) + a.up(boneBytes);
+    const size = half * 2;
+    const off = a.alloc(size);
+    const slot: PoseSlot = { off, size, boneBytes, mat: off, bones: off + a.up(64), prevMat: off + half, prevBones: off + half + a.up(64) };
     const inst: GpuInstance = {
-      character, gpu, uniform, bones, group, matrix: new Float32Array(16),
-      prevUniform, prevBones, prevMatrix: new Float32Array(16), prevPalette: new Float32Array(0), lastPalette: null, uploaded: false,
+      character, gpu, slot, group: this.slotGroup(slot), groupVersion: a.version, matrix: new Float32Array(16),
+      prevMatrix: new Float32Array(16), prevPalette: new Float32Array(0), lastPalette: null, uploaded: false,
     };
     this.instances.set(character, inst);
     this.characters.push(character);
@@ -300,7 +382,7 @@ export class CharacterRenderer {
   remove(c: Character): void {
     const inst = this.instances.get(c);
     if (!inst) return;
-    inst.uniform.destroy(); inst.bones.destroy(); inst.prevUniform.destroy(); inst.prevBones.destroy();
+    this.arena.release(inst.slot.off, inst.slot.size);
     this.instances.delete(c);
     this.characters.splice(this.characters.indexOf(c), 1);
     if (--inst.gpu.refs === 0) {
@@ -329,13 +411,25 @@ export class CharacterRenderer {
 
   private scratch = new Float32Array(16);
 
+  /** The bind group over a pose slot: matrix and palette, current and previous, at their offsets in the arena. */
+  private slotGroup(s: PoseSlot): GPUBindGroup {
+    const b = this.arena.buffer;
+    return this.device.createBindGroup({ layout: this.bgl1, entries: [
+      { binding: 0, resource: { buffer: b, offset: s.mat, size: 64 } }, { binding: 1, resource: { buffer: b, offset: s.bones, size: s.boneBytes } },
+      { binding: 2, resource: { buffer: b, offset: s.prevMat, size: 64 } }, { binding: 3, resource: { buffer: b, offset: s.prevBones, size: s.boneBytes } },
+    ] });
+  }
+  private groupOf(inst: GpuInstance): GPUBindGroup {
+    if (inst.groupVersion !== this.arena.version) { inst.group = this.slotGroup(inst.slot); inst.groupVersion = this.arena.version; }
+    return inst.group;
+  }
+
   /** Advance every character's animation by dt seconds and upload palettes. */
   update(dt: number): void {
     for (const inst of this.instances.values()) { inst.character.update(dt); this.upload(inst); }
   }
 
   private upload(inst: GpuInstance): void {
-    const q = this.device.queue;
     const pal = inst.character.player.palette;
     // docs/PERF.md: a character whose pose and placement didn't change this frame (animation LOD, standing NPCs) keeps
     // its buffers: no writes. drawMotion then syncs the previous pose once (prevSynced) so it shows no motion.
@@ -359,17 +453,17 @@ export class CharacterRenderer {
       inst.character.matrix(inst.matrix);
       inst.lastPalette.set(pal);
     }
-    q.writeBuffer(inst.prevUniform, 0, inst.prevMatrix);
-    q.writeBuffer(inst.prevBones, 0, inst.prevPalette);
-    q.writeBuffer(inst.uniform, 0, inst.matrix);
-    q.writeBuffer(inst.bones, 0, pal);
+    const a = this.arena, s = inst.slot;
+    a.write(s.prevMat, inst.prevMatrix);
+    a.write(s.prevBones, inst.prevPalette);
+    a.write(s.mat, inst.matrix);
+    a.write(s.bones, pal);
     inst.uploaded = true;
   }
 
   /** Motion vectors for the TAA pass (Drawable.drawMotion; post/contract.ts). */
   drawMotion(ctx: MotionContext): void {
     if (!this.motionPipe) return;
-    const q = this.device.queue;
     const { pass } = ctx;
     pass.setPipeline(this.motionPipe);
     pass.setBindGroup(0, ctx.group);
@@ -377,21 +471,23 @@ export class CharacterRenderer {
       if (!inst.uploaded && inst.lastPalette && !inst.prevSynced) {
         // not animated since the last frame: no motion (written once, until the next upload)
         inst.prevMatrix.set(inst.matrix); inst.prevPalette.set(inst.lastPalette);
-        q.writeBuffer(inst.prevUniform, 0, inst.prevMatrix); q.writeBuffer(inst.prevBones, 0, inst.prevPalette);
+        this.arena.write(inst.slot.prevMat, inst.prevMatrix); this.arena.write(inst.slot.prevBones, inst.prevPalette);
         inst.prevSynced = true;
       }
       inst.uploaded = false;
       if (!inst.character.visible || inst.culled) continue;
       if (!inst.gpu.solid) continue;
-      pass.setBindGroup(1, inst.group);
+      pass.setBindGroup(1, this.groupOf(inst));
       pass.setVertexBuffer(0, inst.gpu.vbuf);
       pass.setIndexBuffer(inst.gpu.ibuf, 'uint32');
       pass.drawIndexed(inst.gpu.solid);
     }
+    this.arena.flush(); // the previous poses synced above
   }
 
   /** Sun shadow casting (Drawable.drawShadow; post/shadows.ts). */
   drawShadow(ctx: ShadowContext): void {
+    this.arena.flush();
     if (!this.casterPipe) return;
     const { pass } = ctx;
     pass.setPipeline(this.casterPipe);
@@ -401,7 +497,7 @@ export class CharacterRenderer {
       const p0 = inst.character.position;
       if (!ctx.visible([p0[0] - 150, p0[1] - 50, p0[2] - 150], [p0[0] + 150, p0[1] + 250, p0[2] + 150])) continue;
       if (!inst.gpu.solid) continue;
-      pass.setBindGroup(1, inst.group);
+      pass.setBindGroup(1, this.groupOf(inst));
       pass.setVertexBuffer(0, inst.gpu.vbuf);
       pass.setIndexBuffer(inst.gpu.ibuf, 'uint32');
       pass.drawIndexed(inst.gpu.solid);
@@ -411,6 +507,7 @@ export class CharacterRenderer {
 
   /** Draw all visible characters into the caller's pass. viewProj is column-major (src/render/math.ts). */
   draw(pass: GPURenderPassEncoder, viewProj: Float32Array, eye: ArrayLike<number> = [0, 0, 0]): { drawCalls: number; triangles: number } {
+    this.arena.flush();
     const u = new Float32Array(28);
     u.set(viewProj, 0);
     u.set([eye[0], eye[1], eye[2], 1], 16);
@@ -434,7 +531,7 @@ export class CharacterRenderer {
       let bound: GPURenderPipeline | undefined;
       for (const inst of this.instances.values()) {
         if (!inst.character.visible || inst.culled) continue;
-        pass.setBindGroup(1, inst.group);
+        pass.setBindGroup(1, this.groupOf(inst));
         let buffers = false;
         for (const p of inst.gpu.pieces) {
           if ((phase === 'blend') !== p.blend) continue;
