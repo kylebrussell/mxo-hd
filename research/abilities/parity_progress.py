@@ -48,11 +48,11 @@ class Evidence:
         return evidence
 
     def evaluate(self, ability_id, status, remaining):
-        if status == 'inaccessible':
-            return status, remaining
-
         review = self.abilities.get(ability_id, {})
         remaining = {item: detail for item, detail in remaining.items() if item not in review.get('checks', {})}
+        if status == 'inaccessible':
+            # A reviewed access check records the parity answer; no effect executor or native family applies.
+            return status, remaining
         if status in ('cosmetic', 'missing'):
             remaining.setdefault('executor', 'Establish executable gameplay coverage')
         if review.get('family') not in self.families:
