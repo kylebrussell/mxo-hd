@@ -5,7 +5,7 @@ import { parseTxa } from '../formats/txa';
 // [render] HDR scene targets, features (shadows, colour space), motion vectors, shadow casting
 import { MOTION_DEPTH_STATE, MOTION_FORMAT, MOTION_WGSL, scene, sampleCountFor, type MotionContext } from './post/contract';
 import { FrameFeatures, featuresWgsl } from './post/features';
-import { SHADOW_DEPTH_STATE, type ShadowContext } from './post/shadows';
+import { SHADOW_DEPTH_STATE, SHADOW_FORMAT, type ShadowContext } from './post/shadows';
 
 /**
  * GPU-skinned, textured characters. Owns its pipelines and draws into a render pass it is given, so it can sit
@@ -257,6 +257,12 @@ export interface CharacterRendererOptions {
   cullBackFaces?: boolean;
   /** MSAA sample count of the target pass (default: the scene's for the scene format, see post/contract.ts). */
   sampleCount?: number;
+  /**
+   * docs/PERF.md frame round 3: models that never move once placed (props). Each shadow cascade replays a render bundle
+   * of every instance, recorded again only when instances come or go; no per-instance culling or encoding per frame.
+   * Off-screen instances cast too (they can shadow what is on screen).
+   */
+  staticShadows?: boolean;
 }
 
 export class CharacterRenderer {
@@ -280,6 +286,11 @@ export class CharacterRenderer {
   private bc: boolean;
   /** Every instance's pose in one buffer (docs/PERF.md frame round 3). */
   readonly arena: PoseArena;
+  /** Bumped when an instance is added or removed (static shadow bundles are recorded again). */
+  private instancesVersion = 0;
+  private shadowBundles: ({ bundle: GPURenderBundle; key: string; group: GPUBindGroup; draws: number; triangles: number } | undefined)[] = [];
+  /** Shadow bundles recorded (tests and docs/PERF.md). */
+  shadowBundlesRecorded = 0;
   gpuBytes = 0;
   sun: [number, number, number] = [0.4, 0.8, -0.3];
   /** ambient, direct, sky terms of the simple lighting model */
@@ -374,6 +385,7 @@ export class CharacterRenderer {
       prevMatrix: new Float32Array(16), prevPalette: new Float32Array(0), lastPalette: null, uploaded: false,
     };
     this.instances.set(character, inst);
+    this.instancesVersion++;
     this.characters.push(character);
     this.upload(inst);
     return character;
@@ -384,6 +396,7 @@ export class CharacterRenderer {
     if (!inst) return;
     this.arena.release(inst.slot.off, inst.slot.size);
     this.instances.delete(c);
+    this.instancesVersion++;
     this.characters.splice(this.characters.indexOf(c), 1);
     if (--inst.gpu.refs === 0) {
       for (const p of inst.gpu.pieces) p.mu.destroy();
@@ -410,6 +423,9 @@ export class CharacterRenderer {
   }
 
   private scratch = new Float32Array(16);
+  /** A caster's box, reused for every instance and cascade (no two arrays per test). */
+  private boxMin = [0, 0, 0];
+  private boxMax = [0, 0, 0];
 
   /** The bind group over a pose slot: matrix and palette, current and previous, at their offsets in the arena. */
   private slotGroup(s: PoseSlot): GPUBindGroup {
@@ -489,13 +505,15 @@ export class CharacterRenderer {
   drawShadow(ctx: ShadowContext): void {
     this.arena.flush();
     if (!this.casterPipe) return;
+    if (this.o.staticShadows) { this.drawStaticShadow(ctx); return; }
     const { pass } = ctx;
     pass.setPipeline(this.casterPipe);
     pass.setBindGroup(0, ctx.group);
     for (const inst of this.instances.values()) {
       if (!inst.character.visible) continue;
-      const p0 = inst.character.position;
-      if (!ctx.visible([p0[0] - 150, p0[1] - 50, p0[2] - 150], [p0[0] + 150, p0[1] + 250, p0[2] + 150])) continue;
+      const p0 = inst.character.position, lo = this.boxMin, hi = this.boxMax;
+      lo[0] = p0[0] - 150; lo[1] = p0[1] - 50; lo[2] = p0[2] - 150; hi[0] = p0[0] + 150; hi[1] = p0[1] + 250; hi[2] = p0[2] + 150;
+      if (!ctx.visible(lo, hi)) continue;
       if (!inst.gpu.solid) continue;
       pass.setBindGroup(1, this.groupOf(inst));
       pass.setVertexBuffer(0, inst.gpu.vbuf);
@@ -503,6 +521,31 @@ export class CharacterRenderer {
       pass.drawIndexed(inst.gpu.solid);
       ctx.stats.drawCalls++; ctx.stats.triangles += inst.gpu.solid / 3;
     }
+  }
+
+  /** Static models' shadows: one bundle per cascade, recorded when the instances, the arena or the cascade's group change. */
+  private drawStaticShadow(ctx: ShadowContext): void {
+    const key = this.instancesVersion + ':' + this.arena.version;
+    let b = this.shadowBundles[ctx.cascade];
+    if (!b || b.key !== key || b.group !== ctx.group) {
+      const enc = this.device.createRenderBundleEncoder({ colorFormats: [], depthStencilFormat: SHADOW_FORMAT, sampleCount: 1 });
+      enc.setPipeline(this.casterPipe!);
+      enc.setBindGroup(0, ctx.group);
+      let draws = 0, triangles = 0;
+      for (const inst of this.instances.values()) {
+        if (!inst.gpu.solid) continue;
+        enc.setBindGroup(1, this.groupOf(inst));
+        enc.setVertexBuffer(0, inst.gpu.vbuf);
+        enc.setIndexBuffer(inst.gpu.ibuf, 'uint32');
+        enc.drawIndexed(inst.gpu.solid);
+        draws++; triangles += inst.gpu.solid / 3;
+      }
+      b = { bundle: enc.finish(), key, group: ctx.group, draws, triangles };
+      this.shadowBundles[ctx.cascade] = b;
+      this.shadowBundlesRecorded++;
+    }
+    ctx.pass.executeBundles([b.bundle]);
+    ctx.stats.drawCalls += b.draws; ctx.stats.triangles += b.triangles;
   }
 
   /** Draw all visible characters into the caller's pass. viewProj is column-major (src/render/math.ts). */
