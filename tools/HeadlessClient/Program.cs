@@ -32,6 +32,12 @@ for (int i = 0; i < args.Length; i++)
     }
 }
 
+// Scenario waits poll the docker/mysql checkpoint synchronously from pool threads (GetAwaiter().GetResult() inside
+// WaitUntilAsync conditions). Eight parallel missions starved the default pool, which then added a thread or two a
+// second and held every awaited step for tens of seconds. Start with enough threads for that blocking.
+ThreadPool.GetMinThreads(out int minWorkers, out int minIo);
+ThreadPool.SetMinThreads(Math.Max(minWorkers, Math.Max(64, parallel * 16)), minIo);
+
 string root = FindRepositoryRoot();
 if (missionSweep) return await Scenarios.RunMissionSweep(root, parallel, logDirectory, filter, listOnly, missionBatch);
 List<Scenario> selected = Scenarios.All
