@@ -30,16 +30,16 @@ Open-world kills are shared by [KillShares.cs](../hds/world/Structures/KillShare
 
 A team's damage is pooled. That share, times `GroupBonus` for the teammates who receive it, is split evenly between them, each at their own level. A teammate receives a share if they dealt damage, or if they are alive in the district within 100 m. Three choices here are OURS: the pooling, the even split and the range. The engine code that called `ComputeGroupBonus` is not in the scripts. Kills inside a mission still go through the mission checkpoint.
 
-One part of the formula is still not applied:
+NPC rank comes from the retail spawns. Every captured NPC creation carries NPCRank, where 1 is boss, 2 is tough and 3 is weakling: Chopper Runners are 3, Chopper Jumpers 2, and A.S.P. Majors and Special Agents 1. `mob_parsed.csv` keeps it in column 17. Each world NPC now spawns with its captured rank, instead of 1 for all, and pays that rank's multiplier ([KillExperience.cs](../hds/world/Structures/KillExperience.cs) `RankMultiplier`). A level 1 Chopper Jumper killed at level 2 pays 675, the captured tough reward.
 
-- Every NPC is a weakling. NPC data has no rank, so Tough and Boss are never used.
+No kill of a rank 1 NPC was captured, and `BossKillMultiplier` was a console variable. Bosses take the tough 135, which is OURS. NPCs without a captured spawn, such as mission NPCs, pay as weaklings, as `ComputeExperience` does when the rank is unset.
 
 **Tests.**
 
-- Unit: `KillExperienceTests`, `KillSharesTests`.
-- Headless: `team-kill-share` (a team of two shares a real kill; a bystander gets nothing), `open-world-first-level` (two real Chopper Runner kills take level 1 to 2), `earned-level-three` and `earned-level-four` (one real kill crosses the threshold, then a relog), `captured-rewards-17` and `captured-rewards-50`.
+- Unit: `KillExperienceTests`, `KillSharesTests`, `NpcRankTests`.
+- Headless: `team-kill-share` (a team of two shares a real kill; a bystander gets nothing), `npc-rank-tough-kill` (a real Chopper Jumper spawns as rank 2 and pays 675 at level 2), `open-world-first-level` (two real Chopper Runner kills take level 1 to 2), `earned-level-three` and `earned-level-four` (one real kill crosses the threshold, then a relog), `captured-rewards-17` and `captured-rewards-50`.
 
-**Status: partial.** Solo weakling kills, the damage share and the team share are done (`team-kill-share`). Rank is a gap blocked on data: no NPC rank source has been recovered.
+**Status: done** for weakling and tough kills, the damage share and the team share. Boss amounts are OURS.
 
 ### 1.2 Missions
 
@@ -279,8 +279,8 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 |---|---|
 | `status` | Shows level, XP, the next threshold, attribute points by level, memory capacity and Info. |
 | `nearlevel <N>` | Raises XP to one short of level N. |
-| `kill [npc level]` | Grants a solo weakling kill. |
-| `killshare [npc level]` | Pays a kill this player dealt all the damage for, through the team-share path. |
+| `kill [npc level] [rank]` | Grants a solo kill. Rank 3 is weakling (the default), 2 tough, 1 boss. |
+| `killshare [npc level] [rank]` | Pays a kill this player dealt all the damage for, through the team-share path. |
 | `unsync` | Forgets the nearest hardline, so the next Synchronize there is a new discovery. It also prints what that will pay. The stock booth offers Synchronize only for a hardline missing from the login list, so this needs HardlineUploadRequired on (the `progression` mode sets it) and a relog. |
 | `lock`, `panel` | Spawns a locked Wall Safe or a Security Panel at the player's feet, and prints what Pick Lock or Disable will pay. NativeQa mode `progression-devices` has the abilities and tools. |
 | `info <amount>` | Grants Info for training. |
@@ -291,7 +291,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 |---|---|---|
 | Kill XP, solo weakling | done | `open-world-first-level`, `earned-level-three/four` |
 | Kill XP, damage share, team share and group bonus | done (OURS pooling, split and range) | `team-kill-share` |
-| Kill XP, Tough/Boss rank | gap (no rank data) | none |
+| Kill XP, Tough/Boss rank | done (tough captured; boss OURS at the tough multiplier) | `npc-rank-tough-kill` |
 | Mission XP and Info | partial (OURS amounts) | `mission-rewards-*`, chain scenarios |
 | Tutorial XP | done | tutorial scenarios |
 | Hack Computer XP | done | Machines critical scenarios |

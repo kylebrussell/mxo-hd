@@ -37,7 +37,7 @@ namespace hds
         /// ledger (health lowered by something unattributed) gives the killer the whole kill, as before.
         /// </summary>
         public static Dictionary<uint, uint> Plan(IReadOnlyDictionary<uint, long> damage, uint killer, int npcLevel,
-            IReadOnlyDictionary<uint, Candidate> candidates)
+            IReadOnlyDictionary<uint, Candidate> candidates, int rankMultiplier = KillExperience.WeaklingMultiplier)
         {
             var awards = new Dictionary<uint, uint>();
             // totalDamage counts everyone who hit it; a contributor who has since logged off forfeits their share.
@@ -61,7 +61,7 @@ namespace hds
                 double each = share * KillExperience.GroupBonus(recipients.Count) / recipients.Count;
                 foreach (var recipient in recipients)
                 {
-                    uint amount = KillExperience.ForKill(npcLevel, recipient.Level, KillExperience.WeaklingMultiplier, each);
+                    uint amount = KillExperience.ForKill(npcLevel, recipient.Level, rankMultiplier, each);
                     if (amount > 0) awards[recipient.CharId] = amount;
                 }
             }
@@ -75,8 +75,9 @@ namespace hds
         public static uint Reward(WorldClient killer, Mob mob)
         {
             var ledger = mob.TakeDamageLedger();
-            var awards = Pay(killer, ledger, mob.getLevel(), mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos());
-            Output.WriteDebugLog("[COMBAT] Kill of " + mob.getName() + " (level " + mob.getLevel() + ") paid " + Describe(awards) +
+            var awards = Pay(killer, ledger, mob.getLevel(), mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos(),
+                KillExperience.RankMultiplier(mob.CapturedRank));
+            Output.WriteDebugLog("[COMBAT] Kill of " + mob.getName() + " (level " + mob.getLevel() + ", rank " + mob.CapturedRank + ") paid " + Describe(awards) +
                 " from damage " + string.Join(", ", ledger.Select(d => d.Key + ":" + d.Value)));
             return awards.TryGetValue(killer.playerData.getCharID(), out uint own) ? own : 0;
         }
@@ -86,7 +87,7 @@ namespace hds
 
         /// <summary>Plans and grants a kill with this ledger, for an NPC of this level at this place.</summary>
         public static Dictionary<uint, uint> Pay(WorldClient killer, IReadOnlyDictionary<uint, long> ledger, int npcLevel,
-            uint district, double x, double y, double z)
+            uint district, double x, double y, double z, int rankMultiplier = KillExperience.WeaklingMultiplier)
         {
             WorldClient[] online;
             lock (WorldServer.Clients) online = WorldServer.Clients.Values.ToArray();
@@ -114,7 +115,7 @@ namespace hds
                     if (!candidates.ContainsKey(member) && clients.TryGetValue(member, out WorldClient mate))
                         Add(mate, InRange(mate, district, x, y, z));
 
-            var awards = Plan(ledger, killerId, npcLevel, candidates);
+            var awards = Plan(ledger, killerId, npcLevel, candidates, rankMultiplier);
             foreach (var award in awards)
             {
                 PlayerRewards.GrantExperience(clients[award.Key], award.Value);

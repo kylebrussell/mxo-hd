@@ -39,6 +39,7 @@ public static partial class Scenarios
         new Scenario("team-kill-share",TeamKillShare,EarnedLaterLevelEnvironment,Timeout:TimeSpan.FromMinutes(5)),
         new Scenario("hardline-discovery-experience",HardlineDiscoveryExperience,HardlineDiscoveryEnvironment,Timeout:TimeSpan.FromMinutes(3)),
         new Scenario("level-curve-to-fifty",LevelCurveToFifty,ProgressionFixtureEnvironment,Timeout:TimeSpan.FromMinutes(3)),
+        new Scenario("npc-rank-tough-kill",NpcRankToughKill,EarnedLaterLevelEnvironment,Timeout:TimeSpan.FromMinutes(5)),
         new Scenario("world-npc-wander",WorldNpcWander,new Dictionary<string,string>{["MXO_MOBS"]="world",["MXO_AGGRO"]="0",["MXO_MOB_WANDER"]="1",["MXO_DEV_COMMANDS"]="1",["MXO_QA_MOB_WANDER_SEED"]="42"}),
         new Scenario("world-npc-chase",WorldNpcChase,new Dictionary<string,string>{["MXO_MOBS"]="world",["MXO_AGGRO"]="1",["MXO_MOB_WANDER"]="0"}),
         new Scenario("world-npc-chase-active-fight", WorldNpcChaseActiveFight, WorldNpcCornerFixture.Environment),
