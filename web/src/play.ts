@@ -24,6 +24,7 @@ import { MarkerRenderer } from './render/markers';
 import { Avatars } from './game/avatars';
 import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
+import { LocalBackend, renderWorkerSupport, type RenderBackend } from './render/backend';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from './vfs';
 import { assetHealth, onAssetEvent, showAssetNotice } from './platform/asset-health';
@@ -108,6 +109,8 @@ const SELF_MARKER = -2;   // marker / avatar id of our own body (third person)
 
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
+/** docs/RENDER-WORKER.md: the GPU side behind one seam (step 1: the main-thread backend, same calls as before). */
+let backend: RenderBackend | undefined;
 let markers: MarkerRenderer | undefined;
 let streaming: World | undefined;
 /** docs/PERF.md: the install's asset workers, started at install time and shared by every world (not one pool per world). */
@@ -165,7 +168,7 @@ const net = {
   /** How long the last select waited for the server to release the character (ms), and how many tries. */
   release: null as null | { ms: number; tries: number },
 };
-const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[], gpuProbe: null as unknown };
+const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[], renderWorker: null as unknown, gpuProbe: null as unknown };
 (window as any).mxoPlay = { state, cam, get renderer() { return renderer; }, get streaming() { return streaming; }, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
@@ -225,7 +228,10 @@ async function useInstall(fs: InstallFS) {
     if (mobile) log(`mobile device: first-run defaults ${mobile.preset} preset, HUD scale ${mobile.uiScale}`);
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
     renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
+    backend = new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => objects, occlusion: () => occlusion, occlude: () => occludePlates });
     log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+    // docs/RENDER-WORKER.md: &workerprobe=1 reports whether this browser could run the renderer in a worker
+    if (params.has('workerprobe')) void renderWorkerSupport().then((r) => { state.renderWorker = r; log(`render worker: ${r.ok ? 'supported' : 'not available: ' + r.reason}`); });
     // First run on a desktop or laptop: a preset that fits this GPU at this screen's resolution (render/gpu-class.ts).
     // In the background (the probe is ~10-100 ms of GPU), done long before a world loads. &gpuprobe=1 measures and logs
     // without applying (perf runs, which set ?preset=); &gpuprobe=force probes a software adapter too.
@@ -329,7 +335,7 @@ async function login() {
     client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
     moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
     walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
-    viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
+    viewProj: () => backend?.viewProj() ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
     snap: params.has('snap') ? snap : undefined, combat: () => combat,
     frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
   });
@@ -849,7 +855,7 @@ function startSocial() {
   social = mountSocial({
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
-    screen: () => ({ viewProj: renderer?.lastViewProj, canvas }),
+    screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),
   });
 }
 const runSocialE2e = () => socialE2e({
@@ -2014,8 +2020,9 @@ function drawEntities(now: number, dt: number) {
     avatars.place(SELF_MARKER, cp?.pos ?? net.feet, cp?.yaw ?? cam.yaw, now);
   }
   avatars.setHidden(SELF_MARKER, !thirdPerson || !net.feet);
-  avatars.update(dt, cam.pos, renderer?.lastViewProj);
-  if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, cssSize.w, cssSize.h);
+  const vp = backend?.viewProj();
+  avatars.update(dt, cam.pos, vp);
+  if (vp) plates.layout(pl, vp, cam.pos, cssSize.w, cssSize.h);
   framePlates = pl;
 }
 /** Gap between the top of the head and the bottom of the nameplate. */
@@ -2040,26 +2047,18 @@ let lastRenderCpuMs = 0;
 /** docs/PERF.md: how long each part of the last drawFrame took (ms), for the perf run's slow-frame breakdown. */
 const frameParts = { entities: 0, objects: 0, streaming: 0, combat: 0, render: 0, occlusion: 0 };
 function drawFrame(now: number, dt: number) {
-  let t = performance.now(), u: number;
+  const t = performance.now();
   drawEntities(now, dt);
-  u = performance.now(); frameParts.entities = u - t; t = u;
-  objects?.update(dt, cam.pos);
-  u = performance.now(); frameParts.objects = u - t; t = u;
-  if (renderer) {
-    // [render] canvas sizing (device pixels), render scale and the post chain happen in renderer.render
-    streaming?.update(cam.pos);
-    u = performance.now(); frameParts.streaming = u - t; t = u;
-    combat?.frame(now, dt, cam.pos, cameraBasis(cam).f);
-    u = performance.now(); frameParts.combat = u - t; t = u;
-    lastRenderCpuMs = renderer.render(cam, canvas).cpuMs;
-    u = performance.now(); frameParts.render = u - t; t = u;
-    // Depth-test the nameplate anchors against what was just drawn; the answer is used a frame or two later.
-    if (occludePlates && occlusion) {
-      occlusion.test(renderer.depthTexture, renderer.lastViewProj,
-        [...framePlates].map(([id, p]) => ({ id, pos: [p.pos[0], p.pos[1] + plates.lift, p.pos[2]] as V3 })));
-    }
-    frameParts.occlusion = performance.now() - t;
-  }
+  frameParts.entities = performance.now() - t;
+  // docs/RENDER-WORKER.md: doors, streaming, combat (between streaming and the render, as before), the render and the
+  // nameplate occlusion test, through the backend
+  if (!backend) { objects?.update(dt, cam.pos); return; }
+  backend.frame({
+    cam, now, dt,
+    beforeRender: () => combat?.frame(now, dt, cam.pos, cameraBasis(cam).f),
+    plates: () => [...framePlates].map(([id, p]) => ({ id, pos: [p.pos[0], p.pos[1] + plates.lift, p.pos[2]] as V3 })),
+  }, frameParts);
+  lastRenderCpuMs = backend.lastRenderCpuMs;
 }
 
 /**
@@ -2073,12 +2072,12 @@ async function tick(n = 1, dt = 1 / 60) {
     drawFrame(t0, dt);
     total.push(performance.now() - t0);
     upd.push(avatars?.stats.updateMs ?? 0); cpu.push(lastRenderCpuMs);
-    if (renderer && i % 10 === 9) await renderer.device.queue.onSubmittedWorkDone();
+    if (backend && i % 10 === 9) await backend.idle();
   }
-  if (renderer) await renderer.device.queue.onSubmittedWorkDone();
+  if (backend) await backend.idle();
   const mean = (a: number[]) => +(a.reduce((x, y) => x + y, 0) / Math.max(1, a.length)).toFixed(3);
   const p95 = (a: number[]) => +[...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(0.95 * a.length))].toFixed(3);
-  return { frames: n, cpuFrameMs: { mean: mean(total), p95: p95(total) }, avatarUpdateMs: { mean: mean(upd), p95: p95(upd) }, renderCpuMs: { mean: mean(cpu), p95: p95(cpu) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
+  return { frames: n, cpuFrameMs: { mean: mean(total), p95: p95(total) }, avatarUpdateMs: { mean: mean(upd), p95: p95(upd) }, renderCpuMs: { mean: mean(cpu), p95: p95(cpu) }, gpuMs: backend?.lastGpuMs ?? null, avatars: avatars?.stats };
 }
 /** ?e2e=perf: the frames being recorded (src/perf/perf.ts). */
 let perfWindow: FrameWindow | null = null;
@@ -2093,7 +2092,7 @@ function frame(now: number) {
   // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
   if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
   if (net.inWorld) perfMark('firstFrame');
-  perfWindow?.frame(now, performance.now() - fStart, renderer?.lastGpuMs ?? null, frameParts, renderer?.lastParts, renderer?.host?.chain.stats.passes);
+  perfWindow?.frame(now, performance.now() - fStart, backend?.lastGpuMs ?? null, frameParts, backend?.lastParts, backend?.passes);
   requestAnimationFrame(frame);
 }
 let hudAt = -Infinity;

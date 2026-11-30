@@ -1,0 +1,179 @@
+# The renderer in a worker (design)
+
+Status: design, approved 2026-11-30 (item 4 of the frame-time plan, docs/PERF.md). Delivered in steps behind a setting
+that stays off until the last step flips it after measurement. The main-thread path stays, and any browser without
+WebGPU in workers keeps using it.
+
+## Why
+
+With the main thread slowed 4x (`tools/perf-run.mjs --throttle 4`, a rough model of a laptop CPU), the game at Mara on
+high runs at 15–24 fps, and the main thread is busy 99% of the time. Everything runs there one after the other: the
+frame's game logic, the world's draw encoding and the GPU submission, the browser's own style, layout and paint for
+the DOM HUD, timers, promise continuations and GC. A dedicated worker that owns the canvas and every GPU object can
+encode and submit a frame while the main thread does the rest at the same time.
+
+## Browser support (MDN browser-compat-data, `api/WorkerNavigator.json` `gpu`, `api/OffscreenCanvas.json` `getContext.webgpu_context`)
+
+| Browser | WebGPU in a dedicated worker (`WorkerNavigator.gpu`) | OffscreenCanvas `getContext('webgpu')` | `OffscreenCanvas` |
+|---|---|---|---|
+| Chrome / Edge, desktop | 113 (ChromeOS, macOS, Windows); 144 adds Linux (Intel Gen12+) | the same | 69 |
+| Chrome, Android | 121 | 121 | 69 |
+| Firefox | 141, Windows; macOS on Apple silicon from 145 (Tahoe) / 147 (older); not Intel macOS, not Linux | 141, Windows only | 105 |
+| Safari (macOS, iOS) | 26 | 26 | 16.4 |
+
+Wherever WebGPU works on the page, it also works in a dedicated worker with an OffscreenCanvas, with one gap in the
+data: Firefox's `webgpu_context` note says Windows only, while `WorkerNavigator.gpu` lists Apple silicon from 145.
+The choice is therefore made by feature detection, not by browser name:
+
+1. `HTMLCanvasElement.prototype.transferControlToOffscreen` exists, and
+2. a probe worker gets an adapter and a device from `navigator.gpu`, and an `OffscreenCanvas` gives a `webgpu`
+   context that accepts `configure()`.
+
+If either fails, or the setting says so, the game renders on the main thread exactly as today. The decision is made
+once at start-up, before the canvas is used: `transferControlToOffscreen()` can't be undone, so changing it later is
+a reload.
+
+**Setting:** `settings.renderWorker`, one of `'auto' | 'on' | 'off'`, default `'off'` until the last step, then
+`'auto'`. `&worker=0/1` overrides it for a page load (harness A/B). A failure to start the worker (or device loss in
+it before the first frame) records `'off'` for the next load and says so in the log.
+
+## The measured split (master `6e34349`, 4x throttle, high, Mara; machine 70–78% loaded by other agents)
+
+CPU inside `frame()` per frame (`partsMeanMs`, two runs each):
+
+| Part | Standing | Running | Goes to the worker? |
+|---|---:|---:|---|
+| render (frame host, post chain, every drawable's draw / shadow / motion, submit) | 15.9–17.5 ms | 17.1–17.7 ms | yes |
+| streaming (`World.update`: plan, uploads) | 2.5–2.8 ms | 6.1–6.4 ms | yes |
+| objects (doors and booths: plan, animation, uploads) | 2.7 ms | 3.7–4.0 ms | yes |
+| entities (placement, avatar animation and uploads, nameplate layout) | 6.1–6.4 ms | 2.2–2.7 ms | the avatar part (`avatars.update`, 0.8–7.9 ms) |
+| nameplate occlusion (depth readback) | 0.3–0.4 ms | 0.2 ms | yes |
+| combat, input, the debug readout | ~1 ms | ~0.9 ms | no |
+| **all of `frame()`** | **28.4–30.7 ms** | **30.3–31.9 ms** | ~80% of it |
+
+The whole main thread, from a Chrome trace of 10 s standing (4x throttle, 24 fps), per frame:
+
+| Task kind | ms per frame | Stays on the main thread? |
+|---|---:|---|
+| the `frame()` callback | 15.2 | ~4–5 ms of it |
+| style, layout and paint of the DOM HUD after it | 6.6 | yes |
+| promise continuations (GPU readbacks, fetches) and GC | 10.3 | the GPU readbacks and part of the GC move |
+| other browser tasks (IPC, GPU command buffer) | 5.2 | mostly move |
+| timers (HUD timer, props refresh) | 3.6 | yes |
+| **busy** | **41.0 (99% of wall time)** | |
+
+The traced run's `frame()` (15.2 ms) is shorter than the untraced runs' (28–31 ms): different moments on a machine
+other agents keep busy. The shares are what the estimate uses.
+
+**Expected:** the main thread keeps about 5 ms of `frame()`, 6.6 ms of paint and ~10 ms of timers, promises and GC
+(about 20–24 ms); the worker takes about 24 ms of render, streaming, doors and avatars. Both run at once, so the frame
+goes from ~41 ms to the larger of the two, ~24 ms: about **1.7x** on this laptop model. It grows when the worker side
+shrinks: the merged world recordings (round 5/6) and GPU animation (item 1) cut the worker's ~24 ms; the main side
+then bounds it.
+
+## What moves, what stays
+
+**Into the render worker** (everything that owns GPU objects; a `GPUDevice` can't be shared between threads):
+
+- `Renderer`, `FrameHost` (post chain, shadows, features, timers), the canvas context.
+- `World` (streaming, far LOD, HLOD, culler, sky), its asset-worker executor (the worker starts the pool; nested
+  dedicated workers are supported in Chrome, Firefox and Safari), and the install reader it uses (HTTP / OPFS / the
+  hosted layout; a picked folder's `FileSystemDirectoryHandle` is structured-cloneable and is passed across).
+- `Avatars` (models, animation players, `CharacterRenderer`, impostors), `WorldObjects`' renderer and door
+  animation, `WorldProps`, `MarkerRenderer`, `FxRenderer`, `PlateOcclusion`, the character-select lineup.
+
+**Stays on the main thread:** network and session, entities and their sampling, input, camera and movement, nav and
+collision, combat logic and audio, the HUD (UIA DOM), nameplates' DOM layout, the settings store (localStorage) and
+panel, the objects' index of statics and doors (game logic reads it), the e2e and perf harness.
+
+## What crosses the boundary
+
+**Main → worker, once per main-thread frame** (one message, the newest replacing any not yet handled):
+
+- camera (position, yaw, pitch, field of view), time and dt, third-person flag;
+- entity placements as one transferable `Float32Array` (id, position, yaw, speed, hidden, flags), plus
+  appearance, animation and door-state changes as a small list of events;
+- FX events from combat, marker changes;
+- on change only: canvas size in device pixels (from the main thread's `CanvasSizer`, cap applied), settings,
+  lighting overrides, world changes (district, spawn).
+
+**Worker → main**, after each frame (applied by the main thread on its next frame):
+
+- head tops and model heights per entity (nameplate anchors), on change;
+- nameplate occlusion results;
+- frame stats for the HUD readout and the perf harness: CPU per drawable and pass, GPU ms, draws, triangles,
+  `readyTrace`, `stats()`;
+- streaming state for gameplay waits (`ready(pos)` resolves via a request/response message);
+- errors and device loss.
+
+**Not crossing:** the view-projection for nameplates and click-picking. The main thread computes it from the same
+camera, field of view and output aspect with the same functions (`perspectiveReversedLH`, `viewLH`, Hor+), so
+nameplates and picking stay on the frame the player sees without a round trip. Picking already works from entity
+positions (`pickEntity`), not GPU readback.
+
+## Input latency
+
+The main thread handles input and moves the camera in its `requestAnimationFrame` callback, as today, and posts the
+frame message at the end of it. The worker renders on receipt (no timer or worker `requestAnimationFrame` in between)
+and presents through the OffscreenCanvas, which the compositor shows like the canvas today. When the worker is still
+busy with the previous frame, the newer message replaces the queued one, so the worker always draws the latest
+camera: at most one frame of latency is added, and only when the worker is the bottleneck. The perf harness records
+the time from the main-thread frame to the worker's submit (`frameToSubmitMs`) to check this.
+
+## Resize, DPR, settings, device loss, harness
+
+- **Resize / DPR:** the main thread keeps the `ResizeObserver` (`device-pixel-content-box`) and the resolution cap,
+  and sends the output size; the worker sets the OffscreenCanvas's `width` / `height`. The CSS size never changes.
+- **Settings:** the main thread's `SettingsStore` stays the source of truth (storage, panel, presets, first-run
+  probe). Every change sends the whole settings object; the worker has a mirror store without storage. The first-run
+  GPU probe runs in the worker in worker mode (the adapter is there) and reports back.
+- **Device loss:** the worker reports it with the reason. The main thread shows the error and offers a reload; a loss
+  before the first frame records `renderWorker: 'off'` for the next load.
+- **Perf harness and e2e:** `mxoPlay.renderer` / `mxoPlay.streaming` become proxies with the same fields the harness
+  reads (`lastGpuMs`, `lastParts`, `host.chain.stats`, `stats()`, `culler`). Values arrive a frame late and the
+  FrameWindow merges the worker's per-frame CPU (`render:*` parts) with the main thread's. `tick()` (directly drawn
+  frames) posts frames and waits for the worker's acknowledgements. Same-page A/B is by reload (`&worker=0/1`),
+  since the canvas can only be transferred once.
+
+## Steps (each a PR; the game works throughout with the worker off)
+
+1. **The seam** (this doc): a `RenderBackend` interface for everything play.ts asks of the renderer, the world, the
+   avatars, objects, props, markers, FX and occlusion, implemented by today's objects on the main thread; play.ts
+   calls only it. Feature detection and the `renderWorker` setting (off). No behaviour change; measured A/B to show
+   no cost.
+2. **The worker backend for the world:** renderer, post chain, world streaming and sky in the worker; frame message,
+   size, settings, stats. Entities still missing in worker mode (setting off, experimental).
+3. **Entities in the worker:** avatars, objects, props, markers, FX, impostors, occlusion, the select lineup;
+   nameplate anchors back; harness proxies. Worker mode at parity.
+4. **Measure and flip:** same-page-by-reload A/B and the 4x model on the perf route, standing and running; default
+   `'auto'` if it wins, with the main-thread path kept as the fallback.
+
+Coordination: play.ts changes stay narrow (the backend calls and the start-up decision). The load-time agent is
+moving load-time parsing into workers; the asset executor and install reader move with the world in step 2 and are
+opened through one function both sides share.
+
+## Step 1: the seam (2026-11-30)
+
+- `src/render/backend.ts`: `RenderBackend` and the main-thread `LocalBackend`. play.ts's `drawFrame` now makes one
+  call, `backend.frame(...)`: doors and booths, world streaming, the combat hook (between streaming and the render, as
+  before), the render, and the nameplate occlusion test, each timed into the same `frameParts`. The nameplates'
+  view-projection, `tick()`'s GPU wait and the perf window's GPU and per-drawable numbers come from the backend too.
+- `renderWorkerSupport()`: the feature detection (transferControlToOffscreen, then a probe worker that gets a device
+  and configures an OffscreenCanvas `webgpu` context). `&workerprobe=1` runs it and logs the answer; headless Chrome
+  here says "supported".
+- Not through the seam yet: the combat mount (FX drawable, its UI's projection), items, social, the select lineup and
+  the character preview still take the renderer or the avatars directly. Step 3 moves them.
+- **No cost** (master `0a36558` against this; 4x throttle, Mara, high; three alternating loads each, 5 blocks of 60
+  directly drawn frames per load; machine 62–83% loaded): CPU per frame median 22.27 ms (16.1–28.2) on master,
+  21.15 ms (14.4–26.7) with the seam; per frame the same 27 render passes, 26.2–26.4 `writeBuffer`s and 301–326
+  `drawIndexed`. The perf e2e passes (load, standing, route) with the same console messages as master.
+
+**What stays on the main thread and caps the gain** (from the 4x trace above, per frame; follow-up candidates):
+
+| Main-thread cost | ms per frame | Where it comes from | Candidate |
+|---|---:|---|---|
+| Paint, layerize, commit and pre-paint of the DOM | 5.6 (paint 2.7, layerize 1.6, commit 0.9, pre-paint 0.3) | something repaints every frame (style recalculation touches only ~7 elements and layout ~1 object a frame); moving nameplates and HUD pieces on their own layers | nameplates drawn into one canvas (or by the renderer) instead of ~6–25 transformed DOM elements; HUD updates that repaint only when a value changes |
+| Promise continuations | 3.4 + URL loads ~1.1 | GPU readbacks (the timestamp query's `mapAsync` every frame, the nameplate occlusion readback), fetches | in worker mode the readbacks move with the renderer; on the main path, read timestamps every few frames |
+| Garbage collection | 1.6 (minor 0.7, scavenger 0.6, major 0.3) | per-frame allocations: `drawEntities`' map and plate objects, the plate anchor list, `[...drawables].sort`, per-frame `Float32Array`s | reuse the per-frame maps and arrays |
+| Timers | 3.6 | the HUD's 250 ms timer, the props refresh timer, the debug readout | the HUD timer's work only when values change |
+| Style and layout | 0.9 | as above | — |
