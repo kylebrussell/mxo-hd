@@ -477,6 +477,8 @@ try
                     result = await NativeQa.Modes.TradeLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
+                else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
+                    result = await NativeQa.Modes.ObjectInteractionParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.MailReadRecoveryMode && action is "mail-read-retry" or "mail-read-verify")
                     result = await NativeQa.Modes.MailReadRecoveryMode.CheckReadAsync(actor, database, action == "mail-read-retry");
                 else if (fixtureMode is NativeQa.Modes.MailChunkedDraftMode && action == "mail-draft-verify")

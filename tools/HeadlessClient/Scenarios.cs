@@ -81,6 +81,7 @@ public static partial class Scenarios
         new Scenario("interior-admission-source-domain",c=>InteriorAdmissionProof(c,InteriorAdmissionFixture.ZionSourceDomain),InteriorAdmissionFixture.Environment(InteriorAdmissionFixture.ZionSourceDomain)),
         new Scenario("interior-admission-zion",c=>InteriorAdmissionProof(c,InteriorAdmissionFixture.Zion),InteriorAdmissionFixture.Environment(InteriorAdmissionFixture.Zion)),
         new Scenario("protocol-family-canary", ProtocolFamilyCanary, StillNpcs),
+        new Scenario("object-interaction-parity", ObjectInteractionParity, StillNpcs),
         new Scenario("mission-open-floor-box", MissionOpenFloorBoxScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-standing-interior", MissionStandingInteriorScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-leave-transition", MissionLeaveTransitionScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
