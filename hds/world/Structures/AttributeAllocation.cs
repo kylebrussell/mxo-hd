@@ -84,9 +84,41 @@ namespace hds
             if(published&&result.Committed&&current())onSuccess();
             if(published&&current())flush();
         }
+        internal static string GetAllocationRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot allocate attributes while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot allocate attributes right now.";
+            }
+
+            return null;
+        }
+
         public static void Handle(WorldClient client,byte[] body)
         {
             var raises=CharacterAttributes.ParseRaises(body);if(raises.Count==0)return;
+            string lifecycleRefusal = GetAllocationRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return;
+            if (lifecycleRefusal != null)
+            {
+                client.messageQueue.addRpcMessage(Reply(new Result(false, lifecycleRefusal), raises));
+                client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage(lifecycleRefusal, "BROADCAST"));
+                client.FlushQueue();
+                return;
+            }
             var data=client.playerData;
             lock(data.attributeSync)
             {
