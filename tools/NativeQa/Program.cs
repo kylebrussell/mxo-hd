@@ -493,6 +493,8 @@ try
                     result = await NativeQa.Modes.LootLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.ConsumableLifecycleParityMode && action == "consumable-lifecycle")
                     result = await NativeQa.Modes.ConsumableLifecycleParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.StackLifecycleParityMode && action == "stack-lifecycle")
+                    result = await NativeQa.Modes.StackLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")

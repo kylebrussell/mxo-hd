@@ -196,10 +196,42 @@ namespace hds
             return true;
         }
 
+        internal static string GetStackMutationRefusal(WorldClient client, bool isSplit, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return isSplit
+                    ? "You cannot split stacks while trading."
+                    : "You cannot merge stacks while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return isSplit
+                    ? "You cannot split stacks right now."
+                    : "You cannot merge stacks right now.";
+            }
+
+            return null;
+        }
+
         /// <summary>Client 68: split a stack.</summary>
         public static void ProcessSplit(WorldClient client, byte[] rpcData)
         {
             if (!StackMoves.TryParseSplit(rpcData, out StackMoves.Split split))
+            {
+                return;
+            }
+            string refusal = GetStackMutationRefusal(client, isSplit: true, out bool ignoreSilently);
+            if (ignoreSilently)
             {
                 return;
             }
@@ -208,8 +240,9 @@ namespace hds
                 CentralStorageHandler.ProcessSplit(client, split.Source, split.Dest, split.Amount);
                 return;
             }
-            if (!GuardBagStackMutation(client))
+            if (refusal != null)
             {
+                InventoryHandler.RefuseSlotMove(client, new AbilityAcquisition.Publication(client), split.Source, refusal);
                 return;
             }
             var result = Store.dbManager.WorldDbHandler.SplitBagStack(client.playerData.getCharID(), split);
@@ -223,13 +256,19 @@ namespace hds
             {
                 return;
             }
+            string refusal = GetStackMutationRefusal(client, isSplit: false, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
             if (merge.CentralStorage)
             {
                 CentralStorageHandler.ProcessMerge(client, merge.Source, merge.Dest);
                 return;
             }
-            if (!GuardBagStackMutation(client))
+            if (refusal != null)
             {
+                InventoryHandler.RefuseSlotMove(client, new AbilityAcquisition.Publication(client), merge.Source, refusal);
                 return;
             }
             var result = Store.dbManager.WorldDbHandler.MergeBagStack(client.playerData.getCharID(), merge);
