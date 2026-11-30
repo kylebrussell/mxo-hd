@@ -94,6 +94,7 @@ namespace hds
         public readonly HashSet<ushort> killed = new HashSet<ushort>(); // mission NPCs the player has killed, for kill goals that open later
         public bool goalsCompleteSent;   // this phase's end line has gone out
         public bool leaveNotNeeded;      // this phase ended without the player having to leave: the next comes at once
+        internal string nextAreaRefusal; // runtime only: the last refusal of the next area's admission, logged and told once
 
         public MissionProgress(Mission mission)
         {

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only mission. Area 2 asks for more generated hostiles than any building's NPC spawners can hold, so no
+     site qualifies for it. Leaving area 1 must say so, instead of waiting without a word. -->
+<mission id="399911" title="Unplaceable Area Fixture" description="Exercise a next area that no site can hold."
+         plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="1" info="1">
+  <npc id="1" handle="Guide" type="FRIENDLY" at="1" rsi="a8060090" />
+  <phase site="Normal" enemy="Machines" enemies="0" leave="0">
+    <briefing>Unplaceable area fixture, first area.</briefing>
+    <objective goal="1" text="Talk to the guide" type="Talk" npc="1" />
+  </phase>
+  <phase site="Normal" enemy="Machines" enemies="60">
+    <briefing>Unplaceable area fixture, second area.</briefing>
+    <objective goal="2" text="Defeat everyone" type="DefeatAll" />
+  </phase>
+  <finish>Unplaceable area fixture completed.</finish>
+</mission>
