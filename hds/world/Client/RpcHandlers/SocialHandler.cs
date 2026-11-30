@@ -538,6 +538,14 @@ namespace hds
                     return;
                 }
 
+                string inviterRefusal = GetCrewFoundingRefusal(inviter, out bool inviterIgnore);
+                string inviteeRefusal = GetCrewFoundingRefusal(invitee, out bool inviteeIgnore);
+                if (inviterIgnore || inviteeIgnore || inviterRefusal != null || inviteeRefusal != null)
+                {
+                    RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewRequestError, refused);
+                    return;
+                }
+
                 byte org = invite.FromCrewCreation ? invite.Org : inviter.playerInstance.OrganizationID.getValue()[0];
                 try
                 {
@@ -1438,9 +1446,33 @@ namespace hds
         /// (viewcrewcreation.cpp): found a crew by inviting someone. The invitee gets the usual crew invite (80 88); the
         /// crew exists once they accept, and the creator hears the outcome as 80 85 (0: "Crew created.").
         /// </summary>
+        internal static string GetCrewFoundingRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.DistrictIsLA() || client.playerData.worldChangePending ||
+                client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot create a crew while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot create a crew right now.";
+            }
+
+            return null;
+        }
+
         public static void ProcessCreateCrew(WorldClient client, byte[] rpcData)
         {
-            if (rpcData.Length < 5)
+            if (rpcData == null || rpcData.Length < 5)
             {
                 return;
             }
@@ -1452,8 +1484,21 @@ namespace hds
                 return;
             }
 
+            string lifecycleRefusal = GetCrewFoundingRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+
             byte org = NormalizeCrewOrg(rpcData[4], client.playerInstance.OrganizationID.getValue()[0]);
             crewName = crewName.Trim();
+            if (lifecycleRefusal != null)
+            {
+                Send(client, SocialPackets.CrewCreated(0, crewName, org, SocialPackets.CrewRequestError));
+                Send(client, ServerPackets.BuildSystemChatMessage(lifecycleRefusal, "BROADCAST"));
+                return;
+            }
+
             var db = Store.dbManager.WorldDbHandler;
             WorldClient other = MailPackets.TryLocalRecipient(invitee, ChatAddress.WorldName, out string localInvitee)
                 ? FindOnlineByHandle(localInvitee)
@@ -1467,13 +1512,20 @@ namespace hds
             {
                 status = SocialPackets.CrewCreateInvalidName;
             }
-            else if (other == null || other == client)
+            else if (other == null || other == client || !other.Alive || other.playerData == null ||
+                     !other.playerData.getOnWorld() || other.playerData.DistrictIsLA() ||
+                     other.playerData.worldChangePending || other.playerData.waitForRPCShutDown)
             {
                 status = SocialPackets.CrewInvalidCharacterName;
             }
             else if (IgnoreFilter.Ignores(other, client))
             {
                 status = SocialPackets.CrewInviteDeclined;
+            }
+            else if (other.playerData.isDead || other.playerData.duelDeath ||
+                     other.playerData.isJackoutInProgress || TradeHandler.HasActiveSession(other))
+            {
+                status = SocialPackets.CrewCreateInProgress;
             }
             else if (CrewIdOf(other) != 0)
             {
