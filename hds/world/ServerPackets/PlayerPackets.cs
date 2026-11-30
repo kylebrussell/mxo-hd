@@ -491,16 +491,34 @@ namespace hds
 
         public void sendGetBackgroundMessage(WorldClient client)
         {
+            WorldClient target = client ?? Store.currentClient;
+            if (target?.playerData == null)
+            {
+                return;
+            }
+
             PacketContent pak = new PacketContent();
-            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_PLAYER_GET_BACKGROUND,0);
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_PLAYER_GET_BACKGROUND, 0);
             pak.AddByte(0x05);
-            pak.AddUint16(0,1);
+            pak.AddUint16(0, 1);
 
-            // Get Data from DB and save
-            Hashtable characterData = Store.dbManager.WorldDbHandler.GetCharInfo(client.playerData.getCharID());
-            AddBackgroundText(pak, (string)characterData["background"] ?? "");
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            string background = string.Empty;
+            try
+            {
+                Hashtable characterData = Store.dbManager?.WorldDbHandler?.GetCharInfo(target.playerData.getCharID());
+                if (characterData != null)
+                {
+                    background = characterData["background"] as string ?? string.Empty;
+                }
+            }
+            catch (System.Data.Common.DbException error)
+            {
+                Output.WriteDebugLog($"[BACKGROUND] Load failed char={target.playerData.getCharID()}: {error.Message}");
+            }
 
+            AddBackgroundText(pak, background);
+            target.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            target.FlushQueue();
         }
 
         public void SendBackgroundSaveResult(WorldClient client, bool saved)

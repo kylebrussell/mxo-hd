@@ -433,8 +433,10 @@ namespace hds{
                     MailHandler.LoadingComplete(Store.currentClient, rpcData);
 		            break; // no standalone reply; refresh registered grants and pending restored objectives
 		        case (int) RPCRequestHeader.CLIENT_FEATURES_REQUEST:
-		            Store.currentClient.messageQueue.addRpcMessage(ServerPackets.BuildFeatureList());
-		            break;
+                    if (Store.currentClient?.playerData == null) break;
+                    Store.currentClient.messageQueue.addRpcMessage(ServerPackets.BuildFeatureList());
+                    Store.currentClient.FlushQueue();
+                    break;
 
 		        // Stock narrow single-string transfers precede the background envelope.
 		        case (int) RPCRequestHeader.CLIENT_LONG_STRING_HEADER:

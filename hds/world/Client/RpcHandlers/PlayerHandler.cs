@@ -309,8 +309,13 @@ namespace hds
 
         public void processGetBackgroundRequest(ref byte[] packetData)
         {
+            WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending)
+            {
+                return;
+            }
             ServerPackets packet = new ServerPackets();
-            packet.sendGetBackgroundMessage(Store.currentClient);
+            packet.sendGetBackgroundMessage(client);
         }
 
         public void IncrementPlayerExp(UInt32 expToIncrement)
@@ -330,6 +335,10 @@ namespace hds
         public void ProcessSetBackgroundRequest(ref byte[] packetData)
         {
             var client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending || packetData == null)
+            {
+                return;
+            }
             uint charId = client.playerData.getCharID();
             var upload = client.playerData.PendingBackground;
             client.playerData.PendingBackground = null;
@@ -413,6 +422,10 @@ namespace hds
         public void ProcessPlayerGetDetails(ref byte[] rpcData)
         {
             WorldClient client = Store.currentClient;
+            if (client?.playerData == null || client.playerData.worldChangePending)
+            {
+                return;
+            }
             if (!TryParsePlayerDetailsRequest(rpcData, out UInt32 charId, out string handle))
             {
                 Output.WriteDebugLog("[PLAYER DETAILS] Malformed 81 92 request ignored");
