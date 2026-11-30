@@ -85,6 +85,7 @@ namespace hds
             ushort sourceHL=(ushort)sourceId,destHL=(ushort)destinationId;
 
             CancelEmergencyJackout(client, notify: false);
+            TradeHandler.Abort(client, "Trade cancelled: your partner left the district.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
             DuelHandler.OnUnavailable(client);
             SubwayHandler.OnDisconnect(client);
             VendorHandler.ClearSession(client);
@@ -123,6 +124,7 @@ namespace hds
                     // 0-1 s later in all 13 captured hardline jack-outs, no 30 s wait; the client then quits
                     // with 80 fe 00.
                     CancelEmergencyJackout(client, notify: false);
+                    TradeHandler.Abort(client, "Trade cancelled: your partner is gone.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
                     Output.WriteDebugLog("[HARDLINE] Jack out at a hardline");
                     packets.sendExitGame(client);
                     break;
@@ -131,6 +133,7 @@ namespace hds
                     // "Exit to Loading Area": retail answered 80 fd ... 01 00, the client confirmed with 80 fe 01
                     // and only then was the Loading Area loaded (see processGameFinish).
                     CancelEmergencyJackout(client, notify: false);
+                    TradeHandler.Abort(client, "Trade cancelled: your partner left the district.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
                     Output.WriteDebugLog("[LA] Exit to the Loading Area requested at a hardline");
                     client.messageQueue.addRpcMessage(ServerPackets.BuildJackoutToLoadingArea());
                     client.FlushQueue();
@@ -191,8 +194,49 @@ namespace hds
         /// The player used a hardline booth (80 c7 on its view, or 80 c8 on the static object): 03 jack out,
         /// 04 upload, 05 exit to the Loading Area. See HardlineBooths for the retail exchanges.
         /// </summary>
+        internal static string GetBoothActionRefusal(WorldClient client, byte action, StaticWorldObject booth, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || booth == null ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown)
+            {
+                ignoreSilently = true;
+                return null;
+            }
+            if (client.playerData.isDead || client.playerData.duelDeath)
+            {
+                return "You cannot use a hardline while incapacitated.";
+            }
+            if (CombatManager.GetHandler(client).isCombatRunning)
+            {
+                return "You cannot use a hardline while in combat.";
+            }
+            if (action == HardlineBooths.ActionUpload && TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot upload code while trading.";
+            }
+            return null;
+        }
+
         public static void ProcessBoothAction(WorldClient client, byte action, StaticWorldObject booth)
         {
+            string refusal = GetBoothActionRefusal(client, action, booth, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (refusal != null)
+            {
+                new ServerPackets().sendSystemChatMessage(client, refusal, "BROADCAST");
+                if (action == HardlineBooths.ActionUpload)
+                {
+                    client.messageQueue.addRpcMessage(CentralStorage.BuildUploadResult(0, false, CentralStorage.InvalidTransaction));
+                }
+                client.FlushQueue();
+                return;
+            }
+
             CancelEmergencyJackout(client, notify: true);
             UInt16 district = (UInt16)client.playerData.getDistrictId();
             UInt16 hardline = NearestHardline(district, booth.pos_x, booth.pos_z);
@@ -267,6 +311,7 @@ namespace hds
                 return;
             }
 
+            TradeHandler.Abort(client, "Trade cancelled: your partner is gone.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
             AbilityAuras.Clear(client, announce: false);
             AbilityBuffs.CancelDrains(client); // 80fe00: quit confirmed.
             Store.dbManager.WorldDbHandler.SetOnlineStatus(client.playerData.getCharID(), 0);
@@ -366,6 +411,7 @@ namespace hds
         public static void GoToLoadingArea(WorldClient client)
         {
             CancelEmergencyJackout(client, notify: false);
+            TradeHandler.Abort(client, "Trade cancelled: your partner left the district.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
             DuelHandler.OnUnavailable(client);
             SubwayHandler.OnDisconnect(client);
             VendorHandler.ClearSession(client);
