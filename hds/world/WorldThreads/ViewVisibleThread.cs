@@ -1833,12 +1833,14 @@ namespace hds
             currentClient.HasEvaluatedPlayerViews = true;
         }
 
-        private static void ApplyPlayerViewActions(
+        internal static void ApplyPlayerViewActions(
             WorldClient currentClient,
             Dictionary<ulong, WorldClient> clientsByEntity,
             List<(WorldClient Other, ClientView View)> toSpawn,
-            List<ClientView> toDelete)
+            List<ClientView> toDelete,
+            bool? emitDebugChat = null)
         {
+            bool debugChat = emitDebugChat ?? DebugChat.Enabled;
             if (toSpawn != null && toSpawn.Count > 0)
             {
                 for (int s = 0; s < toSpawn.Count; s++)
@@ -1851,10 +1853,13 @@ namespace hds
                     {
                         // Spawn player
                         ServerPackets pak = new ServerPackets();
-                        pak.sendSystemChatMessage(currentClient,
-                            "Player " + StringUtils.charBytesToString_NZ(otherClient.playerInstance
-                                .CharacterName.getValue()) + " with new View ID " +
-                            clientView.ViewID + " jacked in", "BROADCAST");
+                        if (debugChat)
+                        {
+                            pak.sendSystemChatMessage(currentClient,
+                                "Player " + StringUtils.charBytesToString_NZ(otherClient.playerInstance
+                                    .CharacterName.getValue()) + " with new View ID " +
+                                clientView.ViewID + " jacked in", "BROADCAST");
+                        }
                         // The spawn id is the creation record's counter byte: with the view id it is the handle the
                         // client names this player by (combat, duels, trade). This used to store the next counter value.
                         clientView.spawnId = pak.SendPlayerSpawn(currentClient, otherClient, clientView.ViewID);
@@ -1873,17 +1878,20 @@ namespace hds
                 {
                     ClientView view = toDelete[d];
                     ServerPackets packets = new ServerPackets();
-                    if (clientsByEntity.TryGetValue(view.entityId, out WorldClient otherClient))
+                    if (debugChat)
                     {
-                        packets.sendSystemChatMessage(currentClient,
-                            "Player " + StringUtils.charBytesToString_NZ(otherClient.playerInstance
-                                .CharacterName.getValue()) + " with View ID " + view.ViewID +
-                            " jacked out!", "MODAL");
-                    }
-                    else
-                    {
-                        packets.sendSystemChatMessage(currentClient,
-                            "Player with View ID " + view.ViewID + " jacked out!", "MODAL");
+                        if (clientsByEntity.TryGetValue(view.entityId, out WorldClient otherClient))
+                        {
+                            packets.sendSystemChatMessage(currentClient,
+                                "Player " + StringUtils.charBytesToString_NZ(otherClient.playerInstance
+                                    .CharacterName.getValue()) + " with View ID " + view.ViewID +
+                                " jacked out!", "MODAL");
+                        }
+                        else
+                        {
+                            packets.sendSystemChatMessage(currentClient,
+                                "Player with View ID " + view.ViewID + " jacked out!", "MODAL");
+                        }
                     }
 
                     packets.sendDeleteViewPacket(currentClient, view.ViewID);
