@@ -1,4 +1,5 @@
 Run `dotnet tools/HeadlessClient/bin/Release/net8.0/HeadlessClient.dll --mission-sweep --parallel 8 --logs <output>` after building Release.
+Each mission gets a minute per phase (at least four phases, so 240 s), plus its hold-outs and its longest scheduled arrival.
 The sweep reads every XML in `data/missions`, isolates each mission, and continues after failures.
 Earlier mission receipts, level 50, loaded combat abilities and entry tickets are fixture setup; the selected receipt is earned.
 PASS requires all required objectives, a completion summary, one selected receipt and no active completed payload.

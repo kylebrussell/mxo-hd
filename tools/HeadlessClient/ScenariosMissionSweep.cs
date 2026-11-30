@@ -55,10 +55,7 @@ public static partial class Scenarios
                     context=await ScenarioContext.StartAsync(root,"sweep_"+mission.Id,env);
                 }
                 debugStart=context.Server.DebugLog().Length;
-                double holdSeconds=mission.Xml.Descendants("objective").Where(g=>(string?)g.Attribute("type")=="Survive")
-                    .Sum(g=>(double?)g.Attribute("seconds")??0);
-                double arrivalSeconds=mission.Xml.Descendants().Attributes("spawnDelay").Select(a=>(double)a).DefaultIfEmpty(0).Max();
-                await SweepOne(context,mission,catalog,step).WaitAsync(TimeSpan.FromSeconds(240+holdSeconds+arrivalSeconds));
+                await SweepOne(context,mission,catalog,step).WaitAsync(SweepBudget(mission.Xml));
                 var problems=context.ClientProblems().Concat(context.ServerProblems()).ToArray();
                 if(problems.Length>0)throw new ScenarioFailure(string.Join("; ",problems));
             }
@@ -93,6 +90,23 @@ public static partial class Scenarios
         while(warm.TryTake(out var last)){await last.Context.DisposeAsync();Directory.Delete(last.Context.Server.WorkingDirectory,true);}
         Console.WriteLine(File.ReadAllText(Path.Combine(output,"counts.md")));
         return rows.Any(r=>r.Result=="FAIL")?1:0;
+    }
+
+    /// <summary>Seconds a sweep allows per phase: four phases keep the historical 240 s, longer missions get a minute more each.</summary>
+    public const int SweepSecondsPerPhase=60;
+    public const int SweepMinimumPhases=4;
+
+    /// <summary>
+    /// One mission's sweep budget: a minute per phase (at least four), plus its hold-outs and its longest scheduled arrival.
+    /// A fixed 240 s timed out five-phase missions such as 201301 at their last departure on a loaded machine.
+    /// </summary>
+    public static TimeSpan SweepBudget(XElement mission)
+    {
+        int phases=Math.Max(SweepMinimumPhases,mission.Elements("phase").Count());
+        double holdSeconds=mission.Descendants("objective").Where(g=>(string?)g.Attribute("type")=="Survive")
+            .Sum(g=>(double?)g.Attribute("seconds")??0);
+        double arrivalSeconds=mission.Descendants().Attributes("spawnDelay").Select(a=>(double)a).DefaultIfEmpty(0).Max();
+        return TimeSpan.FromSeconds(phases*SweepSecondsPerPhase+holdSeconds+arrivalSeconds);
     }
 
     private static SweepMission[] LoadSweepCatalog(string root)
