@@ -223,8 +223,7 @@ PASSIVE_LIMITS = {
 }
 
 
-# Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
-# shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
+# Retail-unusable templates and their sourced access answers (ABILITY-RETIRED-ACCESS.md).
 EVIDENCE = '[evidence](ABILITY-RETIRED-ACCESS.md)'
 RETIRED_ACCESS = {
     7: 'retired: stored character level 99 refuses a direct load at levels 1–50; loads only as the owned parent Precise Blow 15 requires, and has no stored modifier; full-price rshooks.VendorBuyback refund; 2005 launch Awakened ability, absent from the July 2009 Awakened vendor stock; ' + EVIDENCE,
@@ -236,6 +235,8 @@ RETIRED_ACCESS = {
     1124: 'retired pre-revamp template: RequiresTool enforced before cost/cast, and none of 869 shipped tools names 1124 (Disrupt Connection Tool 470 names 1125); 384 replaced it under the same strings; no 7.6005 executor, and the 2005 effect is documented only in the guide; ' + EVIDENCE,
 }
 
+# Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
+# shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
 METADATA_ONLY = {18, 75, 161, 397, 537, 1199}
 
 STOCK_VERIFIED_SUMMARIES = {
