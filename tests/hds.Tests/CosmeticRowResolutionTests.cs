@@ -120,6 +120,28 @@ public class CosmeticRowResolutionTests
     }
 
     [Theory]
+    // Cryptography: Decryption Skill 709. Shipped Encrypt/DecryptCode read learned 297 x4, not 709, and no template
+    // uses rules 6003/6004 or stores a difficulty. Repair Items: Repair Skill 708. Repair rule 1337 reads nothing.
+    [InlineData((ushort)297, (ushort)709)]
+    [InlineData((ushort)512, (ushort)708)]
+    public void CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord(ushort ability, ushort skill)
+    {
+        var modifier = Assert.Single(AbilityPassives.Modifiers(ability));
+        Assert.Equal(skill, modifier.Target);
+        Assert.Equal(new Dictionary<ushort, int> { [skill] = 50 }, ChangedStats(ability, 50));
+        Assert.False(AbilityCatalog.Find(skill).Has("AbilityAttributeLink/AttributeLink"));
+        // No stat links to the skill either, so it feeds no other total.
+        Assert.DoesNotContain(AbilityCatalog.All.Values, entry =>
+            AbilityCatalog.IdOf((uint)entry.Number("AbilityAttributeLink/AttributeLink")) == skill);
+        Assert.Equal(1, AbilityCatalog.Find(ability).Number("Ability/RequiresTool"));
+        Assert.False(AbilityCatalog.Find(ability).Has("Ability/CastingScript"));
+        Assert.False(AbilityAuras.Handles(ability));
+        Assert.False(AbilityBuffs.TryGet(ability, out _));
+        Assert.False(TempMods.Has(ability));
+        Assert.False(UtilityAbilities.Handles(ability));
+    }
+
+    [Theory]
     [InlineData(SuplexDamage.Suplex)]
     [InlineData(SpyMasterSneakOpeners.DivingFrankensteiner)]
     public void SneakOpenerAdmissionIgnoresTheTargetsSneakAttackDetection(ushort opener)
@@ -173,6 +195,7 @@ public class CosmeticRowResolutionTests
 
     [Theory]
     [InlineData("ability-parity-metadata-rows", new ushort[] { 18, 397, 537, 538, 539, 1199, 75 })]
+    [InlineData("ability-parity-record-only-skills", new ushort[] { 297, 512 })]
     public void NativeModesLoadTheirRowsWithinLevel50Memory(string mode, ushort[] rows)
     {
         var plan = NativeQa.NativeQaModes.RequireKnown(mode).Plan;
