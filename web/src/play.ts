@@ -75,6 +75,8 @@ import { ElevatorRide } from './game/elevator-ride';
 import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
+import { mountParity, type ParityMount } from './ui/parity/mount'; // [parity]
+import { parityE2e } from './ui/parity/e2e'; // [parity]
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
 import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
@@ -887,6 +889,7 @@ async function serverLog(q: string): Promise<string[]> {
 
 // ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
 let social: SocialMount | undefined;
+let parity: ParityMount | undefined; // [parity] docs/PARITY-GAPS.md
 function startSocial() {
   social?.destroy(); social = undefined;
   if (!client || !gameHud) return;
@@ -895,6 +898,7 @@ function startSocial() {
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),
   });
+  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, log }); // [parity]
 }
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
@@ -1766,6 +1770,7 @@ async function e2e() {
       out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
+    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: parity!, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
       out.pass = out.pass && (out.travel as any).pass;
