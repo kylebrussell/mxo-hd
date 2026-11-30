@@ -1193,6 +1193,17 @@ the install laid out for the browser, as whole files:
 - Each file is stored brotli-compressed as `<name>.br` when that saves at least 10%, else as is; the host sends `.br`
   with `Content-Encoding: br` (`cdn-serve.mjs --hosted <dir>` does). Like the derived data it is the game's data, so
   it lives outside the repository; the tool refuses an `--out` inside it.
+- **When the host lacks a file** (a partial upload; `src/platform/asset-health.ts`):
+  - a hosted record, loose file or extent that fails (404, 5xx, network, the wrong size) is read from the raw
+    install's byte ranges instead, and reported once per file as a *fallback*;
+  - if the raw install doesn't have it either, it's reported as *failed*, and the page shows the player a notice
+    (not only a log line);
+  - workers report to the page over a BroadcastChannel, and any report fails the e2e check (`out.assets`), so an
+    incomplete layout can't pass;
+  - with `&hosted=` the page probes the layout's manifest, not the raw install, so the raw install is optional.
+  - Checked live with two records hidden (`rec/04000000`, the environment materials, and `rec/24000b8b`): with the raw
+    install served, the load fell back to it, the scene was whole (889,288 triangles), combat loaded, and the e2e
+    failed with "2 hosted fallbacks"; without a raw install, 2 failed, the notice showed, and the e2e failed.
 - **Size:** 2.47 GiB stored for the whole install (records 2,257 MiB, 77,091 of them compressed; loose files 273 MiB;
   the GOB 2 MiB), against 5.57 GiB raw. Written in 644 s with 8 processes.
 - **The client:** `HostedFS` (src/vfs.ts) takes sizes from the manifest, reads loose files and the GOB extent whole

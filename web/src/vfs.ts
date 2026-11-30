@@ -16,7 +16,7 @@ export interface InstallFS {
    * docs/PERF.md "Hosted load": a packed rezmap record's bytes straight from a host that serves records as files
    * (HostedFS). null: read it from its pack.
    */
-  readRecord?(rid: number): Promise<Uint8Array> | null;
+  readRecord?(rid: number): Promise<Uint8Array | null> | null;
 }
 
 /** Browser: a FileSystemDirectoryHandle from showDirectoryPicker() or a dropped folder. */
@@ -66,6 +66,8 @@ export class DirectoryHandleFS implements InstallFS {
     };
   }
 }
+
+import { reportAsset } from './platform/asset-health';
 
 /** Browser: the dev server's read-only /install/ route (HTTP Range requests against the local install). */
 export class HttpRangeFS implements InstallFS {
@@ -164,43 +166,60 @@ export class HostedFS extends HttpRangeFS {
     let p = this.wholes.get(file);
     if (!p) {
       p = fetch(this.hosted + file.split('/').map(encodeURIComponent).join('/')).then(async (r) => {
-        if (!r.ok) throw new Error(`hosted: ${file} ${r.status}`);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return new Uint8Array(await r.arrayBuffer());
       });
-      p.catch(() => this.wholes.delete(file));
+      // a failure is kept too: later reads of the file go straight to the raw install
       this.wholes.set(file, p);
     }
     return p;
+  }
+
+  /**
+   * A hosted whole file's bytes [o, o + n), else (404, 5xx, network: reported once as a fallback) the same bytes from
+   * the raw install's byte ranges; if those fail too, reported as failed and thrown.
+   */
+  private async wholeOr(file: string, o: number, n: number, raw: () => Promise<Uint8Array>, what: string): Promise<Uint8Array> {
+    try {
+      const b = await this.whole(file);
+      if (o + n <= b.length) return b.slice(o, o + n);
+      throw new Error(`${b.length} bytes, needed ${o + n}`);
+    } catch (e) { reportAsset('fallback', file, e); }
+    try { return await raw(); } catch (e) { reportAsset('failed', what, e); throw e; }
   }
 
   async open(path: string): Promise<ByteSource> {
     const key = path.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
     const size = this.manifest.files[key];
     if (size === undefined) throw new Error(`not found: ${path}`);
+    const raw = this.ranged(this.url(path), path, size);
     if (this.wholeSet.has(key)) {
       const file = 'files/' + key;
-      return { size, read: async (o, n) => (await this.whole(file)).slice(o, o + n) };
+      return { size, read: (o, n) => this.wholeOr(file, o, n, () => raw.read(o, n), path) };
     }
-    const raw = this.ranged(this.url(path), path, size);
     const ext = this.manifest.extents.filter((e) => e.path === key);
     if (!ext.length) return raw;
     return {
       size,
       read: async (o, n) => {
         const e = ext.find((x) => o >= x.start && o + n <= x.end);
-        return e ? (await this.whole(e.file)).slice(o - e.start, o - e.start + n) : raw.read(o, n);
+        return e ? this.wholeOr(e.file, o - e.start, n, () => raw.read(o, n), `${path} @${o}+${n}`) : raw.read(o, n);
       },
     };
   }
 
-  readRecord(rid: number): Promise<Uint8Array> | null {
+  /**
+   * A packed record's bytes from rec/<rid>; null when that fails (reported once as a fallback): AssetStore then reads it
+   * from its pack in the raw install.
+   */
+  readRecord(rid: number): Promise<Uint8Array | null> | null {
     if (!this.manifest.records) return null;
     const file = 'rec/' + (rid >>> 0).toString(16).padStart(8, '0');
     // not kept here: AssetStore callers keep what they parse, and the HTTP cache has the bytes
     return fetch(this.hosted + file).then(async (r) => {
-      if (!r.ok) throw new Error(`hosted: ${file} ${r.status}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return new Uint8Array(await r.arrayBuffer());
-    });
+    }).catch((e) => { reportAsset('fallback', file, e); return null; });
   }
 }
 

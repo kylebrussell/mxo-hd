@@ -26,6 +26,7 @@ import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from './vfs';
+import { assetHealth, onAssetEvent, showAssetNotice } from './platform/asset-health';
 import { MxoWasm } from './wasm';
 import { loadWorldIndex, nearestSectors } from './world/district';
 import { World, openExecutor, type WorldOptions } from './world/world';
@@ -1753,6 +1754,13 @@ async function e2e() {
   } catch (e) {
     if (!(e as any).done) { out.error = (e as Error).message; out.pass = false; }
   }
+  // docs/PERF.md "Hosted load": a hosted file read from the raw install instead, or a file nobody had, fails the check
+  // (an incomplete layout must not pass silently)
+  if (assetHealth.fallbacks.length || assetHealth.failures.length) {
+    out.assets = { fallbacks: assetHealth.fallbacks.length, failures: assetHealth.failures.length, files: [...assetHealth.failures, ...assetHealth.fallbacks].slice(0, 20) };
+    out.pass = false;
+    out.error ??= `asset problems: ${assetHealth.failures.length} failed, ${assetHealth.fallbacks.length} hosted fallbacks`;
+  }
   out.memory = state.memory;
   out.finished = new Date().toISOString();
   log('e2e: ' + JSON.stringify(out));
@@ -2128,13 +2136,20 @@ gpuCheck.then((g) => {
 // docs/PERF.md "Hosted load": ?assets=<url> reads the install from a hosted copy (a CDN; tools/cdn-serve.mjs locally)
 // instead of the dev server's /install/ route.
 const installBase = params.get('assets') ?? '/install/';
-fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
+// a hosted file that had to come from the raw install, or a file nobody had: logged, and the second shown to the player
+onAssetEvent((e) => {
+  log(e.kind === 'fallback' ? `assets: hosted ${e.file} unavailable (${e.error}); read from the raw install` : `assets: could not load ${e.file} (${e.error})`);
+  if (e.kind === 'failed') showAssetNotice();
+});
+// &hosted=<url>: the install's browser layout on that host (tools/host-install.ts): records and loose files whole and
+// compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest (and as the fallback for
+// a hosted file that's missing). The layout's manifest is the probe then: the raw install is optional.
+const hostedBase = params.get('hosted');
+(hostedBase ? HostedFS.open(installBase, hostedBase).then((fs) => ({ ok: true, fs }), (e) => { log('error: ' + (e as Error).message); return { ok: false, fs: null }; })
+  : fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then((r) => ({ ok: r.ok, fs: null as HostedFS | null }))).then(async (r) => {
   if (!r.ok) return;
   if (!(await gpuCheck).ok) return;
-  // &hosted=<url>: the install's browser layout on that host (tools/host-install.ts): records and loose files whole and
-  // compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest
-  const hosted = params.get('hosted');
-  await useInstall(hosted ? await HostedFS.open(installBase, hosted) : new HttpRangeFS(installBase));
+  await useInstall(r.fs ?? new HttpRangeFS(installBase));
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {

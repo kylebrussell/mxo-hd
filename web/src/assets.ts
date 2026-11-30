@@ -1,5 +1,6 @@
 import { ByteSource, InstallFS } from './vfs';
 import { RezMap, RezRecord, REZ_FLAG_PACKED, ridHex } from './formats/rezmap';
+import { reportAsset } from './platform/asset-health';
 
 /** Resolves resource ids to bytes through rezmap.ltb and the .pkb packs of the user's install. */
 export class AssetStore {
@@ -25,15 +26,21 @@ export class AssetStore {
 
   async read(rid: number): Promise<Uint8Array> {
     const r = this.record(rid);
-    let src: ByteSource;
-    // docs/PERF.md "Hosted load": a host that serves each record as a (compressed) file
+    // docs/PERF.md "Hosted load": a host that serves each record as a (compressed) file; when it can't (missing, an
+    // error, the wrong size), the record comes from its pack in the raw install, and if that fails too it's reported
     const hosted = r.flags & REZ_FLAG_PACKED ? this.fs.readRecord?.(rid) : null;
     if (hosted) {
       const data = await hosted;
-      if (data.length !== r.size) throw new Error(`resource ${ridHex(rid)}: host sent ${data.length} bytes, rezmap says ${r.size}`);
-      this.bytesRead += data.length; this.reads++;
-      return data;
+      if (data && data.length === r.size) { this.bytesRead += data.length; this.reads++; return data; }
+      if (data) reportAsset('fallback', `rec/${ridHex(rid)}`, `host sent ${data.length} bytes, rezmap says ${r.size}`);
+      try { return await this.readPacked(r); } catch (e) { reportAsset('failed', `resource ${ridHex(rid)} (${r.pack})`, e); throw e; }
     }
+    return this.readPacked(r);
+  }
+
+  private async readPacked(r: RezRecord): Promise<Uint8Array> {
+    const rid = r.rid;
+    let src: ByteSource;
     if (r.flags & REZ_FLAG_PACKED) {
       const name = r.pack!;
       let p = this.packs.get(name);
