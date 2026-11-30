@@ -97,6 +97,8 @@ const run = async (job: Job) => { try { return (await h.run(job)).result; } catc
 const slodIdx = await run({ type: 'slodIndex', paths: infos.map((s) => s.path.toLowerCase()) });
 // the sky of each environment asked for (the RPC 06 names: --env bluesky2,...)
 if (!shard || shard[0] === 0) for (const env of (opt('env', 'bluesky2,default')!).split(',')) await run({ type: 'sky', env });
+// the GOB's field tables (src/ui/install/gob-tables.ts): one entry for the install
+if (!shard || shard[0] === 0) await run({ type: 'gobTables' });
 const slod = new Map(slodIdx.type === 'slodIndex' ? slodIdx.index : []);
 const textures = new Set<number>();
 const inav = new Map<number, Promise<NavPolygon[] | null>>();

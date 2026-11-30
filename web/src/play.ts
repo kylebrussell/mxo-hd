@@ -78,6 +78,7 @@ import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
 import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
+import { setGobTablesProvider, unpackGobTables } from './ui/install/gob-tables';
 import { CancelledError } from './workers/pool';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
@@ -279,6 +280,10 @@ async function useInstall(fs: InstallFS) {
   pool = openExecutor(fs, renderer.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: params.get('derived') ?? undefined });
   // the spawn's sectors (priority = distance, < 1500) and their textures (d / 4 + 100) first, alone (src/workers/pool.ts)
   { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
+  // docs/PERF.md "Laptop load": the GOB's field tables (HUD names and icons, door and prop models) from an asset worker
+  // (src/ui/install/gob-tables.ts), not parsed on this thread twice; `&gobtables=0` parses them here, as before
+  { const p = pool; setGobTablesProvider(params.get('gobtables') === '0' ? null : () => p.then((ex) => ex.submit('gobTables', { type: 'gobTables' }, -1))
+    .then((r) => (r.type === 'blob' && r.bytes?.length ? unpackGobTables(r.bytes) : null))); }
   if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
   const rs = renderer.settings;

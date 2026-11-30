@@ -5,6 +5,7 @@
 import type { AssetStore } from '../assets';
 import { parseTxa } from '../formats/txa';
 import { Gob, GOB_PACK, abilityKey, type GobRecordInfo } from './install/gob';
+import { gobTables } from './install/gob-tables';
 import { parseSta, STA } from './install/sta';
 import { parseAtlas, ATLAS_ROOT, pageContains, type AtlasPage } from './install/atlas';
 import { txaToRgba } from './install/pixels';
@@ -46,7 +47,8 @@ export class GameData {
     } catch { this.atlas = []; }
     this.timings.atlas = Math.round(performance.now() - t);
     t = performance.now();
-    this.gob = await Gob.open(await store.fs.open(GOB_PACK));
+    // docs/PERF.md "Laptop load": the Info tables from an asset worker (install/gob-tables.ts), else parsed in Gob.open
+    this.gob = await Gob.open(await store.fs.open(GOB_PACK), (await gobTables(store))?.info);
     this.timings.gob = Math.round(performance.now() - t);
     this.status = `install data: ${this.strings.size} strings, ${this.gob.index.size} game objects, ${this.atlas.length} map pages`;
   }
