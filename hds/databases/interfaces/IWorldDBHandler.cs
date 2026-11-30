@@ -53,6 +53,8 @@ namespace hds.databases.interfaces{
         UInt16 GetNearestHardline(UInt16 district, double x, double z);
         List<UInt16> GetUploadedHardlines(UInt32 charId, UInt16 district);
         bool AddUploadedHardline(UInt32 charId, UInt16 district, UInt16 hardline);
+        /// <summary>Dev fixture only (?progression unsync): forgets one discovered hardline. True when a row was removed.</summary>
+        bool RemoveUploadedHardline(UInt32 charId, UInt16 district, UInt16 hardline);
         void updateSourceHlForObjectTracking(UInt16 sourceDistrict, UInt16 sourceHl, UInt32 lastObjectId);
         void SetPlayerValues();
         void SetRsiValues();
