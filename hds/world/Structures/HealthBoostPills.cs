@@ -15,7 +15,10 @@ namespace hds
         // CharStatsPrerequisite/ReqCharLevel; legacy2407 has no stored character-level prerequisite.
         public static int RequiredLevel(ushort ability) => ability == 672 ? 10 : ability == 188 ? 20 : ability == 189 ? 30 : ability == 673 ? 40 : 0;
         private static bool Ready(WorldClient client, ushort ability) => client.Alive && client.playerData.getOnWorld() &&
-            !client.playerData.worldChangePending && !client.playerData.DistrictIsLA() && ControlActions.CanUseAbilities(client) &&
+            !client.playerData.worldChangePending && !client.playerData.DistrictIsLA() &&
+            !client.playerData.isDead && !client.playerData.duelDeath &&
+            !client.playerData.isJackoutInProgress && !TradeHandler.HasActiveSession(client) &&
+            ControlActions.CanUseAbilities(client) &&
             client.playerInstance.Level.getValue()[0] >= RequiredLevel(ability);
 
         public static void Deny(WorldClient client, ushort ability)

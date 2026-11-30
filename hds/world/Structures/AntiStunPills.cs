@@ -36,7 +36,8 @@ namespace hds
 
         private static bool Ready(WorldClient client) => client.Alive && client.playerData.getOnWorld() &&
             !client.playerData.worldChangePending && !client.playerData.DistrictIsLA() &&
-            !client.playerData.isDead && !client.playerData.duelDeath;
+            !client.playerData.isDead && !client.playerData.duelDeath &&
+            !client.playerData.isJackoutInProgress && !TradeHandler.HasActiveSession(client);
 
         /// <summary>Requires the real owned item; CanUseWhileStunned1 belongs only to these two stored items.</summary>
         public static bool Use(WorldClient client, ushort slot, ushort ability, uint goid)

@@ -119,14 +119,24 @@ namespace hds
         }
         public static void Pill(WorldClient client, byte[] body)
         {
-            if (client?.playerData == null || client.playerData.worldChangePending || body?.Length != 2) return;
+            if (client?.playerData == null || body?.Length != 2) return;
             ushort slot = BitConverter.ToUInt16(body, 0);
             if (slot < 1 || slot > 96) return;
+            string lifecycleRefusal = InventoryHandler.GetConsumableRefusal(client, out bool ignoreSilently);
+            if (ignoreSilently) return;
             uint goid = Store.dbManager.WorldDbHandler.GetItemGOIDAtInventorySlot(slot);
             if (ConsumableItems.TryGet(goid, out var pill))
             {
-                if (pill.Effect != ConsumableItems.Effect.AntiStun && (client.playerData.isDead || client.playerData.duelDeath ||
-                    ControlActions.Incapacitated(TimedEffects.ForPlayer(client).Effects))) return;
+                if (lifecycleRefusal != null)
+                {
+                    client.messageQueue.addRpcMessage(AbilityRefusals.Encode(
+                        new AbilityRefusals.Record(pill.AbilityId, AbilityRefusals.NoClientMessage)));
+                    Notice(client, lifecycleRefusal);
+                    client.FlushQueue();
+                    return;
+                }
+                if (pill.Effect != ConsumableItems.Effect.AntiStun &&
+                    ControlActions.Incapacitated(TimedEffects.ForPlayer(client).Effects)) return;
                 new InventoryHandler().UseItem(slot, pill.AbilityId);
             }
             else

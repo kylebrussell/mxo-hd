@@ -15,7 +15,33 @@ namespace hds
             new System.Runtime.CompilerServices.ConditionalWeakTable<WorldClient, ItemCast>();
 
         private static bool ItemReady(WorldClient client) => client.Alive && client.playerData.getOnWorld() &&
-            !client.playerData.worldChangePending && !client.playerData.DistrictIsLA() && ControlActions.CanUseAbilities(client);
+            !client.playerData.worldChangePending && !client.playerData.DistrictIsLA() &&
+            !client.playerData.isDead && !client.playerData.duelDeath && !client.playerData.isJackoutInProgress &&
+            !TradeHandler.HasActiveSession(client) && ControlActions.CanUseAbilities(client);
+
+        internal static string GetConsumableRefusal(WorldClient client, out bool ignoreSilently)
+        {
+            ignoreSilently = false;
+            if (client?.playerData == null || !client.Alive || !client.playerData.getOnWorld() ||
+                client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                client.playerData.DistrictIsLA())
+            {
+                ignoreSilently = true;
+                return null;
+            }
+
+            if (TradeHandler.HasActiveSession(client))
+            {
+                return "You cannot use consumable items while trading.";
+            }
+
+            if (client.playerData.isDead || client.playerData.duelDeath || client.playerData.isJackoutInProgress)
+            {
+                return "You cannot use consumable items right now.";
+            }
+
+            return null;
+        }
 
         private static bool OutsideCombat(WorldClient client)
         {
@@ -261,6 +287,7 @@ namespace hds
             if (slot < 1 || slot > 96) return false;
 
             WorldClient client = Store.currentClient;
+            if (client?.playerData == null) return false;
             ClientData data = client.playerData;
             lock (data.craftingSync)
             {
@@ -271,6 +298,19 @@ namespace hds
                     !AndvaranautCoupler.MatchesItemAlias(goid, abilityId))
                     return false;
                 abilityId = consumable.AbilityId;
+                string lifecycleRefusal = GetConsumableRefusal(client, out bool ignoreSilently);
+                if (ignoreSilently)
+                {
+                    return true;
+                }
+                if (lifecycleRefusal != null)
+                {
+                    client.messageQueue.addRpcMessage(AbilityRefusals.Encode(
+                        new AbilityRefusals.Record(abilityId, AbilityRefusals.NoClientMessage)));
+                    ClientActionsHandler.Notice(client, lifecycleRefusal);
+                    client.FlushQueue();
+                    return true;
+                }
                 bool appearance = consumable.Effect == ConsumableItems.Effect.Appearance;
                 bool blueMarble = BlueMarbles.Handles(abilityId);
                 bool andvaranaut = abilityId == AndvaranautCoupler.Ability;
