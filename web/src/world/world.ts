@@ -29,7 +29,7 @@ import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/
 import type { InstallSource, Job } from '../workers/protocol';
 import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
 import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from './quality';
-import { DEFAULT_TIERS, TierParams, bundleTextures } from './sector-build';
+import { DEFAULT_TIERS, TierParams, bundleTextures, tierParams } from './sector-build';
 import { Sky } from './sky';
 import { MxoWasm } from '../wasm';
 import { FileListFS } from '../platform/filelist-fs';
@@ -40,6 +40,8 @@ export interface WorldOptions {
   quality?: string | Partial<Quality>;
   /** Local OPFS cache of built sectors (default on). */
   cache?: boolean;
+  /** docs/PERF.md "Hosted load": URL of the hosted prebuilt derived data (tools/prebuild.ts), read after OPFS. */
+  derived?: string;
   /** Asset workers (default: hardwareConcurrency - 1, 2..6). */
   workers?: number;
   /** Disable workers (runs jobs on the main thread). */
@@ -1192,9 +1194,6 @@ export class World implements Drawable {
 
 const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 
-function tierParams(q: Quality): TierParams[] {
-  return DEFAULT_TIERS.map((t, i) => (i === 1 ? { ...t, lodDistance: Math.round(q.near * q.lodBias) } : t));
-}
 
 export function installSource(fs: InstallFS): InstallSource | null {
   if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
@@ -1210,7 +1209,7 @@ async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOption
   const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
   if (src) {
     const n = o.workers ?? Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
-    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false }, n); } catch (e) {
+    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false, derived: o.derived ? new URL(o.derived, location.href).href : undefined }, n); } catch (e) {
       console.warn('[mxo] workers unavailable, running in-thread:', e);
     }
   }

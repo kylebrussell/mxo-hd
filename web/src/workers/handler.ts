@@ -11,19 +11,25 @@ import { slodRidsFromLta } from '../formats/slod';
 import { DEFAULT_TSEC_RID, SKY_MESH_PATHS, parseRezEvents, parseSkyMesh, parseTsec } from '../formats/sky';
 import type { InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
-import { DerivedCache, bundleCacheKey } from '../cache/opfs';
+import { DerivedStore, bundleCacheKey } from '../cache/opfs';
 import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
 import { BuildContext, buildExterior, buildInterior, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
+import { decodeValue, encodeValue, valueTransfer } from '../cache/value-pack';
 
 export interface HandlerOptions {
   fs: InstallFS;
   supportsBC: boolean;
-  /** Optional derived-data cache (OPFS in browsers). */
-  cache?: DerivedCache | null;
+  /** Optional derived-data cache (OPFS in browsers, maybe backed by a host; a directory in tools/prebuild.ts). */
+  cache?: DerivedStore | null;
   wasm?: MxoWasm | null;
+  /**
+   * docs/PERF.md "Hosted load": open the install (rezmap.ltb, the material libraries) on the first job that has to build,
+   * not up front. With prebuilt derived data most workers never need it. `ctx` throws until then.
+   */
+  lazy?: boolean;
 }
 
 export interface Handler {
@@ -32,9 +38,14 @@ export interface Handler {
 }
 
 export async function createHandler(o: HandlerOptions): Promise<Handler> {
-  const store = await AssetStore.open(o.fs);
-  const materials = mergeMaterialLibraries(await store.readMaterialLibraries());
-  const ctx = createBuildContext(store, materials, o.wasm ?? null);
+  let built: BuildContext | undefined;
+  let opening: Promise<BuildContext> | undefined;
+  const open = () => opening ??= (async () => {
+    const store = await AssetStore.open(o.fs);
+    const materials = mergeMaterialLibraries(await store.readMaterialLibraries());
+    return built = createBuildContext(store, materials, o.wasm ?? null);
+  })();
+  if (!o.lazy) await open();
   const cache = o.cache ?? null;
 
   const bundle = async (key: string, build: () => Promise<SectorBundle>) => {
@@ -59,36 +70,37 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
   const reply = (b: SectorBundle) => ({ result: { type: 'bundle', bundle: b } as JobResult, transfer: bundleTransfer(b) });
 
   return {
-    ctx,
+    get ctx() { if (!built) throw new Error('handler: install not opened yet'); return built; },
     async run(job: Job) {
       switch (job.type) {
         case 'ext':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'ext', job.tier, job.params),
-            () => buildExterior(ctx, job.sector, job.tier, job.params)));
+            async () => buildExterior(await open(), job.sector, job.tier, job.params)));
         case 'int':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-${job.cell}-${job.radius}-${job.vradius}`,
-            () => buildInterior(ctx, job.sector, { lightmaps: job.lightmaps, props: true, centre: job.centre, radius: job.radius, vradius: job.vradius })));
+            async () => buildInterior(await open(), job.sector, { lightmaps: job.lightmaps, props: true, centre: job.centre, radius: job.radius, vradius: job.vradius })));
         case 'slod':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'slod', 0),
-            () => buildSlod(ctx, job.sector, job.rid)));
+            async () => buildSlod(await open(), job.sector, job.rid)));
         case 'hlod':
           // [lod] a cluster of silhouettes (src/world/hlod.ts); each sector's own silhouette is cached on the way
           return reply(await bundle(job.key, async () => {
             const parts: SectorBundle[] = [];
             for (const s of job.sectors) {
-              try { parts.push(await bundle(bundleCacheKey(job.metr, s.info.index, 'slod', 0), () => buildSlod(ctx, s.info, s.rid))); } catch { /* skip */ }
+              try { parts.push(await bundle(bundleCacheKey(job.metr, s.info.index, 'slod', 0), async () => buildSlod(await open(), s.info, s.rid))); } catch { /* skip */ }
             }
             return mergeSilhouettes(parts, job.id, job.place);
           }));
         case 'textures': {
           const out: DecodedTexture[] = [];
           await Promise.all(job.rids.map(async (rid) => {
-            if (!store.has(rid)) return;
             const key = `tex-${(rid >>> 0).toString(16)}-${o.supportsBC ? 'bc' : 'rgba'}`;
             try {
               const hit = cache ? await cache.get(key) : null;
               if (hit) { out.push(decodeTextureBlob(hit)); return; }
-              const t = decodeTexture(rid, await store.read(rid), o.supportsBC, ctx.wasm);
+              const ctx = await open();
+              if (!ctx.store.has(rid)) return;
+              const t = decodeTexture(rid, await ctx.store.read(rid), o.supportsBC, ctx.wasm);
               if (t) { out.push(t); if (cache) void cache.put(key, encodeTexture(t)); } // written after the reply (docs/PERF.md)
             } catch { /* unreadable texture: the renderer keeps its fallback */ }
           }));
@@ -96,6 +108,7 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           return { result: { type: 'textures', textures: out }, transfer };
         }
         case 'lightmaps': {
+          const ctx = await open(), store = ctx.store;
           const out: DecodedTexture[] = [];
           for (const key of job.keys) {
             const [ridS, roomS] = key.split(':');
@@ -119,15 +132,25 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           }
           if (!all) {
             all = new Map();
-            try { all = slodRidsFromLta(new TextDecoder('latin1').decode(await store.readPath('rezmap.lta'))); } catch { /* no lta */ }
+            try { all = slodRidsFromLta(new TextDecoder('latin1').decode(await (await open()).store.readPath('rezmap.lta'))); } catch { /* no lta */ }
             if (cache) await cache.put('slod-index', new TextEncoder().encode(JSON.stringify([...all])));
           }
           const index: [string, number][] = [];
           for (const p of job.paths) { const r = all.get(p); if (r !== undefined) index.push([p, r]); }
           return { result: { type: 'slodIndex', index }, transfer: [] };
         }
-        case 'sky':
-          return { result: { type: 'sky', sky: await loadSky(store, job.env) }, transfer: [] };
+        case 'sky': {
+          // docs/PERF.md "Hosted load": the parsed sky is a derived entry too (prebuilt for a host), so a worker with
+          // prebuilt data doesn't open the install for it
+          const key = `sky-${(job.env || 'default').toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+          const hit = cache ? await cache.get(key) : null;
+          if (hit) {
+            try { const sky = unpackSky(hit); return { result: { type: 'sky', sky }, transfer: valueTransfer(sky) }; } catch { /* rebuild */ }
+          }
+          const sky = await loadSky((await open()).store, job.env);
+          if (cache) void cache.put(key, packSky(sky));
+          return { result: { type: 'sky', sky }, transfer: [] };
+        }
         case 'cacheGet': {
           const bytes = cache ? await cache.get(job.key) : null;
           return { result: { type: 'blob', bytes }, transfer: bytes ? [bytes.buffer as ArrayBuffer] : [] };
@@ -164,6 +187,14 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
       }
     },
   };
+}
+
+/** The sky as a derived entry (its tsec's by-name index is rebuilt on the way back). */
+export function packSky(s: SkyAssets): Uint8Array { return encodeValue({ ...s, tsec: s.tsec ? { ...s.tsec, byName: undefined } : null }); }
+export function unpackSky(b: Uint8Array): SkyAssets {
+  const s = decodeValue<SkyAssets>(b);
+  if (s.tsec) s.tsec.byName = new Map(s.tsec.properties.map((x) => [x.name, x]));
+  return s;
 }
 
 /** Environment name (RPC 06, e.g. "bluesky2") or a numeric tsec rid -> the parsed .tsec and the sky meshes. */

@@ -968,6 +968,123 @@ while running, with 66 hitches a minute.
 - **No server-side limit found.** At Mara with `MXO_MOBS=world` the server's view traffic never showed in a slow frame,
   so there's no proposal.
 
+## Hosted load (2026-11-29)
+
+The browser client will load the game files from a host (the project serves the client files), not from a local
+install. Everything above was measured on the dev server's `/install/` route on localhost, where a byte costs
+nothing. Over a network the load is bound by bytes and round trips, so this section measures that path.
+
+### Method
+
+- **`tools/cdn-serve.mjs`** is a local server that behaves like the CDN:
+  - HTTPS with HTTP/2 (`--h1` for HTTP/1.1), a self-signed certificate that Chrome trusts by SPKI (so the HTTP cache
+    still works);
+  - single byte ranges, strong ETags, `Cache-Control: public, max-age=31536000, immutable`, CORS and
+    Timing-Allow-Origin for a page on another origin;
+  - precompressed `.br` siblings sent with `Content-Encoding: br`;
+  - `/install/` (the raw install, case-insensitive), `/derived/` (prebuilt data, below);
+  - `GET /__stats` for requests and body bytes by route and file, `?log=1` for every request.
+- **`tools/perf-run.mjs --cdn https://127.0.0.1:5490`** loads the install from it (`play.html?assets=<url>`).
+  - `--rtt <ms> --down <Mbit/s> --up <Mbit/s>` throttles with CDP `Network.emulateNetworkConditions` on the page and
+    on every worker it starts (`Target.setAutoAttach`, each worker held until it is throttled). `--cpu <rate>`
+    throttles the CPU the same way.
+  - The run saves the CDN's counts when control came (`load.cdn.atControl`, fetched by the e2e) and at the end.
+- **`tools/cdn-report.mjs <run.json> [--until <ms>]`** lists bytes sent, distinct bytes (the union of the ranges per
+  file: what a perfect cache would fetch once) and the top files. `tools/perf-table.mjs` adds a "Hosted load" table.
+- **New marks:** `installOpen` / `installReady` (the page's install open, before the login click), and
+  `fromNavigationMs` (navigation → controllable, which includes the page's boot).
+- **Network:** 100 Mbit/s down, 20 up, 50 ms RTT, unless stated. `stand=3&run=0` (load only), medium preset, the same
+  disposable server and Mara spawn as above. Paired: baseline (`B`) and candidate (`O`) alternate run by run, each with
+  its own profile; a cold run (`--fresh`) is followed by a warm run on the same profile.
+- **Baseline build:** master `2dd04a9` with only the harness changes above (`?assets=`, the marks, the CDN stats).
+
+### What the hosted load fetches (baseline)
+
+- **Cold, unthrottled:** 505–519 MiB in 696–849 requests before control, 1.3 GB in 2,363 requests by the time the
+  world settles. 283 MiB of the 519 are distinct; the rest is the same bytes fetched again.
+- **Cold, 100 Mbit/s:** 337 MiB before control (201 MiB distinct). At about 87 Mbit/s achieved, **the load is bound by
+  bytes**: login → controllable 28.7 s, navigation → controllable 31.3 s, settled at 89 s.
+- **Warm:** still 209 MiB before control and 586 MiB in all. The OPFS cache holds derived data, but Chrome's HTTP
+  cache doesn't serve the raw install's byte ranges again, so every raw read goes back to the network.
+- **The biggest items before control** (cold, 100 Mbit/s; sent / distinct):
+
+| File | Sent | Distinct | What reads it |
+|---|---:|---:|---|
+| packmaps/gameobjects.pkb | 85.6 MiB | 42.9 MiB | the GOB's 44 MB attribute tables, read whole by four parsers (HUD data, door models, abilities, creation) |
+| rezmap.ltb | 48.4 MiB | 6.4 MiB | the main thread and each of the 6 workers read the 6.7 MB index whole |
+| packmaps/interface_interlock_materials.pkb | 43.4 MiB | 29.3 MiB | HUD art and the interlock data |
+| packmaps/char_*.pkb | ~45 MiB | ~35 MiB | the select line-up and the NPCs at Mara |
+| packmaps/textures_5a, props, textures_5, … | ~50 MiB | ~25 MiB | the near sectors' builds in the workers |
+| rezmap.lta | 9.7 MiB | 9.7 MiB | the silhouette index, parsed from text in a worker |
+| packmaps/fx.pkb, zmisc_1.pkb | 16.7 MiB | 14.9 MiB | the combat FX pack, misc |
+
+- **Duplicates** come from the main thread and six workers each reading the same files, and from the 512 KB read
+  blocks (`HttpRangeFS`): a 20 KB record costs a 512 KB range.
+- **The raw data compresses well**, but byte ranges can't be sent compressed. Brotli (quality 6) on 8 MB samples:
+  the interlock materials 35x, the GOB tables 43x (44 MB → 1.0 MB), prefabs 17.7x, fx 10x, rezmap.ltb 8.5x, the
+  character packs 1.9x, textures 1.5x.
+
+### Step 1: prebuilt derived data for the asset workers (`&derived=<url>`)
+
+- **`tools/prebuild.ts`** (`npx vite-node tools/prebuild.ts -- --out <dir> [--world slums] [--preset medium]
+  [--around x,z --radius r] [--jobs 8]`) runs the asset workers' own job handler in Node and writes, for a world:
+  - every sector's exterior bundle at each tier of the preset, its silhouette, the textures they use (BC), the
+    silhouette index and the parsed sky (`sky-<env>`, `src/cache/value-pack.ts`);
+  - byte for byte what the browser's OPFS cache would hold, under the same keys (`v<CACHE_VERSION>-<install key>/`);
+  - a `.br` sibling of each entry and an `index.json` of the keys;
+  - nothing inside the repository (it refuses an `--out` there).
+- **Slums at medium:** 7,032 entries, 1,847 MiB raw, **376 MiB brotli** (bundles compress about 5x), built in 254 s
+  with 8 processes on this rig.
+- **The client:** `DerivedCache` (src/cache/opfs.ts) reads OPFS, then the host's prebuilt entry when its index lists
+  the key (a miss costs no request), and keeps what it fetched in OPFS. With prebuilt data the workers open the install
+  (rezmap.ltb, the material libraries) only when a job has to build from it (`createHandler({ lazy })`).
+- **What still reads the raw install:** the main thread (GOB, HUD, characters, combat data, nav, the .metr), interiors
+  and lightmaps (keyed by the camera cell), and HLOD clusters.
+
+**Provisional: in these runs only the page was throttled.** CDP's `Network.emulateNetworkConditions` is "Not
+supported" on dedicated workers and the harness swallowed the error, so the asset workers read at loopback speed in
+both builds. `perf-run.mjs` now throttles every target with one global `Network.emulateNetworkConditionsByRule` rule,
+saves each target's result (`throttled`), fails a run with an unthrottled target, and `--check-throttle` times 16 MiB on
+the page and in a worker (89.5 / 89.5 Mbit/s at `--down 100`). The timings below are to be replaced; the byte and
+request counts don't depend on the throttle.
+
+**Paired, 100 Mbit/s, 50 ms RTT (medians of 2):**
+
+| | Baseline | Prebuilt | Factor |
+|---|---:|---:|---:|
+| Login → controllable, cold | 35,480 ms | 20,213 ms | 1.8x |
+| Select → controllable, cold | 20,304 ms | 8,113 ms | 2.5x |
+| Navigation → controllable, cold | 44,145 ms | 23,643 ms | 1.9x |
+| MiB before control, cold | 347.6 | 195.9 (3.1 prebuilt) | 1.8x |
+| MiB until settled, cold | 1,020.7 | 675.5 | 1.5x |
+| Settled (from login), cold | 95.5 s | 75.6 s | 1.3x |
+| Login → controllable, warm | 20,097 ms | 20,500 ms | same |
+| MiB before control, warm | 229.3 | 189.9 | 1.2x |
+
+| run | select screen | controllable (from navigation) | select→controllable | settled (from login) | requests to control | MiB to control | raw MiB | prebuilt MiB | requests total | MiB total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B-cold1 | 14,195 | 50,005 | 20,752 | 95,975 | 434 | 324.5 | 324.5 | | 1,861 | 948.7 |
+| B-cold2 | 3,384 | 38,284 | 19,856 | 95,034 | 553 | 370.6 | 370.6 | | 2,153 | 1092.7 |
+| O-cold1 | 3,383 | 23,427 | 8,828 | 70,851 | 294 | 193.6 | 190.5 | 3.1 | 2,085 | 733.5 |
+| O-cold2 | 3,696 | 23,858 | 7,398 | 80,275 | 303 | 198.1 | 195.0 | 3.1 | 1,836 | 617.5 |
+| B-warm1 | 3,366 | 24,104 | 5,596 | 53,752 | 217 | 221.5 | 221.5 | | 1,227 | 676.7 |
+| B-warm2 | 2,334 | 21,405 | 6,419 | 43,191 | 242 | 237.1 | 237.1 | | 928 | 541.7 |
+| O-warm1 | 2,813 | 26,235 | 12,557 | 46,954 | 182 | 180.5 | 180.5 | | 494 | 398.2 |
+| O-warm2 | 2,153 | 19,461 | 7,062 | 43,542 | 178 | 199.2 | 199.2 | | 830 | 494.9 |
+
+- **Cold:** the near ring comes from the host in 105 requests and 3.1 MiB (it was ~50 MiB of raw reads). The world
+  opens 40–50 ms after the spawn (was 8–10 s: the workers' install open and builds competed for the link).
+- **What bounds it now: the main thread's raw reads.** Control waits for nav, and nav waits for the 4 nearest
+  sectors' .nav files and the door models (`objects.addSector`, which opens the GOB: 44 MB). Before the world, the
+  select line-up's avatars, the combat data and the HUD art load over the same link (the e2e's select check took
+  11–15 s of the login figure at 100 Mbit/s). About 190 MiB of raw reads remain before control, cold or warm.
+- **Warm is unchanged** for the same reason: those reads are byte ranges, which the HTTP cache doesn't serve again.
+- **Standing** (3 s here) isn't a frame-time measurement in these runs: in the prebuilt build the rest of the ring was
+  still streaming in after control.
+- **Reproduce:** build the bundle (`vite build --minify false`), `node tools/cdn-serve.mjs --port 5490 --derived
+  <prebuilt dir>`, `vite preview` on a free port, then `node --experimental-websocket tools/perf-run.mjs --cdn
+  https://127.0.0.1:5490 [--derived] --rtt 50 --down 100 --up 20 --query "stand=3&run=0" [--fresh]`.
+
 ## Next
 
 1. Nav for the first sectors in a worker or cache (the last main-thread step before control, 0.2–0.3 s), and the
@@ -980,3 +1097,6 @@ while running, with 66 hitches a minute.
 4. ~~Re-check the Claude browser pane (3072x2304) on the built bundle.~~ Done in frame round 1: the pane's hidden-page
    throttling (a plain page runs at 3 fps there too). The high-resolution cost itself is addressed by the resolution
    cap.
+5. Hosted load: serve the install in a browser layout (each record and loose file whole and compressed, sizes in a
+   manifest), so the main thread's raw reads are compressed, fetched once and cached; then the GOB tables, nav and
+   the .metr index as prebuilt derived data, and the login's round trips at 50–100 ms RTT.

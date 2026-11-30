@@ -35,6 +35,11 @@ export const DEFAULT_TIERS: TierParams[] = [
   { lodDistance: Infinity, propMinSize: Infinity },
 ];
 
+/** The exterior tiers a quality asks for (tier 1's prefab LOD switch follows its near distance). */
+export function tierParams(q: { near: number; lodBias: number }): TierParams[] {
+  return DEFAULT_TIERS.map((t, i) => (i === 1 ? { ...t, lodDistance: Math.round(q.near * q.lodBias) } : t));
+}
+
 /** Small LRU over parsed assets (prefabs and props are shared across many sectors). */
 export class Lru<K, V> {
   private m = new Map<K, V>();

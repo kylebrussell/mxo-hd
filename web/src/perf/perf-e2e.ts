@@ -105,6 +105,13 @@ export async function perfE2e(h: PerfHost) {
   const loadProf = new Sampler(10);
   h.setWindow(loadFrames);
   const t0 = performance.now();
+  // docs/PERF.md "Hosted load": with ?assets= on tools/cdn-serve.mjs, its request and byte counts when control came
+  const assets = p.get('assets');
+  const cdnStats = (): Promise<unknown> => assets ? fetch(new URL('/__stats', new URL(assets, location.href)), { cache: 'no-store' }).then((r) => r.json(), () => null) : Promise.resolve(null);
+  const cdnAtControl = (async () => {
+    while (!marks.firstFrame && performance.now() - t0 < 120000) await sleep(20);
+    return cdnStats();
+  })();
   await h.enter();
   const until = performance.now() + 60000;
   while (performance.now() < until) {
@@ -123,6 +130,9 @@ export async function perfE2e(h: PerfHost) {
     frames: { frameMs: lf.frameMs, longestFrameMs: lf.longestFrameMs, hitchesOver50: lf.hitchesOver50 },
     longFrames: loafSummary(loafsSince(login)), profile: await loadProf.stop(), memory: h.memory('perf loaded'), world: h.worldStats(), scene: h.scene(),
   };
+  // from the page's navigation (the bundle, WASM, the GPU device and the install's indexes come before the login click)
+  out.load.fromNavigationMs = Math.round(marks.firstFrame ?? NaN);
+  out.load.cdn = assets ? { atControl: await cdnAtControl, atSettled: await cdnStats() } : null;
   out.load.spawnAtMara = flat(h.feet(), MARA) < 150;
   out.load.releaseWait = (marks.worldSession ?? 0) - (marks.select ?? 0) > 1500;
   h.log(`perf: controllable after ${out.load.toControllableMs} ms, settled after ${out.load.toSettledMs} ms`);

@@ -35,8 +35,14 @@ function row(r) {
     runFrame99: p.run?.frameMs?.p99, runHitch: p.run?.hitchesPerMin, runLongest: p.run?.longestFrameMs,
     heapLoaded: p.load?.memory?.jsHeapMiB, heapRun: p.run?.memory?.jsHeapMiB, gpuLoaded: p.load?.memory?.gpu?.totalMiB, gpuRun: p.run?.memory?.gpu?.totalMiB,
     atMara: L.spawnAtMara,
+    // docs/PERF.md "Hosted load": from the page's navigation, and what the local CDN sent (tools/cdn-serve.mjs)
+    fromNav: L.fromNavigationMs, selectScreenFromNav: L.fromNavigationMs != null && m.selectScreen != null && m.firstFrame != null ? L.fromNavigationMs - (m.firstFrame - m.selectScreen) : null,
+    cdnReqControl: cdnSum(L.cdn?.atControl, 'requests'), cdnMiBControl: cdnSum(L.cdn?.atControl, 'bytes') / 1048576 || null,
+    cdnRawMiBControl: (L.cdn?.atControl?.byRoute?.install?.bytes ?? 0) / 1048576 || null, cdnDerivedMiBControl: (L.cdn?.atControl?.byRoute?.derived?.bytes ?? 0) / 1048576 || null,
+    cdnReqTotal: cdnSum(r.cdn, 'requests'), cdnMiBTotal: cdnSum(r.cdn, 'bytes') / 1048576 || null, machineCpu: r.machineCpu?.mean,
   };
 }
+function cdnSum(s, k) { return s?.byRoute ? Object.values(s.byRoute).reduce((a, v) => a + v[k], 0) : null; }
 const rows = runs.map(row);
 const groups = new Map();
 for (const r of rows) { const g = r.label.replace(/\d+$/, ''); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
@@ -57,6 +63,11 @@ table('Load (ms after the login click; phases in ms)', [
   ['controllable', 'controllable'], ['without dev looks', 'controllableNoHarness'], ['dev looks wait', 'devLooks'], ['settled', 'settled'], ['select→controllable', 'selectToControllable'],
   ['spawn→world created', 'pool'], ['world ready', 'ready'], ['nav (from cooked)', 'nav'], ['ready→first frame', 'tail'],
   ['long frames total', 'loadLongMs'], ['blocking', 'loadBlockingMs'], ['longest frame', 'loadLongest'],
+]);
+if (rows.some((r) => r.cdnReqTotal != null)) table('Hosted load (ms from the page\'s navigation; what the CDN sent, MiB)', [
+  ['select screen', 'selectScreenFromNav'], ['controllable', 'fromNav'], ['select→controllable', 'selectToControllable'], ['settled (from login)', 'settled'],
+  ['requests to control', 'cdnReqControl'], ['MiB to control', 'cdnMiBControl', r1], ['raw MiB', 'cdnRawMiBControl', r1], ['prebuilt MiB', 'cdnDerivedMiBControl', r1],
+  ['requests total', 'cdnReqTotal'], ['MiB total', 'cdnMiBTotal', r1], ['machine CPU %', 'machineCpu', r1],
 ]);
 table('Standing at Mara (ms per frame; fps uncapped when the run was)', [
   ['fps p50', 'standFps50', r1], ['fps 1% low', 'standFps1', r1],

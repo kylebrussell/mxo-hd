@@ -15,9 +15,18 @@
  * one (Emulation.setDeviceMetricsOverride's deviceScaleFactor) changes devicePixelRatio but not ResizeObserver's
  * device-pixel-content-box, so the canvas would stay at CSS size. --throttle N slows the page's main
  * thread N times (CDP Emulation.setCPUThrottlingRate) to model a laptop CPU; workers and the GPU are not slowed.
+ *
+ * docs/PERF.md "Hosted load":
+ *   --cdn https://127.0.0.1:5390   read the install from tools/cdn-serve.mjs (adds &assets=<cdn>/install/, trusts its
+ *                                  certificate by SPKI, resets and saves its request / byte counts)
+ *   --derived                      also read the prebuilt derived data from <cdn>/derived/ (tools/prebuild.ts output,
+ *                                  served by cdn-serve.mjs --derived <dir>)
+ *   --rtt <ms> --down <Mbit/s> [--up <Mbit/s>]   CDP network throttling on the page and every worker it starts
+ *   --cpu <rate>                   CDP CPU throttling (4 = a quarter of this machine's speed), page and workers
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir, cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => {
@@ -33,7 +42,15 @@ const dpr = Number(args.dpr ?? 1);
 const throttle = Number(args.throttle ?? 1);
 const chrome = args.chrome ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = Number(args.port ?? 9333);
-const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${args.query ? '&' + args.query : ''}`;
+const cdn = typeof args.cdn === 'string' ? args.cdn.replace(/\/+$/, '') : null;
+const query = `${args.e2e === 'none' ? 'offline=1' : 'e2e=' + (args.e2e ?? 'perf')}&preset=${args.preset ?? 'medium'}&splash=0${args.uncapped ? '&uncapped=1' : ''}${cdn ? '&assets=' + encodeURIComponent(cdn + '/install/') : ''}${cdn && args.derived ? '&derived=' + encodeURIComponent(cdn + '/derived/') : ''}${args.query ? '&' + args.query : ''}`;
+// the harness's own requests to the local CDN (stats) accept its self-signed certificate
+if (cdn) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+const spki = cdn ? readFileSync(join(tmpdir(), 'mxo-web-perf', 'cert', 'spki.txt'), 'utf8').trim() : null;
+// One global rule (empty urlPattern) for every target: the page's and the workers' requests share one link.
+// Network.emulateNetworkConditionsByRule, because the older emulateNetworkConditions is "Not supported" on workers.
+const net = args.rtt || args.down ? { latency: Number(args.rtt ?? 0), downloadThroughput: args.down ? Number(args.down) * 1e6 / 8 : -1, uploadThroughput: args.up ? Number(args.up) * 1e6 / 8 : (args.down ? Number(args.down) * 1e6 / 8 : -1) } : null;
+const cpuRate = args.cpu ? Number(args.cpu) : 0;
 mkdirSync(out, { recursive: true });
 // --delay <s>: wait first (the server holds a character 30 s after its last session's UDP: docs/SESSION.md)
 if (args.delay) await new Promise((r) => setTimeout(r, Number(args.delay) * 1000));
@@ -45,6 +62,7 @@ const proc = spawn(chrome, [
   '--disable-backgrounding-occluded-windows', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist',
   '--enable-precise-memory-info',
   ...(dpr !== 1 ? [`--force-device-scale-factor=${dpr}`] : []),
+  ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : []),
   // --uncapped: no vsync and no frame-rate limit, so frames run as fast as the CPU and GPU allow (real fps; draw-distance costs show)
   ...(args.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []),
   // --chromeflag <flag>: one more Chrome switch for an experiment (e.g. a Dawn feature)
@@ -52,6 +70,13 @@ const proc = spawn(chrome, [
   'about:blank',
 ], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The machine's CPU load while the run plays (every core, every process): other agents' work shows in the numbers,
+// so each run records it (mean and max of 2 s samples, %).
+const cpuTimes = () => cpus().reduce((a, c) => { const t = c.times; a.busy += t.user + t.nice + t.sys + t.irq; a.all += t.user + t.nice + t.sys + t.irq + t.idle; return a; }, { busy: 0, all: 0 });
+const cpuLoad = { samples: [] };
+let cpuLast = cpuTimes();
+const cpuTimer = setInterval(() => { const n = cpuTimes(); cpuLoad.samples.push(+(100 * (n.busy - cpuLast.busy) / Math.max(1, n.all - cpuLast.all)).toFixed(1)); cpuLast = n; }, 2000);
+const machineCpu = () => { const s = cpuLoad.samples; return s.length ? { mean: +(s.reduce((a, b) => a + b, 0) / s.length).toFixed(1), max: Math.max(...s), samples: s.length } : null; };
 
 async function json(path, method = 'GET') {
   for (let i = 0; i < 100; i++) {
@@ -72,7 +97,8 @@ function cdp(url) {
     else for (const l of listeners) l(m);
   };
   return new Promise((ok) => ws.onopen = () => ok({
-    send: (method, params = {}) => new Promise((resolve, reject) => { const i = ++id; waits.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params })); }),
+    // sessionId: a flattened child target (a worker attached by Target.setAutoAttach)
+    send: (method, params = {}, sessionId) => new Promise((resolve, reject) => { const i = ++id; waits.set(i, { resolve, reject }); ws.send(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) })); }),
     on: (f) => listeners.push(f),
     close: () => ws.close(),
   }));
@@ -93,6 +119,33 @@ try {
   await c.send('Log.enable').catch(() => null);
   await c.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: dpr !== 1 ? 0 : 1, mobile: false });
   if (throttle > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: throttle });
+  // docs/PERF.md "Hosted load": the same network and CPU throttling on the page and on each worker before it runs
+  // every target's throttling result, saved with the run; a target left unthrottled fails the run (below)
+  const throttled = [];
+  const throttleTarget = async (sessionId, type = 'page') => {
+    if (net) {
+      await c.send('Network.enable', {}, sessionId).catch(() => null);
+      const ok = await c.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [{ urlPattern: '', ...net }] }, sessionId).then(() => true, (e) => { console.error(`network throttle (${type}):`, e.message); return false; });
+      throttled.push({ type, network: ok });
+    }
+    if (cpuRate > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: cpuRate }, sessionId).catch((e) => sessionId ? null : console.error('cpu throttle:', e.message));
+  };
+  const workers = [];
+  if (net || cpuRate > 1) {
+    c.on((m) => {
+      if (m.method !== 'Target.attachedToTarget') return;
+      const sid = m.params.sessionId;
+      workers.push(m.params.targetInfo.type);
+      void (async () => {
+        await throttleTarget(sid, m.params.targetInfo.type);
+        await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => null);
+        await c.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => null);
+      })();
+    });
+    await throttleTarget();
+    await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  }
+  if (cdn) await fetch(cdn + '/__stats', { method: 'POST' }).catch((e) => console.error('cdn stats:', e.message));
   const traceChunks = [];
   let traceDone = null;
   if (args.trace) {
@@ -101,6 +154,27 @@ try {
       transferMode: 'ReportEvents',
       traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'v8.execute', 'blink.user_timing', 'gpu', 'disabled-by-default-v8.cpu_profiler', 'loading', 'latencyInfo'] },
     });
+  }
+  // --check-throttle: no e2e; time the same 16 MiB range of the CDN's install on the page and in a worker, to show
+  // that both are throttled (a worker at loopback speed means its requests escape the emulated link)
+  if (args['check-throttle'] && cdn) {
+    await c.send('Page.navigate', { url: `${cdn}/__stats` });
+    await sleep(1500);
+    const expr = `(async () => {
+      const url = ${JSON.stringify(cdn + '/install/packmaps/gameobjects.pkb')}, n = 16 << 20;
+      const job = 'const f = async (u, n, k) => { const t = performance.now(); const r = await fetch(u + "?k=" + k, { headers: { Range: "bytes=0-" + (n - 1) }, cache: "no-store" }); const b = await r.arrayBuffer(); return { ms: Math.round(performance.now() - t), bytes: b.byteLength }; };';
+      const page = await (new Function('return (async () => { ' + job + ' return f; })()'))().then((f) => f(url, n, 'page'));
+      const w = new Worker(URL.createObjectURL(new Blob([job + ' onmessage = async (e) => postMessage(await f(e.data.url, e.data.n, "worker"));'], { type: 'text/javascript' })));
+      const worker = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.postMessage({ url, n }); });
+      return JSON.stringify({ page, worker, pageMbit: +(page.bytes * 8 / page.ms / 1000).toFixed(1), workerMbit: +(worker.bytes * 8 / worker.ms / 1000).toFixed(1) });
+    })()`;
+    const r = await c.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    console.log(`throttle check: ${r.result?.value ?? JSON.stringify(r.exceptionDetails ?? r)}; targets ${JSON.stringify(throttled)}`);
+    await c.send('Browser.close').catch(() => null);
+    c.close();
+    await sleep(500);
+    try { proc.kill(); } catch { /* gone */ }
+    process.exit(throttled.every((t) => t.network) ? 0 : 1);
   }
   const t0 = Date.now();
   await c.send('Page.navigate', { url: `${base}/play.html?${query}` });
@@ -123,13 +197,18 @@ try {
     await done;
     writeFileSync(join(out, `${label}.trace.json`), JSON.stringify({ traceEvents: traceChunks }));
   }
-  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, dpr, throttle, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
+  const cdnStats = cdn ? await fetch(cdn + '/__stats?log=1').then((r) => r.json()).catch(() => null) : null;
+  const unthrottled = throttled.filter((t) => !t.network);
+  if (unthrottled.length) { console.error(`${label}: ${unthrottled.length} of ${throttled.length} targets NOT throttled (${unthrottled.map((t) => t.type).join(', ')})`); exitCode = 1; }
+  clearInterval(cpuTimer);
+  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, dpr, throttle, net, cpuRate, workers, throttled, machineCpu: machineCpu(), cdn: cdnStats, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
   if (!result) { console.error(`${label}: no result in ${limit / 1000} s`); exitCode = 1; }
   else {
     const p = result.perf ?? {};
     const L = p.load ?? {};
     const f = (w) => w ? `fps p50/p1 ${w.fpsP50}/${w.fpsP1}, frame p50/p95/p99 ${w.frameMs.p50}/${w.frameMs.p95}/${w.frameMs.p99} ms, cpu p95 ${w.cpuMs.p95}, gpu p95 ${w.gpuMs?.p95 ?? '?'}, hitches ${w.hitchesPerMin}/min, longest ${w.longestFrameMs} ms` : '-';
-    console.log(`${label}: pass ${result.pass} ${result.error ?? ''}\n  load: controllable ${L.toControllableMs} ms, settled ${L.toSettledMs} ms\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}`);
+    const kb = (s) => s ? Object.entries(s.byRoute).map(([k, v]) => `${k} ${v.requests} req ${(v.bytes / 1048576).toFixed(1)} MiB`).join(', ') : '-';
+    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}`);
   }
   await c.send('Browser.close').catch(() => null);
   c.close();
@@ -139,4 +218,5 @@ try {
   await sleep(500);
   try { proc.kill(); } catch { /* gone */ }
 }
+clearInterval(cpuTimer);
 process.exit(exitCode);

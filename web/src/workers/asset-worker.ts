@@ -5,25 +5,22 @@
 import { DirectoryHandleFS, HttpRangeFS, InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
 import { FileListFS } from '../platform/filelist-fs';
-import { DerivedCache, fingerprint } from '../cache/opfs';
+import { DerivedCache, installKey } from '../cache/opfs';
 import { Handler, createHandler } from './handler';
 import type { FromWorker, InitOptions, ToWorker } from './protocol';
 
 let handler: Promise<Handler> | undefined;
 
-export async function installKey(fs: InstallFS): Promise<string> {
-  const src = await fs.open('rezmap.ltb');
-  const head = await src.read(0, Math.min(src.size, 1 << 16));
-  return fingerprint(head) + '-' + src.size.toString(16);
-}
+export { installKey };
 
 async function init(o: InitOptions): Promise<Handler> {
   const fs: InstallFS = o.source.kind === 'http' ? new HttpRangeFS(o.source.base) : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([
     MxoWasm.load().catch(() => null),
-    o.cache ? installKey(fs).then((k) => DerivedCache.open(k)).catch(() => null) : Promise.resolve(null),
+    o.cache ? installKey(fs).then((k) => DerivedCache.open(k, o.derived)).catch(() => null) : Promise.resolve(null),
   ]);
-  return createHandler({ fs, supportsBC: o.supportsBC, wasm, cache });
+  // docs/PERF.md "Hosted load": with prebuilt data the install's indexes are read only when a job has to build
+  return createHandler({ fs, supportsBC: o.supportsBC, wasm, cache, lazy: !!o.derived });
 }
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as any).postMessage(m, transfer);
