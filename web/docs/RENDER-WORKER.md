@@ -151,3 +151,29 @@ the time from the main-thread frame to the worker's submit (`frameToSubmitMs`) t
 Coordination: play.ts changes stay narrow (the backend calls and the start-up decision). The load-time agent is
 moving load-time parsing into workers; the asset executor and install reader move with the world in step 2 and are
 opened through one function both sides share.
+
+## Step 1: the seam (2026-11-30)
+
+- `src/render/backend.ts`: `RenderBackend` and the main-thread `LocalBackend`. play.ts's `drawFrame` now makes one
+  call, `backend.frame(...)`: doors and booths, world streaming, the combat hook (between streaming and the render, as
+  before), the render, and the nameplate occlusion test, each timed into the same `frameParts`. The nameplates'
+  view-projection, `tick()`'s GPU wait and the perf window's GPU and per-drawable numbers come from the backend too.
+- `renderWorkerSupport()`: the feature detection (transferControlToOffscreen, then a probe worker that gets a device
+  and configures an OffscreenCanvas `webgpu` context). `&workerprobe=1` runs it and logs the answer; headless Chrome
+  here says "supported".
+- Not through the seam yet: the combat mount (FX drawable, its UI's projection), items, social, the select lineup and
+  the character preview still take the renderer or the avatars directly. Step 3 moves them.
+- **No cost** (master `0a36558` against this; 4x throttle, Mara, high; three alternating loads each, 5 blocks of 60
+  directly drawn frames per load; machine 62–83% loaded): CPU per frame median 22.27 ms (16.1–28.2) on master,
+  21.15 ms (14.4–26.7) with the seam; per frame the same 27 render passes, 26.2–26.4 `writeBuffer`s and 301–326
+  `drawIndexed`. The perf e2e passes (load, standing, route) with the same console messages as master.
+
+**What stays on the main thread and caps the gain** (from the 4x trace above, per frame; follow-up candidates):
+
+| Main-thread cost | ms per frame | Where it comes from | Candidate |
+|---|---:|---|---|
+| Paint, layerize, commit and pre-paint of the DOM | 5.6 (paint 2.7, layerize 1.6, commit 0.9, pre-paint 0.3) | something repaints every frame (style recalculation touches only ~7 elements and layout ~1 object a frame); moving nameplates and HUD pieces on their own layers | nameplates drawn into one canvas (or by the renderer) instead of ~6–25 transformed DOM elements; HUD updates that repaint only when a value changes |
+| Promise continuations | 3.4 + URL loads ~1.1 | GPU readbacks (the timestamp query's `mapAsync` every frame, the nameplate occlusion readback), fetches | in worker mode the readbacks move with the renderer; on the main path, read timestamps every few frames |
+| Garbage collection | 1.6 (minor 0.7, scavenger 0.6, major 0.3) | per-frame allocations: `drawEntities`' map and plate objects, the plate anchor list, `[...drawables].sort`, per-frame `Float32Array`s | reuse the per-frame maps and arrays |
+| Timers | 3.6 | the HUD's 250 ms timer, the props refresh timer, the debug readout | the HUD timer's work only when values change |
+| Style and layout | 0.9 | as above | — |

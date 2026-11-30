@@ -1465,3 +1465,8 @@ toggles the path every 60 directly drawn frames, 8 times, at Mara on high.
   shown made no difference there (same-page: 3.62 vs 3.62 and 3.71 vs 3.23 ms): its cost is per shown sector
   (visibility, bundle checks, the blended and decal lists), so a merged scene recording needs GPU culling to keep
   per-batch culling. That's next.
+
+## Frame round 6: the renderer in a worker, step 1 (2026-11-30)
+
+The plan, the browser support, the measured split (about 80% of `frame()` and the GPU readbacks would move; the DOM
+HUD's paint, timers and GC stay) and this step's no-cost measurement are in docs/RENDER-WORKER.md.
