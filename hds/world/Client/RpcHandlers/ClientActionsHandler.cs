@@ -70,12 +70,12 @@ namespace hds
         /// </summary>
         public static void Stuck(WorldClient client, byte[] body, double now)
         {
-            if (body == null || body.Length != 0) return;
+            if (client?.playerData == null || body == null || body.Length != 0) return;
             var data = client.playerData;
             string refusal = data.DistrictIsLA() ? "You are already in the Loading Area. Choose a known hardline to return to the city." :
                 data.isDead || data.duelDeath ? "Use Reconstruct to return to the Loading Area." :
                 !data.getOnWorld() || data.worldChangePending || data.waitForRPCShutDown || data.isJackoutInProgress ? "You are already leaving this area." :
-                CombatManager.GetHandler(client).isCombatRunning ? "You cannot use /stuck while in combat." : null;
+                data.duelId != 0 || CombatManager.GetHandler(client).isCombatRunning ? "You cannot use /stuck while in combat." : null;
             uint character = data.getCharID();
             if (refusal == null)
                 lock (lastStuck)
@@ -102,7 +102,11 @@ namespace hds
 
         public static void Afk(WorldClient client, byte[] body)
         {
-            if (body?.Length != 1 || body[0] > 1) return;
+            if (client?.playerData == null || client.playerInstance == null || body?.Length != 1 || body[0] > 1 ||
+                !client.playerData.getOnWorld() || client.playerData.DistrictIsLA() || client.playerData.worldChangePending)
+            {
+                return;
+            }
             client.playerInstance.AFK.setValue(body[0]);
             client.messageQueue.addObjectMessage(PlayerViewAttributes.BuildSelf((47, new[] { body[0] })), false);
             PvpFlag.ToWatchers(client, PlayerViewAttributes.Build((35, new[] { body[0] })));

@@ -103,6 +103,11 @@ namespace hds
 
         public void sendWhereami(WorldClient client, byte[] xPos, byte[] yPos, byte[] zPos)
         {
+            WorldClient target = client ?? Store.currentClient;
+            if (target == null)
+            {
+                return;
+            }
             PacketContent pak = new PacketContent();
             pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_CHAT_WHEREAMI_RESPONSE, 0);
             pak.AddByteArray(xPos);
@@ -111,7 +116,8 @@ namespace hds
             pak.AddByte(0x07);
             pak.AddByte(0x01);
             pak.AddByte(0x00);
-            Store.currentClient.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            target.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            target.FlushQueue();
         }
     }
 }

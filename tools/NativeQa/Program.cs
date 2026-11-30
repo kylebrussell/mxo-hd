@@ -570,6 +570,8 @@ try
                     result = await NativeQa.Modes.DuelChallengeParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.ChatChannelParityMode && action == "chat-parity")
                     result = await NativeQa.Modes.ChatChannelParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.PvpPresenceParityMode && action == "pvp-presence")
+                    result = await NativeQa.Modes.PvpPresenceParityMode.SendActionAsync(actor, q);
                 else if (action == "move")
                 {
                     var bytes = new List<byte>(WireFormat.FromHex("02 00 01 08"));
