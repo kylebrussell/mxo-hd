@@ -52,6 +52,7 @@ namespace hds
         {
             EmoteHandler.ClearEmoteStance(player);
             TeleportHandler.CancelEmergencyJackout(player, notify: true);
+            TradeHandler.Abort(player, "Trade cancelled: a participant was defeated.");
             Play(player, Prone, Idle, NoAbility);
         }
         public static void Stand(WorldClient player) => Play(player, Standing, Idle, NoAbility);

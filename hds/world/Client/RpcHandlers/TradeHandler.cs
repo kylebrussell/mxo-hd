@@ -20,6 +20,20 @@ namespace hds
 
         private static readonly object TradeLock = new object();
         private static readonly Dictionary<WorldClient, TradeSession> Sessions = new Dictionary<WorldClient, TradeSession>();
+        private static int activeSessionCount;
+
+        internal static int ActiveSessionCount => System.Threading.Volatile.Read(ref activeSessionCount);
+
+        private static bool IsDead(WorldClient client) => client.playerData.isDead || client.playerData.duelDeath;
+
+        private static bool IsInWorld(WorldClient client) =>
+            client != null && client.Alive && client.playerData != null &&
+            client.playerData.getOnWorld() && !client.playerData.DistrictIsLA() &&
+            !client.playerData.worldChangePending && !client.playerData.waitForRPCShutDown;
+
+        private static bool SameDistrictAndInRange(WorldClient a, WorldClient b) =>
+            a.playerData.getDistrictId() == b.playerData.getDistrictId() &&
+            DistanceMetres(a, b) <= MaxDistanceMetres;
 
         /// <summary>The dev command's server-side partner (no client behind it); only real players get records.</summary>
         public const string BotName = "TradeBot";
@@ -110,6 +124,7 @@ namespace hds
                 session.TargetOffer.Info = BotInfo;
                 session.TargetOffer.Items[0] = new TradeItem { Slot = 0, Goid = BotItem, Purity = 0, Quantity = 1 };
                 Sessions[client] = session;
+                System.Threading.Volatile.Write(ref activeSessionCount, Sessions.Count);
                 Send(client, TradePackets.BuildOffered(BotName, BotInfo, BotItem, TradePackets.Descriptor(0, 1), 1));
                 Send(client, TradePackets.BuildAcceptanceRefresh());
                 Output.WriteDebugLog("[TRADE] Session open: " + NameOf(client) + " with " + BotName);
@@ -135,13 +150,13 @@ namespace hds
                 TradeItem item = null;
                 UInt32 refusal = 0;
 
-                if (client.playerData.isDead) refusal = TradePackets.RequestDead;
-                else if (target == null) refusal = TradePackets.RequestNotAPlayer;
-                else if (target.playerData.isDead) refusal = TradePackets.RequestDead;
+                if (IsDead(client)) refusal = TradePackets.RequestDead;
+                else if (!IsInWorld(client) || target == null || !IsInWorld(target)) refusal = TradePackets.RequestNotAPlayer;
+                else if (IsDead(target)) refusal = TradePackets.RequestDead;
                 else if (IgnoreFilter.Ignores(target, client)) refusal = TradePackets.RequestInProgress;
                 else if (Sessions.ContainsKey(client) || Sessions.ContainsKey(target)) refusal = TradePackets.RequestInProgress;
                 else if (InCombat(client) || InCombat(target)) refusal = TradePackets.RequestInCombat;
-                else if (DistanceMetres(client, target) > MaxDistanceMetres) refusal = TradePackets.RequestTooFar;
+                else if (!SameDistrictAndInRange(client, target)) refusal = TradePackets.RequestTooFar;
                 else if (request.Info > client.playerData.getInfo()) refusal = TradePackets.RequestNoSuchItem;
                 else if (request.Slot != TradePackets.NoSlot) item = ReadItem(client, request.Slot, request.ItemQuantity, out refusal);
 
@@ -165,6 +180,7 @@ namespace hds
                 }
                 Sessions[client] = session;
                 Sessions[target] = session;
+                System.Threading.Volatile.Write(ref activeSessionCount, Sessions.Count);
 
                 Send(client, TradePackets.BuildRequestResult(targetName, TradePackets.RequestOk, request.Info, request.Slot, request.ItemQuantity));
                 Send(target, TradePackets.BuildOffered(NameOf(client), request.Info, classData, instanceData, quantity));
@@ -194,6 +210,16 @@ namespace hds
                 }
                 WorldClient partner = session.PartnerOf(client);
                 TradeOffer offer = session.OfferOf(client);
+
+                if (change.Action != TradeRequests.ActionCancel)
+                {
+                    string invalidReason = ValidateActiveSession(client, partner);
+                    if (invalidReason != null)
+                    {
+                        AbortSessionLocked(session, invalidReason);
+                        return;
+                    }
+                }
 
                 switch (change.Action)
                 {
@@ -340,6 +366,56 @@ namespace hds
             {
                 Sessions.Remove(session.Target);
             }
+            System.Threading.Volatile.Write(ref activeSessionCount, Sessions.Count);
+        }
+
+        private static string ValidateActiveSession(WorldClient client, WorldClient partner)
+        {
+            if (IsDead(client) || (partner != null && IsDead(partner)))
+                return "Trade cancelled: a participant was defeated.";
+            if (InCombat(client) || (partner != null && InCombat(partner)))
+                return "Trade cancelled: a participant entered combat.";
+            if (!IsInWorld(client) || (partner != null && !IsInWorld(partner)))
+                return "Trade cancelled: your partner is gone.";
+            if (partner != null && !SameDistrictAndInRange(client, partner))
+                return "Trade cancelled: you are too far apart.";
+            return null;
+        }
+
+        private static void AbortSessionLocked(TradeSession session, string reason)
+        {
+            End(session);
+            Output.WriteDebugLog("[TRADE] Aborted: " + (reason ?? "session ended"));
+            foreach (WorldClient side in new[] { session.Requester, session.Target })
+            {
+                if (side == null || !side.Alive || side.playerData == null || !side.playerData.getOnWorld())
+                    continue;
+                if (!string.IsNullOrEmpty(reason))
+                {
+                    new ServerPackets().sendSystemChatMessage(side, reason, "SYSTEM");
+                }
+                Send(side, TradePackets.BuildStatus(TradePackets.StatusAborted));
+            }
+        }
+
+        /// <summary>Cancels an active player-to-player trade if movement carried the participants beyond <see cref="MaxDistanceMetres"/>.</summary>
+        public static void OnPositionChanged(WorldClient client)
+        {
+            if (client == null || System.Threading.Volatile.Read(ref activeSessionCount) == 0)
+                return;
+
+            lock (TradeLock)
+            {
+                if (!Sessions.TryGetValue(client, out TradeSession session))
+                    return;
+                WorldClient partner = session.PartnerOf(client);
+                if (partner == null)
+                    return;
+                if (!SameDistrictAndInRange(client, partner))
+                {
+                    AbortSessionLocked(session, "Trade cancelled: you are too far apart.");
+                }
+            }
         }
 
         /// <summary>Both accepted: commit the exchange before publishing assets or completion.</summary>
@@ -391,23 +467,20 @@ namespace hds
             Send(client, TradePackets.BuildStatus(TradePackets.StatusComplete, given, received, receipt.InfoChange));
         }
 
-        /// <summary>This player is leaving (disconnect, Loading Area, world reload, death): the trade ends for both.</summary>
-        public static void Abort(WorldClient client)
+        /// <summary>This player is leaving (disconnect, Loading Area, world reload, combat, death): the trade ends for both.</summary>
+        public static void Abort(WorldClient client, string reason = null)
         {
+            if (client == null) return;
             lock (TradeLock)
             {
                 if (!Sessions.TryGetValue(client, out TradeSession session))
                 {
                     return;
                 }
-                End(session);
-                Output.WriteDebugLog("[TRADE] Aborted: " + NameOf(client) + " left");
-                WorldClient partner = session.PartnerOf(client);
-                if (partner != null)
-                {
-                    new ServerPackets().sendSystemChatMessage(partner, "Trade cancelled: your partner is gone.", "SYSTEM");
-                    Send(partner, TradePackets.BuildStatus(TradePackets.StatusAborted));
-                }
+                string message = reason ?? (client.Alive && client.playerData != null && client.playerData.getOnWorld()
+                    ? "Trade cancelled."
+                    : "Trade cancelled: your partner is gone.");
+                AbortSessionLocked(session, message);
             }
         }
     }
