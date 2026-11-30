@@ -27,7 +27,8 @@ public class HeadlessWorldSessionThreadTests
         IPEndPoint? client = null;
         Assert.Equal(16, server.Receive(ref client).Length);
 
-        using var release = new ManualResetEventSlim();
+        // Not disposed: blockers still queued when the test ends wait on it after it returns.
+        var release = new ManualResetEventSlim();
         ThreadPool.GetMinThreads(out int minWorkers, out _);
         int blockers = minWorkers + 64; // More than the pool can inject during the test.
         for (int i = 0; i < blockers; i++)
