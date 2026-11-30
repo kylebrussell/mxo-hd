@@ -528,6 +528,7 @@ public static partial class Scenarios
         new Scenario("mission-arrivals-and-escort-to-object", MissionArrivalsAndEscortToObject, StillNpcs),
         new Scenario("mission-waves-sides-and-timers", MissionWavesSidesAndTimers, StillNpcs, "encounter-runtime.xml"),
         new Scenario("mission-arrival-navmesh", MissionArrivalNavmesh, StillNpcs, "arrival-navmesh.xml"),
+        new Scenario("mission-npc-approach", MissionNpcApproachScenario, MissionNpcApproachEnvironment, "mission-npc-approach.xml"),
         new Scenario("mission-next-area-no-npc-site", c => NextAreaRefusal(c, NoNpcSite),
             NextAreaRefusalEnvironment, "next-area-no-site.xml"),
         new Scenario("mission-next-area-no-street-site", c => NextAreaRefusal(c, NoStreetSite),

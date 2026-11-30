@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-only mission for the dev ?missionnpc approach: a friendly to talk to, then a hostile to kill, on a generated floor. -->
+<mission id="399913" title="Npc Approach Fixture" description="Exercise the dev mission NPC approach."
+         plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="1" info="1">
+  <npc id="1" handle="Guide" type="FRIENDLY" at="1" rsi="a8060090" />
+  <npc id="2" handle="Target" type="HOSTILE" at="1" rsi="ec020058" attacksOnSight="0" />
+  <phase site="Normal" enemy="Machines" enemies="0">
+    <briefing>Npc approach fixture.</briefing>
+    <objective goal="1" text="Talk to the guide" type="Talk" npc="1" />
+    <objective goal="2" text="Kill the target" type="Defeat" npc="2" after="1" />
+  </phase>
+  <finish>Npc approach fixture completed.</finish>
+</mission>
