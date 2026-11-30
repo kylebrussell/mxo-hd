@@ -1031,7 +1031,7 @@ window; `T4-base-1`, machine at 45% load):
 | A settled animation player (no clip, a one-shot held at its last frame, or speed 0: closed and opened doors, booths) skips re-posing; GPU uploads check a pose version before comparing palettes | character/animation.ts `poseVersion` / `isSettled`, render/skinned.ts |
 | Nameplates write each style only when its value changes (position to 0.1 px, opacity to 1/100) and reuse their projection scratch | game/nameplates.ts |
 | `sectorAt` checks its last hit first (it was a linear scan of every sector, asked every frame) | play.ts |
-| Harness: `partsMeanMs` (mean CPU per frame part over all frames) and the machine's CPU load per run (`machineLoad`), because the rig is shared | perf/perf.ts, tools/perf-run.mjs |
+| Harness: `partsMeanMs` (mean CPU per frame part over all frames). The machine's CPU load per run (`machineCpu`) came with #1359 | perf/perf.ts |
 
 **Measured.** The machine was shared with other agents and its load moved between 45% and 89% during the series, so
 the deterministic counts come first.
