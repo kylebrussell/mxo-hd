@@ -1281,6 +1281,56 @@ the install laid out for the browser, as whole files:
   ring is shown about 1.8 s after that; nav takes 1.4 s from the elevators file, as a chain of record reads, one after another per sector.
   Before the select screen: the page's boot and install open, about 2.4 s from navigation.
 
+### Step 3: fewer serial round trips before control
+
+- **A sector's records asked for together** (play.ts `sectorReads`, objects.ts `addSector`): the .nav, .sidi, .sid
+  and .sidgo of each of the 4 nearest sectors were read one after another (six round trips, the .sidi twice); now
+  they are requested at once and each read once, then the interiors the .sidi places.
+- **An empty derived entry means "not in the install"** (workers/handler.ts): a texture the install lacks (or that
+  doesn't decode) is written as an empty entry, by the browser and by tools/prebuild.ts, so a worker with prebuilt
+  data doesn't open the whole install to find out. Near Mara one ring texture (`2800005b`) is missing from the install.
+- **`MXO_PROXY_RTT_MS`** (proxy/BrowserSession.cs, dev harness, off unless set): the browser↔proxy link as a pipe,
+  half a round trip each way (frames stamped on arrival and released in order when due, by one reader and one
+  writer) plus one more for the WebSocket's connect.
+
+**Same rotation as step 2** (round 4: `P2` = step 2, `P3` = this step; prebuilt data without empty entries), medians
+of 3, 100 Mbit/s, 50 ms RTT, every target throttled, machine at 86–99% CPU:
+
+| | Step 2 | Step 3 | Factor |
+|---|---:|---:|---:|
+| Nav (from the elevators file to nav), cold | 1,443 ms | 844 ms | 1.7x |
+| Nav, warm | 406 ms | 144 ms | 2.8x |
+| Select → controllable, cold | 2,537 ms | 2,577 ms | same: the near ring (1.8–2.0 s after the world opens) bounds it |
+| Select → controllable, warm | 1,014 ms | 866 ms | 1.2x |
+| Login → controllable, warm | 2,689 ms | 2,373 ms | 1.1x |
+
+**With the empty entry in the prebuilt data** (both builds read it; `T2`/`T3` = step 2/3, cold, 3 back-to-back pairs):
+select → controllable 2,921 vs 3,155 ms and world ready 2,223 vs 1,998 ms, within the noise of a machine at
+88–100% CPU. Nav cold 2,061 → 1,070 ms again. No measurable gain on control from the empty entry in these runs.
+
+**Login over a 100 ms link** (`MXO_PROXY_RTT_MS=100` and `--rtt 100` for HTTP, against the same build with no proxy
+delay; step 3; 2 pairs each):
+
+| Phase (ms) | proxy 0 ms | proxy 100 ms |
+|---|---:|---:|
+| login click → connected | 107–109 | 190–674 |
+| connected → auth reply | 25–43 | 196–209 |
+| select → world session | 267–308 | 363–389 |
+| world index → self spawn (05 sent, the creation back) | 190–217 | 226–286 |
+| Select → controllable, warm | 1,019–1,074 | 896–1,138 |
+| Select → controllable, cold | 2,597–2,613 | 3,917–4,290 |
+
+- **The handshake's serial round trips:** the WebSocket's connect (modelled as one), login → auth (one, the proxy runs
+  auth and margin locally), select → world session (one), spawn-ready → the self creation (one). At 100 ms that is
+  about 0.4 s in all; the marks show connect +80 to +565, auth +155 to +185, select +55 to +120, spawn +10 to +95.
+- **Warm** shows no difference beyond the handshake: the rest of the warm load is local.
+- **Cold** is 1.3–1.7 s slower with the proxy delay, but in world ready (1.8–2.0 → 3.0–3.3 s) and nav, not in the
+  handshake. Not explained yet: the 100 ms proxy runs its own disposable server, and its views reach the page in
+  bursts; this needs a trace.
+- **What the client and proxy could pipeline** without changing what the server sends: open the WebSocket when the
+  page loads (off the login path: one to three round trips with TLS), and have the proxy send 05 as soon as it relays
+  06 (one round trip). Not done here.
+
 ## Next
 
 1. Nav for the first sectors in a worker or cache (the last main-thread step before control, 0.2–0.3 s), and the
@@ -1293,9 +1343,8 @@ the install laid out for the browser, as whole files:
 4. ~~Re-check the Claude browser pane (3072x2304) on the built bundle.~~ Done in frame round 1: the pane's hidden-page
    throttling (a plain page runs at 3 fps there too). The high-resolution cost itself is addressed by the resolution
    cap.
-5. Hosted load: ~~the install in a browser layout~~ (step 2). Next: fewer serial round trips before control (a
-   sector's nav records together, empty "not in the install" entries), nav and statics as one prebuilt entry per
-   sector, a prebuilt pack per select line-up look, the login's round trips at 50–100 ms RTT, the app bundle served
+5. Hosted load: ~~the install in a browser layout~~ (step 2), ~~a sector's nav records together~~ (step 3). Next:
+   the near ring's ~1.8 s after the world opens (cold), nav and statics as one prebuilt entry per sector, a prebuilt pack per select line-up look, the login's round trips at 50–100 ms RTT, the app bundle served
    compressed, and a 4-core laptop model (`--cpu 4 --query workers=3`).
 
 ## Frame round 3: character poses in one upload, still props' shadows recorded (2026-11-29)
