@@ -513,6 +513,8 @@ try
                     result = await NativeQa.Modes.JumpLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewFoundingRosterParityMode && action == "crew-founding-roster")
                     result = await NativeQa.Modes.CrewFoundingRosterParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.GroupInviteLifecycleParityMode && action == "group-invite-lifecycle")
+                    result = await NativeQa.Modes.GroupInviteLifecycleParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
