@@ -153,6 +153,13 @@ describe('settings', () => {
     expect([PRESETS.low.maxPixels, PRESETS.medium.maxPixels, PRESETS.high.maxPixels]).toEqual([1280 * 720, 1920 * 1080, 3840 * 2160]);
     for (const p of PRESET_NAMES) expect(RESOLUTION_CAPS).toContain(PRESETS[p].maxPixels);
   });
+  it('merged world shadows (worldBundles): off by default, in no preset, and not part of matching one', () => {
+    expect(defaultSettings().worldBundles).toBe(false);
+    for (const p of PRESET_NAMES) expect(defaultSettings(p).worldBundles).toBe(false);
+    expect(matchPreset({ ...defaultSettings('high'), worldBundles: true })).toBe('high');
+    expect(sanitize({ worldBundles: true }).worldBundles).toBe(true);
+    expect(sanitize({ worldBundles: 'yes' }).worldBundles).toBe(false);
+  });
   it('resolution cap: saved values outside the steps and settings saved before it existed', () => {
     expect(sanitize({ maxPixels: 12345 }).maxPixels).toBe(defaultSettings().maxPixels);
     expect(sanitize({ maxPixels: 0 }).maxPixels).toBe(0);

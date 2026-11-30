@@ -108,6 +108,8 @@ const SECTIONS: [string, Field[]][] = [
     { k: 'buildingDetail', label: 'Building detail distance', type: 'select', options: [[1, 'Off (1.0x)'], [1.4, 'Medium (1.4x)'], [1.75, 'High (1.75x)'], [2, 'Far (2.0x)']] },
     { k: 'lodFade', label: 'Dithered LOD cross-fades', type: 'check' },
     { k: 'impostors', label: 'Distant character impostors', type: 'check' },
+    // docs/PERF.md frame round 5: off in every preset until it has been checked more widely
+    { k: 'worldBundles', label: 'Merged world shadows when still (experimental)', type: 'check' },
   ]],
   ['', [{ k: 'showStats', label: 'Frame-time overlay', type: 'check' }]],
 ];
