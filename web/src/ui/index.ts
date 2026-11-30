@@ -56,11 +56,22 @@ export interface Hud {
   destroy(): void;
 }
 
-export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame): Hud {
+/**
+ * docs/PERF.md "Laptop load": with `o.viewAfter` the HUD's state starts now (it follows the server from the first
+ * packet) but its view (the DOM: the .uia layouts, or the CSS HUD without them) is built only once that promise
+ * settles, i.e. after the player has control. On a 4-core laptop the build is 1.5–2 s of main thread.
+ */
+/** No HUD yet: the view built after control replaces it (mountHud's viewAfter). */
+function emptyView(): HudView {
+  return { kind: 'empty' as 'css', toggle() {}, focusChat() {}, layoutFrames: () => [], addPanel() {}, removePanel() {}, destroy() {} };
+}
+
+export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame, o: { viewAfter?: Promise<unknown> } = {}): Hud {
   const core = createCore(client, game);
   const params = new URLSearchParams(location.search);
   const forceCss = params.get('hud') === 'css';
-  let view: HudView = mountCssHud(root, core);
+  // until then: no view (panels and window toggles are kept and applied when it's built)
+  let view: HudView = o.viewAfter ? emptyView() : mountCssHud(root, core);
   const layout = mountLayoutEditor(() => view.layoutFrames?.() ?? []);
   const showLayout = () => layout.toggle(true);
   root.addEventListener('hud-layout', showLayout);
@@ -71,24 +82,31 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
   const viewListeners = new Set<(mode: 'uia' | 'css') => void>();
 
   // The install may open after the HUD is mounted: poll for it, then swap to the .uia view once its layouts load.
+  /** Replaces the current view (the empty one, or the CSS HUD) and re-adds the panels. */
+  const swap = (next: () => HudView) => {
+    for (const id of panels.keys()) view.removePanel(id);
+    view.destroy();
+    view = next();
+    for (const [id, p] of panels) view.addPanel(id, p.el, p.opts);
+    for (const f of viewListeners) f(view.kind);
+  };
+  const cssFallback = () => { if (!destroyed && view.kind === 'empty' as string) swap(() => mountCssHud(root, core)); };
   const tryUia = async () => {
-    if (forceCss || destroyed) return;
-    if (!game.store) { if (tries++ < 600) setTimeout(tryUia, 500); return; }
+    if (destroyed) return;
+    if (forceCss) { cssFallback(); return; }
+    if (!game.store) { if (tries++ < 600) setTimeout(tryUia, 500); else cssFallback(); return; }
     try {
       const layouts = await loadHudLayouts(game.store);
       if (destroyed) return;
-      for (const id of panels.keys()) view.removePanel(id);
-      view.destroy();
-      view = mountUiaHud(root, core, layouts);
+      swap(() => mountUiaHud(root, core, layouts));
       reason = '';
-      for (const [id, p] of panels) view.addPanel(id, p.el, p.opts);
-      for (const f of viewListeners) f(view.kind);
     } catch (e) {
       reason = 'uia layouts unavailable: ' + (e as Error).message;
       console.warn('[hud]', reason);
+      cssFallback();
     }
   };
-  tryUia();
+  if (o.viewAfter) o.viewAfter.then(tryUia, tryUia); else tryUia();
 
   // Typing in the HUD must not reach the page's movement keys (play.ts listens on window).
   const stop = (e: KeyboardEvent) => { if ((e.target as HTMLElement).matches?.('input, select, textarea')) e.stopPropagation(); };
@@ -122,7 +140,8 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
 
   const hud: Hud = {
     state: core.state, data: core.data, core, send: core.send,
-    get mode() { return view.kind; },
+    // the empty view (before the HUD is built after control) reports as the CSS HUD, as the first view always was
+    get mode() { return view.kind === 'empty' as string ? 'css' : view.kind; },
     get fallbackReason() { return reason; },
     get hotbar() { return (view as { hotbar?: import('./uia/hud').UiaHotbar }).hotbar ?? null; },
     toggleLayout: () => layout.toggle(),

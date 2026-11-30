@@ -390,13 +390,27 @@ async function login() {
   return auth;
 }
 
+/**
+ * docs/PERF.md "Laptop load": the HUD view waits for this (opened once the player has control and the first frames are
+ * drawn), so its build isn't on the select → control path. `&hudlate=0` builds it at select, as before.
+ */
+let hudGate: { promise: Promise<void>; open: () => void } | null = null;
+function openHudGate() {
+  const g = hudGate;
+  if (!g) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => g.open()));
+}
+
 /** A fresh HUD for the current proxy connection (each world session starts with clean HUD state). */
 function remountHud() {
   gameHud?.destroy();
   panelRemove = null;
   if (!client) return;
+  hudGate?.open(); // a previous gate nobody opened (a failed select): let its HUD go
+  let open!: () => void;
+  hudGate = params.get('hudlate') === '0' ? null : { promise: new Promise<void>((r) => { open = r; }), open: () => open() };
   gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain,
-    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } });
+    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -527,7 +541,7 @@ async function enterLoaded(mark: number) {
   perfMark('rpc06');
   const district = SN.loadWorldDistrict(rec.bytes);
   select?.hide();
-  await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA });
+  try { await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA }); } finally { openHudGate(); }
   session.entered();
   if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
   $<HTMLButtonElement>('jackout').disabled = false;
@@ -588,7 +602,11 @@ async function loadInto(w: LoadWorld) {
   streaming.occlusion = params.get('occlusion') !== '0'; // [lod] &occlusion=0: GPU culling by frustum only
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
-  const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'));
+  // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)
+  const ex = params.get('hold') !== '0' ? await pool?.catch(() => null) : null;
+  if (ex) ex.holdAbove = Number(params.get('urgent') ?? 1600);
+  const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'))
+    .finally(() => { if (ex) ex.holdAbove = Infinity; });
   const t2 = performance.now();
   const navCount = await navP;
   await readyP;
