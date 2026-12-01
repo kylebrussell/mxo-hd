@@ -111,7 +111,9 @@ public static partial class Scenarios
         player.SendRpc("81 1f");
         await player.WaitForTextAsync("Make room in your inventory");
         RpcRecord reply = await player.WaitForRpcAsync("81 20");
-        Check.Equal(6799u, BitConverter.ToUInt32(reply.Bytes, 18), "The container reply retains the dossier");
+        // The 81 20 acknowledges the rows actually claimed (#226, MissionContainerClaim); the dossier that didn't fit
+        // is left out, so it stays in the container.
+        Check.Equal((ushort)0, BitConverter.ToUInt16(reply.Bytes, 12), "The container reply claims nothing, so the dossier stays");
         await CheckFullBagUnchanged(context, player);
         await FreeLastBagSlot(player);
         player.SendRpc("81 1f");
@@ -147,7 +149,10 @@ public static partial class Scenarios
         player.SendRpc("81 1f");
         await player.WaitForTextAsync("Make room in your inventory");
         RpcRecord reply = await player.WaitForRpcAsync("81 20");
-        Check.Equal(6791u, BitConverter.ToUInt32(reply.Bytes, 18), "The loot reply retains the access card");
+        // docs/LOOT-ANNOUNCEMENTS.md (#1509): a row that doesn't fit is left out of the 81 20, which keeps it in the
+        // client's window; the reply lists only what was taken. Here that is nothing.
+        Check.Equal((ushort)0, BitConverter.ToUInt16(reply.Bytes, 12), "The loot reply takes nothing, so the access card stays in the window");
+        Check.Equal(0, player.Received("81 89").Count, "Nothing is announced as taken");
         await CheckFullBagUnchanged(context, player);
         long infoAfterFirstAttempt = await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}");
         await FreeLastBagSlot(player);
