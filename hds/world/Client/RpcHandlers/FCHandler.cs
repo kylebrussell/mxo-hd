@@ -219,6 +219,38 @@ namespace hds
             return deposit ? playerInfo >= amount : bank >= amount;
         }
 
+        /// <summary>
+        /// Stock ViewCrew::UpdateButtons (client.dll 0x6208ea6f..0x6208eaed) enables Deposit for every crew member
+        /// and enables Withdraw only for the Crew Captain or First Mate.
+        /// </summary>
+        internal static bool CanWithdrawFromCrewBank(string actorHandle, string crewMasterHandle, bool isCaptain, bool isFirstMate)
+        {
+            if (isCaptain || isFirstMate)
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(actorHandle) &&
+                string.Equals(actorHandle, crewMasterHandle, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Stock ViewFaction::UpdateButtons (client.dll 0x620b0b30..0x620b0c1e; stringtable 0x5a000000/0x5a000006/0x5a000007)
+        /// allows any faction member to deposit and enables Withdraw only for a Rank 1 crew captain.
+        /// </summary>
+        internal static bool CanWithdrawFromFactionBank(string actorHandle, string crewMasterHandle, ushort storedRank, string factionMasterHandle)
+        {
+            if (string.IsNullOrEmpty(actorHandle) ||
+                !string.Equals(actorHandle, crewMasterHandle, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            bool leadsFaction = !string.IsNullOrEmpty(factionMasterHandle) &&
+                string.Equals(crewMasterHandle, factionMasterHandle, StringComparison.OrdinalIgnoreCase);
+            return FactionRanks.Effective(storedRank, leadsFaction) == SocialPackets.TopFactionRank;
+        }
+
         
     }
 }
