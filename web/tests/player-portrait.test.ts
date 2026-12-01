@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PORTRAIT, PORTRAIT_FPS, PORTRAIT_WIDGET, PREVIEW_WIDGETS, portraitCamera, frameModel } from '../src/game/character-preview';
+import { PORTRAIT, PORTRAIT_FPS, PORTRAIT_FRAME, PORTRAIT_WIDGET, PREVIEW_WIDGETS, portraitCamera, portraitViewport, frameModel } from '../src/game/character-preview';
 
 describe("the player window's portrait (client.dll 0x620e8f60)", () => {
   it('draws in Player.uia Player_Image_Portrait, besides the Status and Inventory previews', () => {
@@ -22,5 +22,12 @@ describe("the player window's portrait (client.dll 0x620e8f60)", () => {
     const body = frameModel([-30, 0, -15], [30, 180, 15], 1);
     expect(Math.abs(body.pos[2])).toBeGreaterThan(Math.abs(portraitCamera().pos[2]) * 3);
     expect(PORTRAIT_FPS).toBeLessThanOrEqual(15);
+  });
+
+  it('clears to the stock background, D3D colour 0x00305090 = RGB (48, 80, 144), and draws the face 2 in from the edges', () => {
+    expect(PORTRAIT_FRAME).toEqual({ background: [0x30, 0x50, 0x90], inset: 2, width: 37 });
+    expect(portraitViewport(37, 36)).toEqual({ x: 2, y: 2, w: 33, h: 32 });
+    expect(portraitViewport(74, 72)).toEqual({ x: 4, y: 4, w: 66, h: 64 });
+    expect(portraitViewport(10, 10)).toEqual({ x: 1, y: 1, w: 8, h: 8 });
   });
 });
