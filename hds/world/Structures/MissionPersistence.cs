@@ -73,7 +73,7 @@ namespace hds
                         var outer=saving;saving=client;T result;
                         try {result=action();}
                         finally {saving=outer;}
-                        Save(client);
+                        Save(client,driftMayWait:true);
                         output.Commit();client.FlushQueue();
                         MissionTeamHud.AfterCommit(client);
                         return result;
@@ -151,7 +151,29 @@ namespace hds
                 (level * KillExperience.WeaklingMultiplier * KillExperience.XPConstantMultiplier - KillExperience.WeaklingMultiplier));
         }
 
-        public static void Save(WorldClient client, bool clear = false)
+        /// <summary>
+        /// How long a Mutate may leave a checkpoint whose only changes are drift: where living enemies stand and how hurt they
+        /// are, and how long its running clocks (an NPC's or wave's trigger, a timed goal) have run. Both change on every tick
+        /// once anything has been triggered, and each commit is a SQL transaction (~60 ms on the tick). Anything else (a goal,
+        /// item, death, reward, arrival, flag, phase, a friendly NPC moving) still commits at once, as does every Save outside
+        /// a Mutate (disconnect, teleport, staging). OURS: a crash can lose up to this much enemy movement and clock time, so a
+        /// restored spawn delay or time limit can run up to this much longer.
+        /// </summary>
+        internal const long DriftSaveIntervalMs = 5000;
+        /// <summary>The checkpoint with its drift blanked: living enemies' positions, rotation and health, and every running
+        /// clock's elapsed time (the clocks themselves are kept). Changes <paramref name="state"/>.</summary>
+        internal static string DriftKey(MissionProgress.SavedState state)
+        {
+            foreach(var mob in state.Mobs)
+                if(!mob.Friendly&&!mob.Dead){mob.X=0;mob.Y=0;mob.Z=0;mob.Rotation=0;mob.Health=0;}
+            foreach(var key in state.NpcElapsed.Keys.ToArray())state.NpcElapsed[key]=0;
+            foreach(var key in state.WaveElapsed.Keys.ToArray())state.WaveElapsed[key]=0;
+            foreach(var key in state.GoalElapsed.Keys.ToArray())state.GoalElapsed[key]=0;
+            return JsonSerializer.Serialize(state,MissionProgress.SaveJson);
+        }
+        /// <param name="driftMayWait">From a Mutate after its action: a change that is only drift may wait up to
+        /// DriftSaveIntervalMs since the last commit.</param>
+        public static void Save(WorldClient client, bool clear = false, bool driftMayWait = false)
         {
             if(!Available(client)||deferredKill==client||deferredContainerCheckpoint==client)return;
             lock(client.playerData.missionSync)
@@ -163,14 +185,21 @@ namespace hds
                 if(data.missionProgress!=null)
                     lock(data.missionMobs)if(data.missionMobs.Any(m=>(m.getIsDead()||m.getHealthC()==0)&&!m.ScriptedCorpse&&!m.MissionDeathSettled))return;
                 LoadCheckpoint(client);
-                string next=null;
+                string next=null;MissionProgress.SavedState captured=null;
                 if(data.missionProgress!=null)
                 {
-                    lock(data.missionMobs) next=JsonSerializer.Serialize(data.missionProgress.Capture(data.missionInstanceCounter,data.missionMobs,data.loot),MissionProgress.SaveJson);
+                    lock(data.missionMobs)
+                    {
+                        captured=data.missionProgress.Capture(data.missionInstanceCounter,data.missionMobs,data.loot);
+                        next=JsonSerializer.Serialize(captured,MissionProgress.SaveJson);
+                    }
                 }
                 if(next==data.missionCheckpoint)return;
+                string drift=captured==null?null:DriftKey(captured);
+                if(driftMayWait&&drift!=null&&ReferenceEquals(data.missionCheckpointDriftOf,data.missionCheckpoint)&&drift==data.missionCheckpointDriftKey&&
+                    Environment.TickCount64-data.missionCheckpointCommittedAt<DriftSaveIntervalMs)return;
                 var account=Store.dbManager.WorldDbHandler.CommitActiveMission(data.getCharID(),data.missionCheckpoint,next);
-                data.missionCheckpoint=next;
+                data.missionCheckpoint=next;data.missionCheckpointDriftKey=drift;data.missionCheckpointDriftOf=next;data.missionCheckpointCommittedAt=Environment.TickCount64;
                 if(account!=null)
                 {
                     data.setExperience(account.ExperienceTotal);data.setInfo(account.InfoTotal);
