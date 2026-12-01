@@ -229,7 +229,7 @@ hud.html + src/hud-preview.ts   dev page: the HUD over the install with syntheti
 | Map | Map.uia (`Map_Base`) | The district page (atlas.xml) drawn in `Map_Image_BG` with you, entities and mission locations. Location and coordinates labels, zoom in/out, coordinates toggle |
 | Character | Status_Common.uia + Status_Base.uia | Handle, name, level, experience, information, the five attributes with spent points, plus CQ/reputation/background in the character-render area |
 | Abilities | InGame_Abilities.uia (`Frame`) | 133 known in the discipline area with Load/Unload (`80 ae`) and Use, the description pane (icon, name, level, text), loaded counter |
-| Compass, toolbars | Compass.uia, Chat_Toolbar.uia | Ring rotates with the camera; Character/Mission/Chat/Comm buttons open windows |
+| Compass, toolbars | Compass.uia, Chat_Toolbar.uia | Ring rotates with the camera every frame (drawn into a canvas in Compass_BG, so its children stay upright); the centre shows the PvP plaque (Compass_PVP_Indicator) while the own PvP flag is on, else the mission plaque (Compass_Mission_Indicator) during a mission; Character/Mission/Chat/Comm buttons open windows |
 
 **Placement (SnapTo):**
 - **Top-left corner (0x04c):**
