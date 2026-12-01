@@ -17,6 +17,7 @@ public static partial class Scenarios
             foreach(var p in all.Skip(1))startup.Add(await DebuffRadiusFixture.EnterFlaggedAsync(p));
             int loaded=actor.Received("80 b2 4d 01").Count;actor.SendChat("?qaload 333");
             await actor.WaitUntilAsync(()=>actor.Received("80 b2 4d 01").Count>loaded,"Owned333 refreshed through ordinary80ae",TimeSpan.FromSeconds(5));
+            SelectStyle(actor,hds.CombatStyles.HackerStyle); // 333 now needs the active Hacker Style
             var target=await actor.WaitForViewNamedAsync("QAEnemy");await actor.WaitForViewNamedAsync("QAFriend");await actor.WaitForViewNamedAsync("QAFar");await actor.WaitForViewNamedAsync("QAOther");
             async Task CastArea(bool expanded)
             {

@@ -25,6 +25,8 @@ public static partial class Scenarios
             int loaded=actor.Received("80 b2 4d 01").Count;actor.SendChat("?qaload 333");
             await actor.WaitUntilAsync(()=>actor.Received("80 b2 4d 01").Count>loaded,"Owned333 refreshed through ordinary80ae",TimeSpan.FromSeconds(5));
         }
+        // 333 now needs the active Hacker Style; select it after the 80ae refresh.
+        foreach(var actor in new[]{caster,second})SelectStyle(actor,hds.CombatStyles.HackerStyle);
         var npc=(await caster.WaitForViewNamedAsync("WinterFrost"));
         var pv=await second.WaitForViewNamedAsync(primary.Handle);
         async Task Area(HeadlessPlayer actor,ushort view,bool expanded,string label)

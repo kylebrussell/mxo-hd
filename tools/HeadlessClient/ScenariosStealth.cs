@@ -58,7 +58,9 @@ public static partial class Scenarios
     {
         (HeadlessPlayer onlooker, HeadlessPlayer spy, ViewCreation spyView, _) = await TwoNearby(context,
             new CharacterSeed("Watcher") { Level = 50, Organization = 1 },
-            new CharacterSeed("Spy") { X = 17120, Level = 50, Organization = 2 });
+            // Invisibility (1116) now needs a carried Invisibility Belt (b57b1ead4) and Invisibility (175) loaded.
+            new CharacterSeed("Spy") { X = 17120, Level = 50, Organization = 2, Items = new[] { (40, hds.SpyGroundBombs.InvisibilityBeltGoid, 1) },
+                OwnedLoadedAbilities = new ushort[] { 2, 17, SneakAbility, 175, 12 }.Select(id => (id, (ushort)50)).ToArray() });
 
         Cast(spy, SneakAbility);
         await onlooker.WaitForViewUpdateAsync(spyView.ViewId, "02 80 80 80 c0 02 00 04 00 00 00 02", TimeSpan.FromSeconds(10));

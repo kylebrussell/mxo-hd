@@ -10,7 +10,7 @@ public static partial class Scenarios
         bool passed=false;Exception? failure=null;string stage="entry";
         try
         {
-            await LoadAbilitiesAsync(context,caster,2,17,340,1112);await LoadAbilitiesAsync(context,victim,2,17,314);
+            await LoadAbilitiesAsync(context,caster,2,17,340,1112);await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={victim.CharId}");await LoadAbilitiesAsync(context,victim,2,17,314); // no template Determination Bonus (#263)
             await caster.EnterWorldAsync();await victim.EnterWorldAsync();
             var playerView=await caster.WaitForViewNamedAsync(victim.Handle);var npc=await caster.WaitForViewNamedAsync("WinterFrost");
             async Task Prepare(ViewCreation target,int seconds)
