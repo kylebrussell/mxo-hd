@@ -39,7 +39,16 @@ public static partial class Scenarios
 
         int addCursor = p.World.RpcSnapshot().Count;
         p.SendRpc("81 1f");
-        await p.WaitForRpcAsync("81 20");
+        var taken = await p.WaitForRpcAsync("81 20");
+        // The client (621e2bb0 -> 621cd6d0) removes a window row only when goid AND instance data match, so each 81 20
+        // entry must repeat its 81 19 row byte for byte: 00 00 00 <instance byte> <goid>.
+        int takenCount = BitConverter.ToUInt16(taken.Bytes, 12);
+        var takenRows = Enumerable.Range(0, takenCount).Select(k => Convert.ToHexString(taken.Bytes, 14 + 8 * k, 8)).ToHashSet();
+        foreach (var row in rows)
+        {
+            string presented = Convert.ToHexString(new byte[] { 0, 0, 0, row.Instance }.Concat(BitConverter.GetBytes(row.Goid)).ToArray());
+            Check.That(takenRows.Contains(presented), $"81 20 repeats the presented row {presented} of {row.Goid}");
+        }
         var adds = p.World.RpcSnapshot().Skip(addCursor).Where(r => r.Bytes.Length >= 11 && r.Bytes[0] == 0x5e).ToList();
         foreach (var row in rows)
         {

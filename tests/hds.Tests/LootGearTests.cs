@@ -61,6 +61,16 @@ public class LootGearTests
     }
 
     [Fact]
+    public void TakenEntryRepeatsThePresentedRowsInstanceData()
+    {
+        // Client 621cd6d0 removes a loot row only when goid and instance data both match the 81 20 entry.
+        Assert.Equal(new byte[] { 0, 0, 0, 0x34 }, NpcLoot.TakenData(0x34));
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, NpcLoot.TakenData(0));
+        var accepted = ServerPackets.BuildLootAccepted(new[] { (NpcLoot.TakenData(0x28), 7880u) });
+        Assert.Equal("00000028C81E0000", Convert.ToHexString(accepted, accepted.Length - 8, 8));
+    }
+
+    [Fact]
     public void CorpseKeepsEachItemsInstanceByteThroughRemoval()
     {
         var mob = new Mob();

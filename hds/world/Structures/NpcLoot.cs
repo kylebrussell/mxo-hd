@@ -422,7 +422,7 @@ namespace hds
                 var item = result.Items[i];
                 uint goid = corpse.Items[item.Index];
                 byte instance = corpse.InstanceAt(item.Index);
-                claimed[i] = (new byte[4], goid);
+                claimed[i] = (TakenData(instance), goid);
                 replies.Add(!item.Added ? ItemStacks.BuildStackCount(item.Slot, item.Count)
                     : AbilityProgression.IsAbilityCode(goid) ? ServerPackets.BuildAbilityCodeAdd(item.Slot, goid)
                     : ServerPackets.BuildInventoryItemAdd(item.Slot, goid, 0,
@@ -495,10 +495,11 @@ namespace hds
                     else if (!missionRow)
                     {
                         int index = corpse.Items.IndexOf(goid);
-                        if (index >= 0 && GiveItem(client, goid, corpse.InstanceAt(index)))
+                        byte instance = corpse.InstanceAt(index);
+                        if (index >= 0 && GiveItem(client, goid, instance))
                         {
                             corpse.RemoveItemAt(index);
-                            claimed.Add((new byte[4], goid));
+                            claimed.Add((TakenData(instance), goid));
                         }
                     }
                     if (claimed.Count > 0 && corpse.Items.Count == 0 && corpse.MissionItem == 0 && corpse.Info == 0)
@@ -511,6 +512,13 @@ namespace hds
             if (emptied != null) TutorialMission.Of(client)?.OnCorpseLooted(emptied);
             return true;
         }
+
+        /// <summary>
+        /// An 81 20 taken entry's instance data: the same 00 00 00 &lt;byte&gt; its 81 19 row was presented with. The client
+        /// (handler 621e2bb0, row removal 621cd6d0) drops a window row only when both the goid and this u32 match, so a
+        /// gear row answered with zeros stayed in the window and the client never closed it.
+        /// </summary>
+        internal static byte[] TakenData(byte instance) => new byte[] { 0, 0, 0, instance };
 
         private static bool GiveItem(WorldClient client, UInt32 goid, byte instance)
         {
@@ -530,11 +538,12 @@ namespace hds
             while (index < corpse.Items.Count)
             {
                 UInt32 goid = corpse.Items[index];
-                if (!GiveItem(client, goid, corpse.InstanceAt(index))) index++;
+                byte instance = corpse.InstanceAt(index);
+                if (!GiveItem(client, goid, instance)) index++;
                 else
                 {
                     corpse.RemoveItemAt(index);
-                    claimed.Add((new byte[4], goid));
+                    claimed.Add((TakenData(instance), goid));
                 }
             }
             return claimed;
