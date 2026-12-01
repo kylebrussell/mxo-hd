@@ -143,17 +143,31 @@ public static partial class Scenarios
     private static async Task WorldNpcCornerChase(ScenarioContext context)
     {
         WorldNpcCornerFixture.CheckGeometry(context.RepositoryRoot);
+        var stand = WorldNpcCornerFixture.Stand;
         var start = WorldNpcCornerFixture.Aggro;
         var end = WorldNpcCornerFixture.Turn;
+        // Log in at Stand, outside the Goof's 12 m attack radius (CheckGeometry), and walk into it at Aggro, so the
+        // pursuit starts at a known moment. Logging in at Aggro started the pursuit during world entry: by the time the
+        // NPC's second position was observed it was ~400 units along, and at MobMotion.ChaseSpeed (436.7 units/s) it then
+        // reached sight of the far marker within the 0.6 s turn below about half the time at --parallel 1.
         var seed = OpenWorldFirstLevelFixture.Seed with
         {
-            Handle = "CornerTarget", X = start[0], Y = start[1], Z = start[2],
+            Handle = "CornerTarget", X = stand[0], Y = stand[1], Z = stand[2],
             Level = 2, Experience = 5100, Health = 5000, MaxHealth = 5000
         };
         var actor = (await context.AddPlayersInWorldAsync(seed))[0];
+        string pursuit = "[AGGRO] " + WorldNpcCornerFixture.Name + " pursues " + actor.CharId;
+        Check.That(!context.Server.DebugLog().Contains(pursuit), "No pursuit while the player stands outside the attack radius");
+        for (int move = 1; move <= 3; move++)
+        {
+            var point = Enumerable.Range(0, 3).Select(i => stand[i] + (start[i] - stand[i]) * move / 3).ToArray();
+            actor.World.SendViewList(DisturbingTrendsFixture.ClientPosition(point));
+            await Task.Delay(100);
+        }
         await actor.WaitUntilAsync(() =>
         {
-            try { return WorldNpcCornerFixture.Observe(actor).Positions.Count >= 2; }
+            if (!context.Server.DebugLog().Contains(pursuit)) return false;
+            try { return WorldNpcCornerFixture.Observe(actor).Positions.Count >= 1; }
             catch (InvalidDataException) { return false; }
         }, "Blackwood Goof has started to pursue before the player turns", TimeSpan.FromSeconds(15));
 
