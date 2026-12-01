@@ -126,21 +126,24 @@ public static partial class Scenarios
     {
         var knifer = await context.AddPlayerAsync(NearNpc("Knifer") with { InnerStrength = 500, MaxInnerStrength = 500 });
         var brawler = await context.AddPlayerAsync(NearNpc("Brawler", 100));
+        // Poison Knife must start outside combat (7a6e92304), and the taunter is in a fight once the NPC turns: a separate
+        // taunter keeps the knifer free for the ThrownDOT stage.
+        var taunter = await context.AddPlayerAsync(NearNpc("Taunter", 50) with { InnerStrength = 500, MaxInnerStrength = 500 });
         await LoadAbilitiesAsync(context, knifer, 1112, 146);
-        foreach (var player in new[] { knifer, brawler }) await player.EnterWorldAsync();
+        foreach (var player in new[] { knifer, brawler, taunter }) await player.EnterWorldAsync();
         var mob = await knifer.WaitForViewNamedAsync("WinterFrost");
         var trainman = await knifer.WaitForViewNamedAsync("Trainman");
 
-        // Taunt: the brawler fights the NPC; the knifer taunts it and the NPC turns on the knifer
+        // Taunt: the brawler fights the NPC; the taunter taunts it and the NPC turns on the taunter
         var mobForBrawler = await brawler.WaitForViewNamedAsync("WinterFrost");
         brawler.SendRpc("3d 01");
         brawler.SendRpc($"40 {Le(mobForBrawler.ViewId)} {Le((ushort)mobForBrawler.SpawnId)} 00 00 00 00 00 00 00");
         await brawler.WaitUntilAsync(() => context.Server.DebugLog().Contains("[COMBAT] Round"), "The brawler's fight runs",
             TimeSpan.FromSeconds(20));
-        Cast(knifer, 647);
-        await knifer.WaitUntilAsync(() => context.Server.DebugLog().Contains("Taunt: WinterFrost now hates"),
+        Cast(taunter, 647);
+        await taunter.WaitUntilAsync(() => context.Server.DebugLog().Contains("Taunt: WinterFrost now hates"),
             "Taunt reaches the NPC within its radius", TimeSpan.FromSeconds(10));
-        await knifer.WaitUntilAsync(() => Regex.IsMatch(context.Server.DebugLog(), @"\[AGGRO\] WinterFrost (attacks|opens fire on) " + knifer.CharId),
+        await taunter.WaitUntilAsync(() => Regex.IsMatch(context.Server.DebugLog(), @"\[AGGRO\] WinterFrost (attacks|opens fire on) " + taunter.CharId),
             "The taunted NPC turns on the taunter", TimeSpan.FromSeconds(10));
         int seen = ViewUpdateValues(brawler, 2, "02 80 80 80 40").Count;
         await Task.Delay(TimeSpan.FromSeconds(14)); // three rounds or more
@@ -171,7 +174,7 @@ public static partial class Scenarios
                 refusal.AbilityID == ability && refusal.ErrorID == AbilityRefusals.InvalidTarget,
                 $"Exile attack {ability} refuses the invalid opponent");
         }
-        Check.Equal(0, knifer.World.Problems.Count + brawler.World.Problems.Count, "Specials protocol");
+        Check.Equal(0, knifer.World.Problems.Count + brawler.World.Problems.Count + taunter.World.Problems.Count, "Specials protocol");
     }
 
     private static async Task CombatExileWeapons(ScenarioContext context)
