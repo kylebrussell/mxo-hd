@@ -508,6 +508,13 @@ export async function socialE2e(o: SocialE2eOptions) {
     const v = me.infoWin.info.view;
     await until(() => !/^ability \d+$/.test(v.node('InfoPlayer_Trait')?.el.textContent ?? '') && v.node('InfoPlayer_Trait')?.el.textContent, "the trait's name", 5000).catch(() => null);
     r.weSee = Object.fromEntries(['FullName', 'Handle', 'Level', 'Trait', 'CQPoints', 'Organization', 'Faction', 'Crew'].map((k) => [k, v.node('InfoPlayer_' + k)?.el.textContent ?? '']));
+    // Each value starts after its label's drawn text (inset + measured width), in layout px: "Name: Web Client", not "Name:Web".
+    const fonts = hud.skin?.ctx?.fonts;
+    r.gaps = fonts ? Object.fromEntries((['FullName', 'Handle', 'Level', 'Trait', 'Organization', 'Faction', 'Crew'] as const).map((k) => {
+      const val = v.node('InfoPlayer_' + k), lab = val?.w.parent;
+      const labelEnd = (lab?.params[5] ?? 0) + fonts.measure(hud.data.str(lab?.textId ?? 0) ?? '', lab?.font ?? 2);
+      return [k, Math.round(parseFloat(val?.el.style.left || String((val?.w.x ?? 0) - (lab?.x ?? 0))) - labelEnd)];
+    })) : null;
     // 4. Nobody: the server's not-found 81 93.
     const who = `Nobody${Date.now() % 10000}`;
     let t = performance.now();
@@ -523,7 +530,8 @@ export async function socialE2e(o: SocialE2eOptions) {
     const shown = await save(`Web e2e ${TOKEN}`);
     r.editorHadLong = shown === LONG;
     me.infoWin.info?.show(false); peerParity.infoWin.info?.show(false);
-    return { pass: (r.peerSees as any).handle === 'WebRunner' && (r.peerSees as any).background === true && (r.weSee as any).Handle === 'WebScout' && !!r.unknown && r.editorHadLong === true, ...r };
+    const gapsOk = !r.gaps || Object.values(r.gaps as Record<string, number>).every((g) => g >= 2);
+    return { pass: (r.peerSees as any).handle === 'WebRunner' && (r.peerSees as any).background === true && (r.weSee as any).Handle === 'WebScout' && !!r.unknown && r.editorHadLong === true && gapsOk, ...r };
   });
 
   // ---------------------------------------------------------------- duel

@@ -102,6 +102,24 @@ export interface InfoWindowDeps {
   vitals(handle: string): { level?: number; health?: number; maxHealth?: number } | null;
 }
 
+/**
+ * The value fields (InfoPlayer_FullName …) are children of their labels ("Name:" …) and start 3 px after where the
+ * label's text ends when drawn from its box edge (Name: 292 + 34 px → value 329). The labels carry a 4 px text inset
+ * (params 0x14) that the values don't, which pushes "Name:" over the value's first pixels ("Name:Web Client"): each
+ * value moves right by its label's inset, keeping the layout's 3 px gap.
+ */
+export function alignValuesToLabels(w: Win): string[] {
+  const moved: string[] = [];
+  for (const n of w.view.nodes) {
+    const p = n.w.parent;
+    const inset = p?.className === 'StaticText' ? (p.params[5] ?? 0) : 0;
+    if (!/^InfoPlayer_/.test(n.w.name) || n.w.className !== 'StaticText' || !inset || inset >= 16) continue;
+    w.view.rect(n.w.name, { x: n.w.x + inset, w: Math.max(1, n.w.w - inset) });
+    moved.push(n.w.name);
+  }
+  return moved;
+}
+
 export class PlayerInfoWindows {
   info: Win | null = null;
   editor: Win | null = null;
@@ -117,6 +135,7 @@ export class PlayerInfoWindows {
       const w = (this.info = new Win(this.host, 'player-info', l, [INFO_LAYOUTS.info.root]));
       w.view.onClick('CUIButton-0', () => w.show(false));
       for (const n of ['InfoPlayer_PlaceholderHead', 'InfoPlayer_PlaceholderTitle']) w.view.show(n, false); // no portrait or title art here
+      alignValuesToLabels(w);
     }
     this.info.show(true);
     this.render();
