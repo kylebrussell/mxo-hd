@@ -2419,3 +2419,55 @@ apart, each after a wait of at most 3 min for a CPU sample under 40%; machine 45
 - **What a player sees:** animated props on screen within 30 m move as before. Off screen, nothing shows them. Past
   30 m they update at the avatars' rates.
 - Tests: `tests/prop-anim-lod.test.ts`.
+
+## Frame round 11: the world's bundles and batches in one object shape (2026-12-01)
+
+**Where it went.** `World.draw` cost 3.3 ms a frame standing and 3.8 ms running on the laptop model (page slowed 4x,
+high). Timed in phases on one page, ms per draw:
+
+| Phase | ms |
+|---|---:|
+| Walking the district's 1,493 sectors for what's shown | 0.6 |
+| The shown list: 593 bundles tested, 221 visible, each replayed from its bundle, with 50 blended or decal batches | 1.8 |
+| `executeBundles` | 0.3 |
+| Decals | 0.2 |
+
+That is about 3 µs per listed bundle with the slowdown, for a few property reads, a box test and an array push.
+
+**Cause.** A `GpuBundle` and its `GpuBatch`es got their later fields one by one, in whatever order a sector's
+history gave them:
+
+- bundles: `rb`, `sb`, `special`, `slot0`, `fadeIn`, `compiling`, and `requestedAt` added through `any`;
+- batches: `pipeline`, `caster`, and the material and lightmap groups.
+
+So the objects had many hidden classes, and every per-frame loop over them read through megamorphic property access:
+the scene pass, the shadow pass and the uploads' promotion.
+
+**What changed** (`world/world.ts`):
+
+- `createGpu` and `newGpuBatch` create every field up front, in one order: one object shape each.
+- `World.draw` reuses one list of the bundles to draw (it made an array per sector per frame).
+- The scene bundles' key is made once per frame (it was a string per shown sector). On its own this made no
+  measurable difference (lists phase 1.69 against 1.83 ms); the shapes did.
+
+**Measured.**
+
+- **Phases, alternating page loads** (3 pairs, same instrumented draw): `World` 3.05 / 2.65 / 3.79 ms →
+  **1.63 / 2.02 / 2.03 ms**, lower in each pair. The shown-list phase went from 1.6–2.1 to 0.9–1.1 ms and the walk
+  from 0.5–0.7 to 0.3–0.4 ms.
+- **Perf runs** (master `4dff042a` against this; laptop model, high, `stand=20`; 5 rotated rounds 45 s apart, each
+  after a wait of at most 3 min for a CPU sample under 40%; machine 55–79%). Median [min–max], ms per frame:
+
+| | Master | This |
+|---|---:|---:|
+| `render:World` standing | 3.32 [3.00–3.65] | **1.93** [1.85–2.32] |
+| `render:World` running | 3.80 [3.68–4.10] | **2.45** [2.23–2.98] |
+| `render:World.shadow` standing / running | 1.03 / 1.74 | **0.82 / 1.25** |
+| `host.scene` standing / running | 6.05 / 7.37 | **4.12 / 5.45** |
+| fps standing / running | 30.5 / 17.0 | 36.0 / 21.3 |
+
+- `render:World` was lower in all 5 rounds, standing and running. The machine's mean load was lower during this
+  build's runs (56% against 67%), which flatters the fps rows. The per-part rows and the alternating page loads show
+  the same direction.
+- **What a player sees:** the same frames. `tests/world-shapes.test.ts` checks that batches with and without the
+  optional fields share one key order, and keep their fields.
