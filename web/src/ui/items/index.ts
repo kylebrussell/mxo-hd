@@ -77,7 +77,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     status.onClick('CUIButton-0', () => w.levelup!.open(undefined, 'attributes'));
   }
 
-  // Level-up feedback: a toast over the screen with the client's own text, and the advice window's string.
+  // Level-up feedback: a toast over the screen with the client's own text.
   const toast = h('div', { class: 'mxo-items-toast' });
   toast.style.opacity = '0';
   document.querySelector('.mxo-hud-uia .uia-screen')?.append(toast);
@@ -96,7 +96,8 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       show(`Level ${l.to}\n${s}\n${m.attributePool().free} attribute points to spend (Character → Upgrade).`);
       status?.el.querySelector('[data-name="CUIButton-0"]')?.classList.add('uia-fx-pulse');
     }
-    for (; seenAdvice < m.advice.length; seenAdvice++) { const a = m.advice[seenAdvice]; const s = host.core.data.str(a.stringId); if (s) show(s); }
+    // The advice (81 8c) goes to the stock PDA message box (src/ui/parity/pda-box.ts), as client.dll shows it, not a toast.
+    seenAdvice = m.advice.length;
     w.inventory?.render(); w.abilities?.render(); w.levelup?.render(); w.loot?.render(); w.storage?.render();
   }
   currentItems = w;
