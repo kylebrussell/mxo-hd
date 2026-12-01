@@ -2312,8 +2312,9 @@ geometry itself, and their mean can't be cut without sending less. In single fra
 **Measured.**
 
 - **`plan()` per call** (same page, settled at Mara, page slowed 4x, 15 alternating blocks of 20 calls each):
-  3.15 ms → **1.31 ms**. The floor, a loop of the distances alone, is 0.30 ms. Standing, about 99% of sectors are
-  skipped; over a whole run including the route, 83%.
+  2.11 ms → **0.76 ms**. The floor, a loop of the distances alone, is 0.27 ms. An earlier page load of this change
+  (before the settled check stopped making a string per sector) gave 3.15 → 1.31 ms. Standing, about 99% of sectors
+  are skipped; over a whole run including the route, 83%.
 - **Perf runs** (master `8707d9b0` against this; laptop model, high, `stand=20`, 5 rotated rounds 45 s apart, each
   run after a wait for a CPU sample under 40% of at most 3 min; machine 72–90%). Median [min–max], ms per frame:
 
