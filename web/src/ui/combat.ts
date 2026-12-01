@@ -62,7 +62,27 @@ export interface CombatHudOptions {
   };
 }
 
-interface Floater { el: HTMLElement; entity: EntityId; at: number; kind: CombatTextKind }
+interface Floater {
+  /** The DOM number (`?combattext=dom`); in canvas mode the text and its sprite. */
+  el: HTMLElement | null; text: string; entity: EntityId; at: number; kind: CombatTextKind;
+  sprite?: TextSprite;
+  /** Where it was drawn last (CSS px: left, top, right, bottom), for checks. */
+  box?: [number, number, number, number];
+}
+/** A floating number's text drawn once at its largest (the pop's 1.3x), in device px. */
+interface TextSprite { canvas: HTMLCanvasElement | null; w: number; h: number; font: number; color: string; k: number; /** the text's width at scale 1, CSS px */ tw: number }
+
+/** The .dmg CSS's colours (COMBAT_CSS) by kind, and with the safe palette. */
+export function combatTextColor(kind: CombatTextKind, safePalette: boolean): string {
+  if (safePalette) {
+    if (kind === 'incoming') return '#e69f00';
+    if (kind === 'outgoing') return '#f0e442';
+    if (kind === 'heal' || kind === 'xp') return '#56b4e9';
+  }
+  return kind === 'incoming' ? '#ff7070' : kind === 'miss' ? '#c0c0c0' : kind === 'heal' ? '#85efa7' : kind === 'xp' ? '#a3ccff' : '#ffd040';
+}
+/** The largest scale a number is drawn at (the pop at its start: 1 + 1.5 x 0.2). */
+const POP_MAX = 1.3;
 
 export function stackCombatText(anchorY: number, scaledHeight: number, availableY = Infinity) {
   const bottom = Math.min(anchorY, availableY);
@@ -82,6 +102,17 @@ export class CombatHud {
   private roundEl: HTMLElement;
   private buffsEl: HTMLElement;
   private floaters: Floater[] = [];
+  /**
+   * docs/PERF.md "HUD round 5": the floating numbers draw into one canvas (each text a sprite drawn once); as DOM
+   * elements moved by transform, every frame of a fight made the browser layerize the page again. `?combattext=dom`
+   * (or `textDomMode`) keeps the DOM numbers.
+   */
+  textDomMode = typeof location !== 'undefined' && new URLSearchParams(location.search).get('combattext') === 'dom';
+  private textCanvas: HTMLCanvasElement | null = null;
+  private textDrawn = false;
+  /** What the last frame drew (device px: x0, y0, x1, y1): only that is cleared. */
+  private textDirty = [0, 0, 0, 0];
+  private textCtx: CanvasRenderingContext2D | null = null;
   private buffs = new Map<number, Buff>();
   private health = new Map<EntityId, number>();
   private reading = readabilityPrefs();
@@ -245,10 +276,13 @@ export class CombatHud {
 
   private floater(entity: EntityId, text: string, kind: CombatTextKind) {
     if (!showCombatText(this.reading.prefs.combat, kind)) return;
-    const el = h('div', { class: 'dmg ' + kind }, text);
-    el.style.opacity = '0';
-    this.root.append(el);
-    this.floaters.push({ el, entity, kind, at: performance.now() });
+    let el: HTMLElement | null = null;
+    if (this.textDomMode) {
+      el = h('div', { class: 'dmg ' + kind }, text);
+      el.style.opacity = '0';
+      this.root.append(el);
+    }
+    this.floaters.push({ el, text, entity, kind, at: performance.now() });
   }
 
   private modifier(e: Extract<HudEvent, { type: 'modifier' }>) {
@@ -273,31 +307,73 @@ export class CombatHud {
     this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value})`, 'buffl');
   }
 
+  /** The floating numbers' last boxes (CSS px: left, top, right, bottom) of a kind, oldest first; for checks. */
+  textBoxes(kind?: CombatTextKind): [number, number, number, number][] {
+    const out: [number, number, number, number][] = [];
+    for (const f of this.floaters) {
+      if (kind && f.kind !== kind) continue;
+      if (f.el) { const r = f.el.getBoundingClientRect(); out.push([r.left, r.top, r.right, r.bottom]); } else if (f.box) out.push(f.box);
+    }
+    return out;
+  }
+
+  private textCanvasFor(width: number, height: number, dpr: number): HTMLCanvasElement | null {
+    if (!this.floaters.length && !this.textDrawn) return this.textCanvas;
+    if (!this.textCanvas) {
+      const cv = document.createElement('canvas');
+      cv.className = 'mxo-combat-text';
+      Object.assign(cv.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
+      this.root.prepend(cv);
+      this.textCanvas = cv;
+    }
+    const cv = this.textCanvas;
+    const W = Math.max(1, Math.round(width * dpr)), H = Math.max(1, Math.round(height * dpr));
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; this.textDrawn = false; }
+    // a resize clears the canvas, and the context keeps working
+    return cv;
+  }
+
   /** Active buffs (records shown in the bar). */
   activeBuffs() { return [...this.buffs.values()].map((b) => ({ record: b.record, ability: b.ability, kind: b.kind, stat: b.stat, value: b.value, remaining: b.until ? Math.max(0, (b.until - performance.now()) / 1000) : null })); }
 
   /** Each frame: floating numbers rise and fade over 1.4 s above their entity; buff timers count down. */
   frame(viewProj: Float32Array | null | undefined, width: number, height: number) {
     const now = performance.now();
+    // The .uia HUD, built after control (docs/PERF.md "Laptop load, step 1"), empties the container this overlay was
+    // put in (its panels had already moved into the HUD's frames): the floating numbers went with it and were never
+    // seen. Back on the page, outside the HUD's zoom (the numbers are placed in the game canvas's CSS pixels).
+    if (!this.root.isConnected && typeof document !== 'undefined' && (this.floaters.length || this.textDrawn)) document.body.append(this.root);
     const { combat, textScale, safePalette } = this.reading.prefs;
     if (this.root.hasAttribute('data-safe-palette') !== safePalette) this.root.toggleAttribute('data-safe-palette', safePalette);
     this.floaters = this.floaters.filter((f) => {
       if (now - f.at < 1400 && showCombatText(combat, f.kind)) return true;
-      f.el.remove();
+      f.el?.remove();
       return false;
     });
+    // the mode switched (same-page A/B): the numbers change hands
+    for (const f of this.floaters) {
+      if (this.textDomMode && !f.el) { f.el = h('div', { class: 'dmg ' + f.kind }, f.text); f.el.style.opacity = '0'; this.root.append(f.el); }
+      else if (!this.textDomMode && f.el) { f.el.remove(); f.el = null; }
+    }
+    const dpr = globalThis.devicePixelRatio || 1;
+    const cv = this.textDomMode ? null : this.textCanvasFor(width, height, dpr);
+    const g = cv ? this.textCtx ??= cv.getContext('2d', { desynchronized: typeof location !== 'undefined' && new URLSearchParams(location.search).get('ctdesync') === '1' }) : null;
+    const dirty = this.textDirty;
+    if (cv && g && this.textDrawn) { g.clearRect(dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1]); this.textDrawn = false; }
+    dirty[0] = dirty[1] = Infinity; dirty[2] = dirty[3] = -Infinity;
     // Start with the newest line under each target. Older lines rise above it
     // with room for the largest font and the initial pop animation.
     const available = new Map<EntityId, number>();
     for (let i = this.floaters.length - 1; i >= 0; i--) {
       const f = this.floaters[i];
       const p = this.o.anchor(f.entity);
-      if (!p || !viewProj) { f.el.style.opacity = '0'; continue; }
+      f.box = undefined;
+      if (!p || !viewProj) { if (f.el) f.el.style.opacity = '0'; continue; }
       const m = viewProj;
       const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
       const y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
       const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
-      if (w <= 1) { f.el.style.opacity = '0'; continue; }
+      if (w <= 1) { if (f.el) f.el.style.opacity = '0'; continue; }
       const t = (now - f.at) / 1400;
       const pop = 1 + 1.5 * Math.max(0, 0.2 - t);
       const fontSize = combat.size * textScale * (f.kind === 'miss' ? 0.75 : 1);
@@ -305,14 +381,60 @@ export class CombatHud {
       const sy = (0.5 - y / w * 0.5) * height - t * 60;
       const { bottom, nextBottom } = stackCombatText(sy, fontSize * pop, available.get(f.entity));
       available.set(f.entity, nextBottom);
-      f.el.style.fontSize = fontSize + 'px';
-      f.el.style.transform = `translate(${sx}px, ${bottom}px) translate(-50%, -100%) scale(${pop})`;
-      f.el.style.opacity = String(t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
+      const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+      if (f.el) {
+        f.el.style.fontSize = fontSize + 'px';
+        f.el.style.transform = `translate(${sx}px, ${bottom}px) translate(-50%, -100%) scale(${pop})`;
+        f.el.style.opacity = String(alpha);
+        continue;
+      }
+      if (!g) continue;
+      const color = combatTextColor(f.kind, safePalette);
+      if (!f.sprite || f.sprite.font !== fontSize || f.sprite.color !== color || f.sprite.k !== dpr) f.sprite = textSprite(f.text, fontSize, color, dpr);
+      const sp = f.sprite;
+      if (!sp.canvas) continue;
+      // the DOM number's box (line height 1: the font size tall) scaled by the pop about its bottom centre; the
+      // sprite's text is centred on the box's middle
+      const s = pop / POP_MAX, dw = sp.w * s, dh = sp.h * s;
+      const mid = bottom - (fontSize * pop) / 2;
+      g.globalAlpha = alpha;
+      const dx = Math.round(sx * dpr - dw / 2), dy = Math.round(mid * dpr - dh / 2), rw = Math.round(dw), rh = Math.round(dh);
+      g.drawImage(sp.canvas, dx, dy, rw, rh);
+      dirty[0] = Math.min(dirty[0], dx - 1); dirty[1] = Math.min(dirty[1], dy - 1); dirty[2] = Math.max(dirty[2], dx + rw + 1); dirty[3] = Math.max(dirty[3], dy + rh + 1);
+      this.textDrawn = true;
+      const bw = sp.tw * pop, bh = fontSize * pop;
+      f.box = [sx - bw / 2, bottom - bh, sx + bw / 2, bottom];
     }
+    if (g) g.globalAlpha = 1;
+    // an empty canvas leaves the page (a full-window layer still costs the compositor a blend)
+    if (cv) { const show = this.textDrawn ? '' : 'none'; if (cv.style.display !== show) cv.style.display = show; }
     for (const b of this.buffs.values()) {
       if (b.until === null) continue;
       const s = Math.max(0, (b.until - now) / 1000);
-      (b.el.lastChild as HTMLElement).textContent = s >= 1 ? s.toFixed(0) : '';
+      // written on a change only (the same text every frame replaced the text node: a layout and paint per frame)
+      const text = s >= 1 ? s.toFixed(0) : '', span = b.el.lastChild as HTMLElement;
+      if (span.textContent !== text) span.textContent = text;
     }
   }
+}
+
+/**
+ * A floating number as the .dmg CSS draws it: bold Tahoma at `font` px in its colour, with 0 0 3px and 0 0 6px black
+ * shadows; drawn at POP_MAX x the device pixel ratio so the pop only ever scales it down, with room for the shadows.
+ */
+function textSprite(text: string, font: number, color: string, dpr: number): TextSprite {
+  const k = POP_MAX * dpr, px = font * k, pad = Math.ceil(8 * k);
+  const c = document.createElement('canvas');
+  const g0 = c.getContext('2d');
+  if (!g0) return { canvas: null, w: 0, h: 0, font, color, k: dpr, tw: 0 };
+  const css = `bold ${px}px Tahoma, sans-serif`;
+  g0.font = css;
+  const tw = Math.ceil(g0.measureText(text).width);
+  c.width = tw + 2 * pad; c.height = Math.ceil(px) + 2 * pad;
+  const g = c.getContext('2d')!;
+  g.font = css; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = color;
+  g.shadowColor = '#000';
+  g.shadowBlur = 6 * k; g.fillText(text, c.width / 2, c.height / 2);
+  g.shadowBlur = 3 * k; g.fillText(text, c.width / 2, c.height / 2);
+  return { canvas: c, w: c.width, h: c.height, font, color, k: dpr, tw: tw / k };
 }

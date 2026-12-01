@@ -119,8 +119,9 @@ if (readabilityDemo) {
     ui.frame(matrix, innerWidth, innerHeight);
     if (checkPair) {
       checkPair = false;
-      const heal = ui.root.querySelectorAll('.dmg.heal'), xp = ui.root.querySelectorAll('.dmg.xp');
-      const a = heal[heal.length - 1]?.getBoundingClientRect(), b = xp[xp.length - 1]?.getBoundingClientRect();
+      const heal = ui.textBoxes('heal'), xp = ui.textBoxes('xp');
+      const box = (r?: [number, number, number, number]) => r && { top: r[1], bottom: r[3] };
+      const a = box(heal[heal.length - 1]), b = box(xp[xp.length - 1]);
       check.textContent = !a || !b ? 'Enable Health gained and Experience gained to check the pair.'
         : a.bottom <= b.top || b.bottom <= a.top ? 'PASS: +20 HP and +100 XP have separate lines.' : 'FAIL: combat text overlaps.';
     }
