@@ -228,6 +228,25 @@ export function parseMissionEnd(b: Uint8Array): MissionEnd | null {
 export const parseNarration = (b: Uint8Array) => (is(b, 0x81, 0x45) && b.length >= 6 ? dv(b).getUint32(2, true) : null);
 
 /**
+ * 81 02 `<view u16> <show u8>`: shows or hides a panel of the interface (the tutorial's panel reveals; hds
+ * MissionPackets.BuildToggleView; retail 81 02 0e 00 01). client.dll's handler (dispatch case 0x102 at 0x621773e9,
+ * the UI manager's 0x62021e40) first shows the chat window's Skip Tutorial button for every view outside 0x1d..0x22,
+ * whatever `show` says; see {@link togglesSkipTutorial}.
+ */
+export function parseToggleView(b: Uint8Array): { view: number; show: boolean } | null {
+  return is(b, 0x81, 0x02) && b.length >= 5 ? { view: dv(b).getUint16(2, true), show: b[4] !== 0 } : null;
+}
+/** Whether an 81 02 for `view` shows Skip Tutorial (0x62021e4a: views 0x1d..0x22 return before it). */
+export const togglesSkipTutorial = (view: number) => view < 0x1d || view > 0x22;
+/**
+ * The chat window's Skip Tutorial button (Chat_Text.uia Chat_Text_Button_Skip, action ChKT, text 0x7a0002c0, help
+ * 0x7a0002c1). Its click (0x6206abf4) opens the message box (0x6216bc60) with title 0x80000005 "Leave the Tutorial?"
+ * and text 0x80000006; Yes (action EtHL, 0x6202265f) sends 80 a6 (0x62209e4e) and the client then exits to the
+ * Loading Area with 80 fc 01 (research/missions/tutorial-wire-spec.md section 3.4).
+ */
+export const SKIP_TUTORIAL = { button: 0x7a0002c0, help: 0x7a0002c1, title: 0x80000005, text: 0x80000006 } as const;
+
+/**
  * 81 8f two-button prompt: `<portrait u32> <string id u32> <0x1c u16> <message u32> <left string u32> <right string
  * u32> <0 u32> <sized text>`; answered with 81 90 <message> <left chosen>.
  */

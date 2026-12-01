@@ -401,6 +401,14 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     host.front('missionBox');
   }
 
+  // ---------------------------------------------------------------- Chat_Text.uia: Skip Tutorial (../../net/mission.ts SKIP_TUTORIAL)
+  // Hidden by the chat view's setup; any 81 02 outside views 0x1d..0x22 shows it until the next world load.
+  const chatV = host.view('chat');
+  const syncSkip = () => chatV?.show('Chat_Text_Button_Skip', ms.tutorialSkip);
+  chatV?.onClick('Chat_Text_Button_Skip', () => ask(S(M.SKIP_TUTORIAL.title) ?? 'Leave the Tutorial?', S(M.SKIP_TUTORIAL.text) ?? 'Do you wish to leave the tutorial and jack into the Matrix?',
+    [[S(0x02000007) ?? 'Yes', () => ms.skipTutorial()], [S(0x02000000) ?? 'No', () => {}]]));
+  syncSkip();
+
   // ---------------------------------------------------------------- Container.uia: loot (81 19)
   lootV?.onClick('Container_Button_TakeAll', () => { ms.takeAll(); host.setVisible('missionLoot', false); });
   lootV?.onClick('Container_Button_Close', () => host.setVisible('missionLoot', false));
@@ -481,6 +489,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     else if (e.t === 'end') summary(e.result);
     else if (e.t === 'levelUp') levelUp(e.level.level);
     else if (e.t === 'loot') showLoot(e.loot);
+    else if (e.t === 'tutorialSkip') syncSkip();
     else if (e.t === 'modal') ask('', S(e.modal.stringId) ?? e.modal.text, [[S(e.modal.left) ?? 'Yes', () => ms.answer(e.modal.message, true)], [S(e.modal.right) ?? 'No', () => ms.answer(e.modal.message, false)]]);
     // The page switches now (status on accept, the list at the end): the HUD's own re-render waits for an animation
     // frame, which a background tab never gets.

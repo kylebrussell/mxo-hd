@@ -646,6 +646,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   // ================================================================ chat (Chat_Text.uia, Chat_Toolbar.uia, Chat_BuddyList.uia, Chat_Streams.uia)
   const chat = mount('chat', ['Chat_Window_Main'])!;
   const chatTb = mount('chatToolbar', undefined, false, 'chatToolbar', false);
+  // Hidden as the chat view's setup leaves them (0x6206aee0). Skip Tutorial comes back on an 81 02 (./missions.ts); the
+  // AOL icon never does (its setter 0x620619b0 has no caller or reference in client.dll: the old AIM link).
   for (const n of ['Chat_Text_Button_Skip', 'Chat_AOL_Icon', 'Chat_Popup_BG']) chat.show(n, false);
   // the line colour per channel, as client.dll's chat view picks it (./chat-colors.ts: team is Text_Mission_Team)
   const CH_STYLE = CHAT_CHANNEL_COLORS;
