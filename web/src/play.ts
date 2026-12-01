@@ -21,7 +21,7 @@ import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
 import { CharacterPreview } from './game/character-preview';
 import { MarkerRenderer } from './render/markers';
-import { Avatars } from './game/avatars';
+import { Avatars, type AvatarsApi } from './game/avatars';
 import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { LocalBackend, renderWorkerSupport, type RenderBackend } from './render/backend';
@@ -133,6 +133,8 @@ async function openWorld(metr: string, o: WorldOptions): Promise<World> {
 }
 /** &noentities=1: characters, doors, props and markers not drawn (the A/B against a render worker that doesn't draw them yet). */
 const noEntities = params.get('noentities') === '1';
+/** &noentities=static: doors and props not drawn (step 3a's A/B: what the render worker doesn't draw yet). */
+const noStatic = noEntities || params.get('noentities') === 'static';
 /** The post chain's numbers from whichever thread draws. */
 const chainStats = () => (backend instanceof WorkerBackend ? backend.chain.stats : renderer?.host?.chain.stats);
 
@@ -159,7 +161,7 @@ async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend
     throw e;
   }
 }
-let avatars: Avatars | undefined;
+let avatars: AvatarsApi | undefined;
 /** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
 let objects: WorldObjects | undefined;
 let occlusion: PlateOcclusion | undefined;
@@ -273,7 +275,7 @@ async function useInstall(fs: InstallFS) {
     const wb = await startRenderWorker(settings);
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
     renderer = await Renderer.create(wb ? new OffscreenCanvas(1, 1) : canvas, { settings, bc: params.get('bc') !== '0', ...(wb ? { post: false } : {}) });
-    backend = wb ?? new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => (noEntities ? undefined : objects), occlusion: () => occlusion, occlude: () => occludePlates });
+    backend = wb ?? new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => (noStatic ? undefined : objects), occlusion: () => occlusion, occlude: () => occludePlates });
     log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
     // docs/RENDER-WORKER.md: &workerprobe=1 reports whether this browser could run the renderer in a worker
     if (params.has('workerprobe')) void renderWorkerSupport().then((r) => { state.renderWorker = r; log(`render worker: ${r.ok ? 'supported' : 'not available: ' + r.reason}`); });
@@ -332,12 +334,14 @@ async function useInstall(fs: InstallFS) {
   // (src/ui/install/gob-tables.ts), not parsed on this thread twice; `&gobtables=0` parses them here, as before
   { const p = pool; setGobTablesProvider(params.get('gobtables') === '0' ? null : () => p.then((ex) => ex.submit('gobTables', { type: 'gobTables' }, -1))
     .then((r) => (r.type === 'blob' && r.bytes?.length ? unpackGobTables(r.bytes) : null))); }
-  if (avatars) { renderer.drawables.delete(avatars); avatars.clear(); }
+  if (avatars) { if (avatars instanceof Avatars) renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
   const rs = renderer.settings;
-  avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
+  // docs/RENDER-WORKER.md step 3a: with the render worker the avatars and their markers load, animate and draw there
+  avatars = backend instanceof WorkerBackend ? backend.avatars(store)
+    : new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
   avatars.log = log;
-  if (!noEntities) renderer.drawables.add(avatars);
+  if (!noEntities && avatars instanceof Avatars) renderer.drawables.add(avatars);
   // [s8social] your 3D character in the Status and Inventory windows (src/game/character-preview.ts)
   {
     const mp = (window as any).mxoPlay;
@@ -348,7 +352,7 @@ async function useInstall(fs: InstallFS) {
   if (objects) { renderer.drawables.delete(objects); objects.clear(); }
   objects = new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   objects.log = log;
-  if (!noEntities) renderer.drawables.add(objects);
+  if (!noStatic) renderer.drawables.add(objects);
   nav.gate = objects.gate;
   // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
@@ -358,7 +362,7 @@ async function useInstall(fs: InstallFS) {
     const { WorldProps } = await import('./world/props');
     mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
     mp.props.log = log;
-    if (!noEntities) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
+    if (!noStatic) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
   }
   // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
@@ -1919,7 +1923,7 @@ const moves = mountMovement({
     return { dx: fw[0] * mi.forward + r[0] * mi.strafe, dz: fw[2] * mi.forward + r[2] * mi.strafe, run: mi.run };
   },
   innerStrength: () => gameHud?.state.self.is || null,
-  selfClips: () => avatars?.character(SELF_MARKER)?.model.clips ?? null,
+  selfClips: () => avatars?.character(SELF_MARKER)?.model?.clips ?? null,
   playSelf: (n, loop) => { void avatars?.character(SELF_MARKER)?.play(n, { loop }); },
   stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
 });

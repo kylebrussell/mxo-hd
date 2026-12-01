@@ -257,3 +257,41 @@ Findings:
 Presented 120 fps (the display's rate), page-to-submit p50 1.7 ms. The console shows the same messages as master
 (powerPreference, AudioContext, the one 404). The offline walk (`&offline=1&worker=1`) draws the same frames as the
 page.
+
+## Step 3a: avatars and markers in the render worker (2026-11-30)
+
+With the render worker on, characters and their fallback markers now load, animate and draw in the worker. Doors,
+props, combat FX and the nameplate occlusion test are steps 3b and 3c. The character preview in the Status and
+Inventory windows still draws on the page, with our own model loaded there.
+
+- **Worker:** `avatarsInit`, sent after the install, creates the worker's `Avatars` and `MarkerRenderer` with the
+  worker's own `AssetStore` and, when the GPU has no BC formats, its own WASM decoder. Each frame runs
+  `avatars.update` (speeds, animation LOD, poses, impostors) between the world update and the render. The view
+  projection for the off-screen rate comes from the shared `cameraMatrices`. The time shows as the `worker.avatars`
+  part.
+- **Page** (`src/game/avatars-remote.ts`): `AvatarsRemote` implements `AvatarsApi`, the calls play.ts, combat,
+  items, emotes and the select screen make. `Avatars` implements it too, and those modules now take the interface.
+  - **Calls:** set, remove, clear, hidden, lod, play, stop, prefetch and prune are queued in call order and sent at
+    the end of the task (a microtask), or with the frame.
+  - **Placements:** every entity's placement each frame goes in one `Float64Array` (6 numbers each), transferred,
+    and is applied after that frame's calls.
+  - **Unchanged calls aren't sent:** a `set` with the same look, or a `setHidden` that changes nothing.
+- **Back from the worker:**
+  - Each appearance's `AvatarFacts` (model, height, ground offset or the failure). A fact for a look the entity no
+    longer has is dropped.
+  - Each clip's result, and its `.ana` events when the caller asked for them (combat's hit timing).
+  - With every 4th frame report: the stats, and each character's locomotion state and speed.
+  - `settled()` sends what is queued, then waits for the worker's `Avatars.settled()`.
+- **Answered on the page:** positions (the page placed them), the head's height (placed position plus the model's
+  height, 180 for a marker), the feet (placed position minus 95, which is where the worker puts a loaded
+  character), and our own model for the character preview (loaded on the page on first use).
+- **Clip requests** are numbered across all remotes. An answer for a set of avatars replaced by a new install can't
+  resolve a newer request.
+- **A/B:** `&noentities=static` leaves doors and props undrawn on the page but keeps avatars and markers. That
+  matches what worker mode draws after this step.
+- **Tests** (`tests/avatars-remote.test.ts`): call order and batching, packed placements, facts into info, head
+  height and character, stale facts, clip results and events, a clip for a character the worker no longer has,
+  settled, prune, clear, lod, the frame report, and the backend's routing with the placements transferred.
+- **Not measured yet; browser QA wanted:** worker-mode load, standing and route with NPCs drawn; `avatarCheck` and the
+  combat e2e's clip counts (`clips.played`, `noCharacter`); emotes; character select; and the pair against
+  `&worker=0&noentities=static`.

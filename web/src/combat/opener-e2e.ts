@@ -20,7 +20,7 @@
  * The seeded characters own the Spy chain at the levels its prerequisites need (proxy/DevServer.cs SpyChain).
  */
 import type { EntityStore } from '../game/entities';
-import type { Avatars } from '../game/avatars';
+import type { AvatarsApi } from '../game/avatars';
 import type { Hud } from '../ui';
 import type { NavWorld } from '../world/nav';
 import { POSITION_ABOVE_FLOOR } from '../world/nav';
@@ -36,7 +36,7 @@ export interface OpenerHost {
   /** The dev observer's view of the world (what other players see of us). */
   watch: EntityStore;
   hud: Hud;
-  avatars: Avatars;
+  avatars: AvatarsApi;
   nav: NavWorld;
   selfId: number;
   feet(): Vec3;

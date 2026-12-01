@@ -9,7 +9,7 @@
  * The auth reply lists only handles and ids (AuthHandler), and the margin gives a character's data only by loading it,
  * which marks it in use, so retail-like select data for an unseen character would need a server change (docs/SESSION.md).
  */
-import type { Avatars } from './avatars';
+import type { AvatarsApi } from './avatars';
 import { packRsi } from './rsi-pack';
 
 export interface SelectEntry { charId: number; handle: string; rsi: Uint8Array | null; source: 'dev' | 'cache' | 'none' }
@@ -60,7 +60,7 @@ export class SelectScreen {
   selected = 0;
   shown = false;
 
-  constructor(private avatars: Avatars) {}
+  constructor(private avatars: AvatarsApi) {}
 
   show(entries: SelectEntry[]) {
     this.hide();

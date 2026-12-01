@@ -25,7 +25,7 @@ import type { AssetStore } from '../assets';
 import { parseAnimTable } from '../formats/animtbl';
 import { FxRenderer } from '../render/fx';
 import type { Renderer } from '../render/renderer';
-import type { Avatars } from '../game/avatars';
+import type { AvatarsApi } from '../game/avatars';
 import type { EntityStore } from '../game/entities';
 import type { ProxyClient } from '../net/client';
 import {
@@ -47,7 +47,7 @@ export interface CombatHostOptions {
   client: ProxyClient;
   store: AssetStore;
   renderer: Renderer;
-  avatars: Avatars;
+  avatars: AvatarsApi;
   /** The client's own entity store (views it sees). */
   world: EntityStore;
   hud?: Hud;
@@ -261,7 +261,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
         else if (clipStats.missing.length < 50) clipStats.missing.push({ entity, clip });
       });
     },
-    prefetch(entity, clip) { void avatars.character(entity)?.model.loadClip(clip); },
+    prefetch(entity, clip) { avatars.prefetchClip(entity, clip); },
   };
 
   const fx = new FxRenderer(renderer.device, renderer.colorFormat, store, fxLib, { decodeBC: o.decodeBC, supportsBC: renderer.supportsBC });
