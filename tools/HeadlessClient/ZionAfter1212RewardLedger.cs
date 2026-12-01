@@ -66,7 +66,7 @@ public static class ZionAfter1212RewardLedger
         ZionAfter1212LedgerOperation? At(int index)=>ordered.SingleOrDefault(o=>o.RpcStart<=index&&index<o.RpcEnd);
         var events=new List<ZionAfter1212LedgerEvent>();
         var consumedWindows=new HashSet<int>();var consumedAcceptances=new HashSet<int>();
-        bool xpStarted=false,infoStarted=false;uint xp=0,info=0;uint? pending=null;uint pendingType=0;long? lootDelta=null;
+        bool xpStarted=false,infoStarted=false;uint xp=0,info=0;uint? pending=null;uint pendingType=0;long? lootDelta=null,missionDelta=null;
         int missionGains=0,missionCash=0,summaries=0;long fighting=0,missionXp=0,missionInfo=0,lootInfo=0;
         for(int i=0;i<records.Count;i++)
         {
@@ -125,6 +125,7 @@ public static class ZionAfter1212RewardLedger
                     if(type==2)
                     {
                         Require(amount>0&&missionCash<missionInformation.Count&&missionCash<missionGains&&amount==missionInformation[missionCash],"ordered literal mission cash credit");
+                        Require(amount==missionDelta,"80 e7 from-completing-a-mission delta equals the mission cash credit");missionDelta=null;
                         missionCash++;missionInfo+=amount;kind="Mission cash";
                     }
                     else
@@ -150,8 +151,18 @@ public static class ZionAfter1212RewardLedger
             }
             else if(Op(b,0x80,0xe7))
             {
-                Require(b.Length==14&&U32(b,10)==hds.ServerPackets.InfoReasonSearchBody&&operation?.Kind=="Loot"&&lootDelta==null,"only a corpse Take All's from-searching-a-body cash delta");
-                lootDelta=BitConverter.ToInt64(b,2);amount=lootDelta.Value;kind="NPC loot cash delta";
+                Require(b.Length==14,"80e7 length");
+                if(U32(b,10)==hds.MissionRuntime.MissionRewardInfoReason)
+                {
+                    // Mission completion: 80 e7 +Info source 2 ("from completing a mission") before its 80 e4.
+                    Require(missionDelta==null&&BitConverter.ToInt64(b,2)>0,"one positive mission cash delta before its total");
+                    missionDelta=BitConverter.ToInt64(b,2);amount=missionDelta.Value;kind="Mission cash delta";
+                }
+                else
+                {
+                    Require(U32(b,10)==hds.ServerPackets.InfoReasonSearchBody&&operation?.Kind=="Loot"&&lootDelta==null,"only a corpse Take All's from-searching-a-body cash delta");
+                    lootDelta=BitConverter.ToInt64(b,2);amount=lootDelta.Value;kind="NPC loot cash delta";
+                }
             }
             else if(Op(b,0x80,0xa2))
             {

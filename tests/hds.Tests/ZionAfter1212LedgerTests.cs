@@ -6,7 +6,7 @@ public class ZionAfter1212LedgerTests
     static byte[][] Records(uint restoredXp=1010)
     {
         var summary=new byte[26];summary[0]=0x80;summary[1]=0xa2;BitConverter.GetBytes(50u).CopyTo(summary,11);BitConverter.GetBytes(100u).CopyTo(summary,15);
-        return new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),Wallet(0xe6,10,1),Wallet(0xe5,1010,1),Wallet(0xe5,restoredXp,0),Wallet(0xe4,1000,0),summary,Wallet(0xe6,100,2),Wallet(0xe5,1110,2),Wallet(0xe4,1050,2)};
+        return new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),Wallet(0xe6,10,1),Wallet(0xe5,1010,1),Wallet(0xe5,restoredXp,0),Wallet(0xe4,1000,0),summary,Wallet(0xe6,100,2),Wallet(0xe5,1110,2),new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(50L)).Concat(BitConverter.GetBytes(2u)).ToArray(),Wallet(0xe4,1050,2)};
     }
     [Fact] public void ExplicitRestoreBoundariesReconcileEarnedEventsWithoutDroppingBaselineRecords()
     {
@@ -42,7 +42,7 @@ public class ZionAfter1212LedgerTests
         byte[] accepted=Convert.FromHexString("81200C0000000000000000000100").Concat(id).ToArray();
         // Corpse Take All: 80 e7 +7 then 80 e4 1007, both source 0x17 "from searching a body" (docs/LOOT-INFO.md).
         byte[] delta=new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(7L)).Concat(BitConverter.GetBytes(0x17u)).ToArray();
-        var records=new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),window,delta,Wallet(0xe4,1007,0x17),accepted,summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),Wallet(0xe4,1057,2)};
+        var records=new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),window,delta,Wallet(0xe4,1007,0x17),accepted,summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(50L)).Concat(BitConverter.GetBytes(2u)).ToArray(),Wallet(0xe4,1057,2)};
         var op=new[]{new ZionAfter1212LedgerOperation("actual corpse claim","Loot",2,6)};
         var result=ZionAfter1212RewardLedger.Reconcile(records,op,1000,1000,new uint[]{100},new uint[]{50});Assert.Equal(7,result.LootInformation);Assert.Equal(1057u,result.Information);
         records[5]=Convert.FromHexString("81200C0000000000000000000000");Assert.Throws<InvalidDataException>(()=>ZionAfter1212RewardLedger.Reconcile(records,op,1000,1000,new uint[]{100},new uint[]{50}));

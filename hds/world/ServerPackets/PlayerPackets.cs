@@ -274,11 +274,18 @@ namespace hds
         public const UInt32 InfoReasonSearchBody = 0x17;
 
         /// <summary>A corpse Take All's cash records: 80 e7 +credited (only when Info was credited) then 80 e4 total.</summary>
-        internal static List<byte[]> BuildCorpseInfo(UInt32 credited, UInt32 total)
+        internal static List<byte[]> BuildCorpseInfo(UInt32 credited, UInt32 total) => BuildInfoCredit(credited, total, InfoReasonSearchBody);
+
+        /// <summary>
+        /// A credit the client announces: 80 e7 +credited then 80 e4 total, both with <paramref name="source"/>; the 80 e7
+        /// only when something was credited. Only 80 e7 prints "You gained N information &lt;source&gt;." (handler
+        /// 621e5b90); 80 e4 just sets the wallet (docs/LOOT-INFO.md).
+        /// </summary>
+        internal static List<byte[]> BuildInfoCredit(UInt32 credited, UInt32 total, UInt32 source)
         {
             var packets = new List<byte[]>();
-            if (credited > 0) packets.Add(BuildInfoDelta(credited, InfoReasonSearchBody));
-            packets.Add(BuildInfoCurrent(total, InfoReasonSearchBody));
+            if (credited > 0) packets.Add(BuildInfoDelta(credited, source));
+            packets.Add(BuildInfoCurrent(total, source));
             return packets;
         }
 

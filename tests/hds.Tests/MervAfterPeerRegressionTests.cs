@@ -38,7 +38,7 @@ public class MervAfterPeerRegressionTests
         records.Add(Total(0xe4,1000+cash,0x17));
         records.Add(Convert.FromHexString(claimed?"81200C0000000000000000000100000000088F1A0000":"81200C0000000000000000000000"));
         int exit=records.Count;
-        records.AddRange(new[]{Convert.FromHexString("80A20000000000000000005B0000004400000000000000000000"),Total(0xe6,68,2),Total(0xe5,168,2),Total(0xe4,1091+cash,2)});
+        records.AddRange(new[]{Convert.FromHexString("80A20000000000000000005B0000004400000000000000000000"),Total(0xe6,68,2),Total(0xe5,168,2),new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(91L)).Concat(BitConverter.GetBytes(2u)).ToArray(),Total(0xe4,1091+cash,2)});
         int relog=records.Count;
         records.AddRange(new[]{Total(0xe5,168,0),Total(0xe4,1091+cash,0)});
         var ops=new[]{new MervLedgerOperation("claim","Loot",2,exit),new MervLedgerOperation("exit","Exit",exit,relog),new MervLedgerOperation("relog","Relog",relog,records.Count)};
