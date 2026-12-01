@@ -36,6 +36,7 @@ import { RenderInputs } from './dirty';
 import { conditionsOf } from './conditions';
 import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
 import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabel } from './map-labels';
+import { CHAT_CHANNEL_COLORS } from './chat-colors';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -643,10 +644,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const chat = mount('chat', ['Chat_Window_Main'])!;
   const chatTb = mount('chatToolbar', undefined, false, 'chatToolbar', false);
   for (const n of ['Chat_Text_Button_Skip', 'Chat_AOL_Icon', 'Chat_Popup_BG']) chat.show(n, false);
-  const CH_STYLE: Record<string, string> = {
-    area: 'Text_Chat_Area', team: 'Text_Chat_Team', crew: 'Text_Chat_Crew', faction: 'Text_Chat_Faction', tell: 'Text_Chat_Directed_Matrix',
-    emote: 'Text_Chat_Area', system: 'Text_Chat_System', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self', ability: 'Text_Chat_System_Ability',
-  };
+  // the line colour per channel, as client.dll's chat view picks it (./chat-colors.ts: team is Text_Mission_Team)
+  const CH_STYLE = CHAT_CHANNEL_COLORS;
   const chatText = (l: G.ChatLine) => G.chatPrefix(l) + (l.stringId ? core.clientString(l.stringId, l.text) : l.text);
   const visibleChat = (channel: string) => {
     const stream = chatStream(channel), tab = activeChatTab(reading.prefs.chat);
@@ -747,6 +746,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
         ? line((time ? `{c:${dis}}${time}{/c}` : '') + text, '', { color: c })
         : h('div', { class: 'uia-line', style: { color: c, fontSize: chatSize + 'px' } }, ...richText(time + text));
       row.dataset.chatIndex = String(shown);
+      row.dataset.color = c; // the line's colour (bitmap-font lines draw it into their glyphs, not the row's CSS colour)
       list.append(row);
       while (list.childElementCount > MAX_LINES) list.firstElementChild!.remove();
       fresh++;
