@@ -28,6 +28,15 @@ namespace hds
         public static IEnumerable<Article> Search(string query) => Articles.Where(a => string.IsNullOrWhiteSpace(query) ||
             (a.Title + " " + a.Text).IndexOf(query.Trim(), StringComparison.OrdinalIgnoreCase) >= 0);
 
+        /// <summary>The one local category and subcategory 81 b8 offers (CS Assist's New Ticket dropdowns).</summary>
+        public const uint CategoryId = 1, SubcategoryId = 2;
+        /// <summary>81 af, the answer to 81 ae: Result u32 at2 (zero success), TicketID at6 (0x62147c09).</summary>
+        public static byte[] NewTicketResult(uint result, uint ticket)
+        {
+            var b = ClientActionRequests.Packet(0xaf, 10);
+            ClientActionRequests.U32(b, 2, result); ClientActionRequests.U32(b, 6, ticket);
+            return b;
+        }
         public static byte[] Acknowledge(uint result, uint ticket, bool cancelled)
         {
             var b = ClientActionRequests.Packet(0xb1, 11);
@@ -67,9 +76,9 @@ namespace hds
         public static byte[] Categories()
         {
             var b = ClientActionRequests.Packet(0xb8, 31);
-            b[2] = 0x81; b[3] = 0xad; ClientActionRequests.U32(b, 6, 1);
+            b[2] = 0x81; b[3] = 0xad; ClientActionRequests.U32(b, 6, CategoryId);
             ClientActionRequests.U16(b, 14, 17); ClientActionRequests.U16(b, 17, 1);
-            b[19] = 0x81; b[20] = 0xad; ClientActionRequests.U32(b, 23, 2);
+            b[19] = 0x81; b[20] = 0xad; ClientActionRequests.U32(b, 23, SubcategoryId);
             b = ClientActionRequests.String(b, 4, "Local server support", 2);
             return ClientActionRequests.String(b, 21, "General assistance", 19);
         }

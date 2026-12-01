@@ -1031,6 +1031,7 @@ function startSocial() {
   social = mountSocial({
     openMail: () => parity?.openMail(), // [parity]
     playerInfo: (c, a) => parity?.playerInfo(c, a), // [parity]
+    support: (bug) => parity?.openSupport(bug), // [parity]
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),

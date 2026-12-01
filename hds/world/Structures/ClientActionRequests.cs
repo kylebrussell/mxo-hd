@@ -11,8 +11,35 @@ namespace hds
         public sealed class Petition
         {
             public uint Ticket;
+            /// <summary>Null when <see cref="Chunked"/>: the text came first as 81 ab / 81 ac (long-string field 0).</summary>
             public string Text;
-            public bool Cancel;
+            public bool Cancel, Chunked;
+        }
+        /// <summary>
+        /// 81 ae, CS Assist's Submit (client.dll 0x621b0720 builds it, 0x621ab980 lays it out): Category u32 at2,
+        /// Subcategory u32 at6, the details pointer at0a, IsChunked at0c, IsBug at0d, then four embedded records
+        /// (0x0e..0x82: the account, character and client details 0x621afc50 / 0x621adcc0 / 0x621add40 / 0x621adea0 fill)
+        /// and their strings; the details string is written last (0x621acef0). Details of 300 UTF-8 bytes or more
+        /// (0x6258e0a0) go first as long-string chunks and the pointer stays 0.
+        /// </summary>
+        public sealed class NewTicket
+        {
+            public uint Category, Subcategory;
+            public string Text;
+            public bool Chunked, Bug;
+        }
+        public const int NewTicketFixed = 0x82;
+        public static NewTicket ParseNewTicket(byte[] body)
+        {
+            const int fixedBody = NewTicketFixed - 2;
+            if (body == null || body.Length < fixedBody || body[10] > 1 || body[11] > 1) return null;
+            var t = new NewTicket
+            {
+                Category = BitConverter.ToUInt32(body, 0), Subcategory = BitConverter.ToUInt32(body, 4),
+                Chunked = body[10] != 0, Bug = body[11] != 0,
+            };
+            if (t.Chunked) return BitConverter.ToUInt16(body, 8) == 0 ? t : null;
+            return ReadString(body, 8, fixedBody, 3500, out t.Text) ? t : null;
         }
         public sealed class StoredCompile
         {
@@ -36,8 +63,11 @@ namespace hds
 
         public static Petition ParsePetition(byte[] body)
         {
-            if (body == null || body.Length < 8 || body[6] != 0 || body[7] > 1) return null;
+            if (body == null || body.Length < 8 || body[6] > 1 || body[7] > 1) return null;
             uint ticket = BitConverter.ToUInt32(body, 0);
+            // A comment of 300 UTF-8 bytes or more (0x621ae1b0) went first as 81 ab / 81 ac; its pointer stays 0.
+            if (body[6] == 1) return body.Length == 8 && BitConverter.ToUInt16(body, 4) == 0 && body[7] == 0 && ticket != 0
+                ? new Petition { Ticket = ticket, Chunked = true } : null;
             if (body.Length == 8 && body[7] == 1 && BitConverter.ToUInt16(body, 4) == 0)
                 return new Petition { Ticket = ticket, Text = "", Cancel = true };
             if (!ReadString(body, 4, 8, 3500, out string text)) return null;

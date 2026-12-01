@@ -7,7 +7,7 @@
  *
  * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts), the marketplace
  * (./market-*.ts), player Info and backgrounds (./player-info.ts), the death window (./release-timer.ts), the Simulacra
- * window (./simulacra.ts).
+ * window (./simulacra.ts), CS Assist (./support-*.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -34,6 +34,8 @@ import { PlayerInfoModel, PlayerInfoWindows, INFO_LAYOUTS } from './player-info'
 import { ReleaseTimer, ReleaseWindow, RELEASE_LAYOUT } from './release-timer';
 import { PDA_BOX_LAYOUT, PdaBox, PdaQueue } from './pda-box';
 import { SimulacraModel, SimulacraWindow, SIMULACRA_LAYOUT } from './simulacra';
+import { SupportModel } from './support-model';
+import { SupportWindow, SUPPORT_LAYOUTS, type SupportLayout } from './support-window';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -199,18 +201,25 @@ export function mountParity(o: ParityOptions) {
   const simWin = new SimulacraWindow(host, sim, layoutByRid(store, SIMULACRA_LAYOUT));
   offs.push(hud.core.onChange(() => simWin.render()));
 
-  const onRpc = (b: Uint8Array) => { if (!pdaBox.onRpc(b) && !collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b) && !sim.onRpc(b)) subway.onRpc(b); };
+  // ---- CS Assist (PARITY-GAPS #17): /bug, /ccr, /report; 81 b2 / b7 / b4 / b9 / bb / bd / ae / b0 and their answers
+  const support = new SupportModel({ send: (b, note) => rpc(b, note), str: (id) => data.str(id), sys, changed: () => { void supportWin.sync(); } });
+  const supportLayouts = Object.fromEntries(Object.entries(SUPPORT_LAYOUTS).map(([k, d]) => [k, layoutByRid(store, d)])) as Record<SupportLayout, () => Promise<UiaLayout | null>>;
+  const supportWin = new SupportWindow(host, support, { layout: (k) => supportLayouts[k]() });
+
+  const onRpc = (b: Uint8Array) => { if (!pdaBox.onRpc(b) && !collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b) && !sim.onRpc(b) && !support.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { pdaBox.win?.show(false); pdaBox.win = null; void pdaBox.sync(); subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); simWin.reset(); void simWin.sync(); }));
+  offs.push(hud.onViewChange(() => { pdaBox.win?.show(false); pdaBox.win = null; void pdaBox.sync(); subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); simWin.reset(); void simWin.sync(); const cs = supportWin.isOpen; supportWin.reset(); if (cs) { support.close(); } }));
 
   const api = {
     subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin, pdaBox,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
-    market, marketWin, info, infoWin, playerInfo, release, releaseWin, sim, simWin,
+    market, marketWin, info, infoWin, playerInfo, release, releaseWin, sim, simWin, support, supportWin,
+    /** /bug (true), /ccr and /report (false): CS Assist (0x6223ce60). */
+    openSupport(bug: boolean) { void supportWin.open(bug); },
     /** A booth's or the Loading Area's Marketplace. */
     openMarket() { void marketWin.open(); },
     /** Subway cars the server shows near a point, nearest first (for tests). */
@@ -219,7 +228,7 @@ export function mountParity(o: ParityOptions) {
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); infoWin.reset(); releaseWin.reset(); simWin.reset(); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); infoWin.reset(); releaseWin.reset(); simWin.reset(); supportWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;
