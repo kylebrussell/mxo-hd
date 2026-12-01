@@ -1027,7 +1027,7 @@ namespace hds
             if (crewId == 0) return;
 
             uint charId = client.playerData.getCharID();
-            (uint FactionId, CrewMember Successor, bool FactionLeaderChanged, bool Archived, string Refusal) result;
+            (uint FactionId, CrewMember Successor, bool FactionLeaderChanged, bool Archived, bool ClearedFirstMate, string Refusal) result;
             try
             {
                 result = Store.dbManager.WorldDbHandler.LeaveCrew(crewId, charId);
@@ -1048,9 +1048,13 @@ namespace hds
             SetOwnGroupIds(client, 0, 0, null);
             List<WorldClient> remaining = OnlineWhere(c => CrewIdOf(c) == crewId);
             SendToAll(remaining, SocialPackets.LeftGroup(SocialPackets.GroupCrew, charId));
+            if (result.ClearedFirstMate)
+            {
+                SocialBot.SetFirstMate(crewId, 0);
+                NotifyCrewFirstMateCleared(remaining);
+            }
             if (result.Successor is CrewMember next)
             {
-                if (next.isFirstMate) SocialBot.SetFirstMate(crewId, 0);
                 SendToAll(remaining, SocialPackets.NewLeader(SocialPackets.GroupCrew, next.charId));
             }
 
@@ -1081,6 +1085,20 @@ namespace hds
         {
             byte[] inFaction = SocialPackets.FactionCrewCaptain(crewId, captainCharId, captainHandle, captainOnline);
             SendToAll(factionMembers, inFaction);
+        }
+
+        /// <summary>
+        /// Broadcasts RPC 80 87 00 00 00 00 (FirstMate(0), client.dll 0x621a9bb0 -> 0x6208edd0) to clear
+        /// CrewManager.firstMateCharId (0x629e9cd4) without printing chat (FindMember(0) == NULL skips 0x6214c930).
+        /// Stock 75 02 (CrewManager::SetLeader, 0x621a9a40 -> 0x621c0aa0) and 72 02 (CrewManager::OnMemberRemoved,
+        /// 0x621c2500 -> 0x621a9930) never clear firstMateCharId, leaving stale " - FM" / " - FM - C" labels,
+        /// context-menu "Remove First Mate", and Withdraw button state until relog.
+        /// When promoting the First Mate to Captain, this must precede 75 02 because ViewCrew::OnFirstMateChanged(oldFM, 0)
+        /// (0x6208ee32) resets oldFM's row text to bare handle before 75 02 stamps " - C".
+        /// </summary>
+        internal static void NotifyCrewFirstMateCleared(IEnumerable<WorldClient> crewMembers)
+        {
+            SendToAll(crewMembers, SocialPackets.FirstMate(0));
         }
 
         private static void RefuseCrewLeave(WorldClient client, uint crewId, string message)
@@ -1396,22 +1414,30 @@ namespace hds
 
                     List<CrewMember> members;
                     WorldClient gone = FindOnlineByCharId(target);
+                    bool clearedFirstMate;
                     try
                     {
                         members = CrewMembersOf(crewId);
                         if (SocialBot.IsBot(gone))
                         {
-                            if (!IsCaptain(client, crewId) || !members.Any(m => m.charId == target))
+                            CrewMember botMember = members.FirstOrDefault(m => m.charId == target);
+                            if (!IsCaptain(client, crewId) || botMember == null)
                             {
                                 RefuseCrewRemoval(client);
                                 return;
                             }
+                            clearedFirstMate = botMember.isFirstMate;
                             SocialBot.SetCrew(gone, 0);
                         }
-                        else if (!db.EjectCrewMember(me, crewId, target))
+                        else
                         {
-                            RefuseCrewRemoval(client);
-                            return;
+                            var ejection = db.EjectCrewMember(me, crewId, target);
+                            if (!ejection.Removed)
+                            {
+                                RefuseCrewRemoval(client);
+                                return;
+                            }
+                            clearedFirstMate = ejection.ClearedFirstMate;
                         }
                     }
                     catch (DbException error)
@@ -1430,6 +1456,14 @@ namespace hds
                     if (gone != null)
                     {
                         SetOwnGroupIds(gone, 0, 0, null);
+                    }
+
+                    if (clearedFirstMate)
+                    {
+                        SocialBot.SetFirstMate(crewId, 0);
+                        NotifyCrewFirstMateCleared(members
+                            .Where(m => m.charId != target)
+                            .Select(m => FindOnlineByCharId(m.charId)));
                     }
 
                     Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " removes " + target + " from crew " + crewId);
@@ -1496,6 +1530,7 @@ namespace hds
                     List<CrewMember> members;
                     CrewMember next;
                     uint factionId;
+                    bool clearedFirstMate;
                     try
                     {
                         members = CrewMembersOf(crewId);
@@ -1509,7 +1544,8 @@ namespace hds
                         }
 
                         factionId = transfer.Value.FactionId;
-                        if (transfer.Value.ClearedFirstMate)
+                        clearedFirstMate = transfer.Value.ClearedFirstMate;
+                        if (clearedFirstMate)
                             SocialBot.SetFirstMate(crewId, 0);
                     }
                     catch (DbException error)
@@ -1519,11 +1555,15 @@ namespace hds
                         return;
                     }
 
-                    byte[] captain = SocialPackets.NewLeader(type, target);
-                    foreach (CrewMember member in members)
+                    List<WorldClient> crewClients = members
+                        .Select(m => FindOnlineByCharId(m.charId))
+                        .Where(c => c != null)
+                        .ToList();
+                    if (clearedFirstMate)
                     {
-                        Send(FindOnlineByCharId(member.charId), captain);
+                        NotifyCrewFirstMateCleared(crewClients);
                     }
+                    SendToAll(crewClients, SocialPackets.NewLeader(type, target));
 
                     if (factionId != 0)
                     {

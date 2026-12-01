@@ -39,8 +39,8 @@ namespace hds.databases.interfaces{
         List<CrewMember> GetCrewMembersForCrewId(UInt32 crewId);
         (uint FactionId, uint Refusal) AdmitCrewMember(uint crew, uint inviter, uint invitee,
             bool inviterIsBot, bool inviteeIsBot, string foundingName);
-        (uint FactionId, CrewMember Successor, bool FactionLeaderChanged, bool Archived, string Refusal) LeaveCrew(uint crew, uint member);
-        bool EjectCrewMember(uint captain, uint crew, uint member);
+        (uint FactionId, CrewMember Successor, bool FactionLeaderChanged, bool Archived, bool ClearedFirstMate, string Refusal) LeaveCrew(uint crew, uint member);
+        (bool Removed, bool ClearedFirstMate) EjectCrewMember(uint captain, uint crew, uint member);
         (uint FactionId, bool ClearedFirstMate)? TransferCrewCaptain(uint crew, uint captain, uint replacement,
             bool captainIsBot, CrewMember botReplacement);
         bool AdmitCrewToFaction(uint captain, uint crew, uint inviter, uint faction);
