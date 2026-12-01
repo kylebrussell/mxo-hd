@@ -67,7 +67,10 @@ placement override in `drawEntities`, `combat.frame` in `drawFrame`, and no walk
   - combat log (framed, draggable), round/tactic display, action bar;
   - **buff bar at the client's own `BuffHud_List` rect**: `BuffsHud.uia` (rid 0x60000029) has one widget,
     `BuffHud_List` [List] at (252, 81) 320×109 in 800×600 design space (`tools/probe-buffshud.ts`). Records come from
-    `80 bc` (kinds 0x15/0x19/0x1d shown, passives counted), with the ability's name and icon from the GOB;
+    `80 bc` (kinds 0x15/0x19/0x1d shown, passives counted), with the ability's name and icon from the GOB. One icon per
+    ability, as the stock bar: client.dll's BuffsHud add-entry (0x6205e6a0) skips an ability id it already listed, so
+    sitting (ability 671, six stat records) is one icon (`buffEntries`, `?e2e=conditions`). Its HideFromBuffedUI and
+    0x625174e0 filters aren't applied (the web client doesn't read those GOB properties);
   - floating damage numbers above the fighter's head at the hit time, red for the own player.
 
 ## Ranged
