@@ -147,21 +147,30 @@ namespace hds
             if (!before.Current(client)) { selected = null; refusal = "StaleNpcBeforeState"; }
             return false;
         }
-        internal static bool Prepare(WorldClient client, MissionProgress target, int phase, MissionSite selectedSite, IMissionNpcInteriorEvidenceProvider provider,
-            out Plan plan, out MissionNpcInteriorPending selected, out string refusal, MissionNpcDomainCertificates.Binding domain=null)
+        /// <summary>
+        /// What Prepare decides from the mission and the site alone: the room roles, entries, routes and doors (about 300 ms
+        /// cold). It reads only the progress's fixed mission, identity and start, so it can run off the mission tick and the
+        /// packet thread (MissionNpcInteriorJobs); Prepare then applies the same before-state checks to it.
+        /// </summary>
+        internal sealed class Core
         {
-            plan = null; selected = null; refusal = "StaleNpcBeforeState";
-            if (client?.playerData == null || client.TransportFence == null || target == null) return false;
-            if (provider == null || !MissionOpenFloorAdmission.ValidSite(selectedSite)) { refusal = "InvalidNpcSiteProvider"; return false; }
-            MissionNpcInteriorBefore before = new MissionNpcInteriorBefore(client, target, phase);
-            if (!before.Current(client)) return false;
-            if (target.npcInteriorPending != null) { selected = target.npcInteriorPending; refusal = selected.Refusal ?? "CommittedNpcPendingRequiresExplicitReplay"; return false; }
+            internal bool Ok;
+            internal MissionNpcInteriorPending Selected;
+            internal string Refusal;
+            /// <summary>A refusal that Prepare reports through RefuseBefore (stale before-state wins over it).</summary>
+            internal bool CheckBefore;
+        }
+        internal static Core PrepareCore(MissionProgress target, int phase, MissionSite selectedSite, IMissionNpcInteriorEvidenceProvider provider,
+            MissionNpcDomainCertificates.Binding domain=null)
+        {
+            MissionNpcInteriorPending selected = null; string refusal;
+            Core Refused(string why) => new Core { Selected = selected?.WithRefusal(why), Refusal = why, CheckBefore = true };
             try
             {
                 StaticWorldObject[] rows = provider.Markers(selectedSite.metrId, selectedSite.elevatorDoor.sectorID);
                 if (rows == null) throw new InvalidDataException("MissingNpcMarkerRows");
                 StaticWorldObject[] markers = rows.Select(raw => ReadRaw(RawJson(raw))).ToArray();
-                if (!Roles(target.mission, phase, out Role[] initialRoles, out refusal)) return false;
+                if (!Roles(target.mission, phase, out Role[] initialRoles, out refusal)) return new Core { Refusal = refusal };
                 MissionNpcInteriorSelection selection = new MissionNpcInteriorSelection(target.mission.id, target.persistenceId, target.startedAt, phase,
                     MissionOpenFloorSite.From(selectedSite), Array.Empty<MissionNpcInteriorActor>(), 1);
                 selected = new MissionNpcInteriorPending(2, Kind, selection, null, "NpcEvidenceNotYetValidated");
@@ -169,33 +178,48 @@ namespace hds
                 StaticWorldObject[] siteMarkers = markers.Where(m => selectedSite.npcSpots.Any(spot => spot.SequenceEqual(new double[] { m.pos_x,m.pos_y-50,m.pos_z,m.rot }))).ToArray();
                 if (!floor.TryBuildingEntry(selectedSite.elevatorDoor,siteMarkers,initialRoles.Length,(native,x,z) => provider.Entry(selectedSite.metrId,native,x,z,"authored building-side NPC entry"),out E.Entry floorEntry,out uint carPrefab,out refusal) ||
                     !lobby.TryLobbyEntry(selectedSite.lobbyDoor,carPrefab,(native,x,z) => provider.Entry(selectedSite.metrId,native,x,z,"independent authored street-side NPC lobby entry"),out E.Entry lobbyEntry,out refusal))
-                { selected = selected.WithRefusal(refusal); return RefuseBefore(before, client, ref selected, ref refusal); }
+                    return Refused(refusal);
                 if(domain!=null&&!domain.Matches(selectedSite,initialRoles.Length,floor,floorEntry,lobby,lobbyEntry))
-                {refusal="ChangedCertifiedNpcContext";selected=selected.WithRefusal(refusal);return RefuseBefore(before,client,ref selected,ref refusal);}
+                    return Refused("ChangedCertifiedNpcContext");
                 if (!MissionNpcRoomRoles.Select(target, phase, selectedSite, markers, floor, floorEntry, provider, out selection, out refusal))
-                { selected = selected.WithRefusal(refusal); return RefuseBefore(before, client, ref selected, ref refusal); }
+                    return Refused(refusal);
                 selected = new MissionNpcInteriorPending(2, Kind, selection, null, "NpcRoomRolesNotYetCommitted");
                 List<MissionNpcInteriorActorProof> proofs = new List<MissionNpcInteriorActorProof>(); Dictionary<uint, MissionNpcInteriorDoor> doors = new Dictionary<uint, MissionNpcInteriorDoor>();
                 foreach (MissionNpcInteriorActor actor in selection.Actors)
                 {
                     Dictionary<uint, StaticWorldObject> rawDoors = new Dictionary<uint, StaticWorldObject>();
                     StaticWorldObject Lookup(uint key) { StaticWorldObject raw = provider.Door(selectedSite.metrId, key); if (raw == null) return null; raw = ReadRaw(RawJson(raw)); rawDoors[key] = raw; return raw; }
-                    if (!floor.TryMeasuredNpcRoute(floorEntry, ReadRaw(actor.RawMarkerJson), actor.Standing, Lookup, out E.NpcRoute route, out refusal)) { selected = selected.WithRefusal(refusal); return RefuseBefore(before, client, ref selected, ref refusal); }
+                    if (!floor.TryMeasuredNpcRoute(floorEntry, ReadRaw(actor.RawMarkerJson), actor.Standing, Lookup, out E.NpcRoute route, out refusal)) return Refused(refusal);
                     proofs.Add(new MissionNpcInteriorActorProof(actor.Key, new MissionNpcInteriorNode(route.Target.Region, route.Target.Polygon), route.Nodes.Select(n => new MissionNpcInteriorNode(n.Region, n.Polygon)).ToArray()));
                     foreach (E.DoorPose door in route.RequiredDoors)
                     {
                         MissionNpcInteriorDoor proof = new MissionNpcInteriorDoor(door.Key, door.Goid, RawJson(rawDoors[door.Key]), door.Quaternion, new double[] { door.Position.X, door.Position.Y, door.Position.Z });
-                        if (doors.TryGetValue(door.Key, out MissionNpcInteriorDoor old) && JsonSerializer.Serialize(old) != JsonSerializer.Serialize(proof)) { refusal = "ConflictingPlannedNpcDoor"; selected = selected.WithRefusal(refusal); return RefuseBefore(before, client, ref selected, ref refusal); }
+                        if (doors.TryGetValue(door.Key, out MissionNpcInteriorDoor old) && JsonSerializer.Serialize(old) != JsonSerializer.Serialize(proof)) return Refused("ConflictingPlannedNpcDoor");
                         doors[door.Key] = proof;
                     }
                 }
                 MissionNpcInteriorWitness witness = new MissionNpcInteriorWitness(2, Kind, selection, Entry(selectedSite.elevatorDoor, floor, floorEntry), Entry(selectedSite.lobbyDoor, lobby, lobbyEntry), proofs.ToArray(), doors.OrderBy(d => d.Key).Select(d => d.Value).ToArray());
-                selected = new MissionNpcInteriorPending(2, Kind, selection, witness, null); Plan prepared = new Plan(selected, before, selectedSite, target.mission);
-                if (!prepared.BeforeCurrent(client)) { selected = null; refusal = "StaleNpcBeforeStateOrSelection"; return false; }
-                plan = prepared; refusal = null; return true;
+                return new Core { Ok = true, Selected = new MissionNpcInteriorPending(2, Kind, selection, witness, null) };
             }
             catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException || ex is JsonException)
-            { refusal = "NpcEvidenceUnavailable:" + ex.GetType().Name; if (selected != null) selected = selected.WithRefusal(refusal); return RefuseBefore(before, client, ref selected, ref refusal); }
+            { return Refused("NpcEvidenceUnavailable:" + ex.GetType().Name); }
+        }
+        /// <param name="ready">This site's PrepareCore answer, made ahead for the same progress and phase; computed here when null.</param>
+        internal static bool Prepare(WorldClient client, MissionProgress target, int phase, MissionSite selectedSite, IMissionNpcInteriorEvidenceProvider provider,
+            out Plan plan, out MissionNpcInteriorPending selected, out string refusal, MissionNpcDomainCertificates.Binding domain=null, Core ready=null)
+        {
+            plan = null; selected = null; refusal = "StaleNpcBeforeState";
+            if (client?.playerData == null || client.TransportFence == null || target == null) return false;
+            if (provider == null || !MissionOpenFloorAdmission.ValidSite(selectedSite)) { refusal = "InvalidNpcSiteProvider"; return false; }
+            MissionNpcInteriorBefore before = new MissionNpcInteriorBefore(client, target, phase);
+            if (!before.Current(client)) return false;
+            if (target.npcInteriorPending != null) { selected = target.npcInteriorPending; refusal = selected.Refusal ?? "CommittedNpcPendingRequiresExplicitReplay"; return false; }
+            Core core = ready ?? PrepareCore(target, phase, selectedSite, provider, domain);
+            selected = core.Selected; refusal = core.Refusal;
+            if (!core.Ok) return core.CheckBefore ? RefuseBefore(before, client, ref selected, ref refusal) : false;
+            Plan prepared = new Plan(selected, before, selectedSite, target.mission);
+            if (!prepared.BeforeCurrent(client)) { selected = null; refusal = "StaleNpcBeforeStateOrSelection"; return false; }
+            plan = prepared; refusal = null; return true;
         }
     }
 }
