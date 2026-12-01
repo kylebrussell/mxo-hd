@@ -427,12 +427,16 @@ step 3b they were 0, because the test didn't run in worker mode.
     consecutive runs on one QA pair failed together.
   - Now NPCs combat saw die are skipped, only deaths after the shot count, and a target that takes no shot within
     6 s is left for the next nearest (up to 3). `?e2e=worker` reports the fight's melee and gun details.
-- **The world e2e's observer relay check** read the observer's last relayed position right after the nav walk.
-  Under load the observer's update for the last step arrived after that read: 1,817 and 2,203 units behind in two
-  runs, and once in #1454's QA. It now waits up to 3 s for the observer to catch up before comparing.
-- **Back-to-back runs on one QA server** also fail the base e2e. The server holds a character for about 30 s after
-  its session ends ("Character 4101 is already in use"), so the next run's login is refused at first and the
-  observer never sees it (0 updates relayed). Leave about 45 s between runs on the same pair.
+- **The world e2e's observer relay check** failed in later runs on the same QA pair. The relayed position lagged
+  1,817 and 2,203 units, then the observer didn't see us at all. The cause is drift: each run saves where the
+  character ended and the next run starts there. Over a dozen runs the spawn moved from (17020, 2693), beside the
+  observer bot at (17320, 2693), to (21479, 5539). Past about 3,000 units the observer's view of us lags; past
+  about 4,000 it loses us.
+  - A fresh proxy (a new throwaway database) puts the character back at the start.
+  - The check also now waits up to 3 s for the observer's view of our last move before comparing, a margin for
+    genuine lag.
+  - Back-to-back runs on one server also fail the login at first: the server holds a character for about 30 s
+    after its session ends ("Character 4101 is already in use"). Leave about 45 s between runs.
 
 Tests: `tests/fx-remote.test.ts` covers anchored and fixed effects, the anchors sent each frame, finished effects
 and failed ids, stop and dispose, and the backend's FX routing, plate anchors on frames (and none with
