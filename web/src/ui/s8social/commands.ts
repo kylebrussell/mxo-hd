@@ -9,7 +9,7 @@ import * as G from '../../net/game';
 import * as S from '../../net/social';
 import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
 import { buddyAddRecord } from '../social';
-import { moodChoices, resolveMood } from './moods';
+import { moodChoices, moodLine, resolveMood } from './moods';
 
 export interface CommandHost {
   rpc(b: Uint8Array): void;
@@ -34,6 +34,8 @@ export interface CommandHost {
   logout?(): void;
   /** Your level, for the moods' minimum levels. */
   level?(): number;
+  /** Your demeanor as the server last gave it (for "You're already in that mood."). */
+  demeanor?(): number | undefined;
 }
 
 type Run = (args: string, h: CommandHost, word: string) => void;
@@ -95,10 +97,12 @@ export const COMMANDS: Command[] = [
   { ids: [0x3a000077], words: ['mood'], help: '/mood <name>: your mood (/mood lists them)', run: (a, h) => {
     const lvl = h.level?.() ?? 0;
     if (!a.trim()) { h.sys(`Moods: ${moodChoices((id) => h.str(id)).map((m) => (lvl >= m.level ? m.word : `${m.word} (L ${m.level})`)).join(', ')}`); return; }
-    const r = resolveMood(a, lvl, (id) => h.str(id));
-    if (!r) { h.sys(`Unknown mood: ${a.trim()}. Type /mood for the list.`); return; }
+    const str = (id: number) => h.str(id);
+    const r = resolveMood(a, lvl, str, h.demeanor?.());
+    if (!r) { h.sys(moodLine('unknown', str).replace('%s', a.trim())); return; }
     if ('refused' in r) { h.sys(r.refused); return; }
     h.rpc(S.moodRecord(r.mood.demeanor));
+    h.sys(moodLine('success', str));
   } },
   { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {
     if (/^stop/i.test(a.trim())) { h.rpc(S.duelRecord(0)); return; }
