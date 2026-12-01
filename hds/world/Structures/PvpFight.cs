@@ -798,8 +798,8 @@ namespace hds
                         MultifightingInput(n,WithdrawalInput.Attack(n.Client,nAbility,nWithdrawal),"attack",multifighting) + nGunPenalty,
                         MultifightingInput(p,AbilityStats.SpecialDefense(p.Client, nAbility),"defence",multifighting) + pGunPenalty, nWithdrawal) &&
                         !ControlActions.Incapacitated(TimedEffects.ForPlayer(n.Client).Effects) && counter;
-                    pCondition = rng.Next(100) < CombatInterlock.ConditionChancePercent;
-                    nCondition = rng.Next(100) < CombatInterlock.ConditionChancePercent;
+                    pCondition = CombatInterlock.RollCondition(rng);
+                    nCondition = CombatInterlock.RollCondition(rng);
                     pDamage = CombatCalculator.CloseCombatDamage(rng, pLevel, nLevel, pTactic, out absorbedByN, pType,
                         AbilityStats.Player(p.Client, 1142), AbilityStats.Toughness(n.Client, false));
                     pDamage = PunishingBlows.Player(p.Client, n.Client, (UInt16)Math.Round(pDamage * PvpCombat.IncomingDamageMultiplier(n.Client)));

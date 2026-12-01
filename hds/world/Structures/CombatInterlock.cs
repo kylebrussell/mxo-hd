@@ -220,8 +220,18 @@ namespace hds
 
         public const double ConditionSeconds = 10;
 
-        /// <summary>How often a landed hit also causes the condition: a guess; captures show the conditions but not their odds.</summary>
-        public const int ConditionChancePercent = 25;
+        /// <summary>
+        /// How often a landed plain close-combat hit also causes its tactic's condition, per thousand hits. Measured by
+        /// research/combat/measure_tactic_conditions.py: in the retail RPC 45 rounds the condition appeared after 2 of 397
+        /// landed hits (Speed/Daze 0 of 231, Power/Staggered 1 of 138, Grab/Off Balance 1 of 28), about 0.5%. The client
+        /// scripts apply these states through ability tempmods (tempmods.RandomCombatStateChance); the tactic-vulnerability
+        /// path (combat_resolution.generateVulnerabilities) sits behind consolevar CombatTacticVulner, and RPC 4f was all
+        /// zeros in every capture. The server used 25%, an unmeasured guess.
+        /// </summary>
+        public const int ConditionChancePerMille = 5;
+
+        /// <summary>Whether this landed hit also causes its tactic's condition (<see cref="ConditionChancePerMille"/>).</summary>
+        public static bool RollCondition(Random rng) => rng.Next(1000) < ConditionChancePerMille;
 
         /// <summary>ConditionStateFlags of anyone in a fight (retail: 0x00100000).</summary>
         public const UInt32 InCombatFlag = 0x00100000;

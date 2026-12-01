@@ -135,7 +135,7 @@ Shared interlocks now admit up to six players, with target changes, individual d
 
 - **Health** goes to the player's own view (`02 00 02 80 80 80 40 <hp>`) and to everyone's view of them as attribute 18: `<view> 02 80 80 10 <hp>`. With an effect: `<view> 02 80 80 90 <hp> 0c <EffectID> <EffectCounter>`. Both are retail's (died_in_pvp); the NPC form `04 80 80 80 40` is not used for players.
   - Retail's health updates came 3 to 7 s after the 45 of the round. The server sends them with the round.
-- **Tactic conditions** (Daze, Off Balance, Staggered: flags 0x02, 0x04, 0x08) land on players as on NPCs, a quarter of the hits, for ten seconds, on both views. Retail showed them on a player's own flags (`… 01 04 00 10 01`). Staggered adds 5% damage. The odds are the same guess as for NPCs.
+- **Tactic conditions** (Daze, Off Balance, Staggered: flags 0x02, 0x04, 0x08) land on players as on NPCs, on 5 in 1,000 landed hits (the retail rate measured on NPC rounds, `research/combat/tactic-conditions.json`; it used to be a quarter), for ten seconds, on both views. Retail showed them on a player's own flags (`… 01 04 00 10 01`). Staggered adds 5% damage. The odds are the same guess as for NPCs.
 
 ### Gunfire (`PvpGunfire`)
 

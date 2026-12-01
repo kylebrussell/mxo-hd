@@ -396,7 +396,7 @@ namespace hds
                 npcHit = CombatInterlock.RollHit(roundRng, npcTactic, mobLevel, playerTactic, playerLevel, out npcAttack, out npcDefense,
                     CombatTacticType.Normal, AbilityStats.Attack(mob, false), defenceInput + adjustment) && !stunned &&
                     npcTurn;
-                condition = roundRng.Next(100) < CombatInterlock.ConditionChancePercent;
+                condition = CombatInterlock.RollCondition(roundRng);
                 playerDamage = CombatCalculator.CloseCombatDamage(roundRng, playerLevel, mobLevel, playerTactic, out absorbedByNpc, playerType,
                     AbilityStats.Player(player, 1142), AbilityStats.Toughness(mob, false));
                 playerDamage = PunishingBlows.Npc(player, mob, (UInt16)Math.Round(playerDamage * mob.IncomingDamageMultiplier()));
