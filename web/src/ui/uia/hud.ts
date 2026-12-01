@@ -37,6 +37,8 @@ import { conditionsOf } from './conditions';
 import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
 import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabel } from './map-labels';
 import { CHAT_CHANNEL_COLORS } from './chat-colors';
+import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
+import { fontSize as chatFontSize } from '../parity/chat-options';
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
@@ -51,8 +53,12 @@ export const HUD_LAYOUTS = {
   chat: { rid: 0x0200008c, file: 'Chat_Text', root: 'Chat_Window_Main', required: true },
   chatToolbar: { rid: 0x0200008a, file: 'Chat_Toolbar', root: 'ChatTBar_Chat_Bkgd', required: false },
   buddy: { rid: 0x0200008b, file: 'Chat_BuddyList', root: 'Chat_Window_BuddyList', required: false },
-  streams: { rid: 0x5a00000b, file: 'Chat_Streams', root: 'Chat_Base', required: false },
+  // [parity] PARITY-GAPS #14: the chat's options button opens Chat_Options.uia (client.dll never loads Chat_Streams.uia)
+  streams: { rid: 0xaa0000aa, file: 'Chat_Options', root: 'Chat_Base', required: false },
   streamItem: { rid: 0x5a00000c, file: 'ChatStreamListItem', root: 'Window', required: false },
+  colorItem: { rid: 0x28001235, file: 'ColorOptionListItem', root: 'Window', required: false },
+  optionItem: { rid: 0xaa000a27, file: 'ChatOptionListItem', root: 'Window', required: false },
+  colorPick: { rid: 0x0200008e, file: 'ColorPick', root: 'Color_BG', required: false },
   casting: { rid: 0x5a00000f, file: 'Casting', root: 'Casting_BG', required: false },
   inventory: { rid: 0x02000003, file: 'Inventory', root: 'Inventory_Base', required: false },
   missionSelect: { rid: 0x02000008, file: 'MissionSelection', root: 'Msn_Base', required: false },
@@ -149,6 +155,8 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
 }
 
 let cssInjected = false;
+/** [parity] #14: the Chat Options window of the HUD that is showing (for checks). */
+export let chatOptionsNow: any;
 
 interface Placed {
   key: string;
@@ -269,10 +277,11 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     return { el, set: (t, c) => b.set(t, c) };
   }
   /** A block of text that wraps to its container's width. */
-  const line = (text: string, cls = '', style: Record<string, string> = {}) => {
+  const line = (text: string, cls = '', style: Record<string, string> = {}, font = 0) => {
     if (!fonts) return h('div', { class: 'uia-line ' + cls, style }, ...richText(text));
     const el = h('div', { class: 'uia-line uia-bblock ' + cls });
-    new BitmapText(fonts, el, { font: 0, color: style.color || '#fff', hAlign: 1, vAlign: 5, pad: 3 }, { wrapWidth: 0 }).set(text);
+    el.dataset.font = String(font);
+    new BitmapText(fonts, el, { font, color: style.color || '#fff', hAlign: 1, vAlign: 5, pad: 3 }, { wrapWidth: 0 }).set(text);
     return el;
   };
 
@@ -656,7 +665,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const stream = chatStream(channel), tab = activeChatTab(reading.prefs.chat);
     return tab ? tab.streams.includes(stream) : prefs.prefs.chatStreams[stream]?.on !== false;
   };
-  let sendChannel = 'area';
+  let sendChannel = prefs.prefs.chatChannel || 'area';
+  /** [parity] #14: a colormap entry as Chat Options' Colors left it (the user's colour, else colormap.xml's). */
+  const chatColor = (style: string) => prefs.prefs.chatColors[style] ?? color(style);
   const sysList = chat.content('Chat_SystemList_Anchor', 'uia-chatlines')!;
   const textList = chat.content('Chat_List_Anchor', 'uia-chatlines')!;
   // The lists stop short of their sliders (the layout puts each slider just right of its list).
@@ -694,7 +705,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   let promptText = '';
   function renderChatTitle() {
     const name = sendChannel[0].toUpperCase() + sendChannel.slice(1);
-    const g = color(CH_STYLE[sendChannel] ?? 'Text_Chat_Area', '#40ff40');
+    const g = chatColor(CH_STYLE[sendChannel] ?? 'Text_Chat_Area');
     const hex = hex6(g);
     const inv = state.invites[0];
     chat.text('Chat_Text_Title', inv ? `${inv.inviter} invites you to ${inv.team || 'a team'}` : `System / {c:${hex}}${name}{/c}`);
@@ -744,11 +755,13 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       if (!visibleChat(l.channel)) continue;
       const time = chatTimestamp(at, p.chat.timestamps);
       const text = chatText(l);
-      const c = color(CH_STYLE[l.channel] ?? 'Text_Chat_System');
+      const c = chatColor(CH_STYLE[l.channel] ?? 'Text_Chat_System');
       const list = st.panel === 'system' ? sysList : textList;
       const dis = hex6(color('Text_Disabled', '#888'));
+      // [parity] #14: the chat font from Chat Options (its bitmap font, or its size without the bitmap fonts)
+      const font = prefs.prefs.chatFont;
       const row = chatSize === 11 && p.textScale === 1
-        ? line((time ? `{c:${dis}}${time}{/c}` : '') + text, '', { color: c })
+        ? line((time ? `{c:${dis}}${time}{/c}` : '') + text, '', fonts ? { color: c } : { color: c, fontSize: chatFontSize(font).px + 'px' }, font)
         : h('div', { class: 'uia-line', style: { color: c, fontSize: chatSize + 'px' } }, ...richText(time + text));
       row.dataset.chatIndex = String(shown);
       row.dataset.color = c; // the line's colour (bitmap-font lines draw it into their glyphs, not the row's CSS colour)
@@ -833,25 +846,73 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
   }
 
-  // ---------------------------------------------------------------- chat streams (Chat_Streams.uia, rows from ChatStreamListItem.uia)
+  // ---------------------------------------------------------------- [parity] PARITY-GAPS #14: Chat Options (Chat_Options.uia)
+  // Colors / Streams / Options tabs, ColorPick.uia for a colour, as client.dll's viewchatoptions.cpp (../parity/chat-options.ts)
   const streams = mount('streams', ['Chat_Base'], false);
+  const pick = mount('colorPick', ['Color_BG'], false);
   let draft = { ...prefs.prefs.chatStreams };
-  function toggleStreams(open?: boolean) { if (!streams) return; const v = open ?? !isVisible('streams'); draft = { ...prefs.prefs.chatStreams }; setVisible('streams', v); if (v) renderStreams(); }
+  let colorDraft: Record<string, string> = { ...prefs.prefs.chatColors };
+  let fontDraft = prefs.prefs.chatFont, channelDraft = prefs.prefs.chatChannel;
+  let optTab: CO.ChatOptionsTab = 'streams';
+  const draftColor = (style: string) => colorDraft[style] ?? color(style);
+  function toggleStreams(open?: boolean) {
+    if (!streams) return;
+    const v = open ?? !isVisible('streams');
+    draft = { ...prefs.prefs.chatStreams }; colorDraft = { ...prefs.prefs.chatColors }; fontDraft = prefs.prefs.chatFont; channelDraft = prefs.prefs.chatChannel;
+    setVisible('streams', v);
+    if (!v) closePick();
+    if (v) showOptTab(optTab);
+  }
+  let channelSelect: HTMLSelectElement | null = null;
   if (streams) {
-    streams.text('Chat_Label_Name', 'Chat Streams');
     streams.onClick('Chat_Button_Close', () => toggleStreams(false));
-    streams.onClick('Chat_Button_Accept', () => { prefs.set({ chatStreams: draft }); toggleStreams(false); rebuildChat(); });
-    streams.onClick('Chat_Button_Default', () => { draft = Object.fromEntries(CHAT_STREAMS.map((s) => [s.id, { on: true, panel: s.panel }])); renderStreams(); });
+    streams.onClick('Chat_Button_Accept', () => {
+      prefs.set({ chatStreams: draft, chatColors: colorDraft, chatFont: fontDraft, chatChannel: channelDraft });
+      sendChannel = channelDraft;
+      toggleStreams(false); rebuildChat(); renderChatTitle();
+    });
+    // Default (COSD): the tab you are on goes back to the client's own settings.
+    streams.onClick('Chat_Button_Default', () => {
+      if (optTab === 'streams') { draft = Object.fromEntries(CHAT_STREAMS.map((s) => [s.id, { on: true, panel: s.panel }])); channelDraft = 'area'; }
+      else if (optTab === 'colors') colorDraft = {};
+      else fontDraft = CO.DEFAULT_CHAT_FONT;
+      showOptTab(optTab);
+    });
+    for (const [t, d] of Object.entries(CO.TABS) as [CO.ChatOptionsTab, typeof CO.TABS.colors][]) {
+      streams.onClick(d.option, () => showOptTab(t));
+      // The colour and option lists sit off to the right in the layout: a tab shows its list at the streams list's place.
+      const r = CO.LIST_RECT[d.list];
+      if (r && (d.dx || d.dy)) streams.rect(d.list, { x: r.x + d.dx, y: r.y + d.dy });
+    }
+    for (const f of CO.FONT_SIZES) streams.onClick(f.option, () => { fontDraft = f.font; showOptTab('options'); });
+    // The size labels start under their option boxes (both at x 440-442, left-aligned): ours puts them right of the box.
+    for (const el of streams.node('FontOptionFrame')?.el.querySelectorAll<HTMLElement>(':scope > .uia-StaticText') ?? []) {
+      if (/^(Tiny|Small|Medium|Large)$/.test(el.textContent?.trim() ?? '')) el.style.left = parseFloat(el.style.left) + 24 + 'px';
+    }
+    // The active channel (ChatOption_DropDown_ActiveChatTab) as a <select> over the dropdown's art.
+    const dd = streams.node('ChatOption_DropDown_ActiveChatTab');
+    if (dd) {
+      channelSelect = h('select', { class: 'uia-co-select', onchange: () => { channelDraft = channelSelect!.value; } }) as HTMLSelectElement;
+      for (const c of CO.ACTIVE_CHANNELS) channelSelect.append(h('option', { value: c.channel }, data.str(c.str) ?? c.name));
+      dd.el.append(channelSelect);
+    }
+  }
+  function showOptTab(t: CO.ChatOptionsTab) {
+    optTab = t;
+    if (!streams) return;
+    for (const [k, d] of Object.entries(CO.TABS)) { streams.checked(d.option, k === t); streams.show(d.list, k === t); }
+    if (t === 'streams') renderStreams(); else if (t === 'colors') renderColors(); else renderOptions();
   }
   function renderStreams() {
     if (!streams || !isVisible('streams') || !L.layouts.streamItem) return;
     const list = streams.content('Chat_List_Streams', 'uia-list')!;
-    if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('Chat_Slider_Streams', list);
+    if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-9', list);
     list.innerHTML = '';
     const member: Record<string, boolean> = { team: !!state.team || !!state.self.teamId, crew: !!state.self.crewId || !!state.crew?.crewId, faction: !!state.self.factionId };
     for (const s of CHAT_STREAMS) {
       const row = renderUia(L.layouts.streamItem, ctx, 'stream-' + s.id);
       row.el.classList.add('uia-listitem');
+      row.el.dataset.stream = s.id;
       const d = draft[s.id];
       row.checked('Check_Subscribe', d.on);
       row.text('Label_Stream', s.name + (s.id in member && !member[s.id] ? ' (none)' : ''), color(s.id in member && !member[s.id] ? 'Text_Disabled' : CH_STYLE[s.id] ?? 'Text_Normal'));
@@ -860,7 +921,107 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       row.onClick('Label_Panel', () => { draft = { ...draft, [s.id]: { ...d, panel: d.panel === 'system' ? 'text' : 'system' } }; renderStreams(); });
       list.append(row.el);
     }
+    if (channelSelect) channelSelect.value = channelDraft;
   }
+  function renderColors() {
+    if (!streams || !isVisible('streams') || !L.layouts.colorItem) return;
+    const list = streams.content('ChatOption_ColorList', 'uia-list')!;
+    if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-8', list);
+    list.innerHTML = '';
+    for (const c of CO.COLOR_ROWS) {
+      const row = renderUia(L.layouts.colorItem, ctx, 'color-' + c.index);
+      row.el.classList.add('uia-listitem');
+      row.el.dataset.style = c.style;
+      const col = draftColor(c.style);
+      row.text('Label_Stream', data.str(c.str) ?? c.name, col);
+      const sw = row.node('Button_Color');
+      if (sw) {
+        sw.el.querySelector(':scope > .uia-co-swatch')?.remove();
+        sw.el.append(h('i', { class: 'uia-co-swatch', style: { background: col } }));
+        sw.el.title = col;
+      }
+      row.onClick('Button_Color', () => openPick(c.style, data.str(c.str) ?? c.name));
+      list.append(row.el);
+    }
+  }
+  function renderOptions() {
+    if (!streams || !isVisible('streams') || !L.layouts.optionItem) return;
+    const list = streams.content('ChatOption_OptionList', 'uia-list')!;
+    if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-7', list);
+    list.innerHTML = '';
+    for (const o of CO.OPTION_ROWS) {
+      const row = renderUia(L.layouts.optionItem, ctx, 'chatopt-' + o.id);
+      row.el.classList.add('uia-listitem');
+      row.el.dataset.option = o.id;
+      // client.dll binds each to one of its own settings; none of them has a web counterpart yet.
+      row.disabled('Check_Option', true);
+      row.text('Label_Option', data.str(o.str) ?? o.name, color('Text_Disabled', '#888'));
+      row.el.title = 'Not in the web client yet';
+      list.append(row.el);
+    }
+    for (const f of CO.FONT_SIZES) streams.checked(f.option, fontDraft === f.font);
+  }
+  // ColorPick.uia: Red / Green / Blue sliders (0–255), the new colour over the current one, Accept.
+  let pickFor: { style: string; rgb: [number, number, number]; cur: [number, number, number] } | null = null;
+  const PICK_SLIDERS = [['Color_Slider_Red', 'Color_Label_RVal'], ['Color_Slider_Green', 'Color_Label_GVal'], ['Color_Slider_Blue', 'Color_Label_BVal']] as const;
+  function openPick(style: string, label: string) {
+    if (!pick) return;
+    const cur = CO.parseColor(draftColor(style)) ?? [255, 255, 255];
+    pickFor = { style, rgb: [...cur] as [number, number, number], cur };
+    pick.text('Color_Title', label);
+    setVisible('colorPick', true);
+    renderPick();
+  }
+  function closePick() { pickFor = null; if (pick) setVisible('colorPick', false); }
+  function renderPick() {
+    if (!pick || !pickFor) return;
+    const p = pickFor;
+    PICK_SLIDERS.forEach(([s, lab], i) => {
+      pick.text(lab, String(p.rgb[i]));
+      const n = pick.node(s);
+      if (!n) return;
+      let mark = n.el.querySelector<HTMLElement>(':scope > .uia-co-mark');
+      if (!mark) { n.el.querySelector<HTMLElement>(':scope > .uia-thumb')?.classList.add('uia-hidden'); mark = h('i', { class: 'uia-co-mark' }); n.el.append(mark); }
+      mark.style.left = `calc(${(p.rgb[i] / 255) * 100}% - 3px)`;
+    });
+    const sw = (name: string, c: string) => { const n = pick.node(name); if (n) n.el.style.background = c; };
+    sw('Color_Image_New', CO.hexColor(p.rgb));
+    sw('Color_Image_Old', CO.hexColor(p.cur));
+  }
+  if (pick) {
+    PICK_SLIDERS.forEach(([s], i) => {
+      const n = pick.node(s);
+      if (!n) return;
+      n.el.classList.add('uia-hit');
+      const setFrom = (e: PointerEvent) => {
+        if (!pickFor) return;
+        const r = n.el.getBoundingClientRect();
+        pickFor.rgb[i] = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * 255);
+        renderPick();
+      };
+      n.el.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation(); setFrom(e);
+        const move = (m: PointerEvent) => setFrom(m);
+        const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+        addEventListener('pointermove', move); addEventListener('pointerup', up);
+      });
+    });
+    // Current (CPCv): back to the colour the row had.
+    pick.onClick('Color_Image_Old', () => { if (pickFor) { pickFor.rgb = [...pickFor.cur] as [number, number, number]; renderPick(); } });
+    pick.onClick('Color_Button_OK', () => { if (pickFor) colorDraft = { ...colorDraft, [pickFor.style]: CO.hexColor(pickFor.rgb) }; closePick(); renderColors(); });
+    pick.onClick('Color_Button_Cancel', () => closePick());
+  }
+  /** Chat Options for checks (?e2e=parity&steps=chatoptions). */
+  const chatOptions = {
+    get open() { return isVisible('streams'); }, get tab() { return optTab; }, get picking() { return pickFor ? { ...pickFor } : null; },
+    view: streams, pick, toggle: toggleStreams, tab_: showOptTab,
+    /** Sets the colour picker's channels (what dragging the three sliders does). */
+    setPick(rgb: [number, number, number]) { if (pickFor) { pickFor.rgb = [...rgb] as [number, number, number]; renderPick(); } },
+    /** The colour a channel's chat lines are drawn in now. */
+    colorOf: (style: string) => chatColor(style),
+  };
+  chatOptionsNow = chatOptions;
+  cleanups.push(() => { if (chatOptionsNow === chatOptions) chatOptionsNow = undefined; });
 
   await yieldNow();
   // ================================================================ decorative HUD with buttons: compass, tabs, lag meter
@@ -1290,6 +1451,9 @@ const HUD_UIA_CSS = `
 .uia-map { position: absolute; inset: 0; width: 100%; height: 100%; }
 .uia-onwhite .uia-line { color: #1d2a24 !important; text-shadow: none; }
 .uia-respawn { position: absolute !important; left: 40px; top: 66px; }
+.uia-co-swatch { position: absolute; inset: 3px 4px; pointer-events: none; border: 1px solid rgba(0, 0, 0, .6); }
+.uia-co-mark { position: absolute; top: 0; bottom: 0; width: 6px; background: #cfe; box-shadow: 0 0 3px #000; pointer-events: none; }
+.uia-co-select { position: absolute; inset: 0; width: calc(100% - 16px); height: 100%; background: rgba(0, 0, 0, .6); color: #cfe; border: 0; font: 11px ui-sans-serif, system-ui, sans-serif; pointer-events: auto; }
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
 .uia-cooldown { filter: brightness(.55); }
 .uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
