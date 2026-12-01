@@ -29,7 +29,7 @@ L = several windows, long records or new install parsing.
 | 10 | **Stock hardline windows** | Travel | Booth menu, `InGame_HardlineSelection.uia` (in world), `LoadingArea_HardlineSelection.uia` (Loading Area) | Done: the booth menu in `PopupMenu.uia`, both selection windows, the Loading Area's tabs and "Jack into the Matrix", the exit prompt in `MessageBox.uia` (`ui/parity/hardline-*.ts`); the HTML panel is the fallback without them | L | M | ready |
 | 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Done: Seek (`80 91`, the client's own lines, the button highlighted while seeking) and Find in `MissionTeamFind.uia` (own-level search on opening, rows from `MissionTeamFindListItem.uia`, Invite) and `MissionTeamAdvancedFind.uia` (`ui/parity/team-find*.ts`) | L | M | ready |
 | 12 | **Split quantity dialog** | Inventory | Right-click a stack: `PopupMenu.uia` "Split Quantity..." opens "Choose Amount" (`DepositWithdraw.uia`; `Quantity.uia` is built but never opened by client.dll), OK puts the amount on the cursor, a slot or the page's empty space sends `68` | Done: the menu, "Choose Amount" (Total, Amount from 1, Up/Down, typing) and the drop rules (`ui/items/split*.ts`); shift-click opens "Choose Amount" too | L | S | ready |
-| 13 | **Faction members / status / alignment** | Crew & faction | `FactionMembers.uia`, `FactionStatus.uia`, `FactionAlignment.uia` | Not bound | L | M | partial: no war status, alignment or transaction history are sent |
+| 13 | **Faction members / status / alignment** | Crew & faction | `Faction.uia`'s More opens `FactionMembers.uia` (rank tree, crew menu: Remove / Promote / Demote, Disband); `FactionStatus.uia` (balance, bank, war status, transactions) and `FactionAlignment.uia` (only its tabs: client.dll fills nothing) open from each other's tabs; banks in `DepositWithdraw.uia` | Done: all four as client.dll refreshes them (`ui/parity/faction-*.ts`); Members has no tabs in 7.6005, so the web adds Status / Alignment buttons to its title bar | L | M | partial: no war status, alignment or transaction history are sent (the lists stay empty, as the stock client's would) |
 | 14 | **Chat options and colours** | Chat | `Chat_Options.uia`, `ColorOptions.uia`, `/chatcolor` style settings | Fixed colours from `colormap.xml` | L | M | client-only |
 | 15 | **Elevator panel** | Travel | `ElevatorPanel.uia` | Custom HTML floor list (works) | L | S | ready |
 | 16 | **Simulacra / constructs windows** | Abilities | `Simulacra.uia` (`81 7a`–`81 7c` orders), `HackConstructs.uia` | Not bound | L | M | ready |
@@ -56,7 +56,7 @@ Small text parity items, done with the nearest feature PR:
 | Hardline booth | Travel, jack out, Loading Area, upload, marketplace | All, in the stock windows (#10) | — |
 | Subway | Subway map and ride | None | Subway (#1) |
 | Abilities and Upgrade | Loadout, memory, Upgrade abilities and attributes, casting | Complete (`InGame_Abilities.uia`, `LevelUp.uia`) | — |
-| Crew and faction | Create, recruit, kick, ranks, first mate, bank | Complete (`Crew.uia`, `Faction.uia`, `DepositWithdraw.uia`) | Faction members/status/alignment (#13) |
+| Crew and faction | Create, recruit, kick, ranks, first mate, bank | Complete (`Crew.uia`, `Faction.uia`, `FactionMembers/Status/Alignment.uia`, `DepositWithdraw.uia`) | — |
 | Buddy and ignore | Buddy list, ignore, un-ignore | Complete | — |
 | Duels, PvP, `/afk`, `/whereami` | Challenge, answer, surrender; `/pvp`; `/afk`; `/whereami`; `/stuck` | Challenge and `/duel stop`; `/afk`; `/whereami` | Duel answer (#2), `/pvp` and `/stuck` (#3) |
 | Combat, death, reconstruct | Interlock, ranged, abilities, death, reconstruct | Complete (`?e2e=fight`), Respawn button | Stock death window (#9) |
@@ -84,4 +84,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 9 death window (ReleaseTimer) | #1496 | merged: `?e2e=parity&steps=release` |
 | 10 stock hardline windows | #1504 | merged: `?e2e=parity&steps=hardline` |
 | 11 Team Find / Seek | #1506 | merged: `?e2e=parity&steps=teamfind` (SocialBot) |
-| 12 split quantity | `opus/web-parity-12-quantity` | open: `?e2e=parity&steps=split` |
+| 12 split quantity | #1513 | merged: `?e2e=parity&steps=split` |
+| 13 faction windows | `opus/web-parity-13-faction` | open: `?e2e=social&steps=peer,faction` (WebScout) |

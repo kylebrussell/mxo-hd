@@ -20,6 +20,7 @@ import { CompileWindow, TradeWindow, VendorWindow, type EconCtx } from './econom
 import { CrewWindow, FactionWindow, InviteBoxes, TeamWindow, type GroupCtx } from './group-windows';
 import { TeamFindModel, TF_FALLBACK } from '../parity/team-find'; // [parity]
 import { TeamFindWindows, TEAM_FIND_CSS } from '../parity/team-find-window';
+import { FactionPanels } from '../parity/faction-windows'; // [parity] PARITY-GAPS #13
 import { EmotePlayer, EmoteWindow, type EmoteAvatars, type ParsedSource } from './emote-player';
 import { runCommand, type CommandHost } from './commands';
 import { confirmBox } from './dialogs';
@@ -93,7 +94,8 @@ export function mountSocial(o: SocialOptions) {
     str: (id) => data.str(id) ?? TF_FALLBACK[id] ?? '', level: () => state.self.level || 1, changed: () => { teamFind.render(); team.render(); },
   }), { invite: (h) => team.invite(h), discipline: (id) => (id ? hud.core.named('ability', id).name : '') });
   offs.push(client.on((e) => { if (e.t === 'rpc' && e.src === 'self') teamFind.m.onRpc(client.rpcs[client.rpcs.length - 1].bytes); }));
-  const crew = new CrewWindow(group), faction = new FactionWindow(group), team = new TeamWindow(group, teamFind), invites = new InviteBoxes(group);
+  const factionPanels = new FactionPanels({ host, hud, model, rpc, log: o.log });
+  const crew = new CrewWindow(group), faction = new FactionWindow(group, factionPanels), team = new TeamWindow(group, teamFind), invites = new InviteBoxes(group);
 
   // ---- emotes
   const player = new EmotePlayer({ store: store(), str: (id) => data.str(id), avatars: o.avatars, selfId: o.selfId, world: o.world, log: o.log });
@@ -202,7 +204,7 @@ export function mountSocial(o: SocialOptions) {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.
     for (const w of [vendor, trade, compile]) { w.win?.show(false); w.win = null; }
     for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); w.win = null; w.create = null; }
-    team.win?.show(false); team.win = null; teamFind.reset();
+    team.win?.show(false); team.win = null; teamFind.reset(); factionPanels.reset();
     sync();
   }));
 
@@ -277,7 +279,7 @@ export function mountSocial(o: SocialOptions) {
       for (const f of offs) f();
       for (const w of [vendor, trade, compile]) w.win?.show(false);
       for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); }
-      team.win?.show(false); teamFind.reset(); emoteWin.toggle(false);
+      team.win?.show(false); teamFind.reset(); factionPanels.reset(); emoteWin.toggle(false);
       model.destroy();
     },
   };

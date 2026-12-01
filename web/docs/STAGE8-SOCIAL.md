@@ -275,7 +275,8 @@ Server 1: `?e2e=social` pass, `?e2e=relog` pass (distance 0, observer delete 30.
 - **Inventory selection.** Selling and trading pick items in the vendor's and the trade window's own bag lists. Lane A's
   inventory window could feed a selection later.
 - **Faction member tree, war status, alignment and transactions** (FactionStatus/FactionMembers/FactionAlignment.uia)
-  aren't bound. The server sends no war status or transaction history.
+  are bound as client.dll binds them (PARITY-GAPS #13, `src/ui/parity/faction-*.ts`). The server sends no war status
+  or transaction history, so those lists stay empty.
 - **Team Find / Seek** (`80 91` / `80 92` → `80 93`) are wired in the stock windows (PARITY-GAPS #11, `src/ui/parity/team-find*.ts`). Mini-team isn't.
 - **Paired emote clips** and the commands listed above have no clip.
 - ~~Free-text `/em` goes as an area line.~~ Done in follow-up 2: `28` type `0x20`.

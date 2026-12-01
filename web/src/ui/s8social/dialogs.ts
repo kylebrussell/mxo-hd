@@ -1,5 +1,6 @@
-/** The client's small dialogs: TextEntry_Dialog.uia (names, amounts) and MessageBox.uia (yes/no, OK). */
-import { Win, type WinHost } from './win';
+/** The client's small dialogs: TextEntry_Dialog.uia (names), MessageBox.uia (yes/no, OK), DepositWithdraw.uia (amounts). */
+import { Win, fmtInfo, type WinHost } from './win';
+import { AmountEntry } from '../items/split';
 
 /** Asks for a line of text; null when cancelled. `numeric` keeps digits only. */
 export async function promptText(host: WinHost, title: string, initial = '', numeric = false): Promise<string | null> {
@@ -52,5 +53,60 @@ export async function confirmBox(host: WinHost, title: string, text: string, ok 
     w.view.onClick('MB_Button_OK', () => finish(true));
     w.view.onClick('MB_Button_No', () => finish(false));
     w.onClose = () => finish(false);
+  });
+}
+
+export interface AmountBoxOptions {
+  title: string;
+  /** The total's label ("Info Bank balance:", "Your Information total:", "Total:") and the total itself. */
+  totalLabel: string;
+  total: number;
+  amountLabel: string;
+  /** The amount it starts at (default 1); never more than the total. */
+  start?: number;
+  onOpen?: (w: Win) => void;
+}
+
+/**
+ * The client's amount dialog, DepositWithdraw.uia (view 0x2e, viewdepositwithdraw.cpp): a title, a total, the amount
+ * with Up / Down (1, Shift 10, Ctrl ×100) and typing, OK and Cancel; the amount never passes the total (0x620ab860).
+ * Resolves with the amount on OK (0 included), null on Cancel / Close. Without the layout: window.prompt.
+ */
+export async function amountBox(host: WinHost, o: AmountBoxOptions): Promise<number | null> {
+  const entry = new AmountEntry(o.total);
+  entry.set(o.start ?? 1);
+  const l = await host.layout('bank');
+  if (!l) { const v = window.prompt(`${o.title}\n${o.totalLabel} ${o.total}\n${o.amountLabel}`, String(entry.amount)); return v === null ? null : entry.typed(v); }
+  const w = new Win(host, 'amount-' + Math.random().toString(36).slice(2, 7), l);
+  const v = w.view;
+  v.text('Bank_Title', o.title);
+  v.text('Bank_Label_Balance', o.totalLabel);
+  v.text('Bank_Label_BalanceAmount', fmtInfo(o.total));
+  v.text('Bank_Label_Deposit', o.amountLabel);
+  const input = v.node('Bank_Edit_DepositAmount')?.input;
+  const render = () => { if (input && input.value !== String(entry.amount)) input.value = String(entry.amount); v.disabled('Bank_Button_OK', entry.amount > entry.total); };
+  render();
+  w.show(true);
+  o.onOpen?.(w);
+  setTimeout(() => { input?.focus(); input?.select(); }, 0);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (n: number | null) => { if (done) return; done = true; w.show(false); resolve(n); };
+    v.onClick('Bank_Button_OK', () => finish(entry.amount));
+    for (const b of ['Bank_Button_Cancel', 'Bank_Button_Close']) v.onClick(b, () => finish(null));
+    v.onClick('Bank_Button_Up', (e) => { entry.up(e.shiftKey, e.ctrlKey); render(); });
+    v.onClick('Bank_Button_Down', (e) => { entry.down(e.shiftKey, e.ctrlKey); render(); });
+    if (input) {
+      input.inputMode = 'numeric';
+      input.addEventListener('input', () => { entry.typed(input.value); render(); });
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') finish(entry.amount);
+        else if (e.key === 'Escape') finish(null);
+        else if (e.key === 'ArrowUp') { e.preventDefault(); entry.up(e.shiftKey, e.ctrlKey); render(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); entry.down(e.shiftKey, e.ctrlKey); render(); }
+      });
+    }
+    w.onClose = () => finish(null);
   });
 }
