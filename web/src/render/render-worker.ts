@@ -13,6 +13,7 @@ import { World, openExecutor } from '../world/world';
 import type { Executor } from '../workers/pool';
 import type { InstallSource } from '../workers/protocol';
 import { FixedSizer } from './post/view';
+import { FrameLatch } from './frame-latch';
 import { cameraMatrices } from './post/frame';
 import { MarkerRenderer } from './markers';
 import { Avatars } from '../game/avatars';
@@ -68,16 +69,32 @@ let slow = 1;
 let pace: import('./worker-protocol').FramePace = 'message';
 let latest: { seq: number; cam: CameraState; sentAt: number; plates?: number[]; drawn: boolean } | undefined;
 
+/**
+ * docs/RENDER-WORKER.md "Late latch": when a vblank's rAF finds no camera newer than the one last drawn (the page's
+ * frame for this vblank hasn't arrived yet), wait up to `latchMs` for it, and draw as soon as it comes (or with the
+ * last one when the wait runs out). 0: draw at once, the camera of the previous vblank.
+ */
+const latch = new FrameLatch({
+  hasFresh: () => !!latest && !latest.drawn,
+  draw: drawLatest,
+  setTimer: (f, ms) => setTimeout(f, ms),
+  clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+}, 4);
+
+function drawLatest(): void {
+  const l = latest;
+  if (!l || !renderer) return;
+  const fresh = !l.drawn;
+  l.drawn = true;
+  // the plate anchors go with the camera they were placed for: tested once, after its first frame
+  try { frame(l.seq, l.cam, l.sentAt, fresh ? l.plates : undefined, fresh); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); }
+}
+
 function startFrameLoop(): void {
   const raf = (self as unknown as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame.bind(self);
   const tick = () => {
     raf(tick);
-    const l = latest;
-    if (!l || !renderer) return;
-    const fresh = !l.drawn;
-    l.drawn = true;
-    // the plate anchors go with the camera they were placed for: tested once, after its first frame
-    try { frame(l.seq, l.cam, l.sentAt, fresh ? l.plates : undefined, fresh); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); }
+    if (latest && renderer) latch.vblank();
   };
   raf(tick);
 }
@@ -96,6 +113,7 @@ async function handle(m: ToWorker): Promise<void> {
     case 'init': {
       canvas = m.canvas;
       slow = Math.max(1, m.slow ?? 1);
+      latch.latchMs = Math.max(0, Math.min(12, m.latch ?? 4));
       settings.set(sanitize(m.settings), false);
       renderer = await Renderer.create(canvas, { settings, bc: m.bc, offscreenHost: true });
       (renderer.host!.sizer as FixedSizer).setSize(m.size[0], m.size[1]);
@@ -103,7 +121,7 @@ async function handle(m: ToWorker): Promise<void> {
       defaultLighting = structuredClone(renderer.lighting);
       const hasRaf = typeof (self as unknown as { requestAnimationFrame?: unknown }).requestAnimationFrame === 'function';
       pace = (m.pace ?? 'raf') === 'raf' && hasRaf ? 'raf' : 'message';
-      post({ type: 'ready', supportsBC: renderer.supportsBC, adapter: renderer.adapter, pace });
+      post({ type: 'ready', supportsBC: renderer.supportsBC, adapter: renderer.adapter, pace, latch: pace === 'raf' ? latch.latchMs : 0 });
       if (pace === 'raf') startFrameLoop();
       return;
     }
@@ -226,7 +244,12 @@ function disposeWorld(): void {
 
 /** A frame message: with 'raf' pacing the newest camera for the next vblank, else drawn now. */
 function onFrame(m: Extract<ToWorker, { type: 'frame' }>): void {
-  if (pace === 'raf') { latest = { seq: m.seq, cam: m.cam, sentAt: m.sentAt, plates: m.plates, drawn: false }; return; }
+  if (pace === 'raf') {
+    latest = { seq: m.seq, cam: m.cam, sentAt: m.sentAt, plates: m.plates, drawn: false };
+    // the late latch was waiting for this camera: draw now
+    latch.camera();
+    return;
+  }
   frame(m.seq, m.cam, m.sentAt, m.plates, true);
 }
 
@@ -279,6 +302,7 @@ function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors: numb
   }
   // the combat effects' numbers, and the ones that finished (the page drops their anchors), every 8th frame
   if (fx && reportEvery % 8 === 0) report.fx = { stats: { ...fx.renderer.stats }, ...fxDone(fx) };
+  if (pace === 'raf' && reportEvery % 8 === 0) report.latch = { ...latch.stats };
   // a new occlusion answer: the plates it hid
   if (plates && plates.occ.version !== plates.version) {
     plates.version = plates.occ.version;

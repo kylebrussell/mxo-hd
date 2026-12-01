@@ -90,6 +90,9 @@ export class WorkerBackend implements RenderBackend {
   private seq = 0;
   /** What drives the worker's frames (its answer to init: 'raf' unless asked otherwise or unavailable). */
   pace: FramePace = 'message';
+  /** The late latch in ms ('raf' pacing; 0: off), and the worker's last count of how it went. */
+  latch = 0;
+  latchStats: FrameReport['latch'] | null = null;
   private inFlight = false;
   private pending: Extract<ToWorker, { type: 'frame' }> | null = null;
   private rid = 0;
@@ -127,7 +130,7 @@ export class WorkerBackend implements RenderBackend {
    * canvas or resize it any more (the backing size goes to the worker); a failure leaves the canvas transferred, so the
    * caller reloads with the main-thread path.
    */
-  static async start(canvas: HTMLCanvasElement, settings: SettingsStore, o: { bc: boolean; log: (s: string) => void; timeoutMs?: number; slow?: number; pace?: FramePace }): Promise<WorkerBackend> {
+  static async start(canvas: HTMLCanvasElement, settings: SettingsStore, o: { bc: boolean; log: (s: string) => void; timeoutMs?: number; slow?: number; pace?: FramePace; latch?: number }): Promise<WorkerBackend> {
     const sizer = new CanvasSizer(canvas);
     sizer.maxPixels = settings.settings.maxPixels;
     const size = sizer.peek();
@@ -136,7 +139,7 @@ export class WorkerBackend implements RenderBackend {
     const b = new WorkerBackend(worker, sizer, settings);
     b.onLog = o.log;
     b.size = size;
-    worker.postMessage({ type: 'init', canvas: off, settings: settings.settings, bc: o.bc, size, slow: o.slow, pace: o.pace } satisfies ToWorker, [off]);
+    worker.postMessage({ type: 'init', canvas: off, settings: settings.settings, bc: o.bc, size, slow: o.slow, pace: o.pace, latch: o.latch } satisfies ToWorker, [off]);
     let timer = 0;
     await Promise.race([b.readyP, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('render worker: no device in time')), o.timeoutMs ?? 15000) as unknown as number; })])
       .finally(() => clearTimeout(timer));
@@ -153,7 +156,7 @@ export class WorkerBackend implements RenderBackend {
 
   private receive(m: FromWorker, ready: () => void, fail: (e: Error) => void): void {
     switch (m.type) {
-      case 'ready': this.supportsBC = m.supportsBC; this.adapter = m.adapter; this.pace = m.pace; ready(); return;
+      case 'ready': this.supportsBC = m.supportsBC; this.adapter = m.adapter; this.pace = m.pace; this.latch = m.latch; ready(); return;
       case 'installed': return;
       case 'worldOpened': this.worlds.get(m.id)?.opened(true); return;
       case 'worldFailed': this.worlds.get(m.id)?.opened(false, m.error); return;
@@ -171,6 +174,7 @@ export class WorkerBackend implements RenderBackend {
         if (r.avatars) this.remote?.report(r.avatars);
         if (r.objects) this.objectsRemote?.report(r.objects);
         if (r.fx) this.fxRemote?.report(r.fx);
+        if (r.latch) this.latchStats = r.latch;
         if (r.plates) this.occlusion.apply(r.plates);
         this.onPresented?.(r);
         if (this.pace === 'message') {

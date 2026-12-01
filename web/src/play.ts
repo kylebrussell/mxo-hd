@@ -198,9 +198,11 @@ async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend
     // &workerslow=N: the laptop model for the render worker (CDP's CPU throttling doesn't reach workers)
     // docs/RENDER-WORKER.md "Frame pacing": &workerpace=message draws on the page's frame messages (steps 2–4) instead
     // of the worker's own requestAnimationFrame
-    const b = await WorkerBackend.start(canvas, settings, { bc: params.get('bc') !== '0', log, slow: Number(params.get('workerslow') ?? 1), pace: params.get('workerpace') === 'message' ? 'message' : 'raf' });
+    const b = await WorkerBackend.start(canvas, settings, { bc: params.get('bc') !== '0', log, slow: Number(params.get('workerslow') ?? 1), pace: params.get('workerpace') === 'message' ? 'message' : 'raf',
+      // docs/RENDER-WORKER.md "Late latch": &latch=<ms> (0 off; default 4)
+      latch: params.has('latch') ? Number(params.get('latch')) : undefined });
     b.onPresented = (r) => perfWindow?.presented(r.submittedAt - performance.timeOrigin, r.fresh ? r.submittedAt - r.sentAt : undefined, r.cpuMs, r.sentAt - performance.timeOrigin);
-    log(`render worker: drawing in a worker (BC textures ${b.supportsBC ? 'native' : 'decoded'}, frames on ${b.pace === 'raf' ? 'its own requestAnimationFrame' : 'frame messages from the page'})`);
+    log(`render worker: drawing in a worker (BC textures ${b.supportsBC ? 'native' : 'decoded'}, frames on ${b.pace === 'raf' ? `its own requestAnimationFrame, late latch ${b.latch} ms` : 'frame messages from the page'})`);
     return b;
   } catch (e) {
     log(`render worker: failed (${(e as Error).message}); turning it off and reloading`);
@@ -1848,7 +1850,8 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
         avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: backend?.lastGpuMs ?? null,
-        render: chainStats() ? { ...chainStats()!, passes: undefined, dpr: devicePixelRatio, preset: gfx!.settings.preset, backend: backend?.kind, pace: backend instanceof WorkerBackend ? backend.pace : undefined } : null,
+        render: chainStats() ? { ...chainStats()!, passes: undefined, dpr: devicePixelRatio, preset: gfx!.settings.preset, backend: backend?.kind, pace: backend instanceof WorkerBackend ? backend.pace : undefined,
+          latch: backend instanceof WorkerBackend ? { ms: backend.latch, ...backend.latchStats } : undefined } : null,
         gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null };
     },
   };
