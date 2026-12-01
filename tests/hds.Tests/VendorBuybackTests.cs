@@ -60,11 +60,14 @@ public class VendorBuybackTests
         Assert.True(VendorBuyback.TryDescriptor(new(1,unchecked((int)raw),0,123,1),out goid,out descriptor));
         Assert.Equal(raw,goid);Assert.Equal(raw|1,BitConverter.ToUInt32(descriptor));
     }
-    [Theory] [InlineData(32,"7C")] [InlineData(33,"80")] [InlineData(64,"FC")]
-    public void ExistingSixBitStackEncodingIsPreserved(int count,string amount)
+    // The client reads a stack as ((descriptor >> 18) & 31) + 1, so a receipt holds at most 32; an older row above 32
+    // gets no receipt rather than a wrapped count.
+    [Theory] [InlineData(32,"7C")] [InlineData(2,"04")] [InlineData(1,"00")]
+    public void StackEncodingCapsAtTheClientsThirtyTwo(int count,string amount)
     {
         Assert.True(VendorBuyback.TryDescriptor(new(1,7332,count,123,1),out _,out var descriptor));
         Assert.Equal("0000"+amount+"10",Convert.ToHexString(descriptor));
+        Assert.False(VendorBuyback.TryDescriptor(new(1,7332,33,123,1),out _,out _));
     }
     [Fact] public void BuyBackSuccessHasWholeItemAndFinalOneWhileRefusalHasNoPositiveAck()
     {

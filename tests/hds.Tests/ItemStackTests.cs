@@ -20,7 +20,10 @@ public class ItemStackTests
         Assert.Equal(0x0c, ItemStacks.AmountByte(4));
         Assert.Equal(0x00, ItemStacks.AmountByte(1));
         Assert.Equal(0x00, ItemStacks.AmountByte(0)); // older rows have count 0 = one item
-        Assert.Equal(0xfc, ItemStacks.AmountByte(ItemStacks.MaxStack));
+        // The client reads ((descriptor >> 18) & 31) + 1, so a stack holds 32 (docs/ITEM-STACKS.md).
+        Assert.Equal(32, ItemStacks.MaxStack);
+        Assert.Equal(0x7c, ItemStacks.AmountByte(ItemStacks.MaxStack));
+        Assert.Equal(0x7c, ItemStacks.AmountByte(64));
 
         // 5e with that amount: 5e 44 00 ab 1c 00 00 00 00 4c 00 01
         Assert.Equal("5e4400ab1c000000004c0001", Hex(ServerPackets.BuildInventoryItemAdd(0x44, 7339, ItemStacks.AmountByte(20), 0)));
@@ -91,5 +94,22 @@ public class ItemStackTests
         body[34] = 0x08; body[35] = 0x6b;
         Assert.Equal(7458u, CraftingHandler.FindKnownRecipe(body, new System.Collections.Generic.HashSet<uint> { 2399, 7458 }));
         Assert.Null(CraftingHandler.FindKnownRecipe(new byte[41], new System.Collections.Generic.HashSet<uint> { 2399 }));
+    }
+    [Theory]
+    // client.dll isStackable 625d9f90: IsAConsumable, a CodeFragment component or IsStackable.
+    [InlineData(7332u, true)]   // Code Bit 1 (CodeFragment)
+    [InlineData(9139u, true)]   // VariableFrag_R01 (CodeFragment)
+    [InlineData(2399u, true)]   // Health Pill 1.0 (IsAConsumable)
+    [InlineData(2504u, true)]   // Wooden Stake (IsAConsumable): did not stack before
+    [InlineData(8253u, true)]   // Holy Water (IsAConsumable): did not stack before
+    [InlineData(2565u, false)]  // Revolver0
+    [InlineData(11666u, false)] // a shirt
+    public void StackabilityFollowsTheClientsRule(uint goid, bool stackable) => Assert.Equal(stackable, ItemStacks.IsStackable(goid));
+
+    [Fact]
+    public void TheClientRuleCoversEveryItemTheOldListStacked()
+    {
+        foreach (uint goid in Enumerable.Range(1, 50000).Select(i => (uint)i).Where(ItemStacks.LegacyStackable))
+            Assert.True(ItemStacks.IsStackable(goid), $"{goid} stacked before and still does");
     }
 }

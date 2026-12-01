@@ -120,7 +120,7 @@ public class CentralStorageTests
         Assert.Equal(((ushort)5, 20, true, 0), (all.BagSlot, all.BagCount, all.BagIsNew, all.StorageCount));
 
         var some = Download(ToBag(9), Bag(), Storage((9, CodeBit1, 100)));
-        Assert.Equal((64, 36), (some.BagCount, some.StorageCount));
+        Assert.Equal((32, 68), (some.BagCount, some.StorageCount));
 
         var fragment = Download(ToBag(9), Bag(), Storage((9, Fragment, 3)));
         Assert.Equal((3, 0), (fragment.BagCount, fragment.StorageCount));
@@ -129,8 +129,8 @@ public class CentralStorageTests
     [Fact]
     public void DownloadJoinsABagStackOfTheSameItem()
     {
-        var any = Download(ToBag(9), Bag((2, CodeBit2, 3), (4, CodeBit1, 60)), Storage((9, CodeBit1, 10)));
-        Assert.Equal(((ushort)4, 64, false, 6), (any.BagSlot, any.BagCount, any.BagIsNew, any.StorageCount));
+        var any = Download(ToBag(9), Bag((2, CodeBit2, 3), (4, CodeBit1, 28)), Storage((9, CodeBit1, 10)));
+        Assert.Equal(((ushort)4, 32, false, 6), (any.BagSlot, any.BagCount, any.BagIsNew, any.StorageCount));
 
         var chosen = Download(ToBag(9, 2), Bag((2, CodeBit1, 3)), Storage((9, CodeBit1, 10)));
         Assert.Equal(((ushort)2, 13, 0), (chosen.BagSlot, chosen.BagCount, chosen.StorageCount));
