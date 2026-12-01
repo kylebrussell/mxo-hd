@@ -44,12 +44,20 @@ public static partial class Scenarios
 
         await context.Database.ExecuteAsync($"INSERT INTO inventory(charId,goid,slot) VALUES ({player.CharId},4,30)");
         player.SendRpc($"80 c7 {MissionNpcId(safe)} 08 00");
+        Check.Equal(0, player.Received("80 e6").Count, "Failed picks pay no experience");
         await player.WaitForRpcAsync(AbilityLine(0x7a000145)); // "Lock Picked Successfully!"
+        // DoorPickLock's addExperience: (50 - 1) x 335, the Hack Computer amount (RST.LOCKPICK)
+        await player.WaitForRpcAsync("80 e6 1f 40 00 00 1d 00 00 00"); // 16,415 "from lock picking" (reason 29)
         await player.WaitForViewUpdateAsync(safe.ViewId, "01 20 41 08 00 00");
+        Check.Equal(hds.PlayerProgression.ExperienceForLevel(50) + 16415, await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={player.CharId}"), "Pick Lock experience saved");
         player.SendRpc($"80 c7 {MissionNpcId(safe)} 03 00");
         await player.WaitForRpcAsync("81 19");
         player.SendRpc("81 1f");
         await player.WaitForRpcAsync("80 a0 01 06 00 01");
+        player.SendRpc($"80 c7 {MissionNpcId(safe)} 08 00"); // a forged second Pick Lock on the open safe
+        player.SendRpc("81 48");
+        await player.WaitForRpcAsync("81 49");
+        Check.Equal(1, player.Received("80 e6").Count, "An opened safe pays no more Pick Lock experience");
         Check.Equal(0, player.World.Problems.Count, "Locked safe protocol");
     }
 
@@ -129,6 +137,22 @@ public static partial class Scenarios
             "The contest grants access or trips the alarm", TimeSpan.FromSeconds(10));
         bool granted = context.Server.DebugLog().Contains("Disable Security Devices on 466: result 1");
         await player.WaitForViewUpdateAsync(panel.ViewId, granted ? "01 02 3a 08 00 00" : "01 02 3b 08 00 00");
+        // SecurityPBXDisable pays (50 - 1) x 335 for access and for an alarm alike (RST.DISABLEDEVICE)
+        await player.WaitUntilAsync(() => player.Received("80 e6 1f 40 00 00 1f 00 00 00").Count == 1,
+            "Disable Security Devices experience", TimeSpan.FromSeconds(5));
+        Check.Equal(16415L, await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={player.CharId}"), "Disable experience saved");
+        player.SendRpc($"80 c7 {MissionNpcId(panel)} 01 00"); // the disarmed or alarmed panel no longer offers Disable
+        player.SendRpc("81 48");
+        await player.WaitForRpcAsync("81 49");
+        Check.Equal(1, player.Received("80 e6").Count, "A spent panel pays no more experience");
+        // The fixture's fresh panel pays again through the same rule
+        int panels = player.ViewsOfGoid(466).Count;
+        player.SendChat("?progression panel");
+        await player.WaitForTextAsync("pays 16415 XP at level 50");
+        await player.WaitUntilAsync(() => player.ViewsOfGoid(466).Count > panels, "Fixture security panel", TimeSpan.FromSeconds(10));
+        player.SendRpc($"80 c7 {MissionNpcId(player.ViewsOfGoid(466).Last())} 01 00");
+        await player.WaitUntilAsync(() => player.Received("80 e6 1f 40 00 00 1f 00 00 00").Count == 2,
+            "Fixture panel experience", TimeSpan.FromSeconds(5));
 
         player.SendChat("?trapobj 1416");
         await player.WaitForTextAsync("Object 1416");

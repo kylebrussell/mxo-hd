@@ -77,11 +77,16 @@ In the decompiled `DoorPickLock` and `SecurityPBXDisable`, the multiplier is onl
 **Server.**
 
 - Hack Computer pays inside missions (section 1.2).
-- Pick Lock and Disable Security Devices succeed but pay nothing ([UtilityAbilities.cs:299](../hds/world/Structures/UtilityAbilities.cs), [UtilityAbilities.cs:320](../hds/world/Structures/UtilityAbilities.cs)). [UTILITY-ABILITIES.md](UTILITY-ABILITIES.md) says this is because the console variables were missing. Since then the same 67/5/1 constants have been accepted for kills and hacks.
+- Pick Lock and Disable Security Devices now pay `UtilityAbilities.DeviceExperience`, which is the Hack Computer amount: 335 per level above 1, and 0 at level 1 as in the decompiled rules ([UtilityAbilities.cs](../hds/world/Structures/UtilityAbilities.cs)). Disable pays for an alarm as well as for access, as `SecurityPBXDisable` does.
+- The XP is paid only for a use that the object's current state offers, so an opened safe or a spent panel cannot be farmed with forged uses. This guard is OURS.
+- The gain uses the client's own lines: reason 29, "from lock picking", and 31, "from disabling a security system". These come from the client.dll `80 e6` jump table, either side of 30, the Hack Computer reason (PR #1432).
 
-**Tests.** The headless scenarios `utility-mission-locked-safe` and `utility-security-and-traps` cover the rule outcomes, not the XP.
+**Tests.**
 
-**Status: gap** for Pick Lock and Disable Security Devices. **Done** for Hack Computer in missions.
+- Unit: `UtilityAbilityTests`.
+- Headless: `utility-mission-locked-safe` (16,415 XP at level 50 once, failures and a forged re-pick pay nothing) and `utility-security-and-traps` (the panel pays once, and the `?progression panel` fixture pays again).
+
+**Status: done.**
 
 ### 1.5 Hardline discovery (Synchronize)
 
@@ -276,6 +281,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | `kill [npc level]` | Grants a solo weakling kill. |
 | `killshare [npc level]` | Pays a kill this player dealt all the damage for, through the team-share path. |
 | `unsync` | Forgets the nearest hardline, so the next Synchronize there is a new discovery. It also prints what that will pay. The stock booth offers Synchronize only for a hardline missing from the login list, so this needs HardlineUploadRequired on (the `progression` mode sets it) and a relog. |
+| `lock`, `panel` | Spawns a locked Wall Safe or a Security Panel at the player's feet, and prints what Pick Lock or Disable will pay. NativeQa mode `progression-devices` has the abilities and tools. |
 | `info <amount>` | Grants Info for training. |
 
 ## Status
@@ -288,7 +294,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | Mission XP and Info | partial (OURS amounts) | `mission-rewards-*`, chain scenarios |
 | Tutorial XP | done | tutorial scenarios |
 | Hack Computer XP | done | Machines critical scenarios |
-| Pick Lock / Disable Security Devices XP | gap | none |
+| Pick Lock / Disable Security Devices XP | done | `utility-mission-locked-safe`, `utility-security-and-traps` |
 | Hardline discovery XP | partial (fitted amounts) | `hardline-discovery-experience` |
 | Crafting XP | gap | none |
 | Data node XP | gap (no formula) | none |
