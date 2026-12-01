@@ -1,6 +1,9 @@
 import { Skeleton } from '../formats/ska';
 import { Mat4, Quat, Vec3, fromRotTrans, identity, invertAffine, mul, quatFromMat } from './math';
 
+/** Scratch for Rig.globals (single-threaded: each call finishes with it). */
+const LOCAL = new Float32Array(16);
+
 /**
  * A flat bone list for one character: the body skeleton, then any attached child skeletons (hands, heads) and
  * pseudo-bones. Every bone keeps its bind pose as a local (parent-space) rotation + translation, and the
@@ -81,9 +84,10 @@ export class Rig {
 
   /** Globals (16 floats per bone) from local transforms. Parents always precede children. */
   globals(t: Float32Array, q: Float32Array, out = new Float32Array(this.bones.length * 16)): Float32Array {
-    const local = new Float32Array(16);
+    // docs/PERF.md "HUD round 3": offsets into q and t and one scratch matrix, no views or arrays per bone per frame
+    const local = LOCAL;
     for (let i = 0; i < this.bones.length; i++) {
-      fromRotTrans(q.subarray(i * 4, i * 4 + 4), t.subarray(i * 3, i * 3 + 3), local);
+      fromRotTrans(q, t, local, 0, i * 4, i * 3);
       const p = this.bones[i].parent;
       if (p < 0) out.set(local, i * 16);
       else mul(out, local, out, i * 16, p * 16, 0);

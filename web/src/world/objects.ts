@@ -282,6 +282,44 @@ export class ObjectCatalog {
 
 interface DoorClips { opening?: Clip; closing?: Clip }
 
+/** What the plan draws at a key: a static's entry is made once (drawableStatics), a view's each plan. */
+export interface PlanEntry { goid: number; pos: V3; yaw: number; state: number | null }
+/** A static WorldObjects draws (a door or a booth), with its plan key and entry, and the earlier ones it repeats. */
+export interface DrawableStatic { o: StaticObject; key: string; entry: PlanEntry; dups: number[] }
+
+/**
+ * The statics WorldObjects draws, in order: doors and hardline booths, each with its plan key and entry made once,
+ * and `dups`: the earlier ones of the same server id within 5 units (of statics one server id names at one spot, only
+ * the first drawn one is drawn).
+ */
+export function drawableStatics(statics: readonly StaticObject[]): DrawableStatic[] {
+  const list: DrawableStatic[] = [];
+  const byId = new Map<number, number[]>();
+  for (const o of statics) {
+    if (!(o.door || DRAWN_GOIDS.has(o.goid))) continue;
+    const i = list.length, same = byId.get(o.mxoId);
+    const dups = same ? same.filter((j) => { const p = list[j].o.pos; return Math.hypot(p[0] - o.pos[0], p[1] - o.pos[1], p[2] - o.pos[2]) < 5; }) : [];
+    if (same) same.push(i); else byId.set(o.mxoId, [i]);
+    list.push({ o, key: 's' + o.key, entry: { goid: o.goid, pos: o.pos, yaw: o.yaw, state: null }, dups });
+  }
+  return list;
+}
+
+/**
+ * One plan's statics into `want`: those in reach whose server id has no live view, the first of a spot's repeats
+ * only. `passed` (one flag per drawable) is scratch; nothing is allocated.
+ */
+export function pickStatics(list: readonly DrawableStatic[], passed: Uint8Array, live: ReadonlySet<number>, near: (p: V3) => boolean, want: Map<string, PlanEntry>) {
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    passed[i] = 0;
+    if (live.has(d.o.mxoId) || !near(d.o.pos)) continue;
+    if (d.dups.length && d.dups.some((j) => passed[j])) continue;
+    passed[i] = 1;
+    want.set(d.key, d.entry);
+  }
+}
+
 interface Shown {
   key: string;
   character?: Character;
@@ -323,10 +361,13 @@ export class ObjectIndex {
   readonly views = new Map<number, ObjectView>();
   log: (s: string) => void = () => {};
   readonly stats = { sectors: 0, statics: 0, doors: 0, drawn: 0, views: 0, gateBlocks: 0, gatePasses: 0 };
+  /** Bumped whenever `statics` changes (what's derived from it is made again). */
+  protected staticsGen = 0;
 
   hasSector(index: number) { return this.bySector.has(index); }
 
   addStatics(sector: number, list: StaticObject[]): void {
+    this.staticsGen++;
     this.bySector.set(sector, list);
     for (const o of list) {
       this.statics.push(o);
@@ -341,6 +382,7 @@ export class ObjectIndex {
 
   /** Forget everything (a world change: the next world's statics come in through addStatics). */
   resetIndex(): void {
+    this.staticsGen++;
     this.statics.length = 0;
     this.byId.clear(); this.bySector.clear(); this.views.clear(); this.createdStatic.clear();
     this.past.length = 0;
@@ -592,7 +634,9 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   private show(key: string, goid: number, pos: V3, yaw: number): Shown {
     let s = this.shown.get(key);
     if (s) {
-      if (s.character) s.character.setTransform({ position: pos, yaw });
+      // docs/PERF.md "HUD round 3": statics never move; a view's door only when the server moves it
+      const c = s.character;
+      if (c && (c.yaw !== yaw || c.position[0] !== pos[0] || c.position[1] !== pos[1] || c.position[2] !== pos[2])) c.setTransform({ position: pos, yaw });
       return s;
     }
     s = { key };
@@ -620,17 +664,40 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   /** Once per frame: which objects are drawn, door animations from their state, pose updates. */
   /** docs/PERF.md: the last plan (what to draw), redone when the eye moves, the statics or views change, or every 100 ms. */
   private plan = { at: -Infinity, eye: [Infinity, 0, 0] as number[], n: -1 };
+  private liveIds = new Set<number>();
+
+  /**
+   * docs/PERF.md "HUD round 3": the statics this draws (doors and booths), their keys and plan entries, made once per
+   * set of statics; and the plan's map, reused. Re-planned 10 times a second, the old plan made a key string, an entry
+   * object and a Math.hypot call for every drawn static in reach each time (a third of all the page's allocations,
+   * standing at Mara).
+   */
+  private drawable: DrawableStatic[] = [];
+  private drawableFor = -1;
+  private passed = new Uint8Array(0);
+  private want = new Map<string, PlanEntry>();
+
+  private drawables() {
+    if (this.drawableFor === this.staticsGen) return this.drawable;
+    this.drawableFor = this.staticsGen;
+    this.drawable = drawableStatics(this.statics);
+    this.passed = new Uint8Array(this.drawable.length);
+    return this.drawable;
+  }
 
   update(dt: number, eye: readonly number[]): void {
     if (!this.catalog) return;
     const now = performance.now(), n = this.statics.length * 4096 + this.views.size;
-    const moved = Math.hypot(eye[0] - this.plan.eye[0], eye[2] - this.plan.eye[2]);
-    if (moved < 50 && n === this.plan.n && now - this.plan.at < 100) { this.renderer.update(dt); return; }
-    this.plan = { at: now, eye: [eye[0], eye[1], eye[2]], n };
-    const want = new Map<string, { goid: number; pos: V3; yaw: number; state: number | null }>();
-    const near = (p: V3) => Math.hypot(p[0] - eye[0], p[2] - eye[2]) < this.drawRadius;
+    const mx = eye[0] - this.plan.eye[0], mz = eye[2] - this.plan.eye[2];
+    if (mx * mx + mz * mz < 50 * 50 && n === this.plan.n && now - this.plan.at < 100) { this.renderer.update(dt); return; }
+    this.plan.at = now; this.plan.eye[0] = eye[0]; this.plan.eye[1] = eye[1]; this.plan.eye[2] = eye[2]; this.plan.n = n;
+    const want = this.want;
+    want.clear();
+    const r2 = this.drawRadius * this.drawRadius;
+    const near = (p: V3) => { const dx = p[0] - eye[0], dz = p[2] - eye[2]; return dx * dx + dz * dz < r2; };
     // Server ids with a live view: every static of that id gives way to the view (a door stored once per side).
-    const live = new Set<number>();
+    const live = this.liveIds;
+    live.clear();
     for (const v of this.views.values()) {
       const e = v.entity;
       const pos = v.statik?.pos ?? (e.pos ? [e.pos[0], e.pos[1], e.pos[2]] as V3 : null);
@@ -641,15 +708,8 @@ export class WorldObjects extends ObjectIndex implements Drawable {
       want.set(v.statik ? 's' + v.statik.key : 'v' + e.view, { goid: e.goid, pos, yaw, state: v.state });
     }
     // Closed doors and hardline booths from the statics; of the statics one server id names at one spot, the first only.
-    const placed = new Map<number, V3[]>();
-    for (const o of this.statics) {
-      if (!(o.door || DRAWN_GOIDS.has(o.goid)) || live.has(o.mxoId) || !near(o.pos)) continue;
-      const at = placed.get(o.mxoId);
-      if (at?.some((p) => Math.hypot(p[0] - o.pos[0], p[1] - o.pos[1], p[2] - o.pos[2]) < 5)) continue;
-      if (at) at.push(o.pos); else placed.set(o.mxoId, [o.pos]);
-      want.set('s' + o.key, { goid: o.goid, pos: o.pos, yaw: o.yaw, state: null });
-    }
-    for (const key of [...this.shown.keys()]) if (!want.has(key)) this.hide(key);
+    pickStatics(this.drawables(), this.passed, live, near, want);
+    for (const key of this.shown.keys()) if (!want.has(key)) this.hide(key);
     let drawn = 0;
     for (const [key, w] of want) {
       const s = this.show(key, w.goid, w.pos, w.yaw);

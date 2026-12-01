@@ -431,6 +431,8 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   function renderMarkers() {
     const w = ms.world;
     const a = ms.active;
+    // docs/PERF.md "HUD round 3": every frame, so nothing is allocated while there's no mission and no marker
+    if (!markers.size && !(a && w)) return;
     const want = new Map<string, { pos: V3; label: string; npc: boolean }>();
     const f = core.game.position();
     if (a && w) {

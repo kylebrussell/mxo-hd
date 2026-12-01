@@ -247,7 +247,8 @@ export class AnimationPlayer {
         const w = this.accW[b];
         if (w <= 0) { this.localT.set(this.bindT.subarray(b * 3, b * 3 + 3), b * 3); this.localQ.set(this.bindQ.subarray(b * 4, b * 4 + 4), b * 4); continue; }
         for (let c = 0; c < 3; c++) this.localT[b * 3 + c] = this.accT[b * 3 + c] / w;
-        const l = Math.hypot(this.accQ[b * 4], this.accQ[b * 4 + 1], this.accQ[b * 4 + 2], this.accQ[b * 4 + 3]) || 1;
+        const qx = this.accQ[b * 4], qy = this.accQ[b * 4 + 1], qz = this.accQ[b * 4 + 2], qw = this.accQ[b * 4 + 3];
+        const l = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw) || 1; // docs/PERF.md "HUD round 3": not Math.hypot
         for (let c = 0; c < 4; c++) this.localQ[b * 4 + c] = this.accQ[b * 4 + c] / l;
       }
     }

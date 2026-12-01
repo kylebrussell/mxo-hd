@@ -19,6 +19,7 @@ import { hintFrom } from './net/views';
 import { attrUint } from './net/attrs';
 import { Entity, EntityStore } from './game/entities';
 import { Nameplates, Plate } from './game/nameplates';
+import { PlatePool } from './game/plate-pool';
 import { CharacterPreview } from './game/character-preview';
 import { MarkerRenderer } from './render/markers';
 import { Avatars } from './game/avatars';
@@ -2075,7 +2076,8 @@ function drawnPose(id: number): { pos: V3; yaw: number } | null {
 /** Positions this frame: markers and nameplates for every entity with a position. */
 function drawEntities(now: number, dt: number) {
   if (!avatars) return;
-  const pl = new Map<number, Plate>();
+  const pl = platePool.plates;
+  platePool.begin();
   const hudState = gameHud?.state;
   const opponent = combat?.controller.opponent(SELF_MARKER);
   for (const e of world.entities.values()) {
@@ -2087,7 +2089,6 @@ function drawEntities(now: number, dt: number) {
     avatars.place(e.view, pos, cp?.yaw ?? byteToYaw(s.yaw), now);
     // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
     const top = avatars.headTop(e.view);
-    const at: V3 = top !== null ? [pos[0], top + PLATE_GAP - plates.lift, pos[2]] : pos;
     if (e.kind !== 'object' || e.name) {
       const teamId = hudState?.self.teamId || hudState?.team?.teamId;
       const factionId = hudState?.self.factionId;
@@ -2096,15 +2097,21 @@ function drawEntities(now: number, dt: number) {
       const relation = opponent === e.view || !!attrUint(e.attrs.IsEnemy) ? 'hostile'
         : mate || !!attrUint(e.attrs.IsFriendly) ? 'friendly' : 'neutral';
       const level = attrUint(e.attrs.Level);
-      pl.set(e.view, { text: label(e), kind: e.kind, pos: at, relation,
-        levelDifference: level !== undefined && hudState?.self.level ? level - hudState.self.level : undefined,
-        health: attrUint(e.attrs.Health), maxHealth: attrUint(e.attrs.MaxHealth), occluded: occludePlates && !!occlusion?.occluded(e.view) });
+      const p = platePool.take(e.view);
+      p.text = label(e); p.kind = e.kind; p.relation = relation;
+      p.pos[0] = pos[0]; p.pos[1] = top !== null ? top + PLATE_GAP - plates.lift : pos[1]; p.pos[2] = pos[2];
+      p.levelDifference = level !== undefined && hudState?.self.level ? level - hudState.self.level : undefined;
+      p.health = attrUint(e.attrs.Health); p.maxHealth = attrUint(e.attrs.MaxHealth);
+      p.occluded = occludePlates && !!occlusion?.occluded(e.view);
     }
   }
   // [s8social] vendor NPCs (statics, no server view): their GOB nameplate above the seated model.
   for (const v of social?.vendorPlates(cam.pos) ?? []) {
     const id = VENDOR_PLATE + (v.mxoId & 0xffffff);
-    pl.set(id, { text: v.text, kind: v.targeted ? 'vendor-target' : 'vendor', pos: [v.pos[0], v.pos[1] + VENDOR_HEAD + PLATE_GAP - plates.lift, v.pos[2]], occluded: occludePlates && !!occlusion?.occluded(id) });
+    const p = platePool.take(id);
+    p.text = v.text; p.kind = v.targeted ? 'vendor-target' : 'vendor';
+    p.pos[0] = v.pos[0]; p.pos[1] = v.pos[1] + VENDOR_HEAD + PLATE_GAP - plates.lift; p.pos[2] = v.pos[2];
+    p.occluded = occludePlates && !!occlusion?.occluded(id);
   }
   if (net.feet) {
     const cp = combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw });
@@ -2113,9 +2120,12 @@ function drawEntities(now: number, dt: number) {
   avatars.setHidden(SELF_MARKER, !thirdPerson || !net.feet);
   const vp = backend?.viewProj();
   avatars.update(dt, cam.pos, vp);
+  platePool.end();
   if (vp) plates.layout(pl, vp, cam.pos, cssSize.w, cssSize.h);
   framePlates = pl;
 }
+/** docs/PERF.md "HUD round 3": the frame's plates, reused frame to frame (no Map, Plate or position array per frame). */
+const platePool = new PlatePool();
 /** Gap between the top of the head and the bottom of the nameplate. */
 const PLATE_GAP = 12;
 /** [s8social] Nameplate ids of vendor NPCs (above any view id), and their head height above the static's floor (seated). */
