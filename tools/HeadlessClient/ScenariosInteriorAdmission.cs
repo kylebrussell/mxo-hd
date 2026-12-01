@@ -17,8 +17,8 @@ public static partial class Scenarios
         long baselineXp=0,baselineInfo=0;int initialViews=0,initialSections=0;double[]? actualRideRoot=null;bool npcComplete=false;
         async Task<MissionProgress.SavedState> Saved()
         {
-            string raw=verifyNpcInterior?MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={p.CharId}")):
-                await context.Database.ScalarAsync($"SELECT payload FROM char_active_missions WHERE charId={p.CharId}");
+            // Read the exact bytes: the mysql client's text output doubles backslashes, which breaks the witness's embedded source JSON.
+            string raw=MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={p.CharId}"));
             proof.Add(new{Step=step,RawCheckpoint=raw,RpcCursor=p.World.RpcSnapshot().Count,CreationCursor=p.World.CreationSnapshot().Count});
             var state=JsonSerializer.Deserialize<MissionProgress.SavedState>(raw,fields)!;Check.Equal(c.Mission,state.Mission,"Actual selected mission identity");return state;
         }
@@ -41,7 +41,9 @@ public static partial class Scenarios
             var view=p.World.CreationSnapshot().Skip(initialViews).Last(Match);proof.Add(new{Step=step,Npc=id,Source=m,view.ViewId,view.SpawnId,Attributes=view.Attributes.ToDictionary(x=>x.Key,x=>Convert.ToHexString(x.Value))});return view;
         }
         uint Lobby(MissionProgress.SavedState s)=>verifyNpcInterior&&MissionNpcInteriorProof.HasCurrent(s)?MissionNpcInteriorProof.Require(s,s.Phase,(ushort)(s.Phase==0?1:6)).Lobby.Key:
-            verifyMeasuredExit&&s.ElevatorWitnesses?.SingleOrDefault(w=>w.SiteFingerprint==s.OpenFloorSites![s.OpenFloorCurrentSiteIndex!.Value].Fingerprint) is MissionElevatorWitness elevator?elevator.LobbyKey:InteriorAdmissionFixture.DoorAt(new[]{"staticObjects_slums_1.csv","staticObjects_slums_2.csv"}.SelectMany(f=>File.ReadLines(Path.Combine(context.RepositoryRoot,"data",f))),s.Exits.Single());
+            verifyMeasuredExit&&s.ElevatorWitnesses?.SingleOrDefault(w=>w.SiteFingerprint==s.OpenFloorSites![s.OpenFloorCurrentSiteIndex!.Value].Fingerprint) is MissionElevatorWitness elevator?elevator.LobbyKey:
+            // A site whose lobby car was corrected from duplicated raw rows (#244, #278) publishes the measured lobby, which no raw row carries; its committed witness names the key.
+            DisturbingTrendsFixture.MeasuredLobbyKey(s)??InteriorAdmissionFixture.DoorAt(new[]{"staticObjects_slums_1.csv","staticObjects_slums_2.csv"}.SelectMany(f=>File.ReadLines(Path.Combine(context.RepositoryRoot,"data",f))),s.Exits.Single());
         string PacketPath()=>Path.Combine(server.WorkingDirectory,"PacketLog.txt");
         static bool Free(MissionProgress.SavedObject obj)=>obj.OpenFloor!=null&&obj.OpenFloor.SourceGoid!=obj.Goid;
         static double[] Centre(MissionProgress.SavedObject obj)=>obj.OpenFloor!.Centre;
