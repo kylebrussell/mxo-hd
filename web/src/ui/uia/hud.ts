@@ -32,6 +32,7 @@ export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
+import { RenderInputs } from './dirty';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -238,6 +239,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const frames = new Map<string, LayoutFrame>();
   const cleanups: (() => void)[] = [];
   const reading = readabilityPrefs();
+  /** docs/PERF.md "HUD round 2": each render's inputs, so a render whose inputs held skips the DOM. */
+  const inputs = new RenderInputs();
 
   // ================================================================ text helpers (bitmap font, else system font)
   /** An inline text in the client's font (auto width). */
@@ -455,6 +458,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (!f || !e) return;
     const x0 = f.w.x, total = e.w.x + e.w.w - f.w.x;
     const fw = Math.round(total * Math.max(0, Math.min(1, frac)));
+    const fi0 = f.w.images[0], ei0 = e.w.images[0];
+    if (!inputs.changed('split:' + filled, fw, total, fi0 && L.art.get(fi0.rid), ei0 && L.art.get(ei0.rid))) return;
     view.rect(filled, { w: fw });
     view.rect(empty, { x: x0 + fw, w: total - fw });
     const fi = f.w.images[0], ei = e.w.images[0], ft = fi && L.art.get(fi.rid), et = ei && L.art.get(ei.rid);
@@ -463,6 +468,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
   function renderVitals() {
     const s = state.self;
+    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, state.exp, state.info)) return;
     player.text('Player_Label_Name', s.name || '—');
     player.text('Player_Label_Level', s.level ? String(s.level) : '');
     split(player, 'Player_Image_Health_Filled', 'Player_Image_Health_Empty', s.maxHealth ? s.health / s.maxHealth : 0);
@@ -498,6 +504,11 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const stat = !en ? state.staticTarget : null; // [s8social] a vendor NPC (a static, no server view)
     const opponent = en && reading.prefs.plates.targetOfTarget ? game.opponent?.(en.view) : undefined;
     const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
+    const metres = f && en?.pos ? (Math.hypot(en.pos[0] - f[0], en.pos[2] - f[2]) / 100).toFixed(1) : '';
+    if (inputs.changed('target', en, en?.name, en?.kind, en?.level, en?.health, en?.maxHealth, en?.attrs, stat, stat?.name, opponentName, metres)) renderTargetWindow(en, stat, opponentName, metres);
+    renderNearby();
+  }
+  function renderTargetWindow(en: ReturnType<typeof state.entities.get>, stat: typeof state.staticTarget, opponentName: string | undefined, metres: string) {
     opposingEl.hidden = !opponentName;
     if (opponentName && opposingEl.textContent !== 'Targeting ' + opponentName) opposingEl.textContent = 'Targeting ' + opponentName;
     target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
@@ -507,7 +518,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const rank = en?.kind === 'npc' ? hexAttrUint(en.attrs.NPCRank) ?? 0 : 0;
     CHEVRONS.forEach((c, i) => target.show(c, i < rank));
     const tw = target.node('Target_Window')!.el;
-    tw.title = en ? `${en.kind} · view ${en.view} · goid ${en.goid}${rank ? ` · rank ${rank}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${f && en.pos ? ` · ${(Math.hypot(en.pos[0] - f[0], en.pos[2] - f[2]) / 100).toFixed(1)} m` : ''}` : 'Tab: next target';
+    tw.title = en ? `${en.kind} · view ${en.view} · goid ${en.goid}${rank ? ` · rank ${rank}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${metres ? ` · ${metres} m` : ''}` : 'Tab: next target';
+  }
+  function renderNearby() {
     const list = core.nearby().slice(0, 12);
     const key = list.map((e) => `${e.view}:${e.name}:${Number.isFinite(e.d) ? e.d.toFixed(0) : ''}`).join('|') + '#' + state.target;
     if (key === nearbyKey) return;
@@ -556,13 +569,17 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   toolbar.onClick('Button_ToolBar_Previous_alt', () => step(-1));
   toolbar.onClick('Button_ToolBar_Next_alt', () => step(1));
   const casting = mount('casting', ['Casting_BG'], false);
-  function renderRow(row: 0 | 1) {
+  function renderRow(row: 0 | 1, loaded: [number, { id: number; level: number }][]) {
     const sfx = row ? '_alt' : '';
     const now = performance.now();
     toolbar.text('Text_ToolBar_Pane' + sfx, String(((pane + row) % PANES) + 1));
     for (let i = 1; i <= 10; i++) {
-      const a = barAt(row, i - 1);
+      const a = loaded[((pane + row) % PANES) * 10 + i - 1];
       const n = a ? named('ability', a[1].id) : undefined;
+      const cd0 = a ? state.cooldowns.get(a[1].id) : undefined;
+      const left0 = cd0 ? (cd0.until - now) / 1000 : 0;
+      // the slot's inputs: ability, its name and icon, and the cooldown's whole seconds left
+      if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, n?.description, left0 > 0 ? left0.toFixed(0) : '')) continue;
       toolbar.icon('Image_Icon' + i + sfx, n?.icon);
       toolbar.show(row ? `Image_IconStatic_${i}_alt` : 'Image_IconStatic_' + i, !a);
       const btn = toolbar.node('Button_Item' + i + sfx);
@@ -577,12 +594,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
   function renderBar() {
     const now = performance.now();
-    renderRow(0);
-    if (second) renderRow(1);
+    const loaded = allLoaded();
+    renderRow(0, loaded);
+    if (second) renderRow(1, loaded);
     if (casting) {
       const c = state.casting;
       const on = !!c && now - c.at < c.seconds * 1000;
-      setVisible('casting', on);
+      // shown or hidden on a change only (showing also brings the window to the front: a DOM move every 250 ms)
+      if (!inputs.enabled || isVisible('casting') !== on) setVisible('casting', on);
       if (c && on) {
         casting.progress('Casting_Bar', (now - c.at) / (c.seconds * 1000));
         casting.text('Casting_Text', `${named('ability', c.id).name} ${((c.seconds * 1000 - (now - c.at)) / 1000).toFixed(1)} s`);
@@ -675,6 +694,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
   function renderChat() {
     renderChatTitle();
+    // no new lines: nothing to append, and no scroll positions to read (each read lays the page out)
+    if (inputs.enabled && shown >= state.chat.length) { renderPopup(); return; }
     const streams = prefs.prefs.chatStreams;
     const p = reading.prefs, chatSize = p.chat.size * p.textScale;
     const stickS = sysList.scrollTop + sysList.clientHeight >= sysList.scrollHeight - 4;
@@ -812,7 +833,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   function renderCompass() {
     if (!compass) return;
     const bg = compass.node('Compass_BG');
-    if (bg) bg.el.style.transform = `rotate(${-game.yaw()}rad)`;
+    const yaw = game.yaw();
+    if (bg && inputs.changed('compass', yaw)) bg.el.style.transform = `rotate(${-yaw}rad)`;
   }
   const tabs = mount('tabs', ['Tab_Parent'], true, 'tabs', false);
   tabs?.onClick('Tab_Button_Options', () => toggleOptions());
@@ -821,6 +843,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   function renderLag() {
     if (!lag) return;
     const l = state.latency;
+    if (!inputs.changed('lag', l)) return;
     // Fill: 0 at 0 ms, full at 500 ms; the client's art is a green-to-orange meter.
     lag.progress('Lag', l ? Math.min(1, l.ms / 500) : 0);
     lag.node('CUIWindow-0')!.el.title = l ? `Latency ${l.ms.toFixed(0)} ms (81 4d echo through the proxy)` : 'Latency: measuring…';
@@ -1141,7 +1164,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   renderAll();
   screen.style.visibility = '';
-  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts, setFlipBooksInCanvas };
+  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
   return {
