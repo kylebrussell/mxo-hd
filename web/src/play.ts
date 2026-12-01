@@ -83,21 +83,8 @@ import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mountParity, type ParityMount } from './ui/parity/mount'; // [parity]
-import { parityE2e } from './ui/parity/e2e'; // [parity]
-import { pvpE2e } from './ui/s8social/pvp-e2e'; // [s8social]
-import { conditionsE2e } from './ui/uia/conditions-e2e';
-import { targetE2e } from './ui/uia/target-e2e';
-import { listColorsE2e } from './ui/uia/listcolors-e2e';
-import { skipTutorialE2e } from './ui/uia/skiptutorial-e2e';
-import { portraitE2e } from './ui/uia/portrait-e2e';
-import { targetClearE2e } from './ui/uia/targetclear-e2e';
-import { barTextE2e } from './ui/uia/bartext-e2e';
-import { emptySlotsE2e } from './ui/uia/emptyslots-e2e';
-import { slotNumbersE2e } from './ui/uia/slotnumbers-e2e';
-import { compileE2e } from './ui/s8social/compile-e2e';
 import { missionsOf } from './game/missions';
-import { mapE2e } from './ui/uia/map-e2e';
-import { pdaE2e } from './ui/parity/pda-e2e';
+import { hasPlayE2e, runPlayE2e, type PlayHooks } from './e2e/registry';
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
 import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
@@ -1050,6 +1037,23 @@ const runSocialE2e = () => socialE2e({
   props: () => (window as any).mxoPlay.props, snap: (n) => snap(n),
   peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
 });
+
+/** What the checks in src/e2e/play/ read from this page (src/e2e/registry.ts); the same closures the inline dispatch used. */
+function playHooks(): PlayHooks {
+  return {
+    runSocial: runSocialE2e,
+    parity: () => ({ parity: () => parity, client: client!, feet: () => net.feet ?? null, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), hardline: { ui: () => hardlineUi, useBooth: useNearestBooth, phase: () => session.phase, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, feet: () => (net.feet ? [...net.feet] as V3 : null) }, teamFind: () => (social ? { team: social.team, teamFind: social.teamFind } : undefined), elevator: () => elevatorCheck({ viaWindow: true }) }),
+    parityState: () => parity,
+    skipTutorial: () => ({ missions: missionsOf(client!), parity: () => parity, phase: () => session.phase,
+      district: () => (net.metr?.includes('tutorial') ? 0 : net.district),
+      nudge: (d) => { if (!net.feet) return; net.feet = [net.feet[0] + d, net.feet[1], net.feet[2]]; nav.current = null; cam.yaw += 0.3; sendPosition(true); } }),
+    social: () => social,
+    client: () => client!,
+    preview: { preview: () => (window as any).mxoPlay.preview?.info(), sample: (x, y) => (window as any).mxoPlay.preview?.samplePortrait(x, y) ?? Promise.resolve(null) },
+    combatUi: () => combat?.ui,
+    phase: () => session.phase,
+  };
+}
 
 /** The scripted fight (src/combat/e2e.ts): Awakened + Cheap Shot loaded; ?ability=&slot=&gun=&weaken= override the defaults. */
 function fight() {
@@ -2016,26 +2020,9 @@ async function e2e() {
       out.throws = await throwsRun();
       out.pass = out.pass && (out.throws as any).pass;
     }
-    if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
-    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), hardline: { ui: () => hardlineUi, useBooth: useNearestBooth, phase: () => session.phase, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, feet: () => (net.feet ? [...net.feet] as V3 : null) }, teamFind: () => (social ? { team: social.team, teamFind: social.teamFind } : undefined), elevator: () => elevatorCheck({ viaWindow: true }) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
-    if (params.get('e2e') === 'pda') { out.pda = await pdaE2e({ hud: gameHud!, parity: () => parity, log }); out.pass = out.pass && (out.pda as any).pass; } // the level-up advice in the stock PDA message box
-    if (params.get('e2e') === 'map') { out.map = await mapE2e({ hud: gameHud!, position: () => gameHud!.core.game.position() ?? null, log }); out.pass = out.pass && (out.map as any).pass; } // the map window's location and coordinate labels
-    if (params.get('e2e') === 'listcolors') { out.listcolors = await listColorsE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.listcolors as any).pass; } // the Buddy List's stock name colours
-    if (params.get('e2e') === 'skiptutorial') { // the chat window's Skip Tutorial button (81 02), its question and 80 a6
-      out.skiptutorial = await skipTutorialE2e({ hud: gameHud!, missions: missionsOf(client!), parity: () => parity, phase: () => session.phase, log,
-        district: () => (net.metr?.includes('tutorial') ? 0 : net.district),
-        nudge: (d) => { if (!net.feet) return; net.feet = [net.feet[0] + d, net.feet[1], net.feet[2]]; nav.current = null; cam.yaw += 0.3; sendPosition(true); } });
-      out.pass = out.pass && (out.skiptutorial as any).pass;
-    }
-    if (params.get('e2e') === 'compile') { if (!social) throw new Error('the social layer did not mount'); out.compile = await compileE2e({ hud: gameHud!, social, client: client!, log }); out.pass = out.pass && (out.compile as any).pass; } // Compile.uia on the stock 60 / 61 path
-    if (params.get('e2e') === 'portrait') { out.portrait = await portraitE2e({ hud: gameHud!, preview: () => (window as any).mxoPlay.preview?.info(), sample: (x, y) => (window as any).mxoPlay.preview?.samplePortrait(x, y) ?? Promise.resolve(null), log }); out.pass = out.pass && (out.portrait as any).pass; } // the player window's portrait
-    if (params.get('e2e') === 'bartext') { out.bartext = await barTextE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.bartext as any).pass; } // the player window's bar numbers (PlayerProgressBarText)
-    if (params.get('e2e') === 'emptyslots') { out.emptyslots = await emptySlotsE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.emptyslots as any).pass; } // the ability bar's empty slots
-    if (params.get('e2e') === 'slotnumbers') { out.slotnumbers = await slotNumbersE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.slotnumbers as any).pass; } // the ability bar's slot numbers
-    if (params.get('e2e') === 'targetclear') { out.targetclear = await targetClearE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.targetclear as any).pass; } // the target window with nothing targeted
-    if (params.get('e2e') === 'target') { out.target = await targetE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.target as any).pass; } // the target window's rank chevrons
-    if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log, combat: combat?.ui }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons
-    if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
+    // the HUD and parity checks, one file each in src/e2e/play/ (src/e2e/registry.ts)
+    const named = params.get('e2e');
+    if (hasPlayE2e(named)) { out[named] = await runPlayE2e(named, { hud: gameHud!, log, play: playHooks() }); out.pass = out.pass && (out[named] as any).pass; }
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
       out.pass = out.pass && (out.travel as any).pass;
