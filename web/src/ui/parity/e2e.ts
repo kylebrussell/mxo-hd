@@ -32,6 +32,8 @@
  *   support — CS Assist: /bug (New Ticket, Bug, the bug box answered No), Instructions (81 be), the Knowledge Base
  *            (81 b9 / 81 bb), a ticket (81 ae → 81 af), /ccr and its list (81 b3 / 81 b5), Add Comment (81 b0), Delete
  *            (./support-e2e.ts).
+ *   texts — the stock lines: an unknown /c and /f print "Unrecognized command.  Please try again."; /afk twice prints
+ *            "You are now marked AFK." / "You are no longer marked AFK." beside the server's own notices.
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
  *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
  *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
@@ -466,6 +468,25 @@ export async function parityE2e(o: ParityE2eOptions) {
   // ---------------------------------------------------------------- the Simulacra window (PARITY-GAPS #16)
   await step('simulacra', () => simulacraE2e(() => o.parity()!, hud, client, chat));
   await step('support', () => supportE2e(() => o.parity()!, hud, client, chat));
+  // ---------------------------------------------------------------- the stock command texts (PARITY-GAPS text items)
+  await step('texts', async () => {
+    const st = hud.state, lines = (from: number) => st.chat.slice(from).map((c) => c.line.text);
+    let from = st.chat.length;
+    chat('/c hello'); chat('/f');
+    const unknown = lines(from);
+    from = st.chat.length;
+    chat('/afk');
+    await until(() => lines(from).includes('You are now away.'), "the server's AFK notice", 8000);
+    chat('/afk');
+    await until(() => lines(from).includes('You are no longer away.'), "the server's no-longer-AFK notice", 8000);
+    const afk = lines(from);
+    return {
+      unknown, afk,
+      pass: unknown.length === 2 && unknown.every((t) => t === 'Unrecognized command.  Please try again.')
+        && afk.includes('You are now marked AFK.') && afk.includes('You are no longer marked AFK.')
+        && !afk.some((t) => /away from keyboard|You are back/.test(t)),
+    };
+  });
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
   return out;

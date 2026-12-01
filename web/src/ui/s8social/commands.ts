@@ -42,6 +42,9 @@ export interface CommandHost {
   support?(bug: boolean): void;
 }
 
+/** "Unrecognized command.  Please try again." and the /afk lines "You are now marked AFK." / "You are no longer marked AFK.". */
+export const UNRECOGNIZED = 0x2e000002, AFK_ON = 0xc60027c7, AFK_OFF = 0xc60027c8;
+
 type Run = (args: string, h: CommandHost, word: string) => void;
 interface Command { ids: number[]; words: string[]; help: string; run: Run }
 
@@ -95,7 +98,9 @@ export const COMMANDS: Command[] = [
     h.rpc(S.ignoreRecord(name, true));
   } },
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
-  { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
+  // /afk (client.dll 0x6225a1b6): the client prints its own line (0xc60027c7 / 0xc60027c8) and sends 2a <on>; the server
+  // answers with its own notice too ("You are now away." / "You are no longer away."), as it does for the stock client.
+  { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.str(h.afk.on ? AFK_ON : AFK_OFF) ?? (h.afk.on ? 'You are now marked AFK.' : 'You are no longer marked AFK.')); } },
   // /mood <word> (0x3a000077): 35 <demeanor> (./moods.ts); the stock client checks the mood's minimum level first.
   // Alone, it lists the moods (with the level each needs).
   { ids: [0x3a000077], words: ['mood'], help: '/mood <name>: your mood (/mood lists them)', run: (a, h) => {
@@ -189,6 +194,7 @@ export function runCommand(text: string, h: CommandHost): boolean {
   // An emote: the command's own string id is the emote id (client 30).
   for (const id of PAIRED_IDS) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, true); return true; } }
   for (const [id] of EMOTES) { const s = h.str(id); if (s && commandWord(s) === word) { h.emote(id, false); return true; } }
-  h.sys(`Unrecognized command: /${word}. Type /commands for the list.`);
+  // client.dll 0x6225a73d: a line starting with '/' that no command takes prints string 0x2e000002, nothing else.
+  h.sys(h.str(UNRECOGNIZED) ?? 'Unrecognized command.  Please try again.');
   return true;
 }

@@ -36,17 +36,20 @@ L = several windows, long records or new install parsing.
 | 17 | **Help / CCR petition (CS Assist)** | Support | The Options tab's Support, `/ccr` and `/report` call 0x6223ce60(0), `/bug` calls it with 1. With the default cvars (UseCSAssist 1, UseRNT 1) Support / `/ccr` / `/report` open `CCRPetition_Dialog.uia`, whose only action is "Go To Support Web Page" (SOE's RightNow site, gone); CS Assist (`HELP_CS_Common.uia` + one page layout each: Instructions `HELP_CS_topics`, Knowledge Base `HELP_CS_KB`, New Ticket `HELP_CS_new_ticket`, CS Tickets `HELP_CS_tickets`, Add Comment `HELP_CS_ticket_comments`) opens for `/bug`, and for all of them with UseRNT 0: `81 b2`/`81 b7` on opening, policy `81 bd`, search `81 b9`, article `81 bb`, new ticket or bug **`81 ae`** (answer `81 af`), ticket `81 b4`, comment / Delete `81 b0` | Done: CS Assist as the stock client runs it with UseRNT 0 (`ui/parity/support-*.ts`, `net/support.ts`): every page, the one-ticket rule, the bug box, `/bug` `/ccr` `/report` (`/ccr` was wrongly crew chat). Display Help (SOE's online manual) is off | L | M | added: `81 ae` / `81 af` (tickets and bug reports), chunked `81 b0` / `81 ae` text, deleted tickets leave the list; comments still replace the ticket's text (no `81 b6`) |
 
 Small text parity items, done with the nearest feature PR:
-- **Unknown slash commands.** The stock client prints "Unrecognized command." (e.g. for `/c` and `/f`; crew chat is
-  `/cc`, faction chat `/fc`). The web client prints "Unrecognized command: /c. Type /commands for the list.".
-- **`/afk`.** The server sends "You are now away." / "You are no longer away." (`ClientActionsHandler.Afk`, seen in the
-  PvpPresence native QA); the web client adds its own "You are now away from keyboard." / "You are back." on top.
+- **Unknown slash commands.** Done: a line starting with `/` that no command takes prints string 0x2e000002,
+  "Unrecognized command.  Please try again." (client.dll 0x6225a73d), as the stock client does for `/c` and `/f` (crew
+  chat is `/cc`, faction chat `/fc`). The web used to add "Type /commands for the list.".
+- **`/afk`.** Done: the stock client prints its own line, "You are now marked AFK." / "You are no longer marked AFK."
+  (0xc60027c7 / 0xc60027c8, client.dll 0x6225a1b6), sends `2a <on>`, and the server adds "You are now away." / "You are
+  no longer away." (`ClientActionsHandler.Afk`); the web printed its own invented lines instead of the client's.
+  `?e2e=parity&steps=texts`.
 
 ## By area: what works today
 
 | Area | Stock client | Web client | Gaps |
 |---|---|---|---|
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump aiming by click isn't done (CTRL+Space jumps forward) | Hyper Jump click-aim (L, M) |
-| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14) | Stock "Unrecognized command." text; the eight chat option checks |
+| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14); the stock "Unrecognized command." line | The eight chat option checks |
 | Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes, paired emotes, stances, the emote list window | Moods (#7); 46 emote rows without a resolved clip |
 | Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
@@ -92,4 +95,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 14 chat options | #1522 | merged: `?e2e=parity&steps=chatoptions` |
 | 15 elevator panel | #1525 | merged: `?e2e=parity&steps=elevator` |
 | 16 Simulacra window | #1532 | merged: `?e2e=parity&steps=simulacra` (`?pet`) |
-| 17 CS Assist | `opus/web-parity-17-help` | open: `?e2e=parity&steps=support` |
+| 17 CS Assist | #1542 | merged: `?e2e=parity&steps=support` |
+| text items | `opus/web-parity-text-items` | open: `?e2e=parity&steps=texts` |
