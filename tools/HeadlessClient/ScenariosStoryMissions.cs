@@ -304,26 +304,43 @@ public static partial class Scenarios
 
     /// <summary>As above, done when <paramref name="left"/> holds (an escort goal, say) rather than on a briefing.</summary>
     private static Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, Func<bool> left) =>
-        LeaveMissionAreaByFloorDoor(context, player, () => player.WaitUntilAsync(left, "escort ride from the floor", TimeSpan.FromSeconds(3)));
+        LeaveMissionAreaByFloorDoor(context.Server, player, left);
 
-    private static async Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, Func<Task> arrived)
+    /// <summary>For a scenario that restarted its server: the staging line comes from the server now running.</summary>
+    private static Task LeaveMissionAreaByFloorDoor(ServerInstance server, HeadlessPlayer player, Func<bool> left) =>
+        LeaveMissionAreaByFloorDoor(server, player, () => player.WaitUntilAsync(left, "ride down from the floor", TimeSpan.FromSeconds(3)));
+
+    private static Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, Func<Task> arrived) =>
+        LeaveMissionAreaByFloorDoor(context.Server, player, arrived);
+
+    private static Task LeaveMissionAreaByFloorDoor(ServerInstance server, HeadlessPlayer player, Func<Task> arrived) =>
+        LeaveMissionAreaByFloorDoor(server.DebugLog, player, arrived);
+
+    /// <summary>The staging line and elevator rides are read from <paramref name="log"/> (one server's, or two across a restart).</summary>
+    private static async Task LeaveMissionAreaByFloorDoor(Func<string> log, HeadlessPlayer player, Func<Task> arrived)
     {
-        Match site = Regex.Matches(context.Server.DebugLog(),
+        Match site = Regex.Matches(log(),
             @"\[MISSION\] Phase \d+ at a .* floor in .* \([-\d.]+,[-\d.]+,[-\d.]+\), elevator ([0-9a-f]+) at ([-\d.]+),([-\d.]+),([-\d.]+), ").Last();
         double Coordinate(int group) => double.Parse(site.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
+        int Rides() => Regex.Matches(log(), @"\[MISSION\] Elevator: to ").Count;
+        int ridesBefore = Rides(), waypointsBefore = 0;
         await MoveForMissionTest(player, Coordinate(2), Coordinate(3), Coordinate(4));
         // The ride waits for the escort: a follower walks to the player and must be within reach of the door, so press
-        // again until the next phase's briefing arrives.
+        // again until the next phase's briefing arrives. Once the car has gone down, a phase that waits for the player to
+        // leave still needs them out of the lobby: follow the fresh waypoint (now the public way out) once.
         string door = WireFormat.ToHex(Convert.FromHexString(site.Groups[1].Value));
+        bool walkedOut = false;
         for (int attempt = 0; ; attempt++)
         {
-            player.SendRpc($"80 c8 {door} 03 00");
+            if (Rides() == ridesBefore) { waypointsBefore = player.Received("80 9e 00").Count; player.SendRpc($"80 c8 {door} 03 00"); }
+            // After the ride the lobby's own waypoint (the public way out) follows; the one before it pointed back upstairs.
+            else if (!walkedOut && player.Received("80 9e 00").Count > waypointsBefore) { walkedOut = true; await LeaveMissionArea(player); }
             try
             {
                 await arrived();
                 return;
             }
-            catch (TimeoutException) when (attempt < 10)
+            catch (TimeoutException) when (attempt < 14)
             {
             }
         }
