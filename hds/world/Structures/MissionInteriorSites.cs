@@ -110,9 +110,9 @@ namespace hds
         // The caller supplies its current persisted elevator context; the legacy overload stays unchanged.
         internal static bool Contains(MissionSite site,NavPoint point,MissionElevatorWitness elevator)
             =>TryRegion(site,out var region,out _,elevator)&&region.Contains(new G.Position(point.x,point.y,point.z));
-        internal static NavPoint? Project(MissionSite site,double[] target,double radius)
+        internal static NavPoint? Project(MissionSite site,double[] target,double radius,MissionElevatorWitness elevator=null)
         {
-            return TryRegion(site,out var region,out _)?Project(region,site,target,radius):null;
+            return TryRegion(site,out var region,out _,elevator)?Project(region,site,target,radius):null;
         }
         private static NavPoint? Project(G.ReachableRegion region,MissionSite site,double[] target,double radius)
         {

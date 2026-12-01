@@ -911,7 +911,9 @@ namespace hds
                 if (client.playerData.missionProgress == progress)
                 {
                     CompleteGoal(client, progress, objective);
-                    MissionPersistence.Save(client);
+                    // Inside the mission tick or another Mutate, the checkpoint is saved once after the action; a second
+                    // commit here cost a whole SQL round trip on the tick (60-100 ms) for state the action then changes again.
+                    if (!MissionPersistence.SavesAfterAction(client)) MissionPersistence.Save(client);
                 }
             }
         }
