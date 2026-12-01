@@ -85,6 +85,7 @@ namespace hds
                     plan=alternative;selected=choice;refusal=null;
                     return true;
                 }
+                if(reason==MissionOpenFloorGeometryJobs.Pending){plan=alternative;selected=choice;refusal=reason;return false;}
                 if(!SiteGeometryRefusal(reason)||alternative?.Site==null||!rejected.Add(alternative.Site))break;
             }
             return false;
@@ -198,7 +199,7 @@ namespace hds
             }
             string geometryKey=MissionOpenFloorSite.Hash(MissionOpenFloorPhasePlanner.SearchPolicyVersion+":standing-interior:"+MissionOpenFloorResolver.StandingSelectionVersion+":"+string.Join(";",inputs.OrderBy(i=>i.ObjectId).Select(i=>i.ObjectId+":"+i.Request.Fingerprint)));
             if(pending?.TryFailedGeometry(geometryKey,out refusal)==true)return false;
-            if(!MissionOpenFloorPhasePlanner.TryPlan(inputs,out var planned,out refusal)){pending?.RememberFailedGeometry(geometryKey,refusal);return false;}
+            if(!MissionOpenFloorGeometryJobs.TryPlan(geometryKey,inputs,out var planned,out refusal)){if(refusal!=MissionOpenFloorGeometryJobs.Pending)pending?.RememberFailedGeometry(geometryKey,refusal);return false;}
             if(pending!=null&&elevator==null)
             {
                 if(!MissionElevatorPoses.RequiresWitness(site,out bool required,out refusal))return false;

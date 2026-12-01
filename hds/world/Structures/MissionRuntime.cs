@@ -1407,6 +1407,8 @@ namespace hds
         }
 
         private static int tickInFlight;
+        /// <summary>A single player's mission tick at least this long is logged: the loop ticks every player in turn.</summary>
+        internal const double SlowTickMs = 250;
 
         private static void TickAll()
         {
@@ -1436,7 +1438,11 @@ namespace hds
                             if (client?.playerData?.missionProgress != null)
                             {
                                 Store.currentClient = client;
+                                long started = System.Diagnostics.Stopwatch.GetTimestamp();
                                 Tick(client);
+                                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                                // Every player's mission waits on this loop, so a slow tick is worth naming
+                                if (ms >= SlowTickMs) Output.WriteDebugLog("[MISSION] Slow mission tick: char " + client.playerData.getCharID() + " took " + (long)ms + " ms");
                             }
                         }
                         catch (Exception ex)
@@ -1579,7 +1585,22 @@ namespace hds
                 MissionOpenFloorAdmission.Plan openFloorPlan=null;MissionNpcInteriorAdmission.Plan npcPlan=null;MissionStreetAdmission.Plan streetPlan=null;
                 if(MissionOpenFloorAdmission.Requires(progress.mission.phases[progress.phaseIndex+1]))
                 {
-                    if(!MissionOpenFloorAdmission.TryPrepare(client,progress,progress.phaseIndex+1,progress,out openFloorPlan,out var selected,out string refusal))
+                    // The layout runs off this shared tick (MissionOpenFloorGeometryJobs); until it finishes the phase keeps
+                    // waiting, and the admission is asked again once it has, through every existing stale-result check.
+                    if(progress.openFloorGeometryWait!=null&&!progress.openFloorGeometryWait.IsCompleted)return;
+                    progress.openFloorGeometryWait=null;
+                    bool prepared;MissionOpenFloorPendingAdmission selected;string refusal;
+                    using(MissionOpenFloorGeometryJobs.NoWait())
+                    {
+                        prepared=MissionOpenFloorAdmission.TryPrepare(client,progress,progress.phaseIndex+1,progress,out openFloorPlan,out selected,out refusal);
+                        if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending)
+                        {
+                            progress.openFloorGeometryWait=MissionOpenFloorGeometryJobs.LastPending;
+                            Output.WriteDebugLog("[MISSION] Next-area layout running off the mission tick: phase "+(progress.phaseIndex+1));
+                            return;
+                        }
+                    }
+                    if(!prepared)
                     {
                         if(selected!=null&&openFloorPlan?.BeforeCurrent(client)==true)
                         {

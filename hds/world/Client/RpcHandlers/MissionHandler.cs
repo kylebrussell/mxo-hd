@@ -32,16 +32,57 @@ namespace hds
             Accept(Store.currentClient, mission, txn);
         }
 
-        internal static bool Accept(WorldClient client, Mission mission, UInt16 txn) => Accept(client, mission, txn, null);
+        internal static bool Accept(WorldClient client, Mission mission, UInt16 txn)
+        {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool accepted = Accept(client, mission, txn, null);
+            Output.WriteDebugLog("[MISSION] Accept request held the packet thread " +
+                (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds + " ms");
+            return accepted;
+        }
 
         internal static bool AcceptQa(WorldClient client, MissionProgress progress) => Accept(client, progress.mission, 0, progress);
 
-        private static bool Accept(WorldClient client, Mission mission, UInt16 txn, MissionProgress direct)
+        /// <summary>An ordinary accept waiting for its first area's layout job (MissionOpenFloorGeometryJobs).</summary>
+        private sealed class DeferredAccept
+        {
+            internal Mission Mission; internal UInt16 Txn; internal MissionProgress Progress; internal MissionProgress Before;
+            internal System.Threading.Tasks.Task Job; internal System.Diagnostics.Stopwatch Clock;
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldClient, DeferredAccept> deferredAccepts =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<WorldClient, DeferredAccept>();
+
+        // The accept stays unanswered while the layout runs off this client's packet thread; once the job is done the same
+        // accept runs again with the same progress (so the same seeded site and choices) and the finished layout.
+        private static void PollDeferredAccept(WorldClient client, DeferredAccept pending)
+        {
+            if (!client.Alive || !deferredAccepts.TryGetValue(client, out var current) || !ReferenceEquals(current, pending)) return;
+            if (!pending.Job.IsCompleted)
+            {
+                DelayedActions.AfterFor(client, 0.25, () => PollDeferredAccept(client, pending));
+                return;
+            }
+            deferredAccepts.Remove(client);
+            if (!ReferenceEquals(client.playerData.missionProgress, pending.Before))
+            {
+                Output.WriteDebugLog("[MISSION] Deferred acceptance dropped: the mission state changed while its area was laid out");
+                return;
+            }
+            Output.WriteDebugLog("[MISSION] Deferred acceptance resumes after " + pending.Clock.ElapsedMilliseconds + " ms of layout");
+            Accept(client, pending.Mission, pending.Txn, null, pending.Progress);
+        }
+
+        private static bool Accept(WorldClient client, Mission mission, UInt16 txn, MissionProgress direct, MissionProgress resume = null)
         {
             ClientData data = client.playerData;
             int phase = direct?.phaseIndex ?? 0;
             lock (data.missionSync)
             {
+                if (resume == null && direct == null && deferredAccepts.TryGetValue(client, out var waiting))
+                {
+                    if (ReferenceEquals(waiting.Mission, mission)) return false; // the same accept is already being laid out
+                    deferredAccepts.Remove(client);
+                }
                 if(data.missionProgress?.restoreRefusal!=null)
                 {
                     new ServerPackets().sendSystemChatMessage(client,"Abort your saved mission from Mission Status before accepting another.","BROADCAST");
@@ -56,8 +97,22 @@ namespace hds
                 MissionProgress npcProgress=null;MissionNpcInteriorAdmission.Plan npcPlan=null;
                 if(MissionOpenFloorAdmission.Requires(mission.phases.ElementAtOrDefault(phase)))
                 {
-                    openFloorProgress=direct??new MissionProgress(mission);
-                    if(!MissionOpenFloorAdmission.TryPrepare(client,openFloorProgress,phase,data.missionProgress,out openFloorPlan,out _,out string refusal)||!openFloorPlan.BeforeCurrent(client))
+                    openFloorProgress=resume??direct??new MissionProgress(mission);
+                    bool prepared;string refusal;
+                    using(direct==null?MissionOpenFloorGeometryJobs.NoWait():default)
+                    {
+                        prepared=MissionOpenFloorAdmission.TryPrepare(client,openFloorProgress,phase,data.missionProgress,out openFloorPlan,out _,out refusal);
+                        if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending&&MissionOpenFloorGeometryJobs.LastPending!=null)
+                        {
+                            var pending=new DeferredAccept{Mission=mission,Txn=txn,Progress=openFloorProgress,Before=data.missionProgress,
+                                Job=MissionOpenFloorGeometryJobs.LastPending,Clock=System.Diagnostics.Stopwatch.StartNew()};
+                            deferredAccepts.AddOrUpdate(client,pending);
+                            Output.WriteDebugLog("[MISSION] Acceptance layout running off the packet thread: '"+mission.title+"'");
+                            DelayedActions.AfterFor(client,0.25,()=>PollDeferredAccept(client,pending));
+                            return false;
+                        }
+                    }
+                    if(!prepared||!openFloorPlan.BeforeCurrent(client))
                     {
                         Output.WriteDebugLog("[MISSION] Box acceptance refused before mutation: "+refusal);
                         client.messageQueue.addRpcMessage(ServerPackets.BuildSystemChatMessage("This mission area cannot be placed safely. Please try again later.","BROADCAST"));
