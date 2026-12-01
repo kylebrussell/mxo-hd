@@ -381,9 +381,18 @@ namespace hds
             // BuddyManager::On80d7 calls ViewBuddyList::Add without removing the prior group row).
             // Online is taken from live sessions (including Loading Area and mid-hardline transitions).
             List<string> online = new List<string>();
+            // client.dll ViewBuddyList::PopulateBuddies (0x62060af0) adds every buddyMap entry under Online/Offline
+            // without checking ignoreMap, and PopulateIgnores (0x62060f30) adds every ignoreMap entry under Ignore
+            // without removing prior rows. Omit ignored buddies from initial 80 d7/80 de so Buddy List after relog
+            // shows an ignored buddy once (under Ignore only), matching live Ignore; ProcessRemove restores them via
+            // silent 80 d7 (3b/3c) when un-ignored.
             foreach (Hashtable friend in friends)
             {
                 string rawHandle = friend["handle"].ToString();
+                if (IgnoreFilter.Ignores(target, rawHandle))
+                {
+                    continue;
+                }
                 string handle = ChatAddress.Of(rawHandle);
                 bool isOnline = BuddylistHandler.FindOnlineBuddyByHandle(rawHandle) != null;
                 target.messageQueue.addRpcMessage(SocialPackets.FriendListStatus(

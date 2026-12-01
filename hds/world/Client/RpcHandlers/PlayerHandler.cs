@@ -23,12 +23,19 @@ namespace hds
             //Store.currentClient.playerData.setPss(0x7f);
         }
 
-        // Send initial buddy and ignore lists once on first CLIENT_SPAWN_READY (not again on district/LA transitions).
+        // Send initial ignore and buddy lists once on first CLIENT_SPAWN_READY (not again on district/LA transitions).
+        // Ignore list goes first: client.dll's On80d7 (0x62255a45) and On80de/On80df (0x622565cb) check ignoreMap to
+        // keep ignored buddies out of Online/Offline rows and suppress buddy online notices.
         public void processSocialLists()
         {
-            ServerPackets server = new ServerPackets();
-            server.SendPlayerFriendList(Store.currentClient);
-            IgnoreListHandler.SendList(Store.currentClient);
+            SendInitialSocialLists(Store.currentClient);
+        }
+
+        internal static void SendInitialSocialLists(WorldClient client)
+        {
+            if (client == null) return;
+            IgnoreListHandler.SendList(client);
+            new ServerPackets().SendPlayerFriendList(client);
         }
 
         public void processMood(ref byte[] packet)

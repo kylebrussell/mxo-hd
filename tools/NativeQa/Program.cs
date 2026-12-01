@@ -533,6 +533,8 @@ try
                     result = await NativeQa.Modes.TeamLifecycleParityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.TeamInviteRefusalBusyMode && action == "team-invite-refusal")
                     result = await NativeQa.Modes.TeamInviteRefusalBusyMode.SendActionAsync(actor, q, helpers);
+                else if (fixtureMode is NativeQa.Modes.IgnoreListLifecycleMode && action == "ignore-lifecycle")
+                    result = await NativeQa.Modes.IgnoreListLifecycleMode.SendActionAsync(actor, q, helpers, database);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
