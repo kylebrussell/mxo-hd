@@ -2288,7 +2288,7 @@ main-thread time per frame while running:
 | Uploads: `createGpu` (buffers and `writeBuffer` of each new tier's geometry) | 2.5 |
 | Uploads: textures, promotion of staged tiers | 1.2 |
 | `plan()`: every 150 units moved or 250 ms; all ~1,500 sectors' three layers | 1.4 |
-| `Sky.update` (every frame, standing too) | 1.0 |
+| `Sky.update` (every frame, standing too; 0.08 ms when timed alone in a loop on a settled page, so most of this is likely GC landing in it) | 1.0 |
 
 The uploads grow with movement: about 640 tiers came in on the 32 s route, against none standing. They're the
 geometry itself, and their mean can't be cut without sending less. In single frames they reach 70 ms (round 9).
