@@ -82,7 +82,8 @@ Every family is rolled independently at its share of the retail corpses. **All c
 ## QA
 
 - **`?lootroll [corpses] [level]`.** Needs `MXO_DEV_COMMANDS=1`; the defaults are 20 corpses at the player's level. It rolls corpses with the live rules and prints the tally in chat: families, Code Bit tiers, gear purity and stability, and a few gear lines. If a corpse window is open, it also loads up to four sample gear items into it.
-- **NativeQa mode `loot-gear-roll`.** Kill the Melee Dummy, run `?lootroll 20` with its window open, check the tooltips, Take All, and check the bag.
+- **NativeQa mode `loot-gear-roll`.** Kill one of three passive level-50, 300 HP Loot Gear Targets beside CSR (`tools/NativeQa/Fixtures/loot-gear-roll.csv`; the 30,000 HP Melee Dummy outheals close combat), run `?lootroll 20` with its window open, check the tooltips, Take All, and check the bag.
+- **Bootstrap proof.** `--bootstrap-checks loot-gear-roll` has a stock probe kill a target with plain close combat, with no `?weaken`. It then checks the corpse window and `?lootroll`.
 - **Headless `loot-gear-roll`.**
   1. Kill an NPC and run `?lootroll 200`. Every sample row carries a purity 1–2 / stability 1–4 byte.
   2. Take All. Each `5e` and inventory row stores that byte.
