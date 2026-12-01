@@ -156,7 +156,8 @@ namespace hds
             try
             {
                 exchange = Store.dbManager.WorldDbHandler.ExchangeCollectorItems(
-                    client.playerData.getCharID(), story ? 0 : FunctionData, story ? 0 : RequiredData, reward, uniqueReward: story);
+                    client.playerData.getCharID(), story ? 0 : FunctionData, story ? 0 : RequiredData, reward,
+                    uniqueReward: story || ItemRules.IsSingleton(reward));
             }
             catch (MySqlConnector.MySqlException error)
             {
@@ -167,7 +168,8 @@ namespace hds
             var packets = new ServerPackets();
             if (exchange == null)
             {
-                packets.sendSystemChatMessage(client, story
+                packets.sendSystemChatMessage(client, ItemRules.IsSingleton(reward) && !story
+                    ? ItemRules.CollectorDuplicateSingleton : story
                     ? "You already have that mission ticket, or your inventory is full."
                     : "Azuna requires ten Function Data and room for her surveillance.", "BROADCAST");
                 Close(client, false);

@@ -431,7 +431,8 @@ namespace hds
             for (int i = result.Items.Length - 1; i >= 0; i--)
                 corpse.RemoveItemAt(result.Items[i].Index);
             if (corpse.Items.Count > 0)
-                replies.Add(ServerPackets.BuildSystemChatMessage("Your inventory is full. The remaining items were kept.", "BROADCAST"));
+                replies.Add(ServerPackets.BuildSystemChatMessage(corpse.Items.Any(ItemRules.IsSingleton) ? ItemRules.AlreadyHaveSingleton
+                    : "Your inventory is full. The remaining items were kept.", "BROADCAST"));
             replies.Add(ServerPackets.BuildLootAccepted(claimed));
             Output.WriteDebugLog($"[LOOT] Take All committed char={publication.Character} items={claimed.Length} info={corpse.Info}");
             corpse.Info = 0;

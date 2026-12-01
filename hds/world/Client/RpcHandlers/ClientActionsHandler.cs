@@ -202,14 +202,16 @@ namespace hds
                 case "kb": Support(client, 0x1b9, ClientActionRequests.String(ClientActionRequests.Packet(0xb9, 4), 2, text).Skip(2).ToArray()); break;
                 case "pill": if (ushort.TryParse(text, out ushort slot)) Pill(client, BitConverter.GetBytes(slot)); break;
                 case "vendor":
-                    var vendorId = BitConverter.GetBytes(98u); // existing Mara tools-vendor fixture, same stock/session path
+                    // Existing Mara tools-vendor fixture by default; "vendor <static id>" opens another stock (e.g. the
+                    // ticket vendor 1263536001, docs/ITEM-SINGLETONS.md). Same stock/session path.
+                    var vendorId = BitConverter.GetBytes(uint.TryParse(text, out uint chosenVendor) && chosenVendor != 0 ? chosenVendor : 98u);
                     new ObjectInteractionHandler().processVendorOpen(ref vendorId); break;
                 case "snoop": Snoop(client, 0x157, BitConverter.GetBytes(PvpCombat.HandleOf(client,client)).Concat(new byte[]{1,1,1}).ToArray()); break;
                 case "snoopcrew": case "snoopfaction":
                     byte op = verb == "snoopcrew" ? (byte)0x59 : (byte)0x5b;
                     var group = ClientActionRequests.Packet(op, 5);
                     Snoop(client, op == 0x59 ? 0x159 : 0x15b, ClientActionRequests.String(group, 3, text).Skip(2).ToArray()); break;
-                default: Notice(client, "?clientactions afk 0|1; petition <text>; list; read <ticket>; cancel <ticket>; kb <search>; pill <slot>; vendor; snoop; snoopcrew <name>; snoopfaction <name>. Snoop still requires server-granted GM privileges."); break;
+                default: Notice(client, "?clientactions afk 0|1; petition <text>; list; read <ticket>; cancel <ticket>; kb <search>; pill <slot>; vendor [static id]; snoop; snoopcrew <name>; snoopfaction <name>. Snoop still requires server-granted GM privileges."); break;
             }
             client.FlushQueue(); return true;
         }
