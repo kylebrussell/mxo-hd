@@ -131,9 +131,13 @@ public static partial class Scenarios
         await caster.WaitForRpcAsync("80 bd 05 3d 00 00 00 00 00 00 00", TimeSpan.FromSeconds(5));
         Check.That(context.Server.DebugLog().Contains("[AURA] 61 off"), "Using the aura again switches it off");
 
+        SelectStyle(caster, hds.CombatStyles.HackerStyle); // Plague Zone (400) now needs the active Hacker Style
         Cast(caster, 400, frost.ViewId);
-        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("400 ticks on WinterFrost for 11"),
-            "Plague Zone ticks for 11 after the full profile scales its total from 59 to 67", TimeSpan.FromSeconds(12));
+        // With the now-required Hacker Style active, its viral influence joins the profile: 59 scales to 83 over 15 s.
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("[EFFECTS] 400 on WinterFrost: Dot 1157 83 15 s"),
+            "Plague Zone snapshots the full profile with Hacker Style: 59 scales to 83", TimeSpan.FromSeconds(12));
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("400 ticks on WinterFrost for 14"),
+            "Plague Zone ticks int(83 / 15 x 2.5 + .5)", TimeSpan.FromSeconds(12));
         Check.Equal(0, caster.World.Problems.Count, "Hostile aura protocol");
     }
 }

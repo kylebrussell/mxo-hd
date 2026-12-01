@@ -191,6 +191,7 @@ public static partial class Scenarios
         var smith = await caster.WaitForViewNamedAsync("Smithling");
         var below = await caster.WaitForViewNamedAsync("WinterHelper");
         await PrepareFreeCastViralFixture(context,caster,359,466);
+        SelectStyle(caster, hds.CombatStyles.HackerStyle); // 466 now needs the active Hacker Style
         Cast(caster, 466, frost.ViewId);
         await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("466 on Smithling"), "Area virus infects secondary target", TimeSpan.FromSeconds(10));
         // Switch the caster's live fight to another mob. The secondary DOTs must remain independent of that fight.

@@ -17,6 +17,8 @@ public static partial class Scenarios
         try
         {
             foreach(var c in new[]{actor,second,npcActor}){await LoadAbilitiesAsync(context,c,AreaDisruptionFixture.Abilities);await DebuffRadiusFixture.EnterFlaggedAsync(c);await PrepareFreeCastViralFixture(context,c,38);}
+            // Recipients carry no template loadout: its Determination Bonus would shorten the stun since #263.
+            await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id IN ({near.CharId},{edge.CharId},{outside.CharId},{friendly.CharId},{floor.CharId})");
             foreach(var c in new[]{near,edge,outside,friendly,floor})await DebuffRadiusFixture.EnterFlaggedAsync(c);
             foreach(var c in new[]{actor,second})foreach(var t in new[]{near,edge,outside,friendly,floor})await c.WaitForViewNamedAsync(t.Handle);
             Check.Equal(0,Npcs(actor,17000,495,2300).Count,"Actual player-fixture NPC inventory is empty inside8m");

@@ -144,7 +144,9 @@ public static partial class Scenarios
 
     private static async Task CoderPetDaemonTyped(ScenarioContext context)
     {
-        var owner=(await context.AddPlayersInWorldAsync(NearNpc("TypedDaemon") with { InnerStrength=1000,MaxInnerStrength=1000,Health=1,MaxHealth=5000 }))[0];
+        // Logic Daemon 2.0 (609) now needs itself loaded (CoderPets.IsCastLoaded).
+        var owner=await context.AddPlayerAsync(NearNpc("TypedDaemon") with { InnerStrength=1000,MaxInnerStrength=1000,Health=1,MaxHealth=5000 });
+        await LoadAbilitiesAsync(context, owner, 609); await owner.EnterWorldAsync();
         owner.SendChat("?pet summon 616"); await owner.WaitForRpcAsync("81 76"); await owner.WaitForTextAsync("is next to you");
         Cast(owner,609); await Task.Delay(2500);
         owner.SendChat("?pet dummy"); await owner.WaitForTextAsync("stands 8 m away");
