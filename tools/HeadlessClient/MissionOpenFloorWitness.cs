@@ -70,6 +70,6 @@ public sealed class MissionOpenFloorWitness
     public void Require(int mission,int phase,int objectId,uint sourceKey,ushort sourceGoid,ushort concreteGoid)
     {
         if(World!=1||Mission!=mission||Phase!=phase||ObjectId!=objectId||SourceKey!=sourceKey||SourceGoid!=sourceGoid||ConcreteGoid!=concreteGoid)
-            throw new FormatException("Open-floor witness does not identify the current mission object");
+            throw new FormatException($"Open-floor witness does not identify the current mission object: world {World} mission {Mission} phase {Phase} object {ObjectId} source {SourceKey:x8}/{SourceGoid} concrete {ConcreteGoid}");
     }
 }

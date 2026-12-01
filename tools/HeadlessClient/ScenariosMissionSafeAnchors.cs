@@ -26,11 +26,11 @@ public static partial class Scenarios
             Check.Equal(2201,root.GetProperty("Mission").GetInt32(),"Normal Agent Gray accepted2201");
             Check.Equal(0,root.GetProperty("Phase").GetInt32(),"Open-floor Safe proof remains in phase0 before Take");
             var obj=root.GetProperty("Objects").EnumerateArray().Single(x=>x.GetProperty("Id").GetInt32()==1);
-            var witness=MissionOpenFloorWitness.Read(obj.GetProperty("OpenFloor"));witness.Require(2201,0,1,0x0d10003e,1410,552);
+            var witness=MissionOpenFloorWitness.Read(obj.GetProperty("OpenFloor"));witness.Require(2201,0,1,0x0d1001d3,1410,552);
             var state=JsonSerializer.Deserialize<MissionProgress.SavedState>(payload,fields)!;var source=state.Objects.Single(x=>x.Id==1);
             Check.Equal((ushort)552,source.Goid,"Ordinary source1410 Safe prototype552");
-            Check.Equal(0x0d10003eu,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
-            Check.Equal((27300d,2146d,13100d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Legacy source checkpoint remains immutable");
+            Check.Equal(0x0d1001d3u,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
+            Check.Equal((28100d,945d,13300d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Legacy source checkpoint remains immutable");
             Check.That(MissionSafeAnchors.TryCurrent(source.Spot,552,out var native),"Exact audited source1410 identity/provenance");
             Check.That(Convert.FromHexString(witness.Quaternion).SequenceEqual(native.Orientation),"Published placement preserves full native source quaternion");
             string rawSource=obj.GetProperty("Spot").GetRawText();checkpoints.Add(new{Phase=phase,Payload=payload,Witness=witness.RawJson,Source=rawSource});
@@ -88,7 +88,7 @@ public static partial class Scenarios
         void NoSourceBinding()
         {
             foreach(var actor in actors)foreach(var section in actor.World.ViewSnapshot())
-                Check.Equal(0,MissionOpenFloorWitness.SourceBindingHeaders(section,1410,0x0d10003e).Count,"No bound source1410 view: no legal source Hidden mutation producer");
+                Check.Equal(0,MissionOpenFloorWitness.SourceBindingHeaders(section,1410,0x0d1001d3).Count,"No bound source1410 view: no legal source Hidden mutation producer");
         }
         async Task Abort()
         {

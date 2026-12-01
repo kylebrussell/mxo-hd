@@ -180,34 +180,92 @@ namespace hds
             bool InBand((MissionSite site, double distance) f) => f.distance >= DistanceBandLow && f.distance <= DistanceBandHigh;
             bool InHoods((MissionSite site, double distance) f) =>
                 neighbourhoods == null || neighbourhoods.Count == 0 || neighbourhoods.Contains(f.site.neighbourhood);
-            var eligibility=new Dictionary<MissionSite,bool>();
-            bool Admitted((MissionSite site,double distance) f)
+            if(admissible==null)
             {
-                if(admissible==null)return true;
-                if(!eligibility.TryGetValue(f.site,out bool ok)){ok=admissible(f.site);eligibility.Add(f.site,ok);}
-                return ok;
-            }
-            List<(MissionSite site, double distance)> pool = fitting.Where(f => InBand(f) && InHoods(f)).Where(Admitted).ToList();
-            if (pool.Count == 0)
-            {
-                pool = fitting.Where(InBand).Where(Admitted).ToList();
-            }
-
-            if (pool.Count == 0)
-            {
-                double? best=null;
-                foreach(var candidate in fitting.OrderBy(f=>Math.Abs(f.distance-TargetDistance)))
+                // No admission check: every fitting site is suitable, so the historical uniform pick is cheap and unchanged.
+                List<(MissionSite site, double distance)> all = fitting.Where(f => InBand(f) && InHoods(f)).ToList();
+                if (all.Count == 0) all = fitting.Where(InBand).ToList();
+                if (all.Count == 0)
                 {
-                    double distance=Math.Abs(candidate.distance-TargetDistance);
-                    if(best.HasValue&&distance>best.Value+2000)break;
-                    if(!Admitted(candidate))continue;
-                    best??=distance;pool.Add(candidate);
+                    double best = fitting.Min(f => Math.Abs(f.distance - TargetDistance));
+                    all = fitting.OrderBy(f => Math.Abs(f.distance - TargetDistance))
+                        .TakeWhile(f => Math.Abs(f.distance - TargetDistance) <= best + 2000).ToList();
                 }
+                return all[rng.Next(all.Count)].site;
             }
+            return ChooseAdmitted(fitting, InBand, InHoods, rng, admissible, wanted);
+        }
 
-            if(pool.Count==0)return null;
+        /// <summary>
+        /// Most candidate sites one choice may check. Rejections can be nearly free (a site with no certified NPC interior
+        /// fails at once), so this is generous; admitted-looking candidates are the expensive ones and the random order
+        /// reaches one within a few checks wherever suitable sites are common.
+        /// </summary>
+        public const int AdmissionCandidateBudget = 2000;
+        /// <summary>Wall-clock cap for one choice's checks, in milliseconds: a backstop for a cold catalog, logged when hit.</summary>
+        public const long AdmissionTimeBudgetMs = 5000;
 
-            return pool[rng.Next(pool.Count)].site;
+        /// <summary>
+        /// The admitted site, checked lazily: each tier's candidates in a random order, taking the first that passes, so the
+        /// pick stays uniform among the suitable ones without proving every candidate first. The full check
+        /// (MissionInteriorSites.Eligible: source pools, NPC allocation, NAV region) cost 8-14 s per phase change when run on
+        /// every in-band site, inside MissionRuntime.TickAll where it stalls every player's mission tick. A hard budget
+        /// bounds a choice that finds nothing; it then refuses as "no site", which the caller already reports to the player.
+        /// </summary>
+        private static MissionSite ChooseAdmitted(List<(MissionSite site, double distance)> fitting,
+            Func<(MissionSite site, double distance), bool> inBand, Func<(MissionSite site, double distance), bool> inHoods,
+            Random rng, Func<MissionSite, bool> admissible, string wanted)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var checkedSites = new HashSet<MissionSite>();
+            int checks = 0;
+            bool exhausted = false;
+            MissionSite chosen = null;
+            string tier = "none";
+            bool Budget() => checks < AdmissionCandidateBudget && clock.ElapsedMilliseconds < AdmissionTimeBudgetMs;
+            MissionSite FirstAdmitted(IEnumerable<(MissionSite site, double distance)> candidates)
+            {
+                var order = candidates.Select(c => c.site).Where(c => !checkedSites.Contains(c)).ToList();
+                for (int i = order.Count - 1; i > 0; i--)
+                {
+                    int j = rng.Next(i + 1);
+                    (order[i], order[j]) = (order[j], order[i]);
+                }
+                foreach (var site in order)
+                {
+                    if (!Budget()) { exhausted = true; return null; }
+                    checkedSites.Add(site);
+                    checks++;
+                    if (admissible(site)) return site;
+                }
+                return null;
+            }
+            chosen = FirstAdmitted(fitting.Where(f => inBand(f) && inHoods(f)));
+            if (chosen != null) tier = "band+neighbourhood";
+            if (chosen == null && !exhausted) { chosen = FirstAdmitted(fitting.Where(inBand)); if (chosen != null) tier = "band"; }
+            if (chosen == null && !exhausted)
+            {
+                // Nearest to retail's distance: the window of candidates within 2000 of the closest admitted one, in a random order.
+                double? best = null;
+                var window = new List<(MissionSite site, double distance)>();
+                foreach (var candidate in fitting.OrderBy(f => Math.Abs(f.distance - TargetDistance)))
+                {
+                    double distance = Math.Abs(candidate.distance - TargetDistance);
+                    if (best.HasValue && distance > best.Value + 2000) break;
+                    if (checkedSites.Contains(candidate.site)) continue;
+                    if (!Budget()) { exhausted = true; break; }
+                    checkedSites.Add(candidate.site);
+                    checks++;
+                    if (!admissible(candidate.site)) continue;
+                    best ??= distance;
+                    window.Add(candidate);
+                }
+                if (window.Count > 0) { chosen = window[rng.Next(window.Count)].site; tier = "nearest"; }
+            }
+            Output.WriteDebugLog("[MISSION] Site choice (" + wanted + "): checked " + checks + " of " + fitting.Count + " candidates in " +
+                clock.ElapsedMilliseconds + " ms, " + (chosen == null ? (exhausted ? "budget exhausted, none admitted" : "none admitted")
+                : "chose " + tier + " " + chosen.neighbourhood + " (" + chosen.CentreX + "," + chosen.floorY + "," + chosen.CentreZ + ")"));
+            return chosen;
         }
 
         /// <summary>Clusters a district's style pointers into floors and collects what's on each. Public for the tests.</summary>
