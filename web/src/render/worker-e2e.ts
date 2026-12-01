@@ -99,7 +99,8 @@ export async function workerE2e(h: WorkerE2eHost, o: { combat?: boolean } = {}):
       const fx = r.checks?.fx ?? null;
       // the clips' .ana events (hit timing) come back from the thread that animates the fighters
       const fxOk = !!fx && fx.played > 0 && fx.framesDrawn > 0;
-      return { pass: !!r.pass && fxOk, clips: c, clipEvents: r.checks?.controller?.clipEvents ?? null, fx, passParts: r.passParts ?? null, error: r.error ?? null };
+      return { pass: !!r.pass && fxOk, clips: c, clipEvents: r.checks?.controller?.clipEvents ?? null, fx, passParts: r.passParts ?? null,
+        melee: r.melee ?? null, gun: r.gun ?? null, error: r.error ?? null };
     });
   }
 

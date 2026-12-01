@@ -132,23 +132,37 @@ export async function fightE2e(h: FightHost) {
     const slot = await until(() => c.freeFireSlot !== 0x6b && c.freeFireSlot, 10000);
     const g: Record<string, unknown> = { gun: h.gunGoid, freeFireSlot: slot ?? null };
     out.gun = g;
-    const t = nearestNpc(h, used);
-    if (slot && t) {
+    // Not an NPC the fight already saw die (it can still be listed alive for a moment), and on to the next nearest when
+    // the server takes no shot at this one: "Target is out of sight" when a wall is between us after the straight-line
+    // approach. Which NPC is nearest depends on where the last run left the character, so a run can start anywhere.
+    const tried: { view: number; name: string | null; standAt: number; shots: number }[] = [];
+    g.tried = tried;
+    let t = slot ? nearestNpc(h, new Set([...used, ...c.checks().deaths])) : undefined;
+    for (let attempt = 0; slot && t && attempt < 3; attempt++) {
       used.add(t.e.view);
-      g.npc = t.e.view; g.name = t.e.name;
-      g.standAt = Math.round(await approach(h, t.e.view, 900));
-      h.combat.act.target(t.e.view);
+      const view = t.e.view;
+      g.npc = view; g.name = t.e.name;
+      g.standAt = Math.round(await approach(h, view, 900));
+      h.combat.act.target(view);
       await sleep(400);
       const b = c.checks();
+      const diedSince = () => c.checks().deaths.slice(b.deaths.length).includes(view);
       c.act.fire();
-      await until(() => { const k = c.checks(); return k.deaths.includes(t.e.view) || k.shots - b.shots >= 4; }, 40000);
+      const first = await until(() => c.checks().shots > b.shots || diedSince(), 6000);
+      if (first) await until(() => diedSince() || c.checks().shots - b.shots >= 4, 40000);
       await sleep(1500);
       c.act.standDown();
       const k = c.checks();
       g.shots = k.shots - b.shots;
-      g.died = k.deaths.includes(t.e.view);
+      g.died = diedSince();
       g.shotDamage = k.damage.server.filter((d) => d.src === 'shot').map((d) => d.amount);
-    } else g.error = slot ? 'no second NPC' : 'the gun never arrived (5e) or is not a gun';
+      tried.push({ view, name: t.e.name, standAt: g.standAt as number, shots: g.shots as number });
+      if ((g.shots as number) > 0) break;
+      await sleep(1000);
+      t = nearestNpc(h, new Set([...used, ...c.checks().deaths]));
+    }
+    if (!slot) g.error = 'the gun never arrived (5e) or is not a gun';
+    else if (!tried.length) g.error = 'no second NPC';
   }
 
   // Let every fight end and its scheduled steps (damage at the hit times, death poses) run out.
