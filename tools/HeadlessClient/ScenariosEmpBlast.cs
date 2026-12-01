@@ -2,11 +2,14 @@ namespace HeadlessClient;
 
 public static partial class Scenarios
 {
+    // AbilityEmpBlast.TryRefuse requires 1025 loaded (refusal 7 otherwise), as the native emp-blast mode loads it.
+    private static readonly (ushort,ushort)[] EmpLoadout={(2,50),(17,50),(1025,1)};
+
     private static async Task EmpBlast(ScenarioContext context)
     {
-        var first=await context.AddPlayerAsync(NearNpc("EmpOrdinary") with {Level=50,InnerStrength=1000,MaxInnerStrength=1000});
-        var second=await context.AddPlayerAsync(NearNpc("EmpMarked",100) with {Level=50,InnerStrength=1000,MaxInnerStrength=1000});
-        var third=await context.AddPlayerAsync(NearNpc("EmpDeath",200) with {Level=50,InnerStrength=1000,MaxInnerStrength=1000});
+        var first=await context.AddPlayerAsync(NearNpc("EmpOrdinary") with {Level=50,InnerStrength=1000,MaxInnerStrength=1000,OwnedLoadedAbilities=EmpLoadout});
+        var second=await context.AddPlayerAsync(NearNpc("EmpMarked",100) with {Level=50,InnerStrength=1000,MaxInnerStrength=1000,OwnedLoadedAbilities=EmpLoadout});
+        var third=await context.AddPlayerAsync(NearNpc("EmpDeath",200) with {Level=50,InnerStrength=1000,MaxInnerStrength=1000,OwnedLoadedAbilities=EmpLoadout});
         foreach(var p in new[]{first,second,third}) await p.EnterWorldAsync();
         var mob=await first.WaitForViewNamedAsync("WinterFrost");
         Cast(first,1026); await first.WaitForTextAsync("NPC-only ownership marker");
