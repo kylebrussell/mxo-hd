@@ -44,13 +44,15 @@ public static partial class Scenarios
         await spy.EnterWorldAsync();await victim.EnterWorldAsync();
         victim.SendChat("?pvpflag on"); await victim.WaitForViewUpdateAsync(2,OwnPvpFlagOn);
         var view=await spy.WaitForViewNamedAsync(victim.Handle);
+        // Spy openers require the Spy style to be active (CombatStyles.EnsureStyleFor; refusal 13 otherwise).
+        SelectStyle(spy,1112); await spy.WaitForRpcAsync(ModPattern(1112,1032));
         spy.SendChat("?stealth invis"); await spy.WaitForRpcAsync(ModPattern(1116,115));
         Cast(spy,152,view.ViewId);
         await victim.WaitUntilAsync(()=>context.Server.DebugLog().Contains("SneakAttackSpinBackAbility lands on DepthVictim"),"Sneak opener lands",TimeSpan.FromSeconds(12));
-        // Spy Style learned at50 now supplies29% thrown influence (P4): (base50..80 + sneak75)*1.29.
-        // This independent range excludes both a missing75 snapshot and adding the bonus twice.
-        await victim.WaitUntilAsync(()=>OwnHealth(victim)>0 && OwnHealth(victim)<4900,"Bonus damage exceeded ordinary base",TimeSpan.FromSeconds(10));
-        Check.That(OwnHealth(victim)>=4801 && OwnHealth(victim)<=4839,"Stealth opener damage161..199 includes learned Spy Style");
+        // Spinning Backsweep's stored 28-point base (docs/ABILITY-PARITY-QA.md, Final Spy sweep) plus the sneak 75, with
+        // Spy Style's 29% thrown influence: (28 + 75) * 1.29 = 132 (OperativeFinalBatchTests). Without the 75 it would be 36.
+        await victim.WaitUntilAsync(()=>OwnHealth(victim)>0 && OwnHealth(victim)<5000-36,"Bonus damage exceeded ordinary base",TimeSpan.FromSeconds(10));
+        Check.Equal(5000-132,(int)OwnHealth(victim),"Stealth opener damage 132 includes the sneak bonus and learned Spy Style");
         Check.That(spy.Received(ModPattern(1116,115,true)).Count>0,"Stealth breaks before the delayed hit without losing snapshot");
         Check.Equal(0,spy.World.Problems.Count+victim.World.Problems.Count,"Sneak protocol");
     }
