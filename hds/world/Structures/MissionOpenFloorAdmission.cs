@@ -71,10 +71,11 @@ namespace hds
             out Plan plan,out MissionOpenFloorPendingAdmission selected,out string refusal,IReadOnlyList<MissionSite> siteCatalog=null)
         {
             if(PrepareCandidate(client,progress,phaseIndex,before,out plan,out selected,out refusal,siteCatalog))return true;
-            if(progress.pendingOpenFloor!=null||refusal!="NoGeometricBodyCandidates"||plan?.Site==null)return false;
+            if(progress.pendingOpenFloor!=null||!SiteGeometryRefusal(refusal)||plan?.Site==null)return false;
 
-            // A fresh source can prove unsuitable only after the full body search. Try other
-            // eligible sites before publishing a refusal. A committed choice uses exact replay.
+            // A fresh source can prove unsuitable only after the full body search (or once that search
+            // exhausts its node/route budget). Try other eligible sites before publishing a refusal.
+            // A committed choice uses exact replay.
             var rejected=new HashSet<MissionSite>{plan.Site};
             for(int attempt=0;attempt<AdditionalSiteAttempts&&plan.BeforeCurrent(client);attempt++)
             {
@@ -84,10 +85,12 @@ namespace hds
                     plan=alternative;selected=choice;refusal=null;
                     return true;
                 }
-                if(reason!="NoGeometricBodyCandidates"||alternative?.Site==null||!rejected.Add(alternative.Site))break;
+                if(!SiteGeometryRefusal(reason)||alternative?.Site==null||!rejected.Add(alternative.Site))break;
             }
             return false;
         }
+        /// <summary>Refusals that say only "this site cannot be laid out", so another eligible site may be tried.</summary>
+        internal static bool SiteGeometryRefusal(string refusal)=>refusal=="NoGeometricBodyCandidates"||refusal?.StartsWith("SearchExhausted:",StringComparison.Ordinal)==true;
 
         private static bool PrepareCandidate(WorldClient client,MissionProgress progress,int phaseIndex,MissionProgress before,
             out Plan plan,out MissionOpenFloorPendingAdmission selected,out string refusal,IReadOnlyList<MissionSite> siteCatalog,

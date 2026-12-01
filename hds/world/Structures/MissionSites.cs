@@ -245,22 +245,38 @@ namespace hds
             if (chosen == null && !exhausted) { chosen = FirstAdmitted(fitting.Where(inBand)); if (chosen != null) tier = "band"; }
             if (chosen == null && !exhausted)
             {
-                // Nearest to retail's distance: the window of candidates within 2000 of the closest admitted one, in a random order.
-                double? best = null;
-                var window = new List<(MissionSite site, double distance)>();
+                // Nearest to retail's distance: the closest admitted candidate fixes a window 2000 wider; the pick is the first
+                // admitted one in a random order over that window, so only the window's own candidates are checked.
+                MissionSite nearest = null;
+                double best = 0;
                 foreach (var candidate in fitting.OrderBy(f => Math.Abs(f.distance - TargetDistance)))
                 {
-                    double distance = Math.Abs(candidate.distance - TargetDistance);
-                    if (best.HasValue && distance > best.Value + 2000) break;
                     if (checkedSites.Contains(candidate.site)) continue;
                     if (!Budget()) { exhausted = true; break; }
                     checkedSites.Add(candidate.site);
                     checks++;
-                    if (!admissible(candidate.site)) continue;
-                    best ??= distance;
-                    window.Add(candidate);
+                    if (admissible(candidate.site)) { nearest = candidate.site; best = Math.Abs(candidate.distance - TargetDistance); break; }
                 }
-                if (window.Count > 0) { chosen = window[rng.Next(window.Count)].site; tier = "nearest"; }
+                if (nearest != null)
+                {
+                    var window = fitting.Where(f => Math.Abs(f.distance - TargetDistance) <= best + 2000 &&
+                        (f.site == nearest || !checkedSites.Contains(f.site))).Select(f => f.site).ToList();
+                    for (int i = window.Count - 1; i > 0; i--)
+                    {
+                        int k = rng.Next(i + 1);
+                        (window[i], window[k]) = (window[k], window[i]);
+                    }
+                    foreach (var site in window)
+                    {
+                        if (site == nearest) { chosen = nearest; break; }
+                        if (!Budget()) { chosen = nearest; break; }
+                        checkedSites.Add(site);
+                        checks++;
+                        if (admissible(site)) { chosen = site; break; }
+                    }
+                    chosen ??= nearest;
+                    tier = "nearest";
+                }
             }
             Output.WriteDebugLog("[MISSION] Site choice (" + wanted + "): checked " + checks + " of " + fitting.Count + " candidates in " +
                 clock.ElapsedMilliseconds + " ms, " + (chosen == null ? (exhausted ? "budget exhausted, none admitted" : "none admitted")
