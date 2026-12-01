@@ -60,6 +60,8 @@ public class PunishingBlowsTests
     [Fact]
     public void Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState()
     {
+        // Ending the target's state publishes its flags to watchers.
+        WorldServer.Clients ??= new Dictionary<string, WorldClient>();
         var source=Client();var target=Client();
         using var owner=new BuffDrainTestOwner(source);
         AbilityPassives.SetLoaded(source,new[]{((ushort)16,(ushort)50)},true);
