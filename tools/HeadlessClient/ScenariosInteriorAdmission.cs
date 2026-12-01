@@ -30,8 +30,13 @@ public static partial class Scenarios
             await MoveForMissionTest(p,m.X+100,m.Y,m.Z);
             if(verifyNpcInterior)
             {
-                NpcInteriorCurrentNpc.CurrentView? current=null;var scope=NpcInteriorCurrentNpc.Capture(s,id);
-                await p.WaitUntilAsync(()=>{var fresh=Saved().GetAwaiter().GetResult();try{current=NpcInteriorCurrentNpc.Require(p.World.CurrentOwnViewLife(),scope,fresh);return true;}catch(InvalidDataException){return false;}},"current own-life exact NPC owner/phase/UUID",TimeSpan.FromSeconds(15));
+                // The mission counts as entered only once the player is inside the site (a tick sets it), and the ride's
+                // standing point can lie outside it: take the scope from a checkpoint read after walking in, for the same actor.
+                NpcInteriorCurrentNpc.CurrentView? current=null;NpcInteriorCurrentNpc.Scope? scope=null;
+                await p.WaitUntilAsync(()=>{var entered=Saved().GetAwaiter().GetResult();try{scope=NpcInteriorCurrentNpc.Capture(entered,id);return true;}catch(InvalidDataException){return false;}},"entered owned NPC mission scope after walking in",TimeSpan.FromSeconds(15));
+                Check.That(scope!.Phase==s.Phase&&scope.MissionIdentity==s.Identity&&scope.Started==s.Started&&scope.Instance==s.Instance,"Entered scope is the same accepted mission and phase");
+                Check.That(scope.Descriptor.Contains("\""+m.Identity+"\""),"Entered scope is the same NPC UUID");
+                await p.WaitUntilAsync(()=>{var fresh=Saved().GetAwaiter().GetResult();try{current=NpcInteriorCurrentNpc.Require(p.World.CurrentOwnViewLife(),scope!,fresh);return true;}catch(InvalidDataException){return false;}},"current own-life exact NPC owner/phase/UUID",TimeSpan.FromSeconds(15));
                 proof.Add(new{Step=step,Npc=id,Source=m,Current=current});return current!.View;
             }
             bool Match(ViewCreation v)=>v.Name==m.Name&&v.Goid==599&&v.Attributes.TryGetValue("Position",out var pos)&&pos.Length==24&&

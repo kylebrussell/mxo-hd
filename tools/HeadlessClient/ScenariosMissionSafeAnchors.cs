@@ -135,7 +135,7 @@ public static partial class Scenarios
             var carried=await MissionCheckpoint(context,player);Check.That(carried.Items.ContainsKey(6799),"Normal Open/Take earned authored dossier6799");
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={charId} AND goid=6799"),"Exactly one earned dossier");
             operations.Add(new{Phase=phase,OpenCursor=openCursor,Records=player.World.RpcSnapshot().Skip(openCursor).Select(r=>r.Hex).ToArray()});
-            phase="ordinary-exit";if(carried.Phase==0){await LeaveMissionArea(player);await player.WaitForRpcAsync("80 9e 00");}
+            phase="ordinary-exit";if(carried.Phase==0){int exitRpc=player.World.RpcSnapshot().Count;await LeaveMissionArea(player);await WaitForCommittedPhase(context,player,1,exitRpc);}
             Check.Equal(1,(await MissionCheckpoint(context,player)).Phase,"Normal exit/proximity advances authored second phase");NoSourceBinding();
             foreach(var actor in actors)Check.Equal(0,actor.World.Problems.Count,"Every Safe session protocol parser clean");phase="complete";passed=true;
         }

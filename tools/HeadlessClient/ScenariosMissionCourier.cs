@@ -59,7 +59,12 @@ public static partial class Scenarios
                 var leto=await VisitMissionNpc(context,player,"Leto");player.SendRpc($"80 c7 {MissionNpcId(leto)} 0d 00");await Task.Delay(250);
                 Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={charId} AND goid=6831"),"Duplicate Get after relog is idempotent");
             }
-            phase=$"run{run}-delivery";player.SkipReceived();await LeaveMissionArea(player);await player.WaitForRpcAsync("80 9e 00");
+            phase=$"run{run}-delivery";player.SkipReceived();int exitRpc=player.World.RpcSnapshot().Count;var beforeExit=await MissionCheckpoint(context,player);
+            // The ordinary way out of a generated floor: its elevator door, the ride, then the lobby's public door. Since #269 the
+            // waypoint upstairs can already be that street door, and a ?tp to it skips the ride that counts as the departure.
+            string next=(beforeExit.Phase+1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await LeaveMissionAreaByFloorDoor(context,player,()=>context.Database.ScalarAsync($"SELECT IFNULL((SELECT JSON_EXTRACT(payload,'$.Phase') FROM char_active_missions WHERE charId={charId}),'NULL')").GetAwaiter().GetResult()==next);
+            await WaitForCommittedPhase(context,player,beforeExit.Phase+1,exitRpc);
             await EnterMissionArea(context,player);await Act("Neris",0x09,1);await Act("Neris",0x0e,2);
             var neris=await player.WaitForViewNamedAsync("Neris");player.SendRpc($"80 c7 {MissionNpcId(neris)} 0e 00");await Task.Delay(200);
             await LeaveMissionArea(player);await player.WaitForRpcAsync("80 a2 00",TimeSpan.FromSeconds(20));await Paid(run);

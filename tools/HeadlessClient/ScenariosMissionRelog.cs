@@ -23,7 +23,8 @@ public static partial class Scenarios
     }
     private static async Task<MissionProgress.SavedState> MissionCheckpoint(ScenarioContext context,HeadlessPlayer player)
     {
-        string json=await context.Database.ScalarAsync($"SELECT payload FROM char_active_missions WHERE charId={player.CharId}");
+        // Exact bytes: the mysql client's text output doubles backslashes (the elevator witness's embedded source JSON has them)
+        string json=MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={player.CharId}"));
         return JsonSerializer.Deserialize<MissionProgress.SavedState>(json,new JsonSerializerOptions{IncludeFields=true})!;
     }
     private static async Task MissionRelogPersistence(ScenarioContext context)
@@ -39,7 +40,9 @@ public static partial class Scenarios
         {
             var access=new hds.databases.MyWorldDbAccess();
             await context.Database.ExecuteAsync($"INSERT INTO inventory(charId,slot,goid,count) VALUES({original.CharId},30,6825,1)");
-            string expected=await context.Database.ScalarAsync($"SELECT payload FROM char_active_missions WHERE charId={original.CharId}");
+            // CommitActiveMission compares this with the stored payload byte for byte, so read the exact bytes (HEX), not the
+            // mysql client's text output, which doubles the backslashes in the elevator witness's embedded source JSON.
+            string expected=MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={original.CharId}"));
             var candidate=JsonSerializer.Deserialize<MissionProgress.SavedState>(expected,new JsonSerializerOptions{IncludeFields=true})!;
             candidate.Items[6825]=30;
             bool refused=false;

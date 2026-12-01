@@ -46,7 +46,7 @@ public static partial class Scenarios
                 if(area==0)
                 {
                     var completed=await Saved();
-                    if(completed.Phase==0){phase="area1-exit";await LeaveMissionArea(p);await p.WaitForRpcAsync("80 9e 00");}
+                    if(completed.Phase==0){phase="area1-exit";int exitRpc=p.World.RpcSnapshot().Count;await LeaveMissionArea(p);await WaitForCommittedPhase(context,p,1,exitRpc);}
                     Check.Equal(1,(await Saved()).Phase,"Six earned actions then normal exit/proximity advance to second area");
                 }
                 else if(!p.Received("80 a2 00").Any())
