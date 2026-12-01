@@ -372,17 +372,21 @@ namespace hds
         public void SendPlayerFriendList(WorldClient client)
         {
             WorldClient target = client ?? Store.currentClient;
-            if (target?.playerData == null) return;
+            if (target?.playerData == null || target.playerData.buddyListSent) return;
             ArrayList friends = Store.dbManager.WorldDbHandler.FetchFriendList(target.playerData.getCharID());
+            target.playerData.buddyListSent = true;
 
             // mxopackets1_entilsar_enti_lastday2 21:43:23: the list (3b = online, 3c = offline) and 80 de for
-            // each online friend. Online is taken from the live client list; the DB flag goes stale after a crash.
+            // each online friend once at initial login (never re-sent on district/LA transitions; client.dll
+            // BuddyManager::On80d7 calls ViewBuddyList::Add without removing the prior group row).
+            // Online is taken from live sessions (including Loading Area and mid-hardline transitions).
             List<string> online = new List<string>();
             foreach (Hashtable friend in friends)
             {
-                string handle = ChatAddress.Of(friend["handle"].ToString());
-                bool isOnline = SocialHandler.FindOnlineByHandle(friend["handle"].ToString()) != null;
-                client.messageQueue.addRpcMessage(SocialPackets.FriendListStatus(
+                string rawHandle = friend["handle"].ToString();
+                string handle = ChatAddress.Of(rawHandle);
+                bool isOnline = BuddylistHandler.FindOnlineBuddyByHandle(rawHandle) != null;
+                target.messageQueue.addRpcMessage(SocialPackets.FriendListStatus(
                     isOnline ? SocialPackets.FriendOnlineListed : SocialPackets.FriendListed, handle));
                 if (isOnline)
                 {
@@ -392,7 +396,7 @@ namespace hds
 
             foreach (string handle in online)
             {
-                client.messageQueue.addRpcMessage(SocialPackets.FriendOnline(handle));
+                target.messageQueue.addRpcMessage(SocialPackets.FriendOnline(handle));
             }
         }
 

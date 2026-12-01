@@ -89,7 +89,6 @@ namespace hds{
                 Store.currentClient.playerData.setCseq(0);
                 Store.currentClient.playerData.setSseq(0);
                 Store.currentClient.playerData.setPss(0x00);
-                Store.currentClient.playerData.worldChangePending = false;
                 Store.currentClient.playerData.setRPCShutDown(false);
                 Store.currentClient.playerData.setRPCCounter(0);
                 // The client's counters started again: what was sent before can't be resent with its old counter
@@ -97,6 +96,7 @@ namespace hds{
                 Store.currentClient.messageQueue.ForgetWorldObjects();
                 man04.ResetReceiveWindow();
                 Store.currentClient.viewMan.Clear();
+                Store.currentClient.playerData.worldChangePending = false;
                 })) return;
                 // The client dropped all its views with the old world, and any fight with them.
                 CombatManager.GetHandler(Store.currentClient).AbandonCombat();
@@ -108,6 +108,7 @@ namespace hds{
                 }
                 PlayerHandler handler = new PlayerHandler();
                 QueueWorldSetup(handler, attributesFirst: !resetClient.playerData.DistrictIsLA());
+                BuddylistHandler.FlushDeferredPresence(resetClient);
                 }
                 finally { resetClient.TransportFence.Resume(resetEpoch); }
             }

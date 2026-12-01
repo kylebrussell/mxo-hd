@@ -19,6 +19,7 @@ public class ViewIdWraparoundAndBroadcastTests
     {
         var c = (WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
         c.Alive = true;
+        SetField(c, "lastUsedTime", TimeUtils.getUnixTimeUint32());
         SetField(c, "flushLock", new object());
         SetField(c, "lastFlushTick", long.MaxValue);
         SetField(c, "<TransportFence>k__BackingField", new WorldSendFence());

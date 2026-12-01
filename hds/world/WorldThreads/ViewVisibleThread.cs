@@ -2159,8 +2159,7 @@ namespace hds
                 // Reaping that one must not drop the margin entry of a session still at character select.
                 if (deadCharId != 0) Store.margin.RemoveClientsByCharId(deadCharId);
 
-                string handle = StringUtils.charBytesToString_NZ(deadClient.playerInstance.CharacterName.getValue());
-                new BuddylistHandler().ProcessAnnounceFriendsOffline(deadClient.playerData.getCharID(), handle);
+                BuddylistHandler.AnnounceOfflineIfAnnounced(deadClient);
                 SocialHandler.PlayerLeftWorld(deadClient);
                 }
                 catch {deadClient.ReleaseFailedReap();throw;}

@@ -20,9 +20,15 @@ namespace hds
         {
             ServerPackets server = new ServerPackets();
             server.sendPlayerAttributes(Store.currentClient);
+            //Store.currentClient.playerData.setPss(0x7f);
+        }
+
+        // Send initial buddy and ignore lists once on first CLIENT_SPAWN_READY (not again on district/LA transitions).
+        public void processSocialLists()
+        {
+            ServerPackets server = new ServerPackets();
             server.SendPlayerFriendList(Store.currentClient);
             IgnoreListHandler.SendList(Store.currentClient);
-            //Store.currentClient.playerData.setPss(0x7f);
         }
 
         public void processMood(ref byte[] packet)
@@ -238,10 +244,8 @@ namespace hds
             */
             //client.messageQueue.addRpcMessage(StringUtils.hexStringToBytes("80b2350400000802"));
 
-            // Buddylist
-            BuddylistHandler buddylistHandler = new BuddylistHandler();
-            buddylistHandler.ProcessAnnounceFriendOnline(client.playerData.getCharID(), StringUtils.charBytesToString_NZ(client.playerInstance.CharacterName.getValue()));
-            ;
+            // Buddylist: announce online once per session (not again on hardline / Loading Area transitions).
+            BuddylistHandler.AnnounceOnlineOnce(client);
 
             ServerPackets pak = new ServerPackets();
 
