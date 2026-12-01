@@ -68,9 +68,13 @@ placement override in `drawEntities`, `combat.frame` in `drawFrame`, and no walk
   - **buff bar at the client's own `BuffHud_List` rect**: `BuffsHud.uia` (rid 0x60000029) has one widget,
     `BuffHud_List` [List] at (252, 81) 320×109 in 800×600 design space (`tools/probe-buffshud.ts`). Records come from
     `80 bc` (kinds 0x15/0x19/0x1d shown, passives counted), with the ability's name and icon from the GOB. One icon per
-    ability, as the stock bar: client.dll's BuffsHud add-entry (0x6205e6a0) skips an ability id it already listed, so
-    sitting (ability 671, six stat records) is one icon (`buffEntries`, `?e2e=conditions`). Its HideFromBuffedUI and
-    0x625174e0 filters aren't applied (the web client doesn't read those GOB properties);
+    ability, as the stock bar: client.dll's BuffsHud add-entry (0x6205e6a0) skips an ability id it already listed
+    (`buffEntries`). It also leaves out abilities whose GOB template has HideFromBuffedUI (0x62517a10: the tactics,
+    CurrentTacticAbility, the Daze/Staggered/OffBalance effects, PvP, event slots) or AbilityClass 4 (0x625174e0 via
+    0x625158d0: the condition states, sitting 671 among them, shown as state icons instead); `hiddenFromBuffBar` reads
+    both through `GameData.abilityFields`. Not modelled: add-entry's per-node flag that skips both tests for a timed
+    modifier (which `80 bc` field sets it isn't traced). `?e2e=conditions`: sitting's six records give no entry, a
+    Health Bolster pill's buff (187) one;
   - floating damage numbers above the fighter's head at the hit time, red for the own player.
 
 ## Ranged

@@ -53,6 +53,8 @@ export interface CombatHudOptions {
   name(e: EntityId | undefined): string;
   /** Ability / buff name and icon (Stage 5 GameData). */
   ability?(id: number): Promise<{ name: string; icon?: string }>;
+  /** An ability's GOB fields (GameData.abilityFields): the buff bar leaves out what hiddenFromBuffBar says. */
+  abilityFields?(id: number): Promise<Record<string, number>>;
   /** World position for floating text over an entity (above its head), or undefined. */
   anchor(e: EntityId): Vec3 | undefined;
   /** The own player's entity (view 2). */
@@ -85,12 +87,13 @@ export interface BuffEntry {
  * The buff bar's entries: one per ability, as the stock BuffsHud shows them. client.dll viewbuffshud.cpp's add-entry
  * (0x6205e6a0, called for each modifier by the refresh at 0x6205e750) looks the ability id up in the ids it already
  * listed (this+0x68, a std::find at 0x6205de30) and adds nothing when it's there. So sitting (ability 671, six stat records)
- * is one icon, not six. In the order the abilities first appear. The same add-entry also leaves out abilities with
- * HideFromBuffedUI (0x62517a10) and those 0x625174e0 rejects; the web client doesn't read those GOB properties (yet).
+ * would be one icon, not six. In the order the abilities first appear. The same add-entry leaves out the abilities
+ * `hidden` says (hiddenFromBuffBar): sitting is one of them.
  */
-export function buffEntries(records: Iterable<BuffRecord>): BuffEntry[] {
+export function buffEntries(records: Iterable<BuffRecord>, hidden?: (ability: number) => boolean): BuffEntry[] {
   const byAbility = new Map<number, BuffEntry>();
   for (const r of records) {
+    if (hidden?.(r.ability)) continue;
     let e = byAbility.get(r.ability);
     if (!e) byAbility.set(r.ability, e = { ability: r.ability, records: [], until: null, debuff: true });
     e.records.push(r);
@@ -98,6 +101,24 @@ export function buffEntries(records: Iterable<BuffRecord>): BuffEntry[] {
     if (!(r.value < 0)) e.debuff = false;
   }
   return [...byAbility.values()];
+}
+
+/**
+ * Whether the stock buff bar leaves an ability out, from its GOB fields. client.dll BuffsHud add-entry (0x6205e6a0)
+ * returns before listing an ability when
+ *   - 0x62517a10 is true: the ability template's bool HideFromBuffedUI (the tactics, CurrentTacticAbility, the
+ *     Daze/Staggered/OffBalance effects, PVPEffectAbility, the event slots, the philosophy traits ...), or
+ *   - 0x625174e0 is true: 0x625158d0 (the template's u8 AbilityClass) == 4, the condition-state abilities (stun, mez,
+ *     root, concealed, stealth, sitting ...). Their conditions show as the state icons under the player and target
+ *     windows (src/ui/uia/conditions.ts) instead.
+ * Both lookups go through the template ((id & 0xfff | 0xffe00000) << 10) and only for ids up to 0x1000. Not modelled:
+ * add-entry skips the two tests for a modifier whose node flag is set (node +0x40 & 6 == 6 in the refresh's first map,
+ * +0x20 & 2 in its second) and then lists it only while the float at node +0x14 is > 0; which `80 bc` field sets that
+ * flag isn't traced, so the filter applies to every record.
+ */
+export function hiddenFromBuffBar(ability: number, fields: Record<string, number>): boolean {
+  if (ability > 0x1000) return false;
+  return !!fields['Ability/HideFromBuffedUI'] || fields['Ability/AbilityClass'] === 4;
 }
 
 const signed = (v: number) => (v > 0 ? '+' : '') + v;
@@ -117,6 +138,22 @@ export class CombatHud {
   /** The shown modifier records by record id, and the bar's icon per ability (./buffEntries). */
   private buffs = new Map<number, BuffRecord>();
   private buffIcons = new Map<number, { el: HTMLElement; until: number | null; name?: string }>();
+  /**
+   * hiddenFromBuffBar per ability, from the GOB fields (o.abilityFields). Until an ability's fields are in, it's left
+   * out (sitting's six records would otherwise flash up); a failed lookup shows it.
+   */
+  private hiddenBy = new Map<number, boolean | null>();
+  private hidden = (ability: number): boolean => {
+    if (!this.o.abilityFields) return false;
+    const known = this.hiddenBy.get(ability);
+    if (known !== undefined) return known ?? true;
+    this.hiddenBy.set(ability, null);
+    this.o.abilityFields(ability).then((f) => hiddenFromBuffBar(ability, f), () => false).then((h) => {
+      this.hiddenBy.set(ability, h);
+      if (!h) this.renderBuffs();
+    });
+    return true;
+  };
   private health = new Map<EntityId, number>();
   private reading = readabilityPrefs();
   private tacticButtons = new Map<Tactic, HTMLButtonElement>();
@@ -300,7 +337,7 @@ export class CombatHud {
 
   /** The bar: one icon per ability (buffEntries), its tooltip listing the ability's stat changes. */
   private renderBuffs() {
-    const entries = buffEntries(this.buffs.values());
+    const entries = buffEntries(this.buffs.values(), this.hidden);
     for (const [ability, icon] of this.buffIcons) {
       if (!entries.some((x) => x.ability === ability)) { icon.el.remove(); this.buffIcons.delete(ability); }
     }
@@ -327,7 +364,7 @@ export class CombatHud {
   /** The bar's icons: ability, how many modifier records it groups, seconds left (null when untimed). */
   buffBar() {
     const now = performance.now();
-    return buffEntries(this.buffs.values()).map((x) => ({ ability: x.ability, records: x.records.length, remaining: x.until === null ? null : Math.max(0, (x.until - now) / 1000) }));
+    return buffEntries(this.buffs.values(), this.hidden).map((x) => ({ ability: x.ability, records: x.records.length, remaining: x.until === null ? null : Math.max(0, (x.until - now) / 1000) }));
   }
 
   /** Active buffs (the modifier records behind the bar). */
