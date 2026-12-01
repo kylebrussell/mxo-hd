@@ -164,7 +164,35 @@ export interface TextStyle {
   pad?: number;
   /** Drop shadow (1 px, black). */
   shadow?: boolean;
+  /**
+   * Keep the drawn pixels per text (and font, colour, size and scale) and copy them back when the text comes back:
+   * for short texts that cycle through a few values many times a second (the nearby list's distances).
+   */
+  cache?: boolean;
 }
+
+/**
+ * docs/PERF.md: drawn texts kept for `cache` styles, least recently used first out. A hit is one drawImage instead
+ * of the glyph passes (each glyph drawn, tinted source-in on the scratch canvas, composited). ?textcache=0 turns it
+ * off, for a same-build comparison.
+ */
+export const TEXT_CACHE_MAX = 384;
+/** A least-recently-used map: get() moves the entry to the end, put() drops the oldest past `max`. */
+export class Lru<V> {
+  private m = new Map<string, V>();
+  constructor(readonly max: number) {}
+  get(k: string): V | undefined { const v = this.m.get(k); if (v !== undefined) { this.m.delete(k); this.m.set(k, v); } return v; }
+  put(k: string, v: V) { this.m.delete(k); this.m.set(k, v); while (this.m.size > this.max) this.m.delete(this.m.keys().next().value!); }
+  get size() { return this.m.size; }
+}
+/** The cache key: everything that changes the drawn pixels. */
+export function textCacheKey(st: TextStyle, W: number, H: number, k: number, text: string): string {
+  return `${st.font}|${st.color}|${st.hAlign ?? 1}|${st.vAlign ?? 7}|${st.pad ?? 0}|${st.shadow ? 1 : 0}|${st.wrap ? 1 : 0}|${W}x${H}|${k}|${text}`;
+}
+const textCache = new Lru<HTMLCanvasElement>(TEXT_CACHE_MAX);
+const textCacheOn = (() => { try { return new URLSearchParams(location.search).get('textcache') !== '0'; } catch { return true; } })();
+export const textCacheStats = { hits: 0, misses: 0 };
+export function textCacheSize() { return textCache.size; }
 
 let scratch: HTMLCanvasElement | undefined;
 /**
@@ -271,6 +299,17 @@ export class BitmapText {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, W, H);
     if (!this.text) return;
+    const st = this.style;
+    const key = st.cache && textCacheOn ? textCacheKey(st, W, H, k, this.text) : '';
+    if (key) {
+      const hit = textCache.get(key);
+      if (hit) {
+        g.drawImage(hit, 0, 0);
+        textCacheStats.hits++;
+        return;
+      }
+      textCacheStats.misses++;
+    }
     const n = Math.max(1, Math.floor(k + 1e-3));
     const src = scaledPage(f, n);
     const smooth = Math.abs(k - n) > 1e-3;
@@ -318,6 +357,12 @@ export class BitmapText {
     for (const [color, items] of groups) {
       if (this.style.shadow) pass(1, 'rgba(0,0,0,.85)', items);
       pass(0, color, items);
+    }
+    if (key) {
+      const copy = document.createElement('canvas');
+      copy.width = W; copy.height = H;
+      copy.getContext('2d')!.drawImage(c, 0, 0);
+      textCache.put(key, copy);
     }
   }
 

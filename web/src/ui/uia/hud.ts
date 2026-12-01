@@ -271,13 +271,13 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     return el;
   }
   /** A text span to update in place (BitmapText.set redraws only when the text or colour changed). */
-  function stxt(col = '#fff', font = 0): { el: HTMLElement; set(text: string, col?: string): void } {
+  function stxt(col = '#fff', font = 0, cache = false): { el: HTMLElement; set(text: string, col?: string): void } {
     if (!fonts) {
       const el = h('span', { style: { color: col } });
       return { el, set: (t, c) => { if (el.textContent !== t) el.textContent = t; if (c && el.style.color !== c) el.style.color = c; } };
     }
     const el = h('span', { class: 'uia-bspan' });
-    const b = new BitmapText(fonts, el, { font, color: col, hAlign: 1, vAlign: 5 }, 'auto');
+    const b = new BitmapText(fonts, el, { font, color: col, hAlign: 1, vAlign: 5, cache }, 'auto');
     return { el, set: (t, c) => b.set(t, c) };
   }
   /** A block of text that wraps to its container's width. */
@@ -591,7 +591,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       keep.add(e.view);
       let r = nearbyRows.get(e.view);
       if (!r) {
-        const name = stxt('#fff', 1), dist = stxt(color('Text_Disabled'), 1);
+        // cached by text: the distances change several times a second while running and cycle through few values
+        const name = stxt('#fff', 1, true), dist = stxt(color('Text_Disabled'), 1, true);
         r = { row: h('div', { class: 'uia-row', onclick: () => send.target(e.view) }, name.el, dist.el), name, dist };
         nearbyRows.set(e.view, r);
       }
