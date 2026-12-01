@@ -77,6 +77,7 @@ import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
 import { ElevatorRide } from './game/elevator-ride';
+import { E2E_HOME, homePlan } from './game/e2e-home';
 import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
@@ -1554,6 +1555,22 @@ async function waitPhase(want: string[], ms: number) {
   return Math.round(performance.now() - t);
 }
 
+/**
+ * The base e2e's start (src/game/e2e-home.ts): WebRunner's seeded spot beside the dev observer, by a hardline trip from
+ * another city and a move within Richland, so a database used before doesn't start the walk out of the observer's view.
+ */
+async function goHome() {
+  const from = net.feet ? net.feet.map((v) => +v.toFixed(1)) : null;
+  const plan = homePlan(SN.districtOfMetr(net.metr ?? '')?.logical, net.feet);
+  if (plan.go === 'none' || plan.go === 'stay') return { from, plan: plan.go };
+  if (plan.go === 'trip') await hardlineTrip({ logical: plan.logical, hardline: plan.hardline });
+  net.feet = [...E2E_HOME]; nav.current = null; nav.vy = 0;
+  sendPosition(true);
+  await sleep(400);
+  log(`e2e: home at ${fmt(E2E_HOME)} (from ${from ? fmt(from as V3) : '?'}, ${plan.go})`);
+  return { from, plan: plan.go, at: net.feet.map((v) => +v.toFixed(1)) };
+}
+
 /** [parity] The hardline e2e: stand at this district's nearest hardline's spot and use its booth (E): its menu opens. */
 async function useNearestBooth() {
   const d = SN.districtOfMetr(net.metr ?? ''), f = net.feet;
@@ -1874,13 +1891,14 @@ async function e2e() {
     await enterWorld(ch.charId, ch.handle);
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
+    out.home = await goHome(); // every run walks from the same spot beside the observer (src/game/e2e-home.ts)
     if (client!.hello!.observer) {
       await client!.waitFor(() => net.observerView, 'the observer to see us', 15000).catch(() => null);
       out.observerView = net.observerView;
     }
     const navChecks: unknown[] = [];
     navChecks.push(await navCheck());
-    const [sx, , sz] = net.spawn!;
+    const [sx, , sz] = net.feet!;
     await walkTo(sx + 600, sz);
     await new Promise((r) => setTimeout(r, 400));
     navChecks.push(await navCheck());
