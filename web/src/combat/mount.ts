@@ -33,6 +33,7 @@ import {
   GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatStance,
   encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
+import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
 import { parseExpGain, parseItemAdd } from '../net/game';
 import { attrUint } from '../net/attrs';
 import type { Hud } from '../ui';
@@ -216,6 +217,8 @@ export interface CombatMount {
   act: { engage(): boolean; tactic(t: Tactic): void; nextTactic(): void; withdraw(): void; fire(): boolean; standDown(): void; target(view: number | null): void };
   /** The Free Fire weapon's inventory slot (0x6b = none, fists). */
   readonly freeFireSlot: number;
+  /** Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */
+  readonly forceCombat: number;
   checks(): CombatChecks;
   dispose(): void;
 }
@@ -397,10 +400,14 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
 
   // ---------------------------------------------------------------- inputs
   world.parts = { ...world.parts, [GOID_IL_COMBAT_HANDLER]: combatParts };
+  let forceCombat = DEFAULT_FORCE_COMBAT;
   const onParsed = (r: { events: Parameters<typeof combatEventsFromView>[0][] }, list: Uint8Array) => {
     for (const ev of r.events) {
       const ce = combatEventsFromView(ev, list);
-      if (ce.length) controller.view(ce);
+      if (ce.length) {
+        for (const c of ce) if (c.type === 'combatStyle' && c.view === 2) forceCombat = nextForceCombat(forceCombat, c.ability);
+        controller.view(ce);
+      }
     }
   };
   world.parsed.add(onParsed);
@@ -492,6 +499,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     get inFight() { return inFight; },
     get inOpener() { return openers.some((r) => r.endedAt === undefined && r.fighters.includes(o.selfId)); },
     get freeFireSlot() { return freeFireSlot; },
+    get forceCombat() { return forceCombat; },
     placement: (id, now, own) => placements.current(id, now, own),
     frame(now, dt, eye, forward) {
       fx.update(dt);

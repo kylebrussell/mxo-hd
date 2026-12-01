@@ -46,7 +46,7 @@ import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
 import { targetWindowShown } from './target-clear';
-import { freeFireIcon } from './toolbar-tactics';
+import { forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -623,6 +623,16 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   for (const n of ['Toolbar_SpecMoveHit', 'Toolbar_SpecMoveFail', 'Toolbar_EmptySlot_REF']) toolbar.show(n, false);
   // the tactic slots' statics are hidden at setup (./toolbar-tactics.ts)
   for (const n of ['Image_IconStatic_ForceCombat', 'Image_IconStatic_FreeFire']) toolbar.show(n, false);
+  /** Force Combat's icon (client.dll 0x621037a0): player +0x100 starts at 17 (Self Defense, two fighters; 0x625fac28). */
+  function renderForceCombat() {
+    const fc = forceCombatIcon(game.forceCombat?.(), (slot) => state.inventory.get(slot)?.goid);
+    const n = fc.kind === 'item' ? named('item', fc.goid) : named('ability', fc.id);
+    if (!inputs.changed('toolbar:forcecombat', fc.kind, fc.kind === 'item' ? fc.goid : fc.id, n?.icon)) return;
+    const icon = toolbar.node('Image_Icon_ForceCombat');
+    if (!icon) return;
+    icon.el.dataset.forcecombat = fc.kind === 'item' ? `item:${fc.goid}` : `ability:${fc.id}`;
+    toolbar.icon('Image_Icon_ForceCombat', n?.icon);
+  }
   /** Free Fire's icon: the weapon's, or with none Toolbar_EmptySlot_REF's image (the fist), as the client does. */
   function renderFreeFire() {
     const ff = freeFireIcon(game.freeFireSlot?.(), (slot) => state.inventory.get(slot)?.goid);
@@ -697,6 +707,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
   }
   function renderBar() {
+    renderForceCombat();
     renderFreeFire();
     cutNumbers();
     const now = performance.now();
