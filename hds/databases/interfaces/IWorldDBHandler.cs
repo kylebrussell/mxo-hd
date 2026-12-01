@@ -101,7 +101,7 @@ namespace hds.databases.interfaces{
         (uint Goid, ushort WornSlot, ushort BagSlot, ushort DisplacedSlot, int[] Rsi, string Refusal) MoveClothing(
             uint character, byte source, byte destination, bool equip);
         (uint Cash, (int Index, ushort Slot, int Count, bool Added)[] Items) ClaimCorpseLoot(
-            uint character, uint information, System.Collections.Generic.IReadOnlyList<uint> items);
+            uint character, uint information, System.Collections.Generic.IReadOnlyList<uint> items, IReadOnlyList<byte> instances = null);
         UInt16 GetFirstNewSlot();
         System.Collections.Generic.HashSet<int> GetCompletedMissions(UInt32 charId);
         void SaveMissionCompleted(UInt32 charId, int missionId);
@@ -110,10 +110,14 @@ namespace hds.databases.interfaces{
         MissionCompletion CompleteActiveMission(UInt32 charId, string expected, UInt32 experience, UInt32 info);
         MissionAccountUpdate CommitActiveMission(UInt32 charId, string expected, string next, UInt16 fromSlot = 0, UInt16 toSlot = 0);
         void AddItemToInventory(UInt16 slotId, UInt32 itemGoID);
+        /// <summary>One item with its instance descriptor (purity and stability in the top byte; 0 for a plain item).</summary>
+        void AddItemToInventory(UInt16 slotId, UInt32 itemGoID, UInt32 purity);
         void RemoveItemAtInventorySlot(UInt16 slotId, UInt32 charId);
         bool TrySetBackground(uint charId, string background);
         UInt32 GetItemGOIDAtInventorySlot(UInt16 slotId);
         List<Crafting.InventoryItem> GetInventoryItems(UInt32 charId);
+        /// <summary>Every inventory row as (slot, goid, stored descriptor), for the dev ?iteminfo command.</summary>
+        List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)> GetInventoryDescriptors(UInt32 charId);
         void SetInventoryCount(UInt16 slotId, UInt32 charId, int count);
         void EnsureTransactionalInventory();
         CollectorExchange ExchangeCollectorItems(UInt32 charId, UInt32 requiredItem, int quantity, UInt32 rewardItem, bool uniqueReward = false);

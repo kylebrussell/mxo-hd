@@ -159,12 +159,15 @@ namespace hds
         /// same item that has room (inventory.count + 1, <c>69 01 &lt;slot&gt; &lt;(count-1)*4&gt;</c>); anything else, or
         /// a full stack, takes the first free bag slot (<c>5e</c>). Returns the slot.
         /// </summary>
-        public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type)
+        public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type) => AddItem(client, itemID, type, 0);
+
+        /// <summary>Adds one item; a non-zero <paramref name="purity"/> descriptor (loot gear) never stacks and is stored.</summary>
+        public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type, UInt32 purity)
         {
             UInt32 charId = client.playerData.getCharID();
             ServerPackets pak = new ServerPackets();
 
-            if (ItemStacks.IsStackable(itemID))
+            if (purity == 0 && ItemStacks.IsStackable(itemID))
             {
                 foreach (Crafting.InventoryItem item in Store.dbManager.WorldDbHandler.GetInventoryItems(charId))
                 {
@@ -186,7 +189,7 @@ namespace hds
                 Output.WriteDebugLog("[INVENTORY] No free bag slot for item " + itemID);
                 return 0;
             }
-            Store.dbManager.WorldDbHandler.AddItemToInventory(freeSlot, itemID);
+            Store.dbManager.WorldDbHandler.AddItemToInventory(freeSlot, itemID, purity);
             if (AbilityProgression.IsAbilityCode(itemID))
                 client.messageQueue.addRpcMessage(ServerPackets.BuildAbilityCodeAdd(freeSlot, itemID));
             else

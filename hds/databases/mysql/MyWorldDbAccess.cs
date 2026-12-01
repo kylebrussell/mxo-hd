@@ -1081,9 +1081,14 @@ namespace hds.databases{
 
 		public void AddItemToInventory(UInt16 slotId, UInt32 itemGoID)
 		{
+			AddItemToInventory(slotId, itemGoID, 0);
+		}
+
+		public void AddItemToInventory(UInt16 slotId, UInt32 itemGoID, UInt32 purity)
+		{
 			UInt32 charID = Store.currentClient.playerData.getCharID();
-			NonQuery("INSERT INTO inventory SET charId = @charId, goid = @goid, slot = @slotId, created = NOW()",
-				P("@charId", charID), P("@goid", itemGoID), P("@slotId", slotId));
+			NonQuery("INSERT INTO inventory SET charId = @charId, goid = @goid, slot = @slotId, purity = @purity, created = NOW()",
+				P("@charId", charID), P("@goid", itemGoID), P("@slotId", slotId), P("@purity", unchecked((int)purity)));
 		}
 
 		public void RemoveItemAtInventorySlot(UInt16 slotId, UInt32 charId)
@@ -1116,6 +1121,16 @@ namespace hds.databases{
 					Convert.ToUInt16(reader.GetValue(0)),
 					Convert.ToUInt32(Convert.ToInt64(reader.GetValue(1))),
 					ItemStacks.CountFromDb(Convert.ToInt32(reader.GetValue(2))))),
+				P("@charId", charId));
+			return items;
+		}
+
+		public List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)> GetInventoryDescriptors(UInt32 charId)
+		{
+			var items = new List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)>();
+			QueryRows("SELECT slot, goid, purity FROM inventory WHERE charId = @charId ORDER BY slot",
+				reader => items.Add((Convert.ToUInt16(reader.GetValue(0)), Convert.ToUInt32(Convert.ToInt64(reader.GetValue(1))),
+					unchecked((UInt32)Convert.ToInt32(reader.GetValue(2))))),
 				P("@charId", charId));
 			return items;
 		}

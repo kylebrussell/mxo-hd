@@ -106,6 +106,7 @@ public static partial class Scenarios
         new Scenario("booth-lifecycle-parity", BoothLifecycleParity, StillNpcs),
         new Scenario("collector-lifecycle-parity", CollectorLifecycleParity, StillNpcs),
         new Scenario("loot-lifecycle-parity", LootLifecycleParity, StillNpcs),
+        new Scenario("loot-gear-roll", LootGearRoll, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("consumable-lifecycle-parity", ConsumableLifecycleParity, StillNpcs),
         new Scenario("training-lifecycle-parity", TrainingLifecycleParity, StillNpcs),
         new Scenario("luggable-lifecycle-parity", LuggableLifecycleParity, StillNpcs),

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using hds.shared;
 
 namespace hds
@@ -41,6 +42,14 @@ namespace hds
         /// <summary>Health Pill tier by NPC level band, one per ten levels up to 5.0. Server choice: retail showed 1.0 at
         /// level 1, 2.0 at 10 and 5.0 at 13 and 79.</summary>
         public static UInt32 HealthPillFor(ushort level) => HealthPills[Math.Clamp(level / 10, 0, HealthPills.Length - 1)];
+
+        /// <summary>Every family, plain and gear, with each item's instance byte (0 for plain items).</summary>
+        public static List<(UInt32 Goid, byte Instance)> RollDrops(ushort level, Random random)
+        {
+            var drops = Roll(level, random).Select(goid => (goid, (byte)0)).ToList();
+            drops.AddRange(LootGear.Roll(level, random));
+            return drops;
+        }
 
         public static List<UInt32> Roll(ushort level, Random random)
         {
@@ -85,17 +94,17 @@ namespace hds
         /// <see cref="ScheduleAutoOpen"/> after combat teardown and SQL commit.
         /// </summary>
         internal static NpcLootCache.Corpse DropAndRegister(WorldClient client, Mob source, UInt32 info, UInt32 missionItem,
-            IEnumerable<UInt32> items, bool deferPresentation)
+            IEnumerable<UInt32> items, bool deferPresentation, IEnumerable<byte> instances = null)
         {
             if (client.playerData.missionProgress != null && client.playerData.missionMobs.Contains(source))
             {
-                return MissionPersistence.Mutate(client, () => DropCore(client, source, info, missionItem, items, deferPresentation));
+                return MissionPersistence.Mutate(client, () => DropCore(client, source, info, missionItem, items, deferPresentation, instances));
             }
-            return DropCore(client, source, info, missionItem, items, deferPresentation);
+            return DropCore(client, source, info, missionItem, items, deferPresentation, instances);
         }
 
         private static NpcLootCache.Corpse DropCore(WorldClient client, Mob source, UInt32 info, UInt32 missionItem,
-            IEnumerable<UInt32> items, bool deferPresentation)
+            IEnumerable<UInt32> items, bool deferPresentation, IEnumerable<byte> instances)
         {
             if (Environment.GetEnvironmentVariable(AtomicFixture) == "1" && client.playerData.getCharID() == 110 &&
                 (source.getName() == "Loot Test Dummy" || source.getName() == "Loot Spare Dummy") &&
@@ -103,10 +112,11 @@ namespace hds
             {
                 info = source.getName() == "Loot Test Dummy" ? 25u : 35u;
                 items = new[] { CodeBit1, HealthPill1 };
+                instances = null;
             }
             lock (client.playerData.loot)
             {
-                NpcLootCache.Corpse corpse = client.playerData.loot.Add(source, info, missionItem, items);
+                NpcLootCache.Corpse corpse = client.playerData.loot.Add(source, info, missionItem, items, instances);
                 if (!deferPresentation)
                 {
                     SendWindow(client, corpse);
@@ -219,6 +229,24 @@ namespace hds
             DelayedActions.AfterFor(client, ReplacementCloseWaitSeconds, () => CompleteReplacement(client, pending, echoed: false));
         }
 
+        /// <summary>Dev only (?lootroll): replaces the open corpse's items with the given ones and shows the window again.</summary>
+        internal static bool ReplaceCurrentCorpseItems(WorldClient client, IEnumerable<UInt32> items, IEnumerable<byte> instances)
+        {
+            lock (client.playerData.loot)
+            {
+                var corpse = client.playerData.loot.Current;
+                if (corpse == null || !client.playerData.loot.WindowOpen) return false;
+                corpse.Items.Clear();
+                corpse.Instances.Clear();
+                corpse.Items.AddRange(items);
+                corpse.Instances.AddRange(instances);
+                // The ordinary re-presentation: 81 1a, wait for the client's 81 1a echo (or 2 s), then the new 81 19.
+                // Writing 81 1a + 81 19 directly let the echo close the new window, so Take All found none open.
+                SendWindow(client, corpse);
+                return true;
+            }
+        }
+
         internal static bool AcknowledgeWindowClose(WorldClient client)
         {
             var loot = client.playerData.loot;
@@ -257,10 +285,10 @@ namespace hds
                     items.Add(corpse.MissionItem);
                     flags.Add(0x08);
                 }
-                foreach (UInt32 item in corpse.Items)
+                for (int i = 0; i < corpse.Items.Count; i++)
                 {
-                    items.Add(item);
-                    flags.Add(0);
+                    items.Add(corpse.Items[i]);
+                    flags.Add(corpse.InstanceAt(i)); // retail: 00 for plain items, the purity/stability byte for gear
                 }
             }
             client.playerData.loot.HasPresentedWindow = true;
@@ -345,7 +373,7 @@ namespace hds
                         }
                     }
                     packets.SendInfoCurrent(client, (UInt32)client.playerData.getInfo());
-                    var claimed = GiveItems(client, corpse.Items);
+                    var claimed = GiveItems(client, corpse);
                     if (corpse.MissionItem != 0 && MissionRuntime.OnMissionItemLooted(client, corpse.MissionItem))
                     {
                         claimed.Add((new byte[] { 0, 0, 0, 0x08 }, corpse.MissionItem));
@@ -369,7 +397,7 @@ namespace hds
             (uint Cash, (int Index, ushort Slot, int Count, bool Added)[] Items) result;
             try
             {
-                result = Store.dbManager.WorldDbHandler.ClaimCorpseLoot(publication.Character, corpse.Info, corpse.Items);
+                result = Store.dbManager.WorldDbHandler.ClaimCorpseLoot(publication.Character, corpse.Info, corpse.Items, corpse.Instances);
             }
             catch (DbException error)
             {
@@ -393,13 +421,15 @@ namespace hds
             {
                 var item = result.Items[i];
                 uint goid = corpse.Items[item.Index];
-                claimed[i] = (new byte[4], goid);
+                byte instance = corpse.InstanceAt(item.Index);
+                claimed[i] = (TakenData(instance), goid);
                 replies.Add(!item.Added ? ItemStacks.BuildStackCount(item.Slot, item.Count)
                     : AbilityProgression.IsAbilityCode(goid) ? ServerPackets.BuildAbilityCodeAdd(item.Slot, goid)
-                    : ServerPackets.BuildInventoryItemAdd(item.Slot, goid, 0, (ushort)(RangedWeapons.IsGun(goid) ? 0x10 : 0)));
+                    : ServerPackets.BuildInventoryItemAdd(item.Slot, goid, 0,
+                        instance != 0 ? instance : (ushort)(RangedWeapons.IsGun(goid) ? 0x10 : 0)));
             }
             for (int i = result.Items.Length - 1; i >= 0; i--)
-                corpse.Items.RemoveAt(result.Items[i].Index);
+                corpse.RemoveItemAt(result.Items[i].Index);
             if (corpse.Items.Count > 0)
                 replies.Add(ServerPackets.BuildSystemChatMessage("Your inventory is full. The remaining items were kept.", "BROADCAST"));
             replies.Add(ServerPackets.BuildLootAccepted(claimed));
@@ -464,7 +494,13 @@ namespace hds
                     }
                     else if (!missionRow)
                     {
-                        claimed.AddRange(ClaimOne(corpse.Items, goid, item => GiveItems(client, new List<UInt32> { item }).Count == 1));
+                        int index = corpse.Items.IndexOf(goid);
+                        byte instance = corpse.InstanceAt(index);
+                        if (index >= 0 && GiveItem(client, goid, instance))
+                        {
+                            corpse.RemoveItemAt(index);
+                            claimed.Add((TakenData(instance), goid));
+                        }
                     }
                     if (claimed.Count > 0 && corpse.Items.Count == 0 && corpse.MissionItem == 0 && corpse.Info == 0)
                         emptied = corpse.Source;
@@ -477,17 +513,41 @@ namespace hds
             return true;
         }
 
+        /// <summary>
+        /// An 81 20 taken entry's instance data: the same 00 00 00 &lt;byte&gt; its 81 19 row was presented with. The client
+        /// (handler 621e2bb0, row removal 621cd6d0) drops a window row only when both the goid and this u32 match, so a
+        /// gear row answered with zeros stayed in the window and the client never closed it.
+        /// </summary>
+        internal static byte[] TakenData(byte instance) => new byte[] { 0, 0, 0, instance };
+
+        private static bool GiveItem(WorldClient client, UInt32 goid, byte instance)
+        {
+            // Existing inventory policy stacks Code Bits/pills and refuses a full bag. A rolled instance byte (purity and
+            // stability) is the item's descriptor type; otherwise the retail tutorial's weapon descriptor 0x10 for a gun.
+            UInt16 type = instance != 0 ? instance : RangedWeapons.GetStats(goid) != null ? (UInt16)0x10 : (UInt16)0;
+            UInt16 slot = InventoryHandler.AddItem(client, goid, type, (uint)instance << 24);
+            Output.WriteDebugLog("[LOOT] Item " + goid + " into slot " + slot);
+            return slot != 0;
+        }
+
         /// <summary>Removes each granted item immediately, so a later failure cannot grant it again on retry.</summary>
-        private static List<(byte[] Data, UInt32 Item)> GiveItems(WorldClient client, List<UInt32> items) =>
-            ClaimItems(items, goid =>
+        private static List<(byte[] Data, UInt32 Item)> GiveItems(WorldClient client, NpcLootCache.Corpse corpse)
+        {
+            var claimed = new List<(byte[] Data, UInt32 Item)>();
+            int index = 0;
+            while (index < corpse.Items.Count)
             {
-                // Existing inventory policy stacks Code Bits/pills and refuses a full bag.
-                // The retail tutorial Redpill Special loot had the weapon descriptor 0x10.
-                UInt16 type = RangedWeapons.GetStats(goid) != null ? (UInt16)0x10 : (UInt16)0;
-                UInt16 slot = InventoryHandler.AddItem(client, goid, type);
-                Output.WriteDebugLog("[LOOT] Item " + goid + " into slot " + slot);
-                return slot != 0;
-            });
+                UInt32 goid = corpse.Items[index];
+                byte instance = corpse.InstanceAt(index);
+                if (!GiveItem(client, goid, instance)) index++;
+                else
+                {
+                    corpse.RemoveItemAt(index);
+                    claimed.Add((TakenData(instance), goid));
+                }
+            }
+            return claimed;
+        }
 
         /// <summary>Grants one copy of <paramref name="goid"/> from the corpse and removes only that copy.</summary>
         internal static List<(byte[] Data, UInt32 Item)> ClaimOne(List<UInt32> items, UInt32 goid, Func<UInt32,bool> give)
