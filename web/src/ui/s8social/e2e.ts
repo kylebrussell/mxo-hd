@@ -10,7 +10,8 @@
  *   chat     — area, tell, team, crew, faction, broadcast (?message), a chat room, ignore (filtered client-side), /who
  *   emote    — /clap: the server's animation block on our view, the observer's view of us and the peer's view of us
  *   mood     — /mood drunk (35 16): our own view, the observer's and the peer's views of us in the mood (Demeanor 22) and our
- *              avatar on Stand_Idle1_Drunk; a mood above our level gets the client's line; /mood normal puts it all back
+ *              avatar on Stand_Idle1_Drunk, the client's success line; again: "You're already in that mood."; a mood above
+ *              our level gets the client's level line; /mood off puts it all back
  *   duel     — WebScout challenges (51: our Dueling Challenge box), we click No (53 "declined"); WebScout asks again
  *              within the minute (53 must wait); we challenge back, WebScout clicks Yes (55 on both); /duel stop is a
  *              surrender (56 on both, the 81 9d result line)
@@ -442,7 +443,11 @@ export async function socialE2e(o: SocialE2eOptions) {
       const own = await until(() => social.player.moodLog.find((m) => m.at >= t && m.view === 2 && m.demeanor === DRUNK && m.idle), 'our avatar on the Drunk idle', 8000);
       const atPeer = myViewAtPeer !== undefined ? await until(() => P.social.player.demeanors.get(myViewAtPeer) === DRUNK, "WebScout's view of us in the Drunk mood (<view> 01 01 00 16)", 6000).catch(() => false) : false;
       const atObserver = await until(() => seen.some((x) => x.view === ov && x.d === DRUNK), "the observer's view of us in the Drunk mood", 6000).catch(() => false);
-      r.drunk = { idle: own.idle, peer: atPeer, observer: atObserver };
+      r.drunk = { idle: own.idle, peer: atPeer, observer: atObserver, line: st.chat.find((c) => c.at >= t && /successfully changed your RSI's mood/.test(c.line.text))?.line.text };
+      // Again: the client's "You're already in that mood.", nothing sent.
+      t = performance.now();
+      chat('/mood drunk');
+      r.same = await until(() => st.chat.find((c) => c.at >= t && /^You're already in that mood\.$/.test(c.line.text))?.line.text, 'the same-mood line', 3000);
       // 2. A mood above our level: the client's own refusal, nothing sent.
       const lvl = st.self.level;
       const high = moodChoices((id) => hud.data.str(id)).find((m) => m.level > lvl);
@@ -454,14 +459,14 @@ export async function socialE2e(o: SocialE2eOptions) {
         await sleep(800);
         if (social.player.demeanors.get(2) !== before) throw new Error(`/mood ${high.word} changed the mood below level ${high.level}`);
       } else r.refused = `level ${lvl}: every mood allowed`;
-      // 3. /mood normal: back to None everywhere.
+      // 3. /mood off: back to None everywhere.
       t = performance.now();
-      chat('/mood normal');
+      chat('/mood off');
       await until(() => social.player.demeanors.get(2) === 0, 'our own view back to no mood');
       const plain = await until(() => social.player.moodLog.find((m) => m.at >= t && m.view === 2 && m.demeanor === 0 && m.idle), 'our avatar back on the plain idle', 8000);
       const peerPlain = myViewAtPeer !== undefined ? await until(() => P.social.player.demeanors.get(myViewAtPeer) === 0, "WebScout's view of us back to no mood", 6000).catch(() => false) : false;
       r.normal = { idle: plain.idle, peer: peerPlain };
-      return { pass: own.idle === 'Stand_Idle1_Drunk' && !!atPeer && !!atObserver && !!r.refused && plain.idle === 'Stand_Idle1' && !!peerPlain, ...r };
+      return { pass: own.idle === 'Stand_Idle1_Drunk' && !!atPeer && !!atObserver && !!(r.drunk as any).line && !!r.same && !!r.refused && plain.idle === 'Stand_Idle1' && !!peerPlain, ...r };
     } finally { o.watch.parsed.delete(f); }
   });
 
