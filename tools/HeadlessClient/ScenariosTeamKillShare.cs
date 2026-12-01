@@ -23,17 +23,20 @@ public static partial class Scenarios
         bob.SendRpc(InviteAnswer(Team, 0, "Alice"));
         await alice.WaitForRpcAsync($"70 03 {Le(bob.CharId)} 09 00");
 
-        var source = OpenWorldFirstLevelFixture.Spawns[0]; OpenWorldCurrentNpc.Current? npc = null;
-        await alice.WaitUntilAsync(() => { try { npc = OpenWorldCurrentNpc.Require(alice.World.CurrentOwnViewLife(), source[0], source[1], source[2]); return true; } catch (InvalidDataException) { return false; } },
-            "ordinary Chopper Runner", TimeSpan.FromSeconds(20));
-        var point = OpenWorldFirstLevelFixture.Approach(npc!.Position);
+        // The nearest Chopper Runner to the fixture's first spawn. Bob's and Carol's views share Alice's list, so this reads
+        // the creations directly rather than the single-player own-life stream.
+        var source = OpenWorldFirstLevelFixture.Spawns[0]; ViewCreation? runner = null;
+        double From(ViewCreation v) => Math.Abs(BitConverter.ToDouble(v.Attributes["Position"], 0) - source[0]) + Math.Abs(BitConverter.ToDouble(v.Attributes["Position"], 16) - source[2]);
+        await alice.WaitUntilAsync(() => (runner = alice.ViewsOfGoid(599).Where(v => v.Name == "Chopper Runner" && v.Attributes.TryGetValue("Position", out var pos) && pos.Length == 24)
+            .OrderBy(From).FirstOrDefault()) != null, "ordinary Chopper Runner", TimeSpan.FromSeconds(20));
+        byte[] at = runner!.Attributes["Position"];
+        var point = OpenWorldFirstLevelFixture.Approach(new[] { BitConverter.ToDouble(at, 0), BitConverter.ToDouble(at, 8), BitConverter.ToDouble(at, 16) });
         await MoveForMissionTest(alice, point.x, point.y, point.z);
-        var current = OpenWorldCurrentNpc.Require(alice.World.CurrentOwnViewLife(), source[0], source[1], source[2]);
 
         // A level 1 weakling at level 2 is 335 for a solo kill; the pair each get 0.6 of it.
         uint share = KillExperience.ForKill(1, 2, KillExperience.WeaklingMultiplier, 1.2 / 2);
-        Check.Equal(201u, share, "Team-of-two share of a level 1 kill at level 2");
-        alice.SendRpc("3d 01"); alice.SendRpc($"40 {Le(current.View.ViewId)} {Le((ushort)current.View.SpawnId)} 00 00 00 00 00 00 00");
+        Check.Equal(200u, share, "Team-of-two share of a level 1 kill at level 2 (335 x 0.6 truncates, as int() does)");
+        alice.SendRpc("3d 01"); alice.SendRpc($"40 {Le(runner.ViewId)} {Le((ushort)runner.SpawnId)} 00 00 00 00 00 00 00");
         await alice.WaitForRpcAsync(r => OpenWorldFirstLevelFixture.FightingGain(r.Bytes, share), "Alice's team share", TimeSpan.FromSeconds(120));
         await bob.WaitForRpcAsync(r => OpenWorldFirstLevelFixture.FightingGain(r.Bytes, share), "Bob's team share without a hit", TimeSpan.FromSeconds(10));
         Check.Equal(1000L + share, await context.Database.LongAsync("SELECT exp FROM characters WHERE charId=" + alice.CharId), "Alice's share saved");
