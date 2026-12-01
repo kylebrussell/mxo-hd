@@ -108,7 +108,7 @@ The amount is the fit described above, an OURS policy: C = 202/3, task level 19 
 **Tests.**
 
 - Unit: `HardlineDiscoveryTests`.
-- Headless: `hardline-discovery-experience`. A level 3 character's first Synchronize at Mara Central gives `80 fa`, then `80 e6` 4,358 and `80 e5` with reason 0x1b, as in luizoe Unknown 17:38:41. A second Synchronize pays nothing. `?progression unsync` makes it new again.
+- Headless: `hardline-discovery-experience`. A level 3 character's first Synchronize at Mara Central gives `80 fa`, then `80 e6` 4,358 and `80 e5` with reason 0x1b, as in luizoe Unknown 17:38:41. A second Synchronize pays nothing. `?progression unsync` and an ordinary relog leave 1/152 out of the login list (HardlineUploadRequired on), and Synchronize pays again.
 
 **Status: partial.** The flow and the level 2 and 3 amounts match retail. The other per-hardline amounts and the level 50 presentation are not recovered.
 
@@ -275,7 +275,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | `nearlevel <N>` | Raises XP to one short of level N. |
 | `kill [npc level]` | Grants a solo weakling kill. |
 | `killshare [npc level]` | Pays a kill this player dealt all the damage for, through the team-share path. |
-| `unsync` | Forgets the nearest hardline, so the next Synchronize there is a new discovery. It also prints what that will pay. |
+| `unsync` | Forgets the nearest hardline, so the next Synchronize there is a new discovery. It also prints what that will pay. The stock booth offers Synchronize only for a hardline missing from the login list, so this needs HardlineUploadRequired on (the `progression` mode sets it) and a relog. |
 | `info <amount>` | Grants Info for training. |
 
 ## Status

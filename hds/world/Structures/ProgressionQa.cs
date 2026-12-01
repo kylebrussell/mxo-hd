@@ -148,7 +148,11 @@ namespace hds
                     bool forgot = nearest != 0 && Store.dbManager.WorldDbHandler.RemoveUploadedHardline(data.getCharID(), district, nearest);
                     Notice(client, nearest == 0 ? "No hardline in this district." :
                         "Hardline " + district + "/" + nearest + (forgot ? " forgotten" : " was not discovered") +
-                        "; Synchronize there pays " + HardlineDiscovery.For(district, nearest, level) + " XP at level " + level + ".");
+                        "; Synchronize there pays " + HardlineDiscovery.For(district, nearest, level) + " XP at level " + level + "." +
+                        // The booth offers Synchronize only for a hardline missing from the login list (KnownCache), and that
+                        // list holds every hardline unless HardlineUploadRequired is on.
+                        (Store.worldConfig.HardlineUploadRequired ? " Relog so the booth offers Synchronize."
+                            : " HardlineUploadRequired is off, so the booth will not offer Synchronize."));
                     return true;
 
                 case "info":
