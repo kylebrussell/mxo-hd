@@ -132,12 +132,20 @@ public class MissionTests
         // Scheduled for Deletion 201103, phase 0: goal 1 is the optional computerHack Use; goal 2 is the Talk.
         static MissionProgress.SavedState State(string identity, int mission, params int[] everDone) =>
             new() { Identity = identity, Mission = mission, Phase = 0, EverDone = everDone };
+        // Built in memory: loading the full mission data would change the shared world state other tests read.
+        var phase = new MissionPhase();
+        phase.missionObjectives.Add(new MissionObjective { goal = 1, computerHack = true });
+        phase.missionObjectives.Add(new MissionObjective { goal = 2 });
+        var mission = new Mission { id = 201103 };
+        mission.phases.Add(phase);
+        Mission Find(int id) => id == 201103 ? mission : null;
+        int Count(MissionProgress.SavedState a, MissionProgress.SavedState b) => MissionPersistence.NewComputerHacks(a, b, Find);
         var before = State("a", 201103);
-        Assert.Equal(1, MissionPersistence.NewComputerHacks(before, State("a", 201103, 1)));
-        Assert.Equal(0, MissionPersistence.NewComputerHacks(before, State("a", 201103, 2)));
-        Assert.Equal(0, MissionPersistence.NewComputerHacks(State("a", 201103, 1), State("a", 201103, 1)));
-        Assert.Equal(0, MissionPersistence.NewComputerHacks(State("a", 201103, 1), State("a", 201103, 1, 2)));
-        Assert.Equal(0, MissionPersistence.NewComputerHacks(before, State("b", 201103, 1)));
-        Assert.Equal(0, MissionPersistence.NewComputerHacks(null, State("a", 201103, 1)));
+        Assert.Equal(1, Count(before, State("a", 201103, 1)));
+        Assert.Equal(0, Count(before, State("a", 201103, 2)));
+        Assert.Equal(0, Count(State("a", 201103, 1), State("a", 201103, 1)));
+        Assert.Equal(0, Count(State("a", 201103, 1), State("a", 201103, 1, 2)));
+        Assert.Equal(0, Count(before, State("b", 201103, 1)));
+        Assert.Equal(0, Count(null, State("a", 201103, 1)));
     }
 }
