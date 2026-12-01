@@ -35,6 +35,7 @@ public static partial class Scenarios
         new Scenario("open-world-first-level",OpenWorldFirstLevel,OpenWorldFirstLevelFixture.HeadlessEnvironment,Timeout:TimeSpan.FromMinutes(8)),
         new Scenario("earned-level-three",c=>EarnedLaterLevel(c,2,4900,335),EarnedLaterLevelEnvironment,Timeout:TimeSpan.FromMinutes(5)),
         new Scenario("earned-level-four",c=>EarnedLaterLevel(c,3,20900,572),EarnedLaterLevelEnvironment,Timeout:TimeSpan.FromMinutes(5)),
+        new Scenario("progression-fixture",ProgressionFixture,ProgressionFixtureEnvironment,Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("world-npc-wander",WorldNpcWander,new Dictionary<string,string>{["MXO_MOBS"]="world",["MXO_AGGRO"]="0",["MXO_MOB_WANDER"]="1",["MXO_DEV_COMMANDS"]="1",["MXO_QA_MOB_WANDER_SEED"]="42"}),
         new Scenario("world-npc-chase",WorldNpcChase,new Dictionary<string,string>{["MXO_MOBS"]="world",["MXO_AGGRO"]="1",["MXO_MOB_WANDER"]="0"}),
         new Scenario("world-npc-chase-active-fight", WorldNpcChaseActiveFight, WorldNpcCornerFixture.Environment),

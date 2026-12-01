@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using hds.shared;
+
+namespace hds
+{
+    /// <summary>
+    /// Dev-only progression fixture (MXO_DEV_COMMANDS=1), so each levelling step can be checked natively in a couple of
+    /// minutes. Every grant goes through the ordinary paths: <see cref="PlayerRewards.GrantExperience"/> (80 e6, 80 e5,
+    /// database, level-ups with their effect, feedback line and advice windows) and <see cref="PlayerRewards.GrantInfo"/>.
+    /// It never lowers experience or level, never writes attributes or abilities, and refuses charId 2.
+    /// </summary>
+    public static class ProgressionQa
+    {
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | info <amount>";
+
+        /// <summary>
+        /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
+        /// crosses it. Refused when the character is already at or past that point.
+        /// </summary>
+        public static bool TryNearLevel(long experience, int currentLevel, int target, out uint gain, out string refusal)
+        {
+            gain = 0;
+            refusal = null;
+            if (target < 2 || target > PlayerProgression.MaxLevel)
+            {
+                refusal = "Target level must be 2 to " + PlayerProgression.MaxLevel + ".";
+                return false;
+            }
+            long goal = PlayerProgression.ExperienceForLevel(target) - 1;
+            if (currentLevel >= target || experience >= goal)
+            {
+                refusal = "Already level " + currentLevel + " with " + experience + " XP; nearlevel " + target +
+                          " only raises XP (goal " + goal + ").";
+                return false;
+            }
+            gain = (uint)(goal - experience);
+            return true;
+        }
+
+        /// <summary>One status line: level, XP, the next threshold, attribute points by level, memory, Info.</summary>
+        public static string Status(int level, long experience, long info, Dictionary<byte, ushort> attributes)
+        {
+            string next = level >= PlayerProgression.MaxLevel
+                ? "level cap"
+                : "level " + (level + 1) + " at " + PlayerProgression.ExperienceForLevel(level + 1) + " (" +
+                  (PlayerProgression.ExperienceForLevel(level + 1) - experience) + " to go)";
+            string values = string.Join(" ", CharacterAttributes.All.Select(a =>
+                Name(a) + " " + CharacterAttributes.ValueOf(attributes, a)));
+            return "Level " + level + ", " + experience + " XP, next " + next + ". Attribute points by level " +
+                   Math.Max(0, level - 1) + " (" + values + "). Memory " + AbilityMemory.ForLevel(level) + ". Info " + info + ".";
+        }
+
+        private static string Name(byte attribute)
+        {
+            switch (attribute)
+            {
+                case CharacterAttributes.Focus: return "Focus";
+                case CharacterAttributes.Perception: return "Perception";
+                case CharacterAttributes.Reason: return "Reason";
+                case CharacterAttributes.Belief: return "Belief";
+                default: return "Vitality";
+            }
+        }
+
+        public static bool Dev(WorldClient client, string[] words)
+        {
+            if (words == null || words.Length == 0 || !words[0].Equals("?progression", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") != "1")
+            {
+                Notice(client, "?progression is a dev command (start the server with MXO_DEV_COMMANDS=1).");
+                return true;
+            }
+            var data = client.playerData;
+            if (!ReferenceEquals(client, Store.currentClient) || data.getCharID() == 2 || client.playerInstance == null ||
+                !client.Alive || !data.getOnWorld() || data.worldChangePending || data.isDead || data.DistrictIsLA())
+            {
+                Notice(client, "?progression needs a living character in the world (never charId 2).");
+                return true;
+            }
+
+            string verb = words.Length > 1 ? words[1].ToLowerInvariant() : "status";
+            int level = client.playerInstance.Level.getValue()[0];
+            switch (verb)
+            {
+                case "status":
+                    Notice(client, Status(level, data.getExperience(), data.getInfo(),
+                        Store.dbManager.WorldDbHandler.GetCharacterAttributes(data.getCharID())));
+                    return true;
+
+                case "nearlevel":
+                    if (words.Length != 3 || !int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out int target))
+                    {
+                        break;
+                    }
+                    if (!TryNearLevel(data.getExperience(), level, target, out uint gain, out string refusal))
+                    {
+                        Notice(client, refusal);
+                        return true;
+                    }
+                    Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " nearlevel " + target + " gain " + gain);
+                    PlayerRewards.GrantExperience(client, gain);
+                    Notice(client, "XP set one short of level " + target + ": " + data.getExperience() + ". Any gain crosses it.");
+                    return true;
+
+                case "kill":
+                    int npcLevel = level;
+                    if (words.Length > 3 || (words.Length == 3 &&
+                        (!int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out npcLevel) || npcLevel < 1 || npcLevel > 255)))
+                    {
+                        break;
+                    }
+                    uint killGain = KillExperience.ForKill(npcLevel, level);
+                    Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " kill npc level " + npcLevel + " gain " + killGain);
+                    PlayerRewards.GrantExperience(client, killGain);
+                    Notice(client, "Kill XP for a level " + npcLevel + " weakling at level " + level + ": " + killGain + ".");
+                    return true;
+
+                case "info":
+                    if (words.Length != 3 || !uint.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out uint amount) ||
+                        amount == 0 || amount > int.MaxValue - data.getInfo())
+                    {
+                        break;
+                    }
+                    PlayerRewards.GrantInfo(client, amount, ServerPackets.InfoReasonLoad);
+                    Notice(client, "Info now " + data.getInfo() + ".");
+                    return true;
+            }
+            Notice(client, "Usage: " + Usage);
+            return true;
+        }
+
+        private static void Notice(WorldClient client, string text)
+        {
+            new ServerPackets().sendSystemChatMessage(client, text, "BROADCAST");
+            client.FlushQueue();
+        }
+    }
+}
