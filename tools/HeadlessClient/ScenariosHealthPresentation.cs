@@ -49,8 +49,10 @@ public static partial class Scenarios
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id IN ({p.CharId},{enemy.CharId})");
         await p.EnterWorldAsync();await enemy.EnterWorldAsync();var view=await enemy.WaitForViewNamedAsync(p.Handle);
         foreach(var actor in new[]{p,enemy}) {actor.SendChat("?pvpflag on");await actor.WaitForViewUpdateAsync(2,OwnPvpFlagOn);}
-        Cast(p,196);await p.WaitForRpcAsync(ModPattern(196,196));
+        // Ignore Pain lasts 10 s. Since the fixture load has to qualify the archive (#206/#212, #1530) the 474 load can take
+        // longer than that, so load it first and keep the buff live through the infection.
         await PrepareFreeCastViralFixture(context,enemy,474);
+        Cast(p,196);await p.WaitForRpcAsync(ModPattern(196,196));
         Cast(enemy,474,view.ViewId);await p.WaitForRpcAsync(ModPattern(474,1157));
         await p.WaitForViewUpdateAsync(2,"02 80 80 80 c0 ?? ?? 30 30 04 00 28 ??",TimeSpan.FromSeconds(6));
         await AssertPresentedHealth(p,enemy,view.ViewId,"Damage over time");

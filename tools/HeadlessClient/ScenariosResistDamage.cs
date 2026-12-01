@@ -7,6 +7,9 @@ public static partial class Scenarios
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={caster.CharId}");
         await LoadAbilitiesAsync(context,caster,371,74);
         await context.Database.ExecuteAsync($"UPDATE char_abilities SET is_loaded=0 WHERE char_id={caster.CharId} AND slot=401");
+        // The 80ae load of 74 below is judged on the stored archive (3d240f962 #206 memory from exp, ee9cf9c09 #212 owned
+        // prerequisites): store a level-50 exp and load 371's owned prerequisite closure, leaving 371 and 74 as seeded.
+        await QualifyFixtureArchiveAsync(context,caster,new ushort[]{371,74});
         await caster.EnterWorldAsync();
         var near=await context.AddPlayerAsync(new CharacterSeed("RadiusNear"){Level=50,X=17620,Health=100,MaxHealth=5000});
         var edge=await context.AddPlayerAsync(new CharacterSeed("RadiusExpanded"){Level=50,X=17820,Health=100,MaxHealth=5000});

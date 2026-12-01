@@ -23,8 +23,13 @@ public static partial class Scenarios
             Console.WriteLine($"Actual normal cast{ability} on {victim.Handle}: damage{expected}");
         }
         await PrepareFreeCastViralFixture(context,caster,330,474);
-        await Hit(330,baseline,424);await Task.Delay(4500);
-        Cast(buffed,8,2);await buffed.WaitForRpcAsync(ModPattern(8,157));await Hit(330,buffed,348);
+        // 330 loads only with its owned prerequisites (ee9cf9c09, #212; fixture #1530). At the loaded training levels three of
+        // them carry viral influence (stat 1031): 95 +1, 309 +2, 310 +1. Influence is additive before target resistance
+        // (AbilityStats.ScaleTypedAbilityDamage, then TypedAbilityResistance.Amount), so the captured fixed 424 lands as
+        // int(424 x 1.04) = 440, and Empty Mind's +75 viral resistance turns that 440 into 362 (it turned 424 into 348).
+        Check.Equal(4,ViralInfluenceRecords(caster),"Loaded viral influence of the legal 330 profile: 95 +1, 309 +2, 310 +1");
+        await Hit(330,baseline,440);await Task.Delay(4500);
+        Cast(buffed,8,2);await buffed.WaitForRpcAsync(ModPattern(8,157));await Hit(330,buffed,362);
         Cast(buffed,5,2);await buffed.WaitForRpcAsync(ModPattern(5,1033));await Hit(1135,baseline,83);
         var spy=caster.Received(ModPattern(1112,1034)).Last(r=>r.Bytes[17]==0);
         Check.Equal(29,BitConverter.ToInt32(spy.Bytes,13),"Actual Spy Style contributes29 thrown influence");

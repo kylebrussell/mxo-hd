@@ -11,6 +11,10 @@ public static partial class Scenarios
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={caster.CharId}; " +
             $"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES " +
             $"({caster.CharId},300,{Goid(384)},50,1),({caster.CharId},301,{Goid(278)},50,1)");
+        // The copied template owns ability 23 (Determination Bonus +3, stat 1047). Since e79906f0d (#263) a recipient's
+        // Determination Bonus shortens incoming controls (DeflectCode.Duration): 8.05 s became 7.8085. These checks are about
+        // the caster's bonuses, so the recipients carry no 23.
+        await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id IN ({stunned.CharId},{rooted.CharId}) AND ability_id={Goid(23)}");
         foreach (var player in new[] { caster, stunned, rooted }) await player.EnterWorldAsync();
         foreach (var victim in new[] { stunned, rooted })
         {

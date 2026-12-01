@@ -245,8 +245,9 @@ public static partial class Scenarios
         new Scenario("ability-health-lineup-timings", HealthLineupTimings, HealthCallbackNpcs),
         new Scenario("typed-special-queued", TypedSpecialQueued, StillNpcs),
         new Scenario("typed-special-defense", TypedSpecialDefense, StillNpcs),
-        new Scenario("typed-attack-npc", TypedAttackNpc, StillNpcs),
-        new Scenario("typed-attack-pvp", TypedAttackPvp, StillNpcs),
+        // UI Lag (97) is a free-cast viral whose landing roll is random (FREECAST-VIRAL); the fixture forces it to land.
+        new Scenario("typed-attack-npc", TypedAttackNpc, FreeCastViralLandingEnvironment(StillNpcs)),
+        new Scenario("typed-attack-pvp", TypedAttackPvp, FreeCastViralLandingEnvironment(StillNpcs)),
         new Scenario("freecast-viral-hit", c=>FreeCastViralWire(c,true), FreeCastViralEnvironment(true)),
         new Scenario("freecast-viral-deflect", c=>FreeCastViralWire(c,false), FreeCastViralEnvironment(false)),
         new Scenario("ui-lag-area-hit", c=>UiLagAreaWire(c,true), UiLagEnvironment(true)),

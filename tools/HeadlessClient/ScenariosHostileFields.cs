@@ -101,27 +101,20 @@ public static partial class Scenarios
         await caster.WaitForViewNamedAsync("FieldBystander");
 
         // Fumble Field: radius 8 around the target, so the bystander one metre away is caught too
-        await PrepareFreeCastViralFixture(context,caster,324,350,361,476);
+        // 324, 350, 361 and 476 with their owned prerequisite closures (ee9cf9c09, #212) need 110 memory, over the level-50
+        // 100 (#206), so each is loaded just before its cast; the fixture archives what the next load no longer needs.
+        await PrepareFreeCastViralFixture(context,caster,361);
+        // The selected virus fields need the active Hacker Style (f3000a700); Hacker Style (1006) is one of every closure here.
+        SelectStyle(caster, hds.CombatStyles.HackerStyle);
+        await caster.WaitForViewUpdateAsync(2, "02 80 80 80 80 80 10 ee 03 00 00");
         Cast(caster, 361, victimView.ViewId);
         await victim.WaitForRpcAsync(ModPattern(361, 524), TimeSpan.FromSeconds(10));
         await bystander.WaitForRpcAsync(ModPattern(361, 1032), TimeSpan.FromSeconds(10));
         await victim.WaitForRpcAsync("81 67 ?? ?? ?? ?? 18 00 00 c4"); // "%2s's %1z disarmed you!" (0xc4000018)
 
-        // Code Infection 1.0: 100 over 30 s (times the caster's viral influence), ticks every 2.5 s
-        await Task.Delay(500);
-        Cast(caster, 350, victimView.ViewId);
-        await victim.WaitForRpcAsync(ModPattern(350, 1157), TimeSpan.FromSeconds(10));
-        await victim.WaitForRpcAsync("81 67 ?? ?? ?? ?? 1a 00 00 c6"); // "%2s's %1z infects you!"
-        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("350 ticks on FieldVictim for "),
-            "Code Infection ticks on the player", TimeSpan.FromSeconds(10));
-
-        // Destroy Health lowers the victim's maximum health by the stored 520
-        await Task.Delay(500);
-        Cast(caster, 476, victimView.ViewId);
-        await victim.WaitForRpcAsync(ModPattern(476, 106), TimeSpan.FromSeconds(10));
-        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("476 on FieldVictim"), "Destroy Health lands", TimeSpan.FromSeconds(5));
-
-        // Delete Upgrade removes the bystander's buff, never the bystander's debuffs
+        // Delete Upgrade removes the bystander's buff, never the bystander's debuffs. It runs straight after Fumble Field so
+        // that field's 35 s debuff is still on the bystander after the per-cast loads.
+        await PrepareFreeCastViralFixture(context,caster,324);
         Cast(bystander, 327);
         await bystander.WaitForRpcAsync(ModPattern(327, 172), TimeSpan.FromSeconds(10));
         var bystanderView = await caster.WaitForViewNamedAsync("FieldBystander");
@@ -130,6 +123,22 @@ public static partial class Scenarios
         await bystander.WaitForRpcAsync(ModPattern(327, 172, true), TimeSpan.FromSeconds(10));
         Check.That(context.Server.DebugLog().Contains("324 removes buff 327 from FieldBystander"), "Delete Upgrade removes the buff");
         Check.Equal(0, bystander.Received(ModPattern(361, 1032, true)).Count, "Delete Upgrade leaves the Fumble Field debuff");
+
+        // Code Infection 1.0: 100 over 30 s (times the caster's viral influence), ticks every 2.5 s
+        await Task.Delay(500);
+        await PrepareFreeCastViralFixture(context,caster,350);
+        Cast(caster, 350, victimView.ViewId);
+        await victim.WaitForRpcAsync(ModPattern(350, 1157), TimeSpan.FromSeconds(10));
+        await victim.WaitForRpcAsync("81 67 ?? ?? ?? ?? 1a 00 00 c6"); // "%2s's %1z infects you!"
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("350 ticks on FieldVictim for "),
+            "Code Infection ticks on the player", TimeSpan.FromSeconds(10));
+
+        // Destroy Health lowers the victim's maximum health by the stored 520
+        await Task.Delay(500);
+        await PrepareFreeCastViralFixture(context,caster,476);
+        Cast(caster, 476, victimView.ViewId);
+        await victim.WaitForRpcAsync(ModPattern(476, 106), TimeSpan.FromSeconds(10));
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("476 on FieldVictim"), "Destroy Health lands", TimeSpan.FromSeconds(5));
 
         // Negative Condition Sweep 2.0 on oneself: a 25 s pulse record, then periodic removal of debuffs only
         Cast(victim, 424);

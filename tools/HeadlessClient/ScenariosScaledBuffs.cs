@@ -153,8 +153,12 @@ public static partial class Scenarios
         var corpseView=await medic.WaitForViewNamedAsync(target.Handle);
         target.SendChat("?pvpflag on"); await target.WaitForViewUpdateAsync(2,OwnPvpFlagOn);
         var view=await hacker.WaitForViewNamedAsync(target.Handle);
-        Cast(target,327); await target.WaitForRpcAsync(ModPattern(327,172));
         await PrepareFreeCastViralFixture(context,hacker,481);
+        // Buffer interference (481) is bound to the selected opponent and needs the active Hacker Style (367538a65); the
+        // qualified fixture loads Hacker Style (1006) as one of its prerequisites.
+        SelectStyle(hacker,hds.CombatStyles.HackerStyle);
+        await hacker.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 10 ee 03 00 00");
+        Cast(target,327); await target.WaitForRpcAsync(ModPattern(327,172));
         Cast(hacker,481,view.ViewId); await target.WaitForRpcAsync("80 bc 09 00",TimeSpan.FromSeconds(8));
         target.SkipReceived(); Cast(target,489); await target.WaitForRpcAsync("80 ba");
         Check.Equal(0,target.Received(ModPattern(489,172)).Count,"Overflow blocks a new47-unit group upgrade");
