@@ -217,6 +217,8 @@ namespace hds
                 }
                 Bots.Remove(bot);
             }
+            // A fixture bot may still be sneaking; its detection passes would go on for a client no longer in the world.
+            Stealth.End(bot.Client, "bot dismissed");
             Remove(bot.Client);
             return true;
         }

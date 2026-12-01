@@ -118,7 +118,30 @@ namespace hds
                 bot.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(
                     command == "sightgap" ? 23540.7 : 23828.3,1295,command == "sightgap" ? 15548.3 : 14184.9));
                 DelayedActions.AfterFor(bot,3,()=>Stealth.Begin(bot,Stealth.Defs[Stealth.SneakGrantAbility],0));
-                return "Combat depth " + command + ": face north/yaw0; level0 Sneak bot starts in 3 seconds.";
+                return "Combat depth " + command + ": face north/yaw0; level0 Sneak bot starts in 3 seconds. " + EyeLineState(23828.3,1295,13984.9,
+                    command == "sightgap" ? 23540.7 : 23828.3,1295,command == "sightgap" ? 15548.3 : 14184.9);
+            }
+            if (command == "eyeblock" || command == "eyegap")
+            {
+                // research probes against the installed client (docs/COMBAT-DEPTH.md), both ends outdoors in Slums sector 328.
+                // eyeblock: 10.6 m with a continuous floor path, but a billboard crosses the eye line.
+                // eyegap: 8.4 m across a 1.3 m nav-mesh hole with nothing loaded from 35 to 345 units above the floor,
+                // or 1-2 m to either side: the floor path blocks, the eye line is open.
+                bool gap = command == "eyegap";
+                double fromX = gap ? 11535.1 : 12864.9, fromY = 895, fromZ = gap ? -4889.6 : -5039.4;
+                double toX = gap ? 12371.3 : 13843.4, toY = 895, toZ = gap ? -4996.0 : -5446.9;
+                if (caller.playerData.getDistrictId() != 1) return "Eye-line fixture requires Slums district1.";
+                if (caller.playerInstance.OrganizationID.getValue()[0] == 0) return "Eye-line fixture requires an organisation (use ?org 1).";
+                CombatManager.GetHandler(caller).LeaveOtherFights();
+                MissionStaging.Teleport(caller,fromX,fromY,fromZ);
+                byte yaw = MobAggro.YawTowards(fromX,fromZ,toX,toZ);
+                caller.playerInstance.YawInterval.setValue(yaw);
+                caller.messageQueue.addObjectMessage(ServerPackets.BuildSelfPositionHandoff(yaw,(float)fromX,(float)fromY,(float)fromZ,CombatHandler.CombatStartTime()),false);
+                var bot = DuelBot.Summon(caller,DuelBot.Mode.Pvp);
+                bot.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(toX,toY,toZ));
+                DelayedActions.AfterFor(bot,3,()=>Stealth.Begin(bot,Stealth.Defs[Stealth.SneakGrantAbility],0));
+                return "Combat depth " + command + ": facing the bot (yaw" + yaw + "); level0 Sneak bot starts in 3 seconds. " +
+                    EyeLineState(fromX,fromY,fromZ,toX,toY,toZ);
             }
             if (command == "stun")
             {
@@ -177,7 +200,28 @@ namespace hds
                 TimedEffects.RemoveParent(TimedEffects.ForPlayer(caller),1102); DuelBot.Dismiss(caller);
                 return "Combat depth fixture removed.";
             }
-            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | wound [1..99] | shieldstatus | specialdefense | sightgap | sightclear | off";
+            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | wound [1..99] | shieldstatus | specialdefense | sightgap | sightclear | eyeblock | eyegap | off";
+        }
+
+        /// <summary>
+        /// Loads the fixture's sectors now, so the first detection pass already has them, and reports what stealth
+        /// detection will decide (CombatSight.Check), with the eye line and floor path that lead there.
+        /// </summary>
+        private static string EyeLineState(double x, double y, double z, double tx, double ty, double tz)
+        {
+            string floor = NavMesh.HasSightPath(1, x, y, z, tx, ty, tz) ? "clear" : "blocked";
+            string state;
+            if (!ClientGeometry.Available) state = "Sight " + floor + ": no client geometry (MXO_INSTALL unset), floor path " + floor + ".";
+            else
+            {
+                bool? eye = ClientGeometry.Clear(1, x, y + CombatSight.EyeAbovePosition, z, tx, ty + CombatSight.EyeAbovePosition, tz, wait: true);
+                bool indoors = CombatSight.Indoors(1, x, y, z) || CombatSight.Indoors(1, tx, ty, tz);
+                string decided = CombatSight.Check(1, x, y, z, tx, ty, tz) == CombatSight.Result.Clear ? "clear" : "blocked";
+                state = "Sight " + decided + ": eye line " + (eye == true ? "clear" : eye == false ? "blocked" : "unknown") +
+                    ", floor path " + floor + (indoors && eye != false ? "; an end is indoors, where client geometry is not loaded, so the floor path decides." : ".");
+            }
+            Output.WriteDebugLog("[SIGHT] fixture " + state);
+            return state;
         }
     }
 }

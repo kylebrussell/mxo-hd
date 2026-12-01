@@ -826,7 +826,7 @@ namespace hds
                 double d = Math.Sqrt((ox - x) * (ox - x) + (oz - z) * (oz - z));
                 if (d > range || !MobAggro.SameFloor(oy, y) || !Enemy(client, other)) continue;
                 if (!InFrustum(ox, oz, other.playerInstance.YawInterval.getValue()[0], x, z)) continue;
-                if (!NavMesh.HasSightPath((ushort)client.playerData.getDistrictId(), ox, oy, oz, x, y, z)) continue;
+                if (!CombatSight.Line((ushort)client.playerData.getDistrictId(), ox, oy, oz, x, y, z)) continue;
                 yield return (other, d);
             }
         }
@@ -868,7 +868,7 @@ namespace hds
             double dx = ox - x, dz = oz - z;
             return dx * dx + dz * dz <= InvisibilityProximityUnits * InvisibilityProximityUnits &&
                 MobAggro.SameFloor(oy, y) && InFrustum(ox, oz, yaw, x, z) &&
-                NavMesh.HasSightPath(district, ox, oy, oz, x, y, z);
+                CombatSight.Line(district, ox, oy, oz, x, y, z);
         }
 
         /// <summary>Degrees between the observer's facing (its yaw byte) and the direction to the target, 0..180.</summary>
@@ -905,8 +905,13 @@ namespace hds
                     (range / 100).ToString("0") + "), " + off.ToString("0") + " deg off facing (yaw " + yaw + ")";
                 if (distance > range || !MobAggro.SameFloor(oy, y)) { Output.WriteDebugLog("[STEALTH] detect " + seen + ": out of range"); continue; }
                 if (!InFrustum(ox, oz, yaw, x, z)) { Output.WriteDebugLog("[STEALTH] detect " + seen + ": not facing (needs < 60)"); continue; }
-                if (!NavMesh.HasSightPath((ushort)client.playerData.getDistrictId(), ox, oy, oz, x, y, z))
-                { Output.WriteDebugLog("[STEALTH] detect " + seen + ": floor-mesh sight blocked"); continue; }
+                var sight = CombatSight.Check((ushort)client.playerData.getDistrictId(), ox, oy, oz, x, y, z);
+                if (sight != CombatSight.Result.Clear)
+                {
+                    Output.WriteDebugLog("[STEALTH] detect " + seen + (sight == CombatSight.Result.FloorBlocked
+                        ? ": floor-mesh sight blocked" : ": eye-line blocked by world geometry"));
+                    continue;
+                }
                 int sa = AwarenessOf(other), noise = NoiseOf(client);
                 bool fixtureRoll = AssassinDetectionQa.Allows(client, other, state.Def.Ability);
                 int roll = fixtureRoll ? AssassinDetectionQa.BoundaryRoll : Roll(random);
@@ -941,7 +946,7 @@ namespace hds
             foreach (var (mob, distance) in willing)
             {
                 if (distance > range || !InFrustum(mob.getXPos(), mob.getZPos(), (byte)mob.getRotation(), x, z)) continue;
-                if (!NavMesh.HasSightPath((ushort)client.playerData.getDistrictId(), mob.getXPos(), mob.getYPos(), mob.getZPos(), x, y, z)) continue;
+                if (!CombatSight.Line((ushort)client.playerData.getDistrictId(), mob.getXPos(), mob.getYPos(), mob.getZPos(), x, y, z)) continue;
                 if (SneakTest(AwarenessOf(mob), sl, NoiseOf(client), (float)distance, Roll(random)))
                 {
                     return !End(client, mob.getName() + " sees through the sneak", true, s.Generation);
