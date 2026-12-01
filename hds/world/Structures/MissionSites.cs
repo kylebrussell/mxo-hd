@@ -203,7 +203,7 @@ namespace hds
         /// </summary>
         public const int AdmissionCandidateBudget = 2000;
         /// <summary>Wall-clock cap for one choice's checks, in milliseconds: a backstop for a cold catalog, logged when hit.</summary>
-        public const long AdmissionTimeBudgetMs = 5000;
+        public const long AdmissionTimeBudgetMs = 15000;
 
         /// <summary>
         /// The admitted site, checked lazily: each tier's candidates in a random order, taking the first that passes, so the
