@@ -166,11 +166,13 @@ export class MailWindow {
     this.render();
   }
 
+  /** Why the compose window refused the last Send itself (the client's line), or null when it went to the server. */
+  refused: string | null = null;
   send() {
     const v = this.compose;
     if (!v || this.m.sending) return;
     const info = Math.max(0, Math.floor(Number(this.input(v, 'MAIL_new_msg_info_input').value.replace(/[^\d]/g, '') || 0)));
-    this.m.send({
+    this.refused = this.m.send({
       to: this.input(v, 'MAIL_new_msg_to_input').value, subject: this.input(v, 'MAIL_new_msg_subject_input').value,
       body: withQuoteMarkup(this.body?.value ?? '', this.quoted), info, slots: [...this.attached],
     }, { info: this.d.info(), dead: this.d.dead(), nearHardline: this.d.nearHardline(), ignores: (h) => this.d.ignores(h) });
@@ -234,7 +236,9 @@ export class MailWindow {
       const head = document.createElement('div'); head.className = 's8-head'; writeText(hud, head, 'Your items', colorOf(hud, 'Status_Headers', '#9cf')); rows.push(head);
       for (const it of bag) if (!this.attached.includes(it.slot)) {
         const n = this.d.named(it.goid);
-        rows.push(row(hud, `${n.name}${it.count > 1 ? ' ×' + it.count : ''}`, { icon: n.icon, title: n.description, color: colorOf(hud, 'Text_Disabled', '#aaa'), onclick: () => { this.attached.push(it.slot); this.render(); } }));
+        const r = row(hud, `${n.name}${it.count > 1 ? ' ×' + it.count : ''}`, { icon: n.icon, title: n.description, color: colorOf(hud, 'Text_Disabled', '#aaa'), onclick: () => { this.attached.push(it.slot); this.render(); } });
+        r.dataset.slot = String(it.slot);
+        rows.push(r);
       }
     }
     att.replaceChildren(...rows);
