@@ -170,7 +170,8 @@ namespace hds
             if (update == null) return "Select a living ordinary NPC first.";
             Store.world?.SendViewUpdateDataToClientsWhoHasMobSpawned(update, mob);
             Hit(mob, TimeUtils.GetSimTimeSeconds());
-            string report = FormattableString.Invariant($"Combat depth wound {mob.getName()} HP {mob.getHealthC()}/{max}.");
+            string report = FormattableString.Invariant(
+                $"Combat depth wound {mob.getName()} HP {mob.getHealthC()}/{max}. Expect +{max * FractionPerSecond * FightFactor:0.#}/s for {RecentHitSeconds:0} s, then +{max * FractionPerSecond:0.#}/s out of a fight.");
             Output.WriteDebugLog("[MOB-REGEN] " + report);
             return report;
         }

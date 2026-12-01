@@ -122,4 +122,11 @@ public class MobHealthRegenTests
         Assert.Null(mob.Regenerate(1000, 1020)); // health moved since the step was computed
         Assert.Equal(1010, mob.getHealthC());
     }
+
+    [Fact]
+    public void NativeQaRunsWithRegenerationOnWhileHeadlessDefaultsOff()
+    {
+        Assert.Equal("1", NativeQa.NativeQaFixturePlan.EnvironmentFor("styles")["MXO_NPC_REGEN"]);
+        Assert.Equal("1", NativeQa.NativeQaFixturePlan.EnvironmentFor("")["MXO_NPC_REGEN"]);
+    }
 }
