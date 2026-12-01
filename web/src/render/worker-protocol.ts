@@ -34,7 +34,7 @@ export interface WorldOpen {
 
 export type ToWorker =
   /** `pace`: what drives the worker's frames (docs/RENDER-WORKER.md "Frame pacing"); 'raf' unless asked otherwise. */
-  | { type: 'init'; canvas: OffscreenCanvas; settings: RenderSettings; bc: boolean; size: [number, number]; slow?: number; pace?: FramePace }
+  | { type: 'init'; canvas: OffscreenCanvas; settings: RenderSettings; bc: boolean; size: [number, number]; slow?: number; pace?: FramePace; latch?: number }
   | { type: 'install'; source: InstallSource; workers?: number; derived?: string; urgentBelow?: number }
   | { type: 'settings'; settings: RenderSettings }
   | { type: 'size'; size: [number, number] }
@@ -77,6 +77,8 @@ export interface FrameReport {
   sentAt: number;
   /** The frame drew a camera not drawn before (with 'raf' pacing the worker also draws the last one again). */
   fresh: boolean;
+  /** 'raf' pacing: frames drawn, vblanks where the late latch waited, and waits that got the fresh camera (cumulative). */
+  latch?: { frames: number; waited: number; caught: number };
   world?: { id: number; stats: WorldStats; readyTrace: unknown; night: boolean };
   avatars?: AvatarReport;
   objects?: ObjectsReport;
@@ -86,7 +88,7 @@ export interface FrameReport {
 }
 
 export type FromWorker =
-  | { type: 'ready'; supportsBC: boolean; adapter: AdapterFacts; pace: FramePace }
+  | { type: 'ready'; supportsBC: boolean; adapter: AdapterFacts; pace: FramePace; latch: number }
   | { type: 'installed' }
   | { type: 'worldOpened'; id: number }
   | { type: 'worldFailed'; id: number; error: string }

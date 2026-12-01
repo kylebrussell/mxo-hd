@@ -26,7 +26,7 @@ const parts = () => ({ objects: 0, streaming: 0, combat: 0, render: 0, occlusion
 describe('render worker backend (page side)', () => {
   it("with 'raf' pacing every frame's camera goes at once (the worker draws the newest on its own clock)", () => {
     const { b, sent, receive, report } = setup();
-    receive({ type: 'ready', supportsBC: true, adapter: { vendor: '', architecture: '', description: '', fallback: false }, pace: 'raf' });
+    receive({ type: 'ready', supportsBC: true, adapter: { vendor: '', architecture: '', description: '', fallback: false }, pace: 'raf', latch: 4 });
     expect(b.pace).toBe('raf');
     b.frame({ cam: cam(1), now: 0, dt: 0.016 }, parts());
     b.frame({ cam: cam(2), now: 1, dt: 0.016 }, parts());
