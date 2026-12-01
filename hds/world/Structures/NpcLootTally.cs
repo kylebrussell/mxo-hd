@@ -83,6 +83,28 @@ namespace hds
             }
         }
 
+        public const int MaxLoadedItems = 8;
+
+        /// <summary>
+        /// Dev only (?lootitems goid ...): the open corpse window gets exactly these plain items (instance byte 0), up to
+        /// eight known GOB items, re-presented the ordinary way. Info stays as rolled. Used to check Take All's 81 89 /
+        /// 81 8a loot lines with a chosen mix of items that fit, items that do not, and a singleton already held.
+        /// </summary>
+        public static void LoadItems(WorldClient client, IEnumerable<string> arguments)
+        {
+            var items = new List<uint>();
+            foreach (string argument in arguments)
+                if (uint.TryParse(argument, out uint goid) && LootGear.IsKnown(goid) && items.Count < MaxLoadedItems) items.Add(goid);
+            var packets = new ServerPackets();
+            bool shown = items.Count > 0 && NpcLoot.ReplaceCurrentCorpseItems(client, items, items.Select(_ => (byte)0));
+            packets.sendSystemChatMessage(client, items.Count == 0
+                ? $"Use ?lootitems <goid> [goid ...] with up to {MaxLoadedItems} known items."
+                : shown ? $"Put {items.Count} items into your open corpse window: " + string.Join(", ", items.Select(LootGear.NameOf)) + "."
+                : "Kill an NPC and run ?lootitems while its corpse window is open.", "BROADCAST");
+            Output.WriteDebugLog($"[LOOT-ITEMS] char={client.playerData.getCharID()} items={string.Join(",", items)} shown={shown}");
+            client.FlushQueue();
+        }
+
         /// <summary>Runs ?lootroll for a player: chat tally, then up to four rolled gear items in the current corpse.</summary>
         public static void Run(WorldClient client, int corpses, ushort level)
         {

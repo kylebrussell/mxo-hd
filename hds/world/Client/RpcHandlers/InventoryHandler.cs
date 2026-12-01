@@ -162,8 +162,9 @@ namespace hds
         /// </summary>
         public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type) => AddItem(client, itemID, type, 0);
 
-        /// <summary>Adds one item; a non-zero <paramref name="purity"/> descriptor (loot gear) never stacks and is stored.</summary>
-        public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type, UInt32 purity)
+        /// <summary>Adds one item; a non-zero <paramref name="purity"/> descriptor (loot gear) never stacks and is stored.
+        /// A caller that answers a refusal itself (Take All's 81 8a) passes <paramref name="reportRefusal"/> false.</summary>
+        public static UInt16 AddItem(WorldClient client, UInt32 itemID, UInt16 type, UInt32 purity, bool reportRefusal = true)
         {
             UInt32 charId = client.playerData.getCharID();
             ServerPackets pak = new ServerPackets();
@@ -171,7 +172,7 @@ namespace hds
             if (ItemRules.IsSingleton(itemID) &&
                 Store.dbManager.WorldDbHandler.GetInventoryItems(charId).Any(item => item.Goid == itemID))
             {
-                pak.sendSystemChatMessage(client, ItemRules.AlreadyHaveSingleton, "BROADCAST");
+                if (reportRefusal) pak.sendSystemChatMessage(client, ItemRules.AlreadyHaveSingleton, "BROADCAST");
                 Output.WriteDebugLog("[INVENTORY] Singleton " + itemID + " refused: already owned");
                 return 0;
             }
@@ -194,7 +195,7 @@ namespace hds
             UInt16 freeSlot = Store.dbManager.WorldDbHandler.GetFirstNewSlot();
             if (freeSlot == 0)
             {
-                pak.sendSystemChatMessage(client, "Your inventory is full.", "BROADCAST");
+                if (reportRefusal) pak.sendSystemChatMessage(client, "Your inventory is full.", "BROADCAST");
                 Output.WriteDebugLog("[INVENTORY] No free bag slot for item " + itemID);
                 return 0;
             }

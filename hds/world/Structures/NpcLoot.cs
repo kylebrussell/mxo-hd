@@ -379,7 +379,11 @@ namespace hds
                         claimed.Add((new byte[] { 0, 0, 0, 0x08 }, corpse.MissionItem));
                         corpse.MissionItem = 0;
                     }
-                    packets.SendLootAccepted(client, claimed.ToArray());
+                    client.messageQueue.addRpcMessage(ServerPackets.BuildLootAccepted(claimed.ToArray()));
+                    foreach (byte[] line in ServerPackets.BuildLootAnnouncements(client.playerData.getCharID(),
+                                 claimed.Select(c => c.Item), corpse.Items))
+                        client.messageQueue.addRpcMessage(line);
+                    client.FlushQueue();
                     if (corpse.Items.Count == 0 && corpse.MissionItem == 0) emptied = corpse.Source;
                 }
             }
@@ -430,10 +434,9 @@ namespace hds
             }
             for (int i = result.Items.Length - 1; i >= 0; i--)
                 corpse.RemoveItemAt(result.Items[i].Index);
-            if (corpse.Items.Count > 0)
-                replies.Add(ServerPackets.BuildSystemChatMessage(corpse.Items.Any(ItemRules.IsSingleton) ? ItemRules.AlreadyHaveSingleton
-                    : "Your inventory is full. The remaining items were kept.", "BROADCAST"));
             replies.Add(ServerPackets.BuildLootAccepted(claimed));
+            // Rows that did not fit (or a singleton already owned) stay in the corpse; the client words each 81 8a itself.
+            replies.AddRange(ServerPackets.BuildLootAnnouncements(publication.Character, claimed.Select(c => c.Item), corpse.Items));
             Output.WriteDebugLog($"[LOOT] Take All committed char={publication.Character} items={claimed.Length} info={corpse.Info}");
             corpse.Info = 0;
             if (publication.PublishPurchase(client, result.Cash, replies.ToArray())) client.FlushQueue();
@@ -482,6 +485,7 @@ namespace hds
                 if (client.playerData.loot.Replacement != null) return true;
                 NpcLootCache.Corpse corpse = client.playerData.loot.Current;
                 var claimed = new List<(byte[] Data, UInt32 Item)>();
+                var leftBehind = new List<UInt32>();
                 if (corpse != null)
                 {
                     bool missionRow = (instanceData >> 24) == 0x08;
@@ -502,13 +506,18 @@ namespace hds
                             corpse.RemoveItemAt(index);
                             claimed.Add((TakenData(instance), goid));
                         }
+                        else if (index >= 0) leftBehind.Add(goid);
                     }
                     if (claimed.Count > 0 && corpse.Items.Count == 0 && corpse.MissionItem == 0 && corpse.Info == 0)
                         emptied = corpse.Source;
                 }
                 Output.WriteDebugLog("[LOOT] Take one " + goid + " instance " + instanceData.ToString("x8") + ": " +
                                      (claimed.Count > 0 ? "granted" : "not granted"));
-                new ServerPackets().SendLootAccepted(client, claimed.ToArray());
+                client.messageQueue.addRpcMessage(ServerPackets.BuildLootAccepted(claimed.ToArray()));
+                foreach (byte[] line in ServerPackets.BuildLootAnnouncements(client.playerData.getCharID(),
+                             claimed.Select(c => c.Item), leftBehind))
+                    client.messageQueue.addRpcMessage(line);
+                client.FlushQueue();
             }
             if (emptied != null) TutorialMission.Of(client)?.OnCorpseLooted(emptied);
             return true;
@@ -526,7 +535,8 @@ namespace hds
             // Existing inventory policy stacks Code Bits/pills and refuses a full bag. A rolled instance byte (purity and
             // stability) is the item's descriptor type; otherwise the retail tutorial's weapon descriptor 0x10 for a gun.
             UInt16 type = instance != 0 ? instance : RangedWeapons.GetStats(goid) != null ? (UInt16)0x10 : (UInt16)0;
-            UInt16 slot = InventoryHandler.AddItem(client, goid, type, (uint)instance << 24);
+            // The caller answers a refusal with 81 8a, which the client words itself (no room, or a singleton already held).
+            UInt16 slot = InventoryHandler.AddItem(client, goid, type, (uint)instance << 24, reportRefusal: false);
             Output.WriteDebugLog("[LOOT] Item " + goid + " into slot " + slot);
             return slot != 0;
         }

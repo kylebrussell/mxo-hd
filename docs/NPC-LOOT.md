@@ -79,6 +79,10 @@ Every family is rolled independently at its share of the retail corpses. **All c
 - The stat-bearing `Armor_` / `Shield_` clothing variants and named or `E1_` / `E2_` guns, which have no level data to place them.
 - Mission corpses keep their scripted drops.
 
+## Loot lines
+
+Take All prints "You received X." per taken item and "You would have received X but ..." per item left behind, from the server's `81 89` and `81 8a`. See [LOOT-ANNOUNCEMENTS.md](LOOT-ANNOUNCEMENTS.md).
+
 ## QA
 
 - **`?lootroll [corpses] [level]`.** Needs `MXO_DEV_COMMANDS=1`; the defaults are 20 corpses at the player's level. It rolls corpses with the live rules and prints the tally in chat: families, Code Bit tiers, gear purity and stability, and a few gear lines. If a corpse window is open, it also loads up to four sample gear items into it. The window is re-presented the ordinary way: `81 1a`, then the client's `81 1a` echo, then the new `81 19`.

@@ -59,6 +59,7 @@ namespace hds
         public static IReadOnlyList<uint> Clothing => objects.Value.Clothing;
         public static IReadOnlyList<uint> Tools => tools.Value;
         public static string NameOf(uint goid) => objects.Value.Names.TryGetValue(goid, out var name) ? name : goid.ToString();
+        public static bool IsKnown(uint goid) => objects.Value.Names.ContainsKey(goid);
 
         /// <summary>The base gun series a player can wield at the NPC's level, from the top ten levels of what is eligible.
         /// Server choice: retail showed Revolver0 (level 0) from a level-1 NPC and level-45 guns from level-79 NPCs.</summary>
