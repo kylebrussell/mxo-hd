@@ -5,7 +5,8 @@
  *   const parity = mountParity({ client, hud, store, metr: () => net.metr, log });
  *   parity.destroy();   // with the HUD
  *
- * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts).
+ * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts), the marketplace
+ * (./market-*.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -24,6 +25,10 @@ import { CollectorModel } from './collector-model';
 import { CollectorWindow, COLLECTOR_LAYOUT } from './collector-window';
 import { MailModel } from './mail-model';
 import { MailWindow, MAIL_LAYOUTS } from './mail-window';
+import { MarketModel } from './market-model';
+import { MarketWindow, MARKET_LAYOUTS } from './market-window';
+import { ItemCategories } from './market-categories';
+import { GOB_PACK } from '../install/gob';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -133,6 +138,24 @@ export function mountParity(o: ParityOptions) {
   });
   offs.push(hud.core.onChange(() => mailWin.render()));
 
+  // ---- the marketplace: a hardline booth's (or the Loading Area's) Marketplace opens it
+  const bag = () => [...state.inventory.values()].filter((i) => i.slot >= 1 && i.slot <= 96).sort((a, b) => a.slot - b.slot);
+  const market = new MarketModel({
+    send: (b, note) => rpc(b, note), sys, changed: () => { void marketWin.sync(); },
+    freeSlot: () => { const used = new Set(bag().map((i) => i.slot)); for (let s = 1; s <= 96; s++) if (!used.has(s)) return s; return -1; },
+  });
+  let categories: Promise<ItemCategories | null> | null = null;
+  const marketLayouts = { frame: layoutByRid(store, MARKET_LAYOUTS.frame), buy: layoutByRid(store, MARKET_LAYOUTS.buy), sell: layoutByRid(store, MARKET_LAYOUTS.sell), dialog: layoutByRid(store, MARKET_LAYOUTS.dialog) };
+  const marketWin = new MarketWindow(host, market, {
+    layout: (k) => marketLayouts[k](), named: (goid) => hud.core.named('item', goid), bag, info: () => state.info,
+    category: async (goid) => {
+      categories ??= (async () => { const s = store(); return s && data.gob ? new ItemCategories(await s.fs.open(GOB_PACK), data.gob) : null; })().catch(() => null);
+      return (await categories)?.of(goid) ?? 0;
+    },
+    icon: async (rid) => (await host.ctx().art.load(rid).catch(() => undefined))?.url,
+  });
+  offs.push(hud.core.onChange(() => marketWin.render()));
+
   // E on a subway car (goid 6568, a server view): 80 c7 <view> <spawn> 02 00, and the server opens the map.
   offs.push(registerUsables(() => [...state.entities.values()]
     .filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
@@ -140,24 +163,27 @@ export function mountParity(o: ParityOptions) {
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
 
   // ---- server records
-  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b)) subway.onRpc(b); };
+  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); }));
+  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); }));
 
   const api = {
     subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
+    market, marketWin,
+    /** A booth's or the Loading Area's Marketplace. */
+    openMarket() { void marketWin.open(); },
     /** Subway cars the server shows near a point, nearest first (for tests). */
     subwayCars(near: readonly number[]) {
       return [...state.entities.values()].filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;

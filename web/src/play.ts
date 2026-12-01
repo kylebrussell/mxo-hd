@@ -1359,6 +1359,7 @@ async function openBooth(o: StaticObject) {
     jackOut: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.jackOut)),
     loadingArea: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.exitToLoadingArea)),
     upload: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.upload)),
+    marketplace: () => parity?.openMarket(), // [parity]
   });
   return boothAt;
 }
@@ -1407,7 +1408,7 @@ async function loadLoadingArea(w: LoadWorld) {
     panel.picker('Loading Area: choose a hardline', await pickerDistricts(), (logical, hardline) => {
       panel.hide();
       session.leaveLoadingArea({ logical, hardline });
-    }, { closable: false, current: session.synced?.logical ?? 1 });
+    }, { closable: false, current: session.synced?.logical ?? 1, extra: [{ label: 'Marketplace', f: () => parity?.openMarket() }] }); // [parity] marketplace
   })();
 }
 

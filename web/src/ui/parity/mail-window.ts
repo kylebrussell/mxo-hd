@@ -13,7 +13,7 @@ import type { InventoryEntry } from '../../net/margin';
 import * as M from '../../net/mail';
 import { Win, colorOf, row, writeText, type WinHost } from '../s8social/win';
 import { layoutTextures, renderUia, type UiaView } from '../uia/render';
-import { MAX_ATTACHMENTS, quote, type MailModel } from './mail-model';
+import { MAX_ATTACHMENTS, quote, stripMarkup, withQuoteMarkup, type MailModel } from './mail-model';
 import type { Named } from '../data';
 
 export const MAIL_LAYOUTS = {
@@ -52,6 +52,8 @@ export class MailWindow {
   compose: UiaView | null = null;
   private body: HTMLTextAreaElement | null = null;
   attached: number[] = [];
+  /** The quoted block of a reply or forward, as shown (no markup) and as it is sent. */
+  private quoted: { plain: string; marked: string } | null = null;
   private sort: { key: Sort; desc: boolean } = { key: 'date', desc: true };
   constructor(private host: WinHost, private m: MailModel, private d: MailWindowDeps) {
     m.onSent = (ok) => { if (ok && this.mode === 'compose') { this.clearCompose(); this.showInbox(); } };
@@ -111,7 +113,9 @@ export class MailWindow {
     if (fill) {
       this.input(v, 'MAIL_new_msg_to_input').value = fill.to;
       this.input(v, 'MAIL_new_msg_subject_input').value = fill.subject;
-      this.body!.value = fill.body;
+      const plain = stripMarkup(fill.body);
+      this.quoted = { plain, marked: fill.body };
+      this.body!.value = plain;
       this.body!.setSelectionRange(0, 0);
     }
     this.render();
@@ -153,6 +157,7 @@ export class MailWindow {
   }
 
   clearCompose() {
+    this.quoted = null;
     const v = this.compose;
     this.attached = [];
     if (!v) return;
@@ -167,7 +172,7 @@ export class MailWindow {
     const info = Math.max(0, Math.floor(Number(this.input(v, 'MAIL_new_msg_info_input').value.replace(/[^\d]/g, '') || 0)));
     this.m.send({
       to: this.input(v, 'MAIL_new_msg_to_input').value, subject: this.input(v, 'MAIL_new_msg_subject_input').value,
-      body: this.body?.value ?? '', info, slots: [...this.attached],
+      body: withQuoteMarkup(this.body?.value ?? '', this.quoted), info, slots: [...this.attached],
     }, { info: this.d.info(), dead: this.d.dead(), nearHardline: this.d.nearHardline(), ignores: (h) => this.d.ignores(h) });
     this.render();
   }

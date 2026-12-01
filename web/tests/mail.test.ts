@@ -168,3 +168,19 @@ describe('mail model', () => {
     expect(quote(msg, 'WebRunner', 'forward')).toMatchObject({ to: '', subject: 'FWD: Hello' });
   });
 });
+
+describe('quoted replies in the compose box', () => {
+  it('show the quote without markup and send it with its markup', async () => {
+    const { stripMarkup, withQuoteMarkup } = await import('../src/ui/parity/mail-model');
+    const msg: M.MailMessage = { id: 1, sender: SENDER, folder: '', category: 'PLAYER', sentTime: 0, status: 3, subject: 'Hello', body: 'Old {c:ff0000}red{/c}', items: [] };
+    const q = quote(msg, 'WebRunner', 'reply');
+    const plain = stripMarkup(q.body);
+    expect(plain).not.toMatch(/\{\/?[ic]/);
+    expect(plain).toMatch(/^\n\n-+\nFrom: MailBot\n[\s\S]*Old red$/);
+    const quoted = { plain, marked: q.body };
+    expect(withQuoteMarkup('Thanks!' + plain, quoted)).toBe('Thanks!' + q.body);
+    // Edited inside the quote: sent as typed.
+    expect(withQuoteMarkup('Thanks!' + plain.replace('Old', 'New'), quoted)).toBe('Thanks!' + plain.replace('Old', 'New'));
+    expect(withQuoteMarkup('Just text', null)).toBe('Just text');
+  });
+});

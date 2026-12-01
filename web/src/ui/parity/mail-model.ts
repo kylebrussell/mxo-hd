@@ -183,6 +183,16 @@ export class MailModel {
   }
 }
 
+/** The client's text markup ({i} … {/i}, {c:RRGGBB} … {/c}, {b} …): a plain text box shows the text without it. */
+export const stripMarkup = (s: string) => s.replace(/\{\/?[a-z]+(?::[^{}]*)?\}/gi, '');
+/**
+ * The body to send from what the compose box holds: when the quoted block (shown without its markup) is still at the
+ * end, unchanged, it goes back in with its markup, so the recipient sees the quote in italics as the stock client's.
+ */
+export function withQuoteMarkup(text: string, quote: { plain: string; marked: string } | null): string {
+  return quote && quote.plain && text.endsWith(quote.plain) ? text.slice(0, text.length - quote.plain.length) + quote.marked : text;
+}
+
 /** A reply's or forward's subject and quoted body, as the stock compose window fills them (client.dll 0x87776e…). */
 export function quote(m: M.MailMessage, me: string, kind: 'reply' | 'forward'): { to: string; subject: string; body: string } {
   const sent = new Date(m.sentTime * 1000).toUTCString();
