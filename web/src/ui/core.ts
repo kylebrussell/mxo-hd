@@ -26,6 +26,8 @@ export interface HudGame {
   yaw(): number;
   /** The opponent in an observed two-person interlock, when the server has supplied both fighters. */
   opponent?(view: number): number | undefined;
+  /** A view's ConditionStateFlags as the world's view parser has them (its updates carry them with the state part). */
+  conditions?(view: number): number | undefined;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */

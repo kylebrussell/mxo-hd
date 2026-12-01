@@ -82,6 +82,7 @@ import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mountParity, type ParityMount } from './ui/parity/mount'; // [parity]
 import { parityE2e } from './ui/parity/e2e'; // [parity]
 import { pvpE2e } from './ui/s8social/pvp-e2e'; // [s8social]
+import { conditionsE2e } from './ui/uia/conditions-e2e';
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
 import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
@@ -523,7 +524,8 @@ function remountHud() {
   let open!: () => void;
   hudGate = params.get('hudlate') === '0' ? null : { promise: new Promise<void>((r) => { open = r; }), open: () => open() };
   gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return gfx?.settings; }, chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain),
-    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } }, { viewAfter: hudGate?.promise });
+    opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; },
+    conditions: (view) => attrUint(world.entities.get(view)?.attrs.ConditionStateFlags) }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -1897,6 +1899,7 @@ async function e2e() {
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
     if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
+    if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons
     if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();

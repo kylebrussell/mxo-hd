@@ -14,6 +14,8 @@ export type EntityKind = 'player' | 'npc' | 'object';
 export interface Entity {
   view: number; spawn: number; goid: number; kind: EntityKind; name: string;
   level?: number; health?: number; maxHealth?: number; isDead?: boolean; pos: V3 | null; seen: number; moved?: number;
+  /** The view's ConditionStateFlags (the target window's condition icons, src/ui/uia/conditions.ts). */
+  conditions?: number;
   attrs: Record<string, string>;
 }
 export interface ChatEntry { at: number; line: G.ChatLine; mine?: boolean }
@@ -139,6 +141,7 @@ export class HudState {
     this.entities.set(e.view, {
       view: e.view, spawn: e.spawn, goid: e.goid, kind, name: e.name ?? hexAttrText(a.CharacterName) ?? `goid ${e.goid}`,
       level: hexAttrUint(a.Level), health: hexAttrUint(a.Health), maxHealth: hexAttrUint(a.MaxHealth), isDead: hexAttrUint(a.IsDead) === 1,
+      conditions: hexAttrUint(a.ConditionStateFlags),
       pos: parsePosition(a.Position), seen: performance.now(), attrs: a,
     });
   }
@@ -155,9 +158,9 @@ export class HudState {
     s.isMax = n('InnerStrengthMax', 65000) ?? s.isMax;
     s.health = n('Health', 65000) ?? s.health;
     s.maxHealth = n('MaxHealth', 65000) || s.maxHealth;
-    const flags = attrUint(attrs.ConditionStateFlags), pvpBefore = s.pvp;
+    const flags = attrUint(attrs.ConditionStateFlags), pvpBefore = s.pvp, condBefore = s.conditions;
     if (flags !== undefined) this.setConditions(flags, true);
-    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before || s.pvp !== pvpBefore) this.changed();
+    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before || s.pvp !== pvpBefore || s.conditions !== condBefore) this.changed();
   }
 
   onView(section: Uint8Array) {
@@ -192,6 +195,7 @@ export class HudState {
         en.level = attrUint(u.values.get('Level')) ?? en.level;
         const dead = attrUint(u.values.get('IsDead'));
         if (dead !== undefined) en.isDead = dead === 1;
+        en.conditions = attrUint(u.values.get('ConditionStateFlags')) ?? en.conditions;
       }
       const moves = findStateUpdates(section, view);
       const last = moves[moves.length - 1];

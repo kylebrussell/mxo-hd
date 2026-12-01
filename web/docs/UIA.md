@@ -215,8 +215,8 @@ hud.html + src/hud-preview.ts   dev page: the HUD over the install with syntheti
 
 | Panel | Layout (root) | Bound widgets |
 |---|---|---|
-| Vitals | Player.uia (`Player_Window`) | Name, level, the two-part health and IS bars (filled/empty halves resized to the value), and Respawn on death. The numbers show on hover; retail shows the bars alone. **Experience:** `Exp_1..10` light one per tenth of the level, and `Player_Progress_Experience` fills within the tenth. Both come from the `80 e5` total exp and the level thresholds of `PlayerProgression.cs` (`src/ui/social.ts`) |
-| Target | Target.uia (`Target_Window` and the three chevrons, top-left as in retail) | Name (two lines), level, health `Progress`, nearby list (Tab / click). **Chevrons:** 1–3 from the NPC's `NPCRank` view attribute (the server sends 1 for mobs) |
+| Vitals | Player.uia (`Player_Window`) | Name, level, the two-part health and IS bars (filled/empty halves resized to the value), and Respawn on death. The numbers show on hover; retail shows the bars alone. **Experience:** `Exp_1..10` light one per tenth of the level, and `Player_Progress_Experience` fills within the tenth. Both come from the `80 e5` total exp and the level thresholds of `PlayerProgression.cs` (`src/ui/social.ts`). **Conditions:** `BuffHud_CondFlag_List` under the window shows one state icon per own ConditionStateFlags bit (`src/ui/uia/conditions.ts`: client.dll's ST_* bits paired with `resource/interface/icons/states/*.txa`; PvP, stealth, crash and event-slot bits have none) |
+| Target | Target.uia (`Target_Window` and the three chevrons, top-left as in retail) | Name (two lines), level, health `Progress`, nearby list (Tab / click). **Chevrons:** 1–3 from the NPC's `NPCRank` view attribute (the server sends 1 for mobs). **Conditions:** `Target_CondFlag_List` shows the target's ConditionStateFlags the same way (from the world's view parser: the server sends them with a view's state part); the nearby list sits below it |
 | Ability bar | ToolBar.uia (`ToolBar_Background`, both rows) | `Button_Item1..10` and `_alt` hold the loaded abilities by slot, ten per pane. Previous/Next step the pane (`Text_ToolBar_Pane` 1–10); the second row shows the next pane. Icons come from the GOB; click to cast (`80 b9`); cooldown digits; 1–0 cast from the first row. Empty slots show the client's scanline flip-book |
 | Cast bar | Casting.uia | `Casting_Bar` fill and `Casting_Text` while `80 ac` runs |
 | Chat | Chat_Text.uia (`Chat_Window_Main`, the retail chat); Chat_Toolbar.uia when minimised | Title "System / {channel}". System lines go in `Chat_SystemList_Anchor` and chat in `Chat_List_Anchor`; the Chat_Streams setting picks each stream's list. The "Area>" prompt shows the send channel; `/team`, `/crew`, `/faction` and `/area` switch it. The layout's sliders scroll the lists. The window resizes by its `RzBR` grip, and its children follow their SnapTo corners. Team invites and broadcasts show in `Chat_Popup_BG`. Minimised, `ChatToolbar_FXChat` pulses on new lines |
@@ -264,7 +264,7 @@ Everything is saved per browser in localStorage (`mxo-web.hud.v1`, `src/ui/prefs
   - the font sizes;
   - `skin.text(el, text, {color, size, wrap, shadow})`, which writes text in the client's bitmap font. It's new and optional; it falls back to plain text when the fonts are off.
 - `hud.onViewChange` reports the swap.
-- `BuffsHud.uia` (`BuffHud_List`) and `Player.uia`'s `BuffHud_CondFlag_List` are the client's own buff-bar slots, ready to bind.
+- `BuffsHud.uia` (`BuffHud_List`) is the client's own buff-bar slot (the combat buff bar sits at its rect); `Player.uia`'s `BuffHud_CondFlag_List` and `Target.uia`'s `Target_CondFlag_List` show conditions (`?e2e=conditions`).
 
 ## Evidence (live, disposable server `mxotest_web8_*`, 2026-11-25)
 
