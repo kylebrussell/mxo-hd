@@ -204,6 +204,12 @@ namespace hds
         public const int AdmissionCandidateBudget = 2000;
         /// <summary>Wall-clock cap for one choice's checks, in milliseconds: a backstop for a cold catalog, logged when hit.</summary>
         public const long AdmissionTimeBudgetMs = 15000;
+        /// <summary>
+        /// Candidates checked at once. A cold check (the interior's NAV region) costs about 100 ms, and an unlucky choice
+        /// checked 99 one by one in 10.4 s (merovingian-chapter-samples), longer than a client waits for an accept. The checks
+        /// are independent and their caches already serve the mission tick and packet threads at once.
+        /// </summary>
+        internal static int CheckBatch = Math.Max(1, Math.Min(8, Environment.ProcessorCount / 2));
 
         /// <summary>
         /// The admitted site, checked lazily: each tier's candidates in a random order, taking the first that passes, so the
@@ -223,6 +229,32 @@ namespace hds
             MissionSite chosen = null;
             string tier = "none";
             bool Budget() => checks < AdmissionCandidateBudget && clock.ElapsedMilliseconds < AdmissionTimeBudgetMs;
+            // The first candidate in this order that passes, as a one-by-one walk would find it. Candidates are checked a
+            // batch at a time in parallel (CheckBatch); the pick is the batch's earliest pass, so the answer is the same.
+            // accept: a candidate taken without the check (the nearest window's own nearest site).
+            // Batches grow 1, 2, 4... up to CheckBatch, so a walk whose first candidate passes still checks only that one.
+            MissionSite FirstPassing(List<MissionSite> order, Func<MissionSite, bool> accept = null)
+            {
+                int size = 1;
+                for (int start = 0; start < order.Count;)
+                {
+                    if (!Budget()) { exhausted = true; return null; }
+                    int n = Math.Min(Math.Min(Math.Min(size, CheckBatch), order.Count - start), AdmissionCandidateBudget - checks);
+                    size = Math.Min(size * 2, Math.Max(1, CheckBatch));
+                    var batch = order.GetRange(start, n);
+                    var passed = new bool[n];
+                    bool Check(int i) => passed[i] = accept?.Invoke(batch[i]) == true || admissible(batch[i]);
+                    if (n == 1) Check(0);
+                    else System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = n }, i => Check(i));
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (accept?.Invoke(batch[i]) != true) { checkedSites.Add(batch[i]); checks++; }
+                        if (passed[i]) return batch[i];
+                    }
+                    start += n;
+                }
+                return null;
+            }
             MissionSite FirstAdmitted(IEnumerable<(MissionSite site, double distance)> candidates)
             {
                 var order = candidates.Select(c => c.site).Where(c => !checkedSites.Contains(c)).ToList();
@@ -231,14 +263,7 @@ namespace hds
                     int j = rng.Next(i + 1);
                     (order[i], order[j]) = (order[j], order[i]);
                 }
-                foreach (var site in order)
-                {
-                    if (!Budget()) { exhausted = true; return null; }
-                    checkedSites.Add(site);
-                    checks++;
-                    if (admissible(site)) return site;
-                }
-                return null;
+                return FirstPassing(order);
             }
             chosen = FirstAdmitted(fitting.Where(f => inBand(f) && inHoods(f)));
             if (chosen != null) tier = "band+neighbourhood";
@@ -247,16 +272,9 @@ namespace hds
             {
                 // Nearest to retail's distance: the closest admitted candidate fixes a window 2000 wider; the pick is the first
                 // admitted one in a random order over that window, so only the window's own candidates are checked.
-                MissionSite nearest = null;
-                double best = 0;
-                foreach (var candidate in fitting.OrderBy(f => Math.Abs(f.distance - TargetDistance)))
-                {
-                    if (checkedSites.Contains(candidate.site)) continue;
-                    if (!Budget()) { exhausted = true; break; }
-                    checkedSites.Add(candidate.site);
-                    checks++;
-                    if (admissible(candidate.site)) { nearest = candidate.site; best = Math.Abs(candidate.distance - TargetDistance); break; }
-                }
+                var byDistance = fitting.Where(f => !checkedSites.Contains(f.site)).OrderBy(f => Math.Abs(f.distance - TargetDistance)).ToList();
+                MissionSite nearest = FirstPassing(byDistance.Select(f => f.site).ToList());
+                double best = nearest == null ? 0 : Math.Abs(byDistance.First(f => f.site == nearest).distance - TargetDistance);
                 if (nearest != null)
                 {
                     var window = fitting.Where(f => Math.Abs(f.distance - TargetDistance) <= best + 2000 &&
@@ -266,20 +284,16 @@ namespace hds
                         int k = rng.Next(i + 1);
                         (window[i], window[k]) = (window[k], window[i]);
                     }
-                    foreach (var site in window)
-                    {
-                        if (site == nearest) { chosen = nearest; break; }
-                        if (!Budget()) { chosen = nearest; break; }
-                        checkedSites.Add(site);
-                        checks++;
-                        if (admissible(site)) { chosen = site; break; }
-                    }
+                    // The walk stops at the nearest site itself (taken unchecked) or the first that passes before it
+                    bool before = exhausted;
+                    chosen = FirstPassing(window, site => site == nearest);
+                    exhausted = before;
                     chosen ??= nearest;
                     tier = "nearest";
                 }
             }
             Output.WriteDebugLog("[MISSION] Site choice (" + wanted + "): checked " + checks + " of " + fitting.Count + " candidates in " +
-                clock.ElapsedMilliseconds + " ms, " + (chosen == null ? (exhausted ? "budget exhausted, none admitted" : "none admitted")
+                clock.ElapsedMilliseconds + " ms (" + CheckBatch + " at once), " + (chosen == null ? (exhausted ? "budget exhausted, none admitted" : "none admitted")
                 : "chose " + tier + " " + chosen.neighbourhood + " (" + chosen.CentreX + "," + chosen.floorY + "," + chosen.CentreZ + ")"));
             return chosen;
         }

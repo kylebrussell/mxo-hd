@@ -164,20 +164,38 @@ namespace hds
         private static string Hash(object value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value))));
         private static ReadOnlyCollection<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());
         private static bool Finite(params double[] values) => values.All(double.IsFinite);
+        // The common arities without the params array (called per vertex in the region and topology checks)
+        private static bool Finite(double a,double b) => double.IsFinite(a)&&double.IsFinite(b);
+        private static bool Finite(double a,double b,double c) => double.IsFinite(a)&&double.IsFinite(b)&&double.IsFinite(c);
         private static Point Sub(Point a,Point b) => new Point(a.X-b.X,a.Z-b.Z);
         private static double Cross(Point a,Point b) => a.X*b.Z-a.Z*b.X;
         private static double Distance(Point a,Point b) { var d=Sub(a,b);return Math.Sqrt(d.X*d.X+d.Z*d.Z); }
         private static IEnumerable<(Point A,Point B)> Edges(IReadOnlyList<Point> p)
         { for(int i=0;i<p.Count;i++)yield return (p[i],p[(i+1)%p.Count]); }
-        internal static double Area(IReadOnlyList<Point> p) => Edges(p).Sum(e=>Cross(e.A,e.B))/2;
+        internal static double Area(IReadOnlyList<Point> p)
+        {
+            // Edges(p).Sum(...) as a loop: the same additions in the same order, without the iterator
+            double sum=0;for(int i=0;i<p.Count;i++)sum+=Cross(p[i],p[(i+1)%p.Count]);return sum/2;
+        }
         private static bool Inside(IReadOnlyList<Point> p,Point q)
         {
             for(int i=0;i<p.Count;i++)
                 if(!(Cross(Sub(p[(i+1)%p.Count],p[i]),Sub(q,p[i]))>=-Epsilon))return false;
             return true;
         }
-        private static bool Convex(IReadOnlyList<Point> p) => p.Count>=3 && p.All(v=>Finite(v.X,v.Z)) && double.IsFinite(Area(p)) && Area(p)>Epsilon &&
-            Edges(p).All(e=>Distance(e.A,e.B)>Epsilon && p.All(v=>Cross(Sub(e.B,e.A),Sub(v,e.A))>=-Epsilon));
+        private static bool Convex(IReadOnlyList<Point> p)
+        {
+            // The LINQ form's tests in its order, without its closures (it ran for every scene obstacle on every region build)
+            if(p.Count<3)return false;
+            for(int i=0;i<p.Count;i++)if(!Finite(p[i].X,p[i].Z))return false;
+            double area=Area(p);if(!double.IsFinite(area)||!(area>Epsilon))return false;
+            for(int i=0;i<p.Count;i++)
+            {
+                Point a=p[i],b=p[(i+1)%p.Count];if(!(Distance(a,b)>Epsilon))return false;
+                Point edge=Sub(b,a);for(int j=0;j<p.Count;j++)if(!(Cross(edge,Sub(p[j],a))>=-Epsilon))return false;
+            }
+            return true;
+        }
         private static OpenFloorPoint Native(Position p)=>new OpenFloorPoint(p.X,p.Y,p.Z);
         private static Point[] Offsets(Request request)
         {
@@ -282,9 +300,39 @@ namespace hds
                 remaining=Clip(remaining,e.A,e.B,-guard*length);
             }
         }
+        /// <summary>
+        /// Subtract's own first test, without its iterator and closures: some edge of the obstacle has the whole region
+        /// beyond the guard band, so the region comes back unchanged.
+        /// </summary>
+        private static bool Separated(Point[] region,Point[] obstacle,double guard)
+        {
+            for(int i=0;i<obstacle.Length;i++)
+            {
+                Point a=obstacle[i],b=obstacle[(i+1)%obstacle.Length],edge=Sub(b,a);double limit=-guard*Distance(a,b)-Epsilon;
+                bool all=true;for(int j=0;j<region.Length&&all;j++)all=Cross(edge,Sub(region[j],a))<limit;
+                if(all)return true;
+            }
+            return false;
+        }
         private static List<Point[]> Difference(IEnumerable<Point[]> regions,IEnumerable<Point[]> obstacles,double guard)
         {
-            var result=regions.ToList();foreach(var obstacle in obstacles){result=result.SelectMany(r=>Subtract(r,obstacle,guard)).ToList();if(result.Count==0)break;}return result;
+            // Most of a scene's obstacles are nowhere near a given surface. Those pass every region through unchanged, so
+            // the list is only rebuilt for an obstacle that cuts something: the same pieces in the same order as rebuilding
+            // it through Subtract for every obstacle, without the garbage that made a cold site choice GC-bound.
+            var result=regions.ToList();
+            foreach(var obstacle in obstacles)
+            {
+                List<Point[]> next=null;
+                for(int i=0;i<result.Count;i++)
+                {
+                    if(Separated(result[i],obstacle,guard)){next?.Add(result[i]);continue;}
+                    next??=result.GetRange(0,i);
+                    next.AddRange(Subtract(result[i],obstacle,guard));
+                }
+                if(next!=null)result=next;
+                if(result.Count==0)break;
+            }
+            return result;
         }
         private static bool Overlap(Point[] a,Point[] b)
         {
@@ -311,14 +359,24 @@ namespace hds
         }
         private static bool Covered(Point[] shape,Surface[] component)=>Difference(new[]{shape},component.Select(s=>s.Vertices.ToArray()),0).Count==0;
         private static Position Cast(Position p)=>new Position((float)p.X,(float)p.Y,(float)p.Z);
-        private static double Guard(Request r)
-        {
-            double[] n=r.Surfaces.SelectMany(s=>s.Vertices.SelectMany(p=>new[]{p.X,p.Z})).Concat(new[]{r.Anchor.Position.X,r.Anchor.Position.Y,r.Anchor.Position.Z}).ToArray();
-            return NumericalGuard(n);
-        }
+        private static double Guard(Request r)=>NumericalGuard(r.Surfaces,r.Anchor.Position);
+        private static double Ulp(double v){float f=(float)v;return Math.Max(Math.Abs((double)MathF.BitIncrement(f)-f),Math.Abs((double)f-MathF.BitDecrement(f)));}
         private static double NumericalGuard(IEnumerable<double> n)
         {
-            double ulp=n.Max(v=>{float f=(float)v;return Math.Max(Math.Abs((double)MathF.BitIncrement(f)-f),Math.Abs((double)f-MathF.BitDecrement(f)));});
+            double ulp=n.Max(Ulp);
+            return Math.Max(Epsilon*8,ulp*2);
+        }
+        /// <summary>
+        /// NumericalGuard over every vertex coordinate and one position, without the per-vertex arrays the LINQ form built
+        /// (about 6 MB per call on a site's NAV surfaces, once per candidate of a cold site choice). Same value: the largest
+        /// ulp, NaN as soon as any is NaN (Enumerable.Max's rule).
+        /// </summary>
+        private static double NumericalGuard(IReadOnlyList<Surface> surfaces,Position extra)
+        {
+            double ulp=double.NegativeInfinity;
+            void Take(double v){if(double.IsNaN(ulp))return;double u=Ulp(v);if(double.IsNaN(u)||u>ulp)ulp=u;}
+            for(int i=0;i<surfaces.Count;i++){var v=surfaces[i].Vertices;for(int j=0;j<v.Count;j++){Take(v[j].X);Take(v[j].Z);}}
+            Take(extra.X);Take(extra.Y);Take(extra.Z);
             return Math.Max(Epsilon*8,ulp*2);
         }
         // Exact broad phase only: every candidate base and route is contained in this NAV component.
@@ -444,7 +502,7 @@ namespace hds
                 scene.MinY>start.FloorC||scene.MaxY<root.Standing.Y)
             {refusal="InvalidReachableRegionRoot";return false;}
             var component=ConnectedComponent(world,surfaces,start);
-            double guard=NumericalGuard(surfaces.SelectMany(s=>s.Vertices.SelectMany(p=>new[]{p.X,p.Z})).Concat(new[]{root.Standing.X,root.Standing.Y,root.Standing.Z}));
+            double guard=NumericalGuard(surfaces,root.Standing);
             if(!double.IsFinite(guard)){refusal="UnrepresentableReachableRegion";return false;}
             var graph=BuildStandingGraph(root,scene,component,Array.Empty<Point[]>(),guard);
             if(graph==null){refusal="BlockedReachableRegionRoot";return false;}
@@ -497,10 +555,35 @@ namespace hds
         private static readonly ConcurrentDictionary<string,Lazy<Surface[]>> topologyCache=new ConcurrentDictionary<string,Lazy<Surface[]>>(StringComparer.Ordinal);
         private static Surface[] ConnectedComponent(Request r,Surface start)
             =>ConnectedComponent(r.World,r.Surfaces,start);
+        /// <summary>
+        /// The topology cache's content key: SHA-256 over the exact bits of every field the JSON form carried (world, start,
+        /// and each surface's identity, indoors flag, floor plane and vertices, in identity order). The JSON form serialised
+        /// every vertex as text on each call: about 14 MB and 80 ms per call, once per candidate of a cold site choice.
+        /// </summary>
+        internal static string TopologyKey(ushort world,Id start,IReadOnlyList<Surface> surfaces)
+        {
+            using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer=new byte[1024];int used=0;
+            void Flush(){hash.AppendData(buffer,0,used);used=0;}
+            void Room(int n){if(used+n>buffer.Length)Flush();}
+            void U16(ushort v){Room(2);System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(used),v);used+=2;}
+            void I32(int v){Room(4);System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(used),v);used+=4;}
+            void F64(double v){Room(8);System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(buffer.AsSpan(used),BitConverter.DoubleToInt64Bits(v));used+=8;}
+            void Ident(Id id){U16(id.Sector);U16(id.Region);U16(id.Polygon);}
+            I32(2);U16(world);Ident(start);I32(surfaces.Count);
+            foreach(var s in surfaces.OrderBy(s=>s.Identity))
+            {
+                Ident(s.Identity);Room(1);buffer[used++]=(byte)(s.Indoors?1:0);
+                F64(s.FloorX);F64(s.FloorZ);F64(s.FloorC);I32(s.Vertices.Count);
+                var v=s.Vertices;for(int j=0;j<v.Count;j++){F64(v[j].X);F64(v[j].Z);}
+            }
+            Flush();
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
         private static Surface[] ConnectedComponent(ushort world,IReadOnlyList<Surface> surfaces,Surface start)
         {
             // Content key, not mutable NavMesh/global-path identity. Only immutable numeric surfaces are cached.
-            string key=Hash(new{World=world,Start=start.Identity,Surfaces=surfaces.OrderBy(s=>s.Identity).ToArray()});
+            string key=TopologyKey(world,start.Identity,surfaces);
             return topologyCache.GetOrAdd(key,_=>new Lazy<Surface[]>(()=>
             {
                 // Every portal edge already requires this equivalence class. Other rooms
