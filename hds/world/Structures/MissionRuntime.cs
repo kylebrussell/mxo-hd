@@ -472,6 +472,42 @@ namespace hds
             return handled;
         }
 
+        /// <summary>The Hack bar ran its full time: apply ComputerHack's result, or cancel if anything changed.</summary>
+        internal static void FinishComputerHack(WorldClient client, ComputerHackActivation.Pending pending)
+        {
+            bool hacked = false;
+            MissionPersistence.Mutate(client, () =>
+            {
+                if (!ComputerHackActivation.Current(client, pending)) return false;
+                if (ComputerHackActivation.CancelReason(client, pending) is byte reason)
+                {
+                    ComputerHackActivation.Cancel(client, pending, reason, flush: false);
+                    return false;
+                }
+                ComputerHackActivation.Release(client, pending);
+                if (AbilityPassives.Level(client, ComputerHackActivation.HackerAbility) < 1)
+                {
+                    client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(HackComputerAbilityFailed, true,
+                        ComputerHackActivation.HackerAbility, TimedEffects.PlayerName(client), "", 0));
+                    return true;
+                }
+                Complete(client, pending.Progress, pending.Objective);
+                hacked = true;
+                // The same rule sends ID_CLIENT_HACK_COMPUTER_SUCCESS before awarding the experience.
+                client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(HackComputerSuccess, true,
+                    ComputerHackActivation.HackerAbility, TimedEffects.PlayerName(client), "", 0));
+                Output.WriteDebugLog($"[HACK-BAR] complete char={client.playerData.getCharID()}");
+                return true;
+            });
+            client.FlushQueue();
+            if (hacked)
+            {
+                // ComputerHack calls BreakExclusiveAbility on success, after the mission mutation.
+                Stealth.BreakForAction(client, "hacked a mission computer");
+                UtilityAbilities.StopFindDataNode(client);
+            }
+        }
+
         // stringtable_client: "Computer hacked successfully!" and "Hack failed! Make sure you have the %1z ability loaded."
         internal const UInt32 HackComputerSuccess = 0x7a00013d, HackComputerAbilityFailed = 0x7a000140;
 
@@ -574,6 +610,11 @@ namespace hds
                                 hackerAbility, TimedEffects.PlayerName(client), "", 0));
                             return true;
                         }
+                        // The bar runs first (80 ac); FinishComputerHack applies the rule's result when it ends.
+                        if (!ComputerHackActivation.IsPending(client))
+                            ComputerHackActivation.Start(client, progress, objective, state);
+                        client.FlushQueue();
+                        return true;
                     }
                     Complete(client, progress, objective);
                     hacked = objective.computerHack;

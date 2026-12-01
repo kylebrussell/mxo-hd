@@ -720,8 +720,8 @@ def remaining_items(i, current_status, runtime_summary):
         open_items['source-parity'] = ('Server-only: NPC owners of grant 1026, the MISSIONREWARDS_EMCP reward-table contents and the '
                                        'EMPDevice 43046 use contract are not shipped, and no capture uses the device')
     if i == 52 and r.get('utility'):
-        open_items['source-parity'] = ('Server-only: the record that starts the Computer HackUsable activation bar and its duration formula '
-                                       '(stored 10 s base, 2–20 s, Computer Hacking 643 x0.75), while Camillo movement is a mission item, not this ability')
+        open_items['source-parity'] = ('Server choice, no retail measurement: the Hack bar duration clamp(10 − 643 × 0.75 ÷ 10, 2, 20) s and its '
+                                       'move/combat/object cancel rules, while the 80 ac start and 80 ad cancel are client-settled ([evidence](COMPUTER-HACK-ACTIVATION.md))')
     if i == 86:
         open_items['source-parity'] = 'Verify that the signed movement adjustment slows the stock recipient and restores its prior speed on expiry'
     if i == 485:

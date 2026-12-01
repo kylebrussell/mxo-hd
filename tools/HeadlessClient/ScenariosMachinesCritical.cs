@@ -67,8 +67,24 @@ public static partial class Scenarios
         Check.Equal(initialExperience, await context.Database.LongAsync(account), "Wrong usable earns no experience");
         Check.Equal(0, p.Received("80 a0 01 06 00 01").Count, "Wrong usable cannot complete the Hack");
 
+        // The Hack bar (80 ac naming Hacker and use 4) runs first. Moving 2 m cancels it (80 ad reason 1) with no result.
+        float seconds = (float)ComputerHackActivation.Duration(4 * level);
+        string bar = $"80 ac 34 00 00 00 00 00 00 00 04 00 00 00 {WireFormat.ToHex(BitConverter.GetBytes(seconds))}";
+        double[] stand = LastMissionTestPosition(p);
         p.SendRpc(hack);
+        await p.WaitForRpcAsync(bar);
+        await MoveForMissionTest(p, stand[0] + 200, stand[1], stand[2]);
+        await p.WaitForRpcAsync("80 ad 34 00 00 00 01");
+        await Task.Delay(TimeSpan.FromSeconds(seconds + 1));
+        Check.Equal(0, p.Received("80 a0 01 06 00 01").Count, "A Hack cancelled by moving closes no goal");
+        Check.Equal(initialExperience, await context.Database.LongAsync(account), "A cancelled Hack earns no experience");
+        await MoveForMissionTest(p, stand[0], stand[1], stand[2]);
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        p.SendRpc(hack);
+        await p.WaitForRpcAsync(bar);
         await p.WaitForRpcAsync("80 a0 01 06 00 01");
+        Check.That(started.Elapsed.TotalSeconds >= seconds - 0.3, $"The goal closes only after the {seconds:0.0} s bar");
         const uint earned = 6030;
         string gain = $"80 e6 {Le(earned)} 1e 00 00 00"; // RST.HACKCOMPUTER: "from hacking a computer"
         await p.WaitForRpcAsync(gain);
@@ -96,6 +112,6 @@ public static partial class Scenarios
         await relogged.WaitForRpcAsync("80 a0 01 06 00 01");
         Check.Equal(initialExperience + earned, await context.Database.LongAsync(account), "Relog reproduces the goal without re-awarding XP");
         Check.Equal(0, relogged.Received(gain).Count, "Relog sends no duplicate gain");
-        Console.WriteLine("  ComputerHack 1002: unload/refusal, Archive reload (+8), authored goal/idle, one 6030 XP gain, repeat/relog clean");
+        Console.WriteLine($"  ComputerHack 1002: unload/refusal, Archive reload (+8), {seconds:0.0} s bar, move cancel, authored goal/idle, one 6030 XP gain, repeat/relog clean");
     }
 }

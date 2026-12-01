@@ -8,9 +8,9 @@ Successful Hack commits the goal and its XP together. The rule uses the weakling
 
 The hack XP is therefore its own `80 e6 <xp> 1e 00 00 00` line, while kill XP keeps reason 1. `MissionPersistence.HackShare` credits kill XP first, so if the account cap trims a commit, the cut falls on the hack part.
 
-Two parts are still not recoverable:
+One part is still not recoverable, and one is now a declared server choice:
 
-- **The progress bar.** The Computer's HackUsable stores a 10 s base activation (2 s minimum, 20 s maximum) scaled by Computer Hacking 643 × 0.75. The stock client sends the use immediately, so the bar must be server-started, and both its starting record and its duration formula are server-only. The `Hack_Progress` widgets belong to the hacking-construct view, not to computer hacks.
+- **The progress bar.** The client sends the use immediately and starts no bar of its own. The server now starts the cast bar with `80 ac` and applies the result when it ends. The duration and the cancel rules are a server choice with no retail measurement; see [COMPUTER-HACK-ACTIVATION.md](COMPUTER-HACK-ACTIVATION.md).
 - **Camillo's movement.** This is mission scripting rather than Hacker-ability behaviour: no shipped script moves him, and the audit tracks it here instead of on ability 52.
 
 The short `mission-computer-hacker` fixture loads the full Hacker prerequisite profile in 8 memory plus Self Defense. Start with `?missionphase 201103 1`. Open the printed street door, enter the lobby, then choose Open on the stock lift. Wait for the Operator’s “Sending you to the right floor” and for arrival on the mission floor. The Computer is introduced after that ride. Use the printed NAV stand and facing, including the assisted `?tp` if needed, only after the ride finishes. Unload 52 with `?qaunload 52` and use the stock Hack action. Expect a Load Hacker notice, goal 1 still open, the computer still offering Hack, and no XP. Use `?qaload 52` and verify the +8 Computer Hacking modifier. Hack again for one goal completion, one 6030 XP gain at level 19, and an idle terminal. Talk and defeat can still complete the mission if the optional Hack is skipped. Record any stock progress bar and feedback. [Native route and results](https://github.com/kylebrussell/mxo-hd/pull/951#issuecomment-7096242749)
