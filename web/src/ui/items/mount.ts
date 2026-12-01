@@ -11,7 +11,7 @@
  */
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '..';
-import type { Avatars } from '../../game/avatars';
+import type { AvatarsApi } from '../../game/avatars';
 import type { EntityStore } from '../../game/entities';
 import type { CombatMount } from '../../combat/mount';
 import { EffectWatcher } from '../../combat/effects';
@@ -26,7 +26,7 @@ type V3 = [number, number, number];
 export interface ItemsHostOptions {
   client(): ProxyClient | undefined;
   hud(): Hud | undefined;
-  avatars(): Avatars | undefined;
+  avatars(): AvatarsApi | undefined;
   combat(): CombatMount | undefined;
   world: EntityStore;
   /** The observer's entity store (the proxy's --observer session), and our view id in it. */

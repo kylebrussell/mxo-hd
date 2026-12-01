@@ -13,6 +13,11 @@ import { World, openExecutor } from '../world/world';
 import type { Executor } from '../workers/pool';
 import type { InstallSource } from '../workers/protocol';
 import { FixedSizer } from './post/view';
+import { cameraMatrices } from './post/frame';
+import { MarkerRenderer } from './markers';
+import { Avatars } from '../game/avatars';
+import { applyAvatarOps, type AvatarBatch } from '../game/avatars-remote';
+import { MxoWasm } from '../wasm';
 import type { CameraState, FromWorker, FrameReport, ToWorker } from './worker-protocol';
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
@@ -24,7 +29,12 @@ const settings = new SettingsStore(undefined);
 let install: { fs: InstallFS; store: AssetStore; executor: Promise<Executor | undefined> } | undefined;
 let world: { id: number; w: World } | undefined;
 let defaultLighting: Renderer['lighting'] | undefined;
-let reportWorldEvery = 0;
+let reportEvery = 0;
+/** Step 3a: the avatars and their fallback markers, drawn here; batches that came before them wait. */
+let av: { a: Avatars; m: MarkerRenderer; lastAt: number } | undefined;
+let avMarkers: MarkerRenderer | undefined;
+const avPending: AvatarBatch[] = [];
+let wasm: Promise<MxoWasm | null> | undefined;
 /**
  * docs/RENDER-WORKER.md "Measuring": the laptop model for this thread. CDP's CPU throttling reaches pages only ("only
  * supported for pages, not workers"), so `&workerslow=N` makes each frame take N times its CPU time here by waiting
@@ -106,7 +116,29 @@ async function handle(m: ToWorker): Promise<void> {
     case 'disposeWorld': if (world?.id === m.id) disposeWorld(); return;
     case 'frame': frame(m.seq, m.cam, m.sentAt); return;
     case 'idle': await renderer?.device.queue.onSubmittedWorkDone(); post({ type: 'idleDone', rid: m.rid }); return;
+    case 'avatarsInit': {
+      if (!renderer || !install) throw new Error('avatarsInit before init / install');
+      if (av) { renderer.drawables.delete(av.a); av.a.clear(); }
+      if (!avMarkers) { avMarkers = new MarkerRenderer(renderer.device, renderer.colorFormat); renderer.drawables.add(avMarkers); }
+      const w = renderer.supportsBC ? null : await (wasm ??= MxoWasm.load().catch(() => null));
+      const a = new Avatars(renderer.device, renderer.colorFormat, install.store, avMarkers, {
+        decodeBC: w ? (f, d, x, y) => w.decodeBC(f, d, x, y) : undefined, impostors: () => settings.settings.impostors,
+      });
+      a.log = log;
+      a.onLoaded = (id, facts) => post({ type: 'avatarFacts', id, facts });
+      renderer.drawables.add(a);
+      av = { a, m: avMarkers, lastAt: 0 };
+      // in the same task as creating them, so later batches can't overtake these
+      for (const b of avPending.splice(0)) applyAvatars(b);
+      return;
+    }
+    case 'avatars': if (av) applyAvatars(m); else avPending.push(m); return;
+    case 'avatarsSettled': await av?.a.settled(); post({ type: 'reply', rid: m.rid }); return;
   }
+}
+
+function applyAvatars(b: AvatarBatch): void {
+  applyAvatarOps(av!.a, b, post, log);
 }
 
 function disposeWorld(): void {
@@ -122,6 +154,13 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
   if (!renderer || !canvas) return;
   const t0 = performance.now();
   world?.w.update(cam.pos);
+  const ta = performance.now();
+  // step 3a: the avatars' speeds, animation LOD and poses for this frame (the page placed them)
+  if (av) {
+    const dt = av.lastAt ? Math.min(0.25, (t0 - av.lastAt) / 1000) : 0;
+    av.lastAt = t0;
+    av.a.update(dt, cam.pos, cameraMatrices(cam, canvas.width, canvas.height, settings.settings.fovDeg, 10).viewProj);
+  }
   const t1 = performance.now();
   const st = renderer.render({ pos: [cam.pos[0], cam.pos[1], cam.pos[2]], yaw: cam.yaw, pitch: cam.pitch }, canvas);
   let t2 = performance.now();
@@ -129,12 +168,15 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
   const chain = renderer.host!.chain;
   const report: FrameReport = {
     seq, cpuMs: t2 - t0, renderCpuMs: t2 - t1, updateMs: t1 - t0, lastGpuMs: renderer.lastGpuMs,
-    parts: { ...renderer.lastParts, 'worker.update': t1 - t0, 'worker.frame': t2 - t0 }, passes: chain.stats.passes,
+    parts: { ...renderer.lastParts, 'worker.update': ta - t0, 'worker.avatars': t1 - ta, 'worker.frame': t2 - t0 }, passes: chain.stats.passes,
     chain: { ...chain.stats, passes: null }, sampleCount: chain.sampleCount, drawCalls: st.drawCalls, triangles: st.triangles,
     submittedAt: performance.timeOrigin + t2, sentAt,
   };
-  // the world's numbers every 4th frame (stats() walks every sector)
-  if (world && ++reportWorldEvery % 4 === 0) report.world = { id: world.id, stats: world.w.stats(), readyTrace: world.w.readyTrace, night: !!world.w.sky?.night };
+  // the world's and the avatars' numbers every 4th frame (stats() walks every sector)
+  if (++reportEvery % 4 === 0) {
+    if (world) report.world = { id: world.id, stats: world.w.stats(), readyTrace: world.w.readyTrace, night: !!world.w.sky?.night };
+    if (av) report.avatars = { stats: av.a.stats, live: av.a.live() };
+  }
   post({ type: 'frame', report });
 }
 
@@ -142,5 +184,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   // frames don't wait behind a slow message (a world opening); everything else keeps its order
   if (m.type === 'frame' && renderer) { try { frame(m.seq, m.cam, m.sentAt); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
+  // the avatars' calls and placements apply on arrival too (in order; before the avatars exist they wait for them)
+  if (m.type === 'avatars') { try { if (av) applyAvatars(m); else avPending.push(m); } catch (err) { post({ type: 'error', error: 'avatars: ' + (err as Error).message, fatal: false }); } return; }
   chain = chain.then(() => handle(m)).catch((err) => post({ type: 'error', error: `${m.type}: ${(err as Error).message}`, fatal: m.type === 'init' }));
 };

@@ -30,6 +30,7 @@ import { CharacterRenderer } from '../render/skinned';
 import type { MotionContext } from '../render/post/contract';
 import type { ShadowContext } from '../render/post/shadows';
 import { IMPOSTOR_FAR, IMPOSTOR_NEAR, ImpostorRenderer, impostorTone } from '../render/impostors';
+import type { PlayOptions } from '../character/animation';
 
 export type V3 = [number, number, number];
 
@@ -139,6 +140,49 @@ interface Item {
   marker: boolean;
 }
 
+/** What a loaded (or failed) appearance turned out to be (docs/RENDER-WORKER.md: sent from the render worker). */
+export interface AvatarFacts { key: string; model: string | null; height: number | null; groundOffset: number | null; failed: string | null }
+
+/** Per-entity state for checks (Avatars.info). */
+export interface AvatarInfo {
+  id: number; kind: AvatarKind; name: string | null; look: string | null; model: string | null; avatar: boolean; failed: string | null;
+  state: string | null; speed: number; pos: V3 | null; yaw: number | null; feet: V3 | null; groundOffset: number | null; height: number | null;
+}
+
+/** What the page does with an entity's character: one-shot and looping clips (combat, emotes), the model (previews). */
+export interface AvatarCharacter {
+  play(name: string, o?: Omit<PlayOptions, 'onEvent' | 'onEnd'> & { onEvent?: (e: { text: string }) => void }): Promise<boolean>;
+  stopClip(): void;
+  readonly model?: CharacterModel;
+}
+
+/**
+ * The avatars as the page uses them: `Avatars` (drawn on the page) or, with the render worker, `AvatarsRemote`
+ * (src/game/avatars-remote.ts: the same calls, drawn in the worker).
+ */
+export interface AvatarsApi {
+  lod: boolean;
+  log: (s: string) => void;
+  readonly lib: CharacterLibrary;
+  readonly failures: Map<string, string>;
+  readonly hidden: Set<number>;
+  readonly stats: AvatarStats;
+  set(id: number, src: AvatarSource): void;
+  place(id: number, pos: V3, yaw: number, at?: number): void;
+  remove(id: number): void;
+  clear(): void;
+  prune(): { models: number; textures: number };
+  setHidden(id: number, hide: boolean): void;
+  has(id: number): boolean;
+  character(id: number): AvatarCharacter | undefined;
+  prefetchClip(id: number, clip: string): void;
+  headTop(id: number): number | null;
+  settled(): Promise<void>;
+  info(id: number): AvatarInfo | null;
+  ids(): number[];
+  update(dt: number, eye: readonly number[], viewProj?: Float32Array | null): void;
+}
+
 export interface AvatarStats {
   entities: number; avatars: number; loading: number; failed: number; markers: number; models: number;
   drawn: number; animatedThisFrame: number; updateMs: number; drawCalls: number; triangles: number;
@@ -146,7 +190,7 @@ export interface AvatarStats {
   impostors: number;
 }
 
-export class Avatars implements Drawable {
+export class Avatars implements Drawable, AvatarsApi {
   readonly characters: CharacterRenderer;
   readonly lib: CharacterLibrary;
   private items = new Map<number, Item>();
@@ -158,6 +202,8 @@ export class Avatars implements Drawable {
   /** Animation and draw distance LOD on (off: every avatar animates every frame and is always drawn). */
   lod = true;
   log: (s: string) => void = () => {};
+  /** docs/RENDER-WORKER.md: called when an entity's appearance has loaded (drawn as an avatar) or failed. */
+  onLoaded?: (id: number, f: AvatarFacts) => void;
   /** [lod] Distant characters as impostors (settings.impostors): made when first used. */
   private impostors: ImpostorRenderer | null = null;
   private impostorList: { feet: number[]; height: number; tone: readonly number[]; rate: number }[] = [];
@@ -199,6 +245,7 @@ export class Avatars implements Drawable {
         if (this.items.get(id) !== it || it.look !== look) return;
         it.failed = (e as Error).message;
         this.log(`avatar ${id}${it.name ? ' (' + it.name + ')' : ''}: ${look.key} failed, keeping the marker: ${it.failed}`);
+        this.onLoaded?.(id, { key: look.key, model: null, height: null, groundOffset: null, failed: it.failed });
         return;
       }
       if (this.items.get(id) !== it || it.look !== look) return;
@@ -212,6 +259,7 @@ export class Avatars implements Drawable {
       if (it.character !== c) return;
       c.visible = !this.hidden.has(id);
       this.showMarker(it, false);
+      this.onLoaded?.(id, { key: look.key, model: model.name, height: model.max[1] - model.min[1], groundOffset: model.groundOffset, failed: null });
     })();
     it.loading = loading;
   }
@@ -259,6 +307,16 @@ export class Avatars implements Drawable {
 
   /** The loaded character of an entity, if any (for one-shot clips, Stage 6). */
   character(id: number): Character | undefined { return this.items.get(id)?.character; }
+
+  /** Starts loading a clip an entity is about to play (combat's prefetch). */
+  prefetchClip(id: number, clip: string): void { void this.items.get(id)?.character?.model.loadClip(clip); }
+
+  /** docs/RENDER-WORKER.md: [id, locomotion state, speed] of every loaded character (the worker's report to the page). */
+  live(): [number, string, number][] {
+    const out: [number, string, number][] = [];
+    for (const it of this.items.values()) if (it.character) out.push([it.id, it.character.locomotionState, +it.meter.speed.toFixed(1)]);
+    return out;
+  }
 
   /** World y of the top of the entity's head (avatar bounds, or the marker's 180-unit column). */
   headTop(id: number): number | null {
@@ -349,7 +407,7 @@ export class Avatars implements Drawable {
   }
 
   /** Per-entity state for checks: model, whether it's drawn as an avatar, character position vs placed position. */
-  info(id: number) {
+  info(id: number): AvatarInfo | null {
     const it = this.items.get(id);
     if (!it) return null;
     const c = it.character;

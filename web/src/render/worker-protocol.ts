@@ -9,6 +9,7 @@ import type { Quality } from '../world/quality';
 import type { WorldStats } from '../world/world';
 import type { ChainStats } from './post/chain';
 import type { AdapterFacts } from './gpu-class';
+import type { AvatarBatch, AvatarReply, AvatarReport } from '../game/avatars-remote';
 
 export interface CameraState { pos: [number, number, number]; yaw: number; pitch: number }
 
@@ -35,7 +36,11 @@ export type ToWorker =
   | { type: 'hold'; above: number }
   | { type: 'disposeWorld'; id: number }
   | { type: 'frame'; seq: number; cam: CameraState; sentAt: number }
-  | { type: 'idle'; rid: number };
+  | { type: 'idle'; rid: number }
+  // step 3a: the avatars (src/game/avatars-remote.ts)
+  | { type: 'avatarsInit' }
+  | ({ type: 'avatars' } & AvatarBatch)
+  | { type: 'avatarsSettled'; rid: number };
 
 /** The last frame, as the page's perf numbers and HUD readout want it. */
 export interface FrameReport {
@@ -55,6 +60,7 @@ export interface FrameReport {
   submittedAt: number;
   sentAt: number;
   world?: { id: number; stats: WorldStats; readyTrace: unknown; night: boolean };
+  avatars?: AvatarReport;
 }
 
 export type FromWorker =
@@ -65,5 +71,7 @@ export type FromWorker =
   | { type: 'readyDone'; rid: number; ok: boolean; readyTrace: unknown }
   | { type: 'frame'; report: FrameReport }
   | { type: 'idleDone'; rid: number }
+  | { type: 'reply'; rid: number }
+  | AvatarReply
   | { type: 'log'; text: string }
   | { type: 'error'; error: string; fatal: boolean };
