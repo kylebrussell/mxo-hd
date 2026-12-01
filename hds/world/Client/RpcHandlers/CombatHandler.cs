@@ -588,9 +588,9 @@ namespace hds
             new ServerPackets().SendEnterCombatMode(client);
             SendCombatEffectOn(session);
 
-            bool died = mob.TryRetaliate(TimeUtils.GetSimTimeSeconds(), RangedWeapons.FireIntervalMs(mob.getWeapon()) / 1000.0) && NpcReturnFire(session);
+            bool died = mob.TryRetaliate(TimeUtils.GetSimTimeSeconds(), RangedWeapons.NpcShotCooldownSeconds(mob.getWeapon())) && NpcReturnFire(session);
             client.FlushQueue();
-            session.Start(RangedWeapons.FireIntervalMs(mob.getWeapon()));
+            session.Start(RangedWeapons.NpcFireIntervalMs(mob.getWeapon()));
             if (died)
             {
                 session.Stop(CombatSession.CombatEndReason.AttackerDied);
@@ -964,7 +964,7 @@ namespace hds
                 bool playerDied;
                 if (CombatSpecials.TurnedAway(session.DefenderMob, session.Attacker) ||
                     !session.DefenderMob.TryRetaliate(TimeUtils.GetSimTimeSeconds(), RangedWeapons.IsGun(session.DefenderMob.getWeapon())
-                        ? RangedWeapons.FireIntervalMs(session.DefenderMob.getWeapon()) / 1000.0 : CombatInterlock.RoundMs / 1000.0))
+                        ? RangedWeapons.NpcShotCooldownSeconds(session.DefenderMob.getWeapon()) : CombatInterlock.RoundMs / 1000.0))
                 {
                     playerDied = false; // a Taunt turned the NPC on another player
                 }

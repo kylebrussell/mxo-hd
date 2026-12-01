@@ -18,7 +18,7 @@ namespace hds
                 return false;
 
             uint weapon = mob.getWeapon();
-            if (mob.TryRetaliate(now, RangedWeapons.FireIntervalMs(weapon) / 1000.0))
+            if (mob.TryRetaliate(now, RangedWeapons.NpcFireIntervalMs(weapon) / 1000.0))
                 DelayedActions.AfterFor(player, 0, () => Fire(player, handler, mob, weapon));
             return true;
         }
