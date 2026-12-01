@@ -433,6 +433,7 @@ async function useInstall(fs: InstallFS) {
     else {
       const { WorldProps } = await import('./world/props');
       mp.props = new WorldProps(renderer!.device, renderer!.colorFormat, store, objects as WorldObjects, { settings: rs, decodeBC: bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+      if (params.get('proplod') === '0') mp.props.animLod = false; // docs/PERF.md frame round 10: A/B
       if (!noStatic) renderer!.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
     }
     mp.props.log = log;
