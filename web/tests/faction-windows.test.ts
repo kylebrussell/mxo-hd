@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FAC_STR, canDemote, canPromote, crewMenu, factionView, memberTree, rankCounts, type FactionCrew, type FactionLike, type Me } from '../src/ui/parity/faction-model';
 import { AmountEntry } from '../src/ui/items/split';
+import { fillParams } from '../src/ui/uia/render';
 
 const crew = (crewId: number, rank: number, master = crewId * 10, online = true): FactionCrew => ({ crewId, name: `Crew${crewId}`, master, masterHandle: `Cap${crewId}`, online, rank });
 const faction = (crews: FactionCrew[], master = crews[0].master): FactionLike => ({ name: 'Fac', master, money: 500, crews });
@@ -56,6 +57,15 @@ describe('FactionMembers.uia (viewfactionmembers.cpp)', () => {
     expect(canPromote(g, captainOf(lead), g.crews[2])).toBe(true); // the lowest occupied rank
     expect(canDemote(faction([lead, crew(9, 5), crew(8, 5)]), captainOf(lead), crew(9, 5))).toBe(false); // rank 5 can't go lower
     expect(canPromote(f, captainOf(lead), lead)).toBe(false); // rank 1 can't go higher
+  });
+});
+
+describe('the members rows', () => {
+  it('fill positional %1s / %2s as one parameter each', () => {
+    expect(fillParams('%1s (%2s) - L', 'WebRunner', 'Crew')).toBe('WebRunner (Crew) - L');
+    expect(fillParams('%1s  (%2s)', 'A', 'B')).toBe('A  (B)');
+    expect(fillParams('Rank %i', 3)).toBe('Rank 3');
+    expect(fillParams('Welcome %s. As a captain of rank %i,', 'Neo', 2)).toBe('Welcome Neo. As a captain of rank 2,');
   });
 });
 

@@ -544,7 +544,7 @@ export async function socialE2e(o: SocialE2eOptions) {
         && /^Welcome WebRunner\./.test(r.faction.text ?? '')
         && r.deposit.sent && r.deposit.start === String(Math.min(info0, 100)) && r.deposit.title === 'Faction Info Bank Deposit'
         && r.withdraw.sent && r.withdraw.upTo === '150' && r.withdraw.infoDelta === 0 && r.withdraw.title === 'Faction Info Bank Withdraw'
-        && r.members.heads.length === 5 && r.members.crews.length === 1 && / - L$/.test(r.members.crews[0] ?? '') && !r.members.ownMenu
+        && r.members.heads.length === 5 && r.members.crews.length === 1 && /^WebRunner \(Wf\w+\) - L$/.test(r.members.crews[0] ?? '') && !r.members.ownMenu
         && r.members.count === '1 Members' && r.tabs && !r.leave.sent && r.disband.sent && r.disband.line && r.disband.closed;
       return { pass, ownRank, ...r };
     } finally {
