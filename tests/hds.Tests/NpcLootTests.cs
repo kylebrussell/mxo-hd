@@ -81,23 +81,39 @@ public class NpcLootTests
     }
 
     [Fact]
-    public void CodeBitTierFollowsLevel()
+    public void CodeBitTierDoesNotFollowLevelAndCoversEveryTier()
     {
-        Assert.Equal(7332u, NpcLoot.CodeBitFor(5));   // Code Bit 1
-        Assert.Equal(7333u, NpcLoot.CodeBitFor(15));  // Code Bit 2
-        Assert.Equal(7339u, NpcLoot.CodeBitFor(99));  // Code Bit 8 at most
+        var random = new System.Random(11);
+        var tiers = Enumerable.Range(0, 4000).Select(_ => NpcLoot.CodeBit(random) - NpcLoot.CodeBit1 + 1).ToHashSet();
+        Assert.Equal(Enumerable.Range(1, 8).Select(t => (uint)t).ToHashSet(), tiers);
     }
 
+    [Theory]
+    [InlineData((ushort)1, 2399u)] [InlineData((ushort)10, 6897u)] [InlineData((ushort)25, 6924u)]
+    [InlineData((ushort)35, 6925u)] [InlineData((ushort)79, 7913u)]
+    public void HealthPillTierFollowsTheDeclaredLevelBand(ushort level, uint pill) => Assert.Equal(pill, NpcLoot.HealthPillFor(level));
+
     [Fact]
-    public void DropsAreAtMostThreeKnownItems()
+    public void DropsMatchTheFittedRetailFamilyShares()
     {
         var random = new System.Random(7);
-        for (int i = 0; i < 200; i++)
+        const int corpses = 20000;
+        int bits = 0, pills = 0, exile = 0, empty = 0, total = 0;
+        for (int i = 0; i < corpses; i++)
         {
             var items = NpcLoot.Roll(25, random);
             Assert.InRange(items.Count, 0, 3);
-            Assert.All(items, g => Assert.True(g == NpcLoot.HealthPill1 || (g >= 7332 && g <= 7339)));
+            Assert.All(items, g => Assert.True(g is >= 7332 and <= 7339 || NpcLoot.HealthPills.Contains(g) || NpcLoot.ExileWeapons.Contains(g)));
+            bits += items.Any(g => g is >= 7332 and <= 7339) ? 1 : 0;
+            pills += items.Any(NpcLoot.HealthPills.Contains) ? 1 : 0;
+            exile += items.Any(NpcLoot.ExileWeapons.Contains) ? 1 : 0;
+            empty += items.Count == 0 ? 1 : 0;
+            total += items.Count;
         }
+        Assert.InRange(bits / (double)corpses, 0.45, 0.49);
+        Assert.InRange(pills / (double)corpses, 0.10, 0.12);
+        Assert.InRange(exile / (double)corpses, 0.06, 0.08);
+        Assert.InRange(empty / (double)corpses, 0.40, 0.48); // gear not yet dropped (docs/NPC-LOOT.md)
     }
 
     private static (WorldClient Client, string Key, Socket Sender, Socket Receiver) MakeTestClient(out Mob deadMob)

@@ -6,14 +6,24 @@ using hds.shared;
 namespace hds
 {
     /// <summary>
-    /// Items a killed NPC drops. The retail loot windows (81 19) in research/packet-dumps mostly held Code Bits 1-8
-    /// (goids 7332-7339, the crafting material), now and then a Health Pill 1.0 (2399) and rarely clothing, class
-    /// routines or event items; up to three items, often none. The odds below are a rough fit to those windows.
+    /// Items a killed NPC drops (docs/NPC-LOOT.md). Retail drew them from rewardselection's RewardTables, which were never
+    /// shipped, so the odds below are a server choice fitted to the 55 distinct retail corpses in research/packet-dumps
+    /// (research/abilities/inspect_npc_loot.py). Info follows the shipped rshooks.RunPocketChange (KillExperience).
     /// </summary>
     public static class NpcLoot
     {
         public const UInt32 CodeBit1 = 7332; // Code Bit 1 .. Code Bit 8 are 7332 .. 7339
         public const UInt32 HealthPill1 = 2399;
+
+        /// <summary>Health Pill 1.0 .. 5.0 (ConsumableItems).</summary>
+        public static readonly UInt32[] HealthPills = { 2399, 6897, 6924, 6925, 7913 };
+        /// <summary>The exile weapons retail corpses dropped: Wooden Stake, Silver Bullet, Holy Water.</summary>
+        public static readonly UInt32[] ExileWeapons = { 2504, 2505, 8253 };
+
+        // Server choice fitted to 55 retail corpses: the share of corpses holding each family. Families are rolled
+        // independently, which also matches retail's 0/1/2-item spread (mean 1.07). Weapons (16%), clothing (15%),
+        // tools (5%) and fragments (4%) carry a purity descriptor and are not dropped yet (docs/NPC-LOOT.md).
+        public const double CodeBitChance = 0.47, HealthPillChance = 0.11, ExileWeaponChance = 0.07;
         internal const string AtomicFixture = "MXO_CORPSE_TAKE_ALL_QA";
         private const double ReplacementCloseWaitSeconds = 2;
 
@@ -24,28 +34,20 @@ namespace hds
         /// </summary>
         public const double AutoOpenAfterCombatEndSeconds = 0.25;
 
-        /// <summary>Code Bit tier for an NPC level: 1 up to level 9, then one tier per ten levels, at most 8.</summary>
-        public static UInt32 CodeBitFor(ushort level)
-        {
-            int tier = Math.Min(8, Math.Max(1, 1 + level / 10));
-            return CodeBit1 + (UInt32)(tier - 1);
-        }
+        /// <summary>Any Code Bit 1-8: retail's tier did not follow the NPC's level (a level-1 Chopper Runner dropped Code
+        /// Bit 5, a level-4 Watchman Code Bit 8, zombies tiers 3-8).</summary>
+        public static UInt32 CodeBit(Random random) => CodeBit1 + (UInt32)random.Next(8);
+
+        /// <summary>Health Pill tier by NPC level band, one per ten levels up to 5.0. Server choice: retail showed 1.0 at
+        /// level 1, 2.0 at 10 and 5.0 at 13 and 79.</summary>
+        public static UInt32 HealthPillFor(ushort level) => HealthPills[Math.Clamp(level / 10, 0, HealthPills.Length - 1)];
 
         public static List<UInt32> Roll(ushort level, Random random)
         {
             List<UInt32> items = new List<UInt32>();
-            if (random.NextDouble() < 0.6)
-            {
-                items.Add(CodeBitFor(level));
-            }
-            if (random.NextDouble() < 0.2)
-            {
-                items.Add(CodeBitFor((ushort)Math.Max(0, level - 10)));
-            }
-            if (random.NextDouble() < 0.15)
-            {
-                items.Add(HealthPill1);
-            }
+            if (random.NextDouble() < CodeBitChance) items.Add(CodeBit(random));
+            if (random.NextDouble() < HealthPillChance) items.Add(HealthPillFor(level));
+            if (random.NextDouble() < ExileWeaponChance) items.Add(ExileWeapons[random.Next(ExileWeapons.Length)]);
             return items;
         }
 
