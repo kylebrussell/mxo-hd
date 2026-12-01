@@ -10,6 +10,8 @@
  */
 import * as G from '../../net/game';
 import type { TeamFindWindows } from '../parity/team-find-window'; // [parity] PARITY-GAPS #11
+import type { FactionPanels } from '../parity/faction-windows'; // [parity] PARITY-GAPS #13
+import { FAC_STR, factionView } from '../parity/faction-model';
 import * as S from '../../net/social';
 import type { Hud } from '../index';
 import type { SocialModel } from './model';
@@ -120,12 +122,27 @@ export class CrewWindow {
   }
 }
 
-/** The faction window: Faction.uia in a faction, FactionCreate.uia without. */
+/**
+ * The faction window: Faction.uia in a faction, FactionCreate.uia without. [parity] PARITY-GAPS #13: Faction.uia as
+ * client.dll's view refreshes it (src/ui/parity/faction-model.ts): the welcome text for your rank, Recruit for a captain
+ * with a player targeted, Leave for a captain (asked first), Withdraw for a rank-1 captain, Deposit / Withdraw in
+ * DepositWithdraw.uia, More → FactionMembers.uia (src/ui/parity/faction-windows.ts).
+ */
 export class FactionWindow {
   win: Win | null = null;
   create: Win | null = null;
   pendingName = '';
-  constructor(private c: GroupCtx) {}
+  constructor(private c: GroupCtx, readonly panels?: FactionPanels) {}
+  /** The targeted player's handle (the stock Recruit takes the target). */
+  targetPlayer() { const t = this.c.hud.state.target; const e = t != null ? this.c.hud.state.entities.get(t) : undefined; return e?.kind === 'player' && e.name ? e.name : null; }
+  /** Leave (FLev): asked first (0xaa00004a), then "Leaving Faction." and 71 01. */
+  async askLeave(onOpen?: (w: Win) => void) {
+    const p = this.panels;
+    if (p && !(await confirmBox(this.c.host, p.str(FAC_STR.faction), p.str(FAC_STR.askLeave), false, { onOpen }))) return false;
+    if (p) { this.c.hud.state.sys(p.str(FAC_STR.leaving)); this.c.hud.state.changed(); }
+    this.leave();
+    return true;
+  }
   get isOpen() { return !!(this.win?.isOpen || this.create?.isOpen); }
   found(name: string, invitee = '') { this.c.rpc(S.factionCreateRecord(name, invitee)); }
   recruit(captainHandle: string) { this.c.rpc(S.groupInviteRecord(S.GROUP.faction, captainHandle, this.c.model.faction?.name ?? '')); }
@@ -144,11 +161,22 @@ export class FactionWindow {
         const l = await this.c.host.layout('faction'); if (!l) return;
         const w = (this.win = new Win(this.c.host, 'faction', l));
         w.closeOn('Faction_Button_Close');
-        w.view.onClick('Faction_Button_Leave', () => this.leave());
-        w.view.onClick('Faction_Button_Recruit', async () => { const h = await promptText(this.c.host, 'Recruit a crew captain', ''); if (h) this.recruit(h); });
-        w.view.onClick('Faction_Button_More', async () => { if (await confirmBox(this.c.host, 'Disband', 'Disband the faction? (faction master only)')) this.disband(); });
-        w.view.onClick('Faction_Button_Deposit', async () => { const v = await promptText(this.c.host, 'Deposit information', '', true); if (v) this.bank(Number(v), true); });
-        w.view.onClick('Faction_Button_Withdraw', async () => { const v = await promptText(this.c.host, 'Withdraw information', '', true); if (v) this.bank(Number(v), false); });
+        const p = this.panels;
+        w.view.onClick('Faction_Button_Leave', () => void this.askLeave());
+        w.view.onClick('Faction_Button_Recruit', async () => {
+          const t = this.targetPlayer();
+          if (t) this.recruit(t);
+          else if (!p) { const h = await promptText(this.c.host, 'Recruit a crew captain', ''); if (h) this.recruit(h); }
+        });
+        if (p) {
+          w.view.onClick('Faction_Button_More', () => void p.open('members'));
+          w.view.onClick('Faction_Button_Deposit', () => void p.deposit());
+          w.view.onClick('Faction_Button_Withdraw', () => void p.withdraw());
+        } else {
+          w.view.onClick('Faction_Button_More', async () => { if (await confirmBox(this.c.host, 'Disband', 'Disband the faction? (faction master only)')) this.disband(); });
+          w.view.onClick('Faction_Button_Deposit', async () => { const v = await promptText(this.c.host, 'Deposit information', '', true); if (v) this.bank(Number(v), true); });
+          w.view.onClick('Faction_Button_Withdraw', async () => { const v = await promptText(this.c.host, 'Withdraw information', '', true); if (v) this.bank(Number(v), false); });
+        }
       }
       this.win.show(true);
     } else {
@@ -176,11 +204,21 @@ export class FactionWindow {
       v.text('Faction_Label_FactionName', f.name);
       v.text('Faction_Label_Organization', ORGS[f.alignment] ?? `alignment ${f.alignment}`);
       const master = f.crews.find((c) => c.master === f.master);
-      v.text('Faction_Label_Leader', master?.masterHandle ?? `character ${f.master}`);
+      v.text('Faction_Label_Leader', master?.masterHandle ?? master?.name ?? `character ${f.master}`);
       v.text('Faction_Label_Balance', fmtInfo(f.money));
-      v.text('Faction_Label_Text', f.crews.map((c) => `${c.name} — ${c.masterHandle}${c.online ? '' : ' (offline)'} — rank ${c.rank}`).join('\n') || 'No crews.');
-      v.text('Faction_Button_More', 'Disband');
+      const p = this.panels;
+      if (p) {
+        const fv = factionView(f, p.me(), !!this.targetPlayer());
+        v.text('Faction_Label_Text', p.str(fv.text, hud.state.self.name || 'You', fv.rank));
+        v.disabled('Faction_Button_Recruit', !fv.recruit);
+        v.disabled('Faction_Button_Leave', !fv.leave);
+        v.disabled('Faction_Button_Withdraw', !fv.withdraw);
+      } else {
+        v.text('Faction_Label_Text', f.crews.map((c) => `${c.name} — ${c.masterHandle}${c.online ? '' : ' (offline)'} — rank ${c.rank}`).join('\n') || 'No crews.');
+        v.text('Faction_Button_More', 'Disband');
+      }
     }
+    this.panels?.render();
     if (this.create?.isOpen) {
       const v = this.create.view;
       v.text('Faction_Label_Name', this.pendingName || 'Name your faction (Modify)');

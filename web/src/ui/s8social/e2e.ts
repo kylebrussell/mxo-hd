@@ -7,6 +7,9 @@
  *   compile  — the Code Compiler Tool's session (80 b9 969 → 80 bc), Health Pill 1.0 from its five fragments (81 2e → 81 2f)
  *   groups   — team invite / accept / promote / boot; crew founded with the second client, first mate, bank, faction
  *              founded and disbanded, kick, crew disbanded
+ *   faction  — [parity] PARITY-GAPS #13: a crew with WebScout founds a faction; Faction.uia's welcome text and buttons,
+ *              Deposit / Withdraw in DepositWithdraw.uia (78 01), More → FactionMembers.uia (rank headers, our crew as the
+ *              leading one, no menu on it), Status / Alignment / Members tabs, Leave answered No, Disband (77 01)
  *   chat     — area, tell, team, crew, faction, broadcast (?message), a chat room, ignore (filtered client-side), /who
  *   emote    — /clap: the server's animation block on our view, the observer's view of us and the peer's view of us
  *   mood     — /mood drunk (35 16): our own view, the observer's and the peer's views of us in the mood (Demeanor 22) and our
@@ -419,6 +422,140 @@ export async function socialE2e(o: SocialE2eOptions) {
     (r.crew as any).kicked = true; (r.crew as any).disbanded = true;
     social.crew.toggle(false);
     return { pass: !!chatResults.team && !!chatResults.teamColor && !!chatResults.crew && !!chatResults.faction && (r.crew as any).captain && (r.crew as any).bank.money >= 100, ...r, chat: { team: chatResults.team, crew: chatResults.crew, faction: chatResults.faction } };
+  });
+
+  // ---------------------------------------------------------------- [parity] PARITY-GAPS #13: the stock faction windows
+  await step('faction', async () => {
+    const r: Record<string, any> = {};
+    const tag = Date.now().toString(36);
+    const fw = social.faction, panels = fw.panels;
+    if (!panels) throw new Error('no faction panels');
+    const scoutId = pst.self.charId;
+    // What we send (the proxy client counts records but keeps no bytes).
+    const out: Uint8Array[] = [];
+    const rpc0 = client.rpc;
+    client.rpc = (b: Uint8Array | string) => { if (typeof b !== 'string') out.push(b); return rpc0.call(client, b); };
+    const sent = (since: number, op: number[]) => out.slice(since).some((b) => op.every((x, i) => b[i] === x));
+    const amountWin = () => [...document.querySelectorAll<HTMLElement>('.s8-win')].find((el) => el.querySelector('[data-name="Bank_Edit_DepositAmount"]'));
+    const box = () => [...document.querySelectorAll<HTMLElement>('.s8-win')].find((el) => { const y = el.querySelector('[data-name="MB_Button_Yes"]'); return !!y && !y.classList.contains('uia-hidden'); });
+    const nodeText = (root: Element | undefined, name: string) => root?.querySelector(`[data-name="${name}"]`)?.textContent?.trim() ?? null;
+    const clickIn = (root: Element | undefined, name: string) => click(root?.querySelector<HTMLElement>(`[data-name="${name}"]`) ?? undefined, name);
+    try {
+      // A crew we captain with WebScout in it, and a faction it founds (reruns clear leftovers first).
+      if (m.faction) { social.faction.disband(); await until(() => !m.faction, 'a leftover faction disbanded', 8000); }
+      if (!m.crew || m.crew.captain !== st.self.charId || m.crew.members.length < 2) {
+        if (m.crew) { if (m.crew.captain === st.self.charId) social.crew.disband(); else social.crew.leave(); await until(() => !m.crew, 'a leftover crew gone', 8000); }
+        if (pm.crew) { P.social.crew.leave(); await until(() => !pm.crew, "WebScout's leftover crew gone", 8000).catch(() => null); }
+        social.crew.found(`Wf${tag}`.slice(0, 20), 'WebScout');
+        await until(() => pm.invites.find((i) => i.kind === 'crew'), 'the crew invite (80 88)');
+        P.social.invites.answer('crew', 'WebRunner', true);
+        await until(() => m.crew && m.crew.members.length === 2 && pm.crew, 'the crew on both (80 86)', 10000);
+      }
+      social.faction.found(`Fw${tag}`.slice(0, 20));
+      await until(() => m.faction && m.faction.name && m.faction.crews.length && pm.faction, 'the faction on both (7c)', 10000);
+      const f = () => m.faction!;
+      const ownRank = f().crews.find((c) => c.crewId === m.crew?.crewId)?.rank ?? 0;
+      r.founded = { name: f().name, crews: f().crews.map((c) => ({ name: c.name, rank: c.rank, captain: c.masterHandle })) };
+
+      // 1. Faction.uia: the welcome text for our rank, Recruit off with no target, Leave on, Withdraw on at rank 1.
+      st.target = null;
+      await fw.toggle(true);
+      fw.render();
+      await sleep(300);
+      const fv = fw.win!.view;
+      r.faction = {
+        text: nodeText(fv.el, 'Faction_Label_Text'), leader: nodeText(fv.el, 'Faction_Label_Leader'),
+        recruitOff: fv.node('Faction_Button_Recruit')!.el.classList.contains('off'), leaveOn: !fv.node('Faction_Button_Leave')!.el.classList.contains('off'),
+        withdrawOn: !fv.node('Faction_Button_Withdraw')!.el.classList.contains('off'),
+      };
+      // 2. Deposit 150 in DepositWithdraw.uia (it opens at min(info, 100)), then withdraw it all (Ctrl+Up to the balance).
+      const info0 = st.info, money0 = f().money;
+      let mark = out.length;
+      clickIn(fv.el, 'Faction_Button_Deposit');
+      const dep = await until(amountWin, 'the deposit amount (DepositWithdraw.uia)', 3000);
+      const depIn = dep.querySelector<HTMLInputElement>('input')!;
+      r.deposit = { title: nodeText(dep, 'Bank_Title'), total: nodeText(dep, 'Bank_Label_BalanceAmount'), start: depIn.value };
+      depIn.value = '150'; depIn.dispatchEvent(new Event('input', { bubbles: true }));
+      clickIn(dep, 'Bank_Button_OK');
+      await until(() => f().money === money0 + 150 && st.info === info0 - 150, 'the deposit (78 01 … 01)', 8000);
+      r.deposit.sent = sent(mark, [0x78, 0x01, 150, 0, 0, 0, 1]);
+      r.deposit.money = f().money;
+      mark = out.length;
+      clickIn(fv.el, 'Faction_Button_Withdraw');
+      const wd = await until(amountWin, 'the withdraw amount', 3000);
+      const wdIn = wd.querySelector<HTMLInputElement>('input')!;
+      r.withdraw = { title: nodeText(wd, 'Bank_Title'), total: nodeText(wd, 'Bank_Label_BalanceAmount'), start: wdIn.value };
+      wd.querySelector<HTMLElement>('[data-name="Bank_Button_Up"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+      r.withdraw.upTo = wdIn.value;
+      clickIn(wd, 'Bank_Button_OK');
+      await until(() => f().money === money0 && st.info === info0, 'the withdrawal back (78 01 … 00)', 8000);
+      r.withdraw.sent = sent(mark, [0x78, 0x01, 150, 0, 0, 0, 0]);
+      r.withdraw.infoDelta = st.info - info0;
+
+      // 3. More → FactionMembers.uia: the name, "%I Members", the five rank headers, our crew as the leading one.
+      clickIn(fv.el, 'Faction_Button_More');
+      await until(() => panels.wins.members?.isOpen, 'FactionMembers.uia', 3000);
+      await sleep(200);
+      const mv = panels.wins.members!.view;
+      const tree = mv.node('Faction_Tree_Members')!.el;
+      r.members = {
+        name: nodeText(mv.el, 'Faction_Label_RightFactionName'), count: nodeText(mv.el, 'Faction_Label_MemberCount'),
+        heads: [...tree.querySelectorAll('.fac-head')].map((e) => e.textContent?.trim()), crews: [...tree.querySelectorAll('.fac-crew')].map((e) => e.textContent?.trim()),
+        disbandOn: !mv.node('Faction_Button_Disband')!.el.classList.contains('off'),
+      };
+      // Our own crew gets no menu (0x620b3620).
+      tree.querySelector<HTMLElement>('.fac-crew')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await sleep(300);
+      r.members.ownMenu = !!panels.menu?.isOpen;
+      // 4. Status (our title-bar button), its Alignment tab, Alignment's Members tab.
+      click(mv.el.querySelector<HTMLElement>('.fac-tabs [data-page="status"]') ?? undefined, 'Status');
+      await until(() => panels.wins.status?.isOpen && !panels.wins.members?.isOpen, 'FactionStatus.uia', 3000);
+      await sleep(200);
+      const sv = panels.wins.status!.view;
+      r.status = { balance: nodeText(sv.el, 'Faction_Label_Balance') };
+      clickIn(sv.el, 'Faction_Button_Alignment');
+      await until(() => panels.wins.alignment?.isOpen && !panels.wins.status?.isOpen, 'FactionAlignment.uia', 3000);
+      clickIn(panels.wins.alignment!.view.el, 'Faction_Button_Members');
+      await until(() => panels.wins.members?.isOpen && !panels.wins.alignment?.isOpen, 'back to the members', 3000);
+      r.tabs = true;
+      // 5. Leave, answered No: nothing is sent.
+      mark = out.length;
+      clickIn(fv.el, 'Faction_Button_Leave');
+      const leaveBox = await until(box, 'the leave question (MessageBox.uia)', 3000);
+      r.leave = { text: nodeText(leaveBox, 'MB_Text') };
+      clickIn(leaveBox, 'MB_Button_No');
+      await sleep(500);
+      r.leave.sent = sent(mark, [0x71, 0x01]);
+      // 6. Disband from the members window: asked, "Disbanding Faction.", 77 01, gone on both, the windows closed.
+      mark = out.length;
+      const chat0 = st.chat.length;
+      clickIn(mv.el, 'Faction_Button_Disband');
+      const disBox = await until(box, 'the disband question', 3000);
+      r.disband = { text: nodeText(disBox, 'MB_Text') };
+      clickIn(disBox, 'MB_Button_Yes');
+      await until(() => !m.faction && !pm.faction, 'the faction disbanded (77 01)', 8000);
+      await sleep(300);
+      r.disband.sent = sent(mark, [0x77, 0x01]);
+      r.disband.line = st.chat.slice(chat0).some((e) => e.line.text === 'Disbanding Faction.');
+      r.disband.closed = !panels.isOpen;
+      void fw.toggle(false);
+
+      const pass = r.faction.recruitOff && r.faction.leaveOn && r.faction.withdrawOn === (ownRank === 1)
+        && /^Welcome WebRunner\./.test(r.faction.text ?? '')
+        && r.deposit.sent && r.deposit.start === String(Math.min(info0, 100)) && r.deposit.title === 'Faction Info Bank Deposit'
+        && r.withdraw.sent && r.withdraw.upTo === '150' && r.withdraw.infoDelta === 0 && r.withdraw.title === 'Faction Info Bank Withdraw'
+        && r.members.heads.length === 5 && r.members.crews.length === 1 && /^WebRunner \(Wf\w+\) - L$/.test(r.members.crews[0] ?? '') && !r.members.ownMenu
+        && r.members.count === '1 Members' && r.tabs && !r.leave.sent && r.disband.sent && r.disband.line && r.disband.closed;
+      return { pass, ownRank, ...r };
+    } finally {
+      client.rpc = rpc0;
+      // Leave no crew behind.
+      if (m.crew && m.crew.captain === st.self.charId) {
+        if (pm.crew) { social.crew.kick(scoutId); await until(() => !pm.crew, 'WebScout kicked (72 02)', 8000).catch(() => null); }
+        social.crew.disband();
+        await until(() => !m.crew, 'the crew disbanded (77 02)', 8000).catch(() => null);
+      }
+    }
   });
 
   // ---------------------------------------------------------------- emote

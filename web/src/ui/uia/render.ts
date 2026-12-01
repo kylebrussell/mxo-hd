@@ -68,10 +68,13 @@ export function richText(s: string): Node[] {
 }
 const hasMarkup = (s: string) => /\{(c:[0-9a-fA-F]{6}|b|i)\}/.test(s);
 
-/** Fills printf-style parameters (%s, %d, %U, %1 …) in a client string, in order. */
+/**
+ * Fills printf-style parameters (%s, %d, %U, %1 …) in a client string, in order. A positional one with its type
+ * (%1s, %2s: the faction members' "%1s (%2s) - L") is one parameter, taken by its number.
+ */
 export function fillParams(t: string, ...args: (string | number)[]): string {
   let i = 0;
-  return t.replace(/%[UuDdSsIi1-9]/g, () => String(args[i++] ?? ''));
+  return t.replace(/%([1-9])[sdiuSDIU]|%[UuDdSsIi1-9]/g, (_, n?: string) => String((n ? args[Number(n) - 1] : args[i++]) ?? ''));
 }
 
 /** The string ids the layouts use as "no text" placeholders (" " and "0"). */
