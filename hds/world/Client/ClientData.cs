@@ -164,6 +164,10 @@ namespace hds
 		// Running mission: how far through it the player is, and the NPCs it spawned
 		public MissionProgress missionProgress;
         internal string missionCheckpoint;
+        // missionCheckpoint with its drift blanked (MissionPersistence.DriftKey), the
+        // checkpoint string it was made from, and when that was committed (Environment.TickCount64)
+        internal string missionCheckpointDriftKey, missionCheckpointDriftOf;
+        internal long missionCheckpointCommittedAt;
         internal bool missionCheckpointLoaded;
         public readonly object missionSync = new object();
 		public TutorialMission tutorial;
