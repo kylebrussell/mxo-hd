@@ -254,6 +254,7 @@ public static partial class Scenarios
             ["MXO_FREECAST_VIRAL_QA_DEFENSE15"] = "0"
         }).ToDictionary(p => p.Key, p => p.Value)),
         new Scenario("combat-depth-fixture", CombatDepthFixture, StillNpcs),
+        new Scenario("npc-gun-pacing", NpcGunPacing, NpcGunPacingEnvironment),
         new Scenario("npc-health-regen", NpcHealthRegen, NpcRegenEnvironment),
         new Scenario("combat-depth-special-shared", CombatDepthSpecialAndShared, StillNpcs),
         new Scenario("combat-depth-mitigation", CombatDepthMitigation, FreeCastViralLandingEnvironment(StillNpcs)),

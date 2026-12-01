@@ -235,6 +235,27 @@ namespace hds
             return (int)Math.Round(seconds * 1000);
         }
 
+        /// <summary>
+        /// How much later than Tool/ReuseTimer an NPC fires its next shot. Measured by
+        /// research/combat/measure_npc_gun_pacing.py over 340 retail NPC shot intervals with a known gun: a median of
+        /// ReuseTimer + 0.51 s (middle half +0.12..+0.94 s), per reuse group 2.5 s -> 3.03, 3.0 -> 3.46, 3.5 -> 4.01,
+        /// 4.0 -> 4.42, 4.5 -> 5.37. Players' own shots kept the plain ReuseTimer (Redpill Special 4.5 s: median 4.61).
+        /// </summary>
+        public const int NpcShotDelayMs = 500;
+
+        /// <summary>Time between an NPC's shots with this gun: Tool/ReuseTimer plus <see cref="NpcShotDelayMs"/>.</summary>
+        public static int NpcFireIntervalMs(UInt32 goid) => FireIntervalMs(goid) + NpcShotDelayMs;
+
+        /// <summary>
+        /// The NPC's shot cooldown when a fight timer already paces its shots at <see cref="NpcFireIntervalMs"/>: a little
+        /// shorter, so a tick that lands a few milliseconds early still fires instead of skipping a whole interval (the
+        /// npc-gun-pacing scenario saw 9.0 s gaps for a 4.5 s gun), while a second timer still cannot double the cadence.
+        /// </summary>
+        public static double NpcShotCooldownSeconds(UInt32 goid) => (NpcFireIntervalMs(goid) - TimerSlackMs) / 1000.0;
+
+        /// <summary>How early a fight timer's tick may be against an NPC's shot cooldown.</summary>
+        public const int TimerSlackMs = 250;
+
         /// <summary>How far this gun reaches, in metres (Tool/Range).</summary>
         public static float RangeMetres(UInt32 goid)
         {
