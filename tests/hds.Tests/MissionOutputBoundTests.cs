@@ -22,14 +22,15 @@ public class MissionOutputBoundTests
     {
         var queue=new MessageQueue();var fence=new WorldSendFence();
         using var staged=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-        var producer=Task.Run(()=>
+        // A dedicated thread, not the pool: a pool starved by parallel tests left this unscheduled for 5 s.
+        var producer=Task.Factory.StartNew(()=>
         {
             using var batch=MissionOutput.Begin(queue);
             Assert.True(batch.Bind(queue,fence,fence.Capture(),7));
             queue.addRpcMessage(new byte[]{0x80,0xa0});queue.addObjectMessage(new byte[]{1,2,3},true);
             staged.Set();Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
             batch.Commit();Assert.False(MissionOutput.Buffered(queue));
-        });
+        },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         try
         {
             Assert.True(staged.Wait(TimeSpan.FromSeconds(5)));Assert.Empty(queue.RPCMessagesQueue);Assert.Empty(queue.ObjectMessagesQueue);

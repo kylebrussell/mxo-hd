@@ -5,7 +5,7 @@ using hds.shared;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class MartialArtistParityTests
 {
     private static WorldClient Actor()

@@ -7,6 +7,7 @@ using hds;
 
 namespace hds.Tests;
 
+[Collection("WorldState")]
 public class FlushDiagnosticsAndReliabilityTests
 {
     [Fact]

@@ -3,6 +3,7 @@ using hds.shared;
 
 namespace hds.Tests;
 
+[Collection("WorldState")]
 public class CoderPetTests
 {
     [Fact]

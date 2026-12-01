@@ -4,7 +4,7 @@ using hds;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public sealed class EscapeAndEvasionTests : IDisposable
 {
     private const ushort Escape = Stealth.EscapeAndEvasionAbility, CombatAura = 42;

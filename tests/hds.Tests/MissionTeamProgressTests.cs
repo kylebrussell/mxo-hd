@@ -4,7 +4,7 @@ using hds.world.Structures;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class MissionTeamProgressTests
 {
     static WorldClient Client(uint id)

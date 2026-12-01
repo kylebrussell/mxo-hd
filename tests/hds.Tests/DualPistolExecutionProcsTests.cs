@@ -84,7 +84,9 @@ public class DualPistolExecutionProcsTests
         int rangedDefBefore = AbilityStats.Defense(victim, ranged: true);
 
         var subject = TimedEffects.ForPlayer(victim);
-        TimedEffects.Apply(subject, effect, 100.0, null, "CSR_Tester", rng: new FixedDraws(firstDraw, secondDraw));
+        // Started ahead of the sim clock: at a fixed 100 s the live 250 ms TimedEffects tick expires these 8-15 s
+        // debuffs before the assertions once the test process has been up for longer than that.
+        TimedEffects.Apply(subject, effect, TimeUtils.GetSimTimeSeconds() + 100d, null, "CSR_Tester", rng: new FixedDraws(firstDraw, secondDraw));
 
         var active = subject.Effects.Snapshot();
         Assert.Equal(expect1010, active.Any(m => m.Target == 1010 && m.Value == -31 && m.Seconds == 8f));

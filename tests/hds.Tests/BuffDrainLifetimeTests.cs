@@ -19,7 +19,7 @@ internal sealed class BuffDrainTestOwner : IDisposable
     internal static void Set(object target,string field,object value)=>target.GetType().GetField(field,BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(target,value);
     public void Dispose(){AbilityBuffs.RemoveAll(Client);Client.Alive=false;WorldServer.Clients=previous;}
 }
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class BuffDrainLifetimeTests
 {
     private static WorldClient Client()
@@ -206,7 +206,7 @@ public class BuffDrainLifetimeTests
         AbilityPassives.SetLoaded(c,new[]{((ushort)442,(ushort)50)},true);Assert.True(AbilityBuffs.Apply(c,442));
         var active=c.playerData.activeBuffs[442];c.messageQueue.RPCMessagesQueue.Clear();c.playerInstance.InnerStrengthAvailable.setValue((ushort)0);
         double now=TimeUtils.GetSimTimeSeconds();AbilityBuffs.TickActiveDrain(c,active);
-        Assert.False(AbilityBuffs.IsActive(c,442));Assert.InRange(c.playerData.cooldownEndsAt[442],now+15,TimeUtils.GetSimTimeSeconds()+15);
+        Assert.False(AbilityBuffs.IsActive(c,442));Assert.InRange(c.playerData.cooldownEndsAt[442],now+15,(double)TimeUtils.GetSimTimeSeconds()+15);
         bool Has(byte[] payload)=>c.messageQueue.RPCMessagesQueue.Cast<SequencedMessage>().Any(m=>m.content.AsSpan(1).SequenceEqual(payload));
         Assert.True(Has(AbilityCooldowns.BuildTimer(442,AbilityCooldowns.OwnTimer,15,true)));
         Assert.True(Has(AbilityBuffs.BuildExclusive(442,false)));

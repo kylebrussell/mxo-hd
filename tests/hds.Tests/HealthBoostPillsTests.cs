@@ -1,7 +1,7 @@
 using hds;
 using hds.shared;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class HealthBoostPillsTests
 {
     [Theory]

@@ -10,7 +10,7 @@ using Xunit;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class SpyInstantSneakOpenersTests
 {
     private const ushort Spy = CombatStyles.SpyStyle;

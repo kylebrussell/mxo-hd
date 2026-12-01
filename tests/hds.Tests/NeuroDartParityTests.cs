@@ -169,7 +169,9 @@ public class NeuroDartParityTests
 
         var subject = TimedEffects.ForPlayer(victim);
         Assert.True(TempMods.TryGet(NeuroDart, out var effect));
-        TimedEffects.Apply(subject, effect, 100.0, caster, "CSR_Tester");
+        // Started ahead of the sim clock: at a fixed 100 s the live 250 ms TimedEffects tick expires these 8-15 s
+        // debuffs before the assertions once the test process has been up for longer than that.
+        TimedEffects.Apply(subject, effect, TimeUtils.GetSimTimeSeconds() + 100d, caster, "CSR_Tester");
 
         var active = subject.Effects.Snapshot();
         Assert.Equal(9, active.Count);

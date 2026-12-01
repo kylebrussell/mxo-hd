@@ -6,7 +6,7 @@ using hds;
 using hds.shared;
 using hds.resources.gameobjects;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class MissionProxyIntroductionTests:IDisposable
 {
     private readonly WorldServer previous=Store.world;

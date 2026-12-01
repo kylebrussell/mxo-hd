@@ -5,7 +5,7 @@ using hds.shared;
 using NativeQa;
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class CombatDepthDazeTests
 {
     [Theory]

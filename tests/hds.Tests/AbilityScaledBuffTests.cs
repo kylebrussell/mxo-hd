@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class AbilityScaledBuffTests
 {
     private static WorldClient Client(byte level)

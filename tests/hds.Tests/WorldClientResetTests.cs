@@ -155,7 +155,9 @@ public class WorldClientResetTests
         try
         {
             // Capture old epoch, then pause the actual flush before its queue preparation.
-            oldFlush=Task.Run(()=>{flushThread=Thread.CurrentThread;client.FlushQueue(force:true);});
+            // A dedicated thread, not the pool: a pool starved by parallel tests left this unscheduled for 5 s.
+            oldFlush=Task.Factory.StartNew(()=>{flushThread=Thread.CurrentThread;client.FlushQueue(force:true);},
+                CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
             Assert.True(SpinWait.SpinUntil(()=>Flag(client,"flushingQueueInProgress"),TimeSpan.FromSeconds(5)));
             // The only held lock on this path is rawMessages: waiting here proves epoch capture finished.
             Assert.True(SpinWait.SpinUntil(()=>flushThread != null &&

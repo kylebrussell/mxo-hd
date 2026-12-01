@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using hds;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class AbilityDesperationTests
 {
     private static WorldClient Client(ushort health=250)

@@ -5,6 +5,7 @@ using hds.shared;
 
 namespace hds.Tests;
 
+[Collection("WorldState")]
 public class DisarmTrapsParityTests
 {
     private const ushort DisarmTraps = UtilityAbilities.DisarmTraps; // 119

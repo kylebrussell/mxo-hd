@@ -3,7 +3,7 @@ using hds;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class DeathPresentationTests
 {
     [Fact]

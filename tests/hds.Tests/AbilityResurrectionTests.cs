@@ -7,7 +7,7 @@ using MxoHd.PacketResearch;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class AbilityResurrectionTests
 {
     private static WorldClient Client(uint id, bool dead = false, bool capturePackets = false)

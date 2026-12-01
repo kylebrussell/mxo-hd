@@ -5,7 +5,7 @@ using hds.shared;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class OperativeBatchThreeTests
 {
     private static WorldClient Actor(byte level = 50)

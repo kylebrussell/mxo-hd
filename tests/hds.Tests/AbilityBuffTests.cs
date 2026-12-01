@@ -4,7 +4,7 @@ using hds.shared;
 namespace hds.Tests;
 
 // Shares the static DelayedActions timer queue: running due actions in one class would fire the other's.
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class AbilityBuffTests
 {
     private static string Hex(byte[] bytes) => StringUtils.bytesToString_NS(bytes).ToLowerInvariant();
