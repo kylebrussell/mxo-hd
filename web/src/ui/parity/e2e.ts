@@ -5,11 +5,16 @@
  *   subway — `?subway` opens the nearest station's map (81 3a → 81 3d, 81 3e countdown); Cancel (81 3b) closes it;
  *            again, pick another station of the line and Accept (81 3c): the world reloads (81 07 … 06) and we stand
  *            at that station; then E on the subway car there (80 c7 … 02) opens the map without the dev command.
+ *   collector — Azuna (Downtown, Creston Heights museum; a hardline trip there first): ten Function Data from ?additem,
+ *            ?gotopos beside her, E (80 c8 <id> 01 00) opens collector.uia (81 15/13/14); Close (81 17 00…); E again,
+ *            Accept (81 16): the server takes the ten and gives her Surveillance (5f, 5e), 81 17 … 01 shows the closing
+ *            text; E once more (nothing to give: Accept disabled) and walk out of range: the client closes it.
  */
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
 import type { ParityMount } from './mount';
 import { isStation } from './subway-model';
+import { nearestUsable } from '../../world/interact';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
@@ -19,6 +24,9 @@ export interface ParityE2eOptions {
   client: ProxyClient;
   feet(): V3 | null;
   log(s: string): void;
+  /** The logical district we are in (1 Richland, 2 Downtown, 3 International), and a hardline trip (play.ts hardlineTrip). */
+  district?(): number | null;
+  travel?(logical: number, hardline: number): Promise<unknown>;
 }
 const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -105,6 +113,80 @@ export async function parityE2e(o: ParityE2eOptions) {
       await until(() => !m.isOpen, 'the map to close', 3000);
     } else r.car = 'no subway car view within reach';
     return { pass: !!car, ...r };
+  });
+
+  // ---------------------------------------------------------------- collectors
+  await step('collector', async () => {
+    const AZUNA = 0x2890033d, FUNCTION_DATA = 48150, SURVEILLANCE = 48149, SPOT: V3 = [-146195, -54, 50682];
+    const r: Record<string, unknown> = {};
+    if (o.district?.() !== 2) {
+      if (!o.travel) throw new Error('not in Downtown and no hardline trip');
+      const before = o.parity();
+      await o.travel(2, 7); // Downtown, South Vauxton
+      await until(() => { const p = o.parity(); return p && p !== before; }, 'the Downtown world to finish loading', 60000);
+      r.travelled = true;
+    }
+    const P = () => o.parity()!;
+    const st = hud.state;
+    const count = (goid: number) => [...st.inventory.values()].filter((i) => i.goid === goid && i.slot >= 1 && i.slot <= 96).reduce((n, i) => n + i.count, 0);
+    const fd0 = count(FUNCTION_DATA);
+    for (let i = fd0; i < 10; i++) {
+      chat(`?additem ${FUNCTION_DATA}`);
+      await until(() => count(FUNCTION_DATA) > i, `Function Data ${i + 1} (?additem)`, 8000);
+    }
+    r.functionData = count(FUNCTION_DATA);
+    const surveillance0 = count(SURVEILLANCE);
+    const goTo = async (p: V3) => {
+      chat(`?gotopos ${p.map((v) => Math.round(v / 100)).join(' ')}`); // whole metres
+      await until(() => { const f = o.feet(); return f && Math.hypot(f[0] - p[0], f[2] - p[2]) < 200; }, `the teleport to ${p.join(', ')}`, 15000);
+      await sleep(500);
+    };
+    await goTo(SPOT);
+    const azuna = await until(() => P().collectors().find((c) => c.mxoId === AZUNA), "Azuna's static (a Collector_ GO)", 15000);
+    r.azuna = { goid: azuna.goid, at: azuna.pos.map(Math.round), fromSpot: Math.round(Math.hypot(azuna.pos[0] - SPOT[0], azuna.pos[2] - SPOT[2])) };
+    const pressE = async (what: string) => {
+      const u = nearestUsable(o.feet()!);
+      if (u?.kind !== 'collector') throw new Error(`E would use ${u?.kind ?? 'nothing'} (${u?.label ?? ''}), not the collector`);
+      u.use();
+      const m = P().collector;
+      await until(() => m.isOpen && P().collectorWin.win?.isOpen, `the collector dialog (${what})`, 10000);
+    };
+    const widget = (name: string, closing = false) => (closing ? P().collectorWin.closingWin : P().collectorWin.win)?.view.node(name)?.el;
+    const disabled = (name: string) => !!widget(name)?.classList.contains('off');
+
+    // 1. E: the dialog, then Close.
+    await pressE('first');
+    const m = P().collector;
+    // The prize's name comes from the GOB (loaded on first use): the window shows it once it arrives.
+    await until(() => { const t = widget('Col_Tree_Get_Items')?.textContent?.trim() ?? ''; return t && !/^item \d+$/.test(t); }, "the prize's name in Get", 5000);
+    r.open = { text: widget('Col_Label_Text')?.textContent?.slice(0, 80), give: widget('Col_Tree_Give_Items')?.textContent?.trim().slice(0, 60), get: widget('Col_Tree_Get_Items')?.textContent?.trim().slice(0, 60), acceptEnabled: !disabled('Col_Button_Accept') };
+    clickWidget(widget('Col_Button_Close'), 'Close');
+    await until(() => !m.isOpen && !P().collectorWin.win?.isOpen, 'the dialog to close', 3000);
+    r.closed = m.log.some((l) => l.what === 'closed (close)');
+    await sleep(500);
+
+    // 2. E again, Accept: the exchange.
+    await pressE('to exchange');
+    clickWidget(widget('Col_Button_Accept'), 'Accept');
+    await until(() => !m.isOpen && m.closing !== null, 'the exchange (81 17 … 01)', 10000);
+    await until(() => count(FUNCTION_DATA) === Math.max(fd0, 10) - 10 && count(SURVEILLANCE) > surveillance0, 'the bag change (5f, 5e)', 8000);
+    await until(() => P().collectorWin.closingWin?.isOpen, 'the closing text window', 3000);
+    r.exchange = { functionData: count(FUNCTION_DATA), surveillance: count(SURVEILLANCE), closing: widget('Col_Label_Text_2', true)?.textContent?.slice(0, 80) };
+    clickWidget(widget('Col_Button_Accept_2', true), 'the closing text button');
+    await until(() => m.closing === null && !P().collectorWin.closingWin?.isOpen, 'the closing text to go', 3000);
+    await sleep(500);
+
+    // 3. E once more: nothing to give, Accept disabled; walk away and the client closes it.
+    await pressE('with nothing to give');
+    r.emptyAcceptDisabled = disabled('Col_Button_Accept');
+    await goTo([SPOT[0] + 1000, SPOT[1], SPOT[2]]);
+    await until(() => !m.isOpen && !P().collectorWin.win?.isOpen, 'the dialog to close out of range', 3000);
+    r.outOfRange = m.log.some((l) => l.what === 'closed (out of range)');
+    const ex = r.exchange as { functionData: number; surveillance: number; closing?: string };
+    return {
+      pass: !!r.closed && ex.functionData === Math.max(fd0, 10) - 10 && ex.surveillance === surveillance0 + 1 && !!ex.closing && r.emptyAcceptDisabled === true && r.outOfRange === true && (r.open as any).acceptEnabled === true,
+      ...r,
+    };
   });
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);

@@ -5,7 +5,7 @@
  *   const parity = mountParity({ client, hud, store, metr: () => net.metr, log });
  *   parity.destroy();   // with the HUD
  *
- * Features: the subway map (./subway-*.ts).
+ * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -19,6 +19,13 @@ import type { UiaCtx } from '../uia/render';
 import * as W from '../../net/subway';
 import { SubwayMap } from './subway-model';
 import { SubwayWindow, SUBWAY_LAYOUT } from './subway-window';
+import * as C from '../../net/collector';
+import { CollectorModel } from './collector-model';
+import { CollectorWindow, COLLECTOR_LAYOUT } from './collector-window';
+
+type V3 = [number, number, number];
+/** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
+export interface ParityStatic { mxoId: number; goid: number; pos: V3 }
 
 export interface ParityOptions {
   client: ProxyClient;
@@ -26,6 +33,10 @@ export interface ParityOptions {
   store?: AssetStore;
   /** The .metr of the world we are in (the last 06), or null. */
   metr(): string | null | undefined;
+  /** The world's designer statics (collector NPCs are among them). */
+  statics?(): readonly ParityStatic[];
+  /** Our position (the server's coordinates), for the collector's range. */
+  feet?(): readonly number[] | null | undefined;
   log?(s: string): void;
 }
 export type ParityMount = ReturnType<typeof mountParity>;
@@ -85,6 +96,28 @@ export function mountParity(o: ParityOptions) {
   });
   const subwayWin = new SubwayWindow(host, subway, layoutByRid(store, SUBWAY_LAYOUT), (rid, id) => subwayNames.get(rid)?.get(id));
 
+  // ---- collectors: E on a collector NPC (a designer static whose GO is a Collector_* template) sends 80 c8 <id> 01 00
+  const bagCount = (goid: number) => [...state.inventory.values()].filter((i) => i.goid === goid && i.slot >= 1 && i.slot <= 96).reduce((n, i) => n + i.count, 0);
+  const collector = new CollectorModel({ send: (b, note) => rpc(b, note), count: bagCount, changed: () => { void collectorWin.sync(); } });
+  const collectorWin = new CollectorWindow(host, collector, layoutByRid(store, COLLECTOR_LAYOUT), (goid) => hud.core.named('item', goid), (id) => data.str(id));
+  const collectorGo = new Map<number, boolean>();
+  const isCollectorGo = (goid: number) => {
+    const k = collectorGo.get(goid);
+    if (k !== undefined) return k;
+    if (!data.gob) return false;
+    collectorGo.set(goid, false);
+    void data.gob.record(goid).then((r) => { collectorGo.set(goid, C.isCollectorTemplate(r?.name)); }).catch(() => {});
+    return false;
+  };
+  const collectors = () => (o.statics?.() ?? []).filter((s) => isCollectorGo(s.goid));
+  function useCollector(mxoId: number) { rpc(C.collectorUseRecord(mxoId), `80 c8 use collector 0x${mxoId.toString(16)}`); }
+  // The server's reach is 450 around its own spot for the NPC (Azuna's drawn place is 8.5 m from her static): offer E
+  // a little wider and let the server say "Move closer".
+  offs.push(registerUsables(() => collectors().map((s) => ({ id: 'collector-' + s.mxoId, kind: 'collector', pos: s.pos, reach: 1200, label: 'Collector', use: () => useCollector(s.mxoId) }))));
+  const rangeTimer = setInterval(() => collector.checkRange(o.feet?.() ?? null), 500);
+  offs.push(() => clearInterval(rangeTimer));
+  offs.push(hud.core.onChange(() => collectorWin.render()));
+
   // E on a subway car (goid 6568, a server view): 80 c7 <view> <spawn> 02 00, and the server opens the map.
   offs.push(registerUsables(() => [...state.entities.values()]
     .filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
@@ -92,22 +125,22 @@ export function mountParity(o: ParityOptions) {
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
 
   // ---- server records
-  const onRpc = (b: Uint8Array) => { subway.onRpc(b); };
+  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); }));
+  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); }));
 
   const api = {
-    subway, subwayWin, useSubwayCar, lines,
+    subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors,
     /** Subway cars the server shows near a point, nearest first (for tests). */
     subwayCars(near: readonly number[]) {
       return [...state.entities.values()].filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;

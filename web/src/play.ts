@@ -952,7 +952,7 @@ function startSocial() {
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),
   });
-  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, log }); // [parity]
+  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, statics: () => objects?.statics ?? [], feet: () => net.feet, log }); // [parity]
 }
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
@@ -1824,7 +1824,7 @@ async function e2e() {
       out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
-    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
+    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
     if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
