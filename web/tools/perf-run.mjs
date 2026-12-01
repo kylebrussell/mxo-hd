@@ -14,7 +14,9 @@
  * 3072x2304 device pixels like a high-DPI laptop. The ratio comes from Chrome's --force-device-scale-factor: an emulated
  * one (Emulation.setDeviceMetricsOverride's deviceScaleFactor) changes devicePixelRatio but not ResizeObserver's
  * device-pixel-content-box, so the canvas would stay at CSS size. --throttle N slows the page's main
- * thread N times (CDP Emulation.setCPUThrottlingRate) to model a laptop CPU; workers and the GPU are not slowed.
+ * thread N times (CDP Emulation.setCPUThrottlingRate) to model a laptop CPU; workers and the GPU are not slowed (CDP
+ * answers "only supported for pages, not workers"). docs/RENDER-WORKER.md "Measuring": the render worker's model is
+ * `--query workerslow=N`.
  *
  * docs/PERF.md "Hosted load":
  *   --cdn https://127.0.0.1:5390   read the install from tools/cdn-serve.mjs (adds &assets=<cdn>/install/, trusts its

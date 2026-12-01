@@ -50,6 +50,18 @@ export class FrameWindow {
   /** GPU ms per post-chain pass (timestamp queries), one sample per readback. */
   passes: Record<string, number[]> = {};
   private lastPasses: unknown = null;
+  /**
+   * docs/RENDER-WORKER.md: frames that reached the screen (on the page: every page frame; with the render worker: every
+   * frame the worker submitted), the page-frame -> worker-submit latency and the worker's CPU per frame.
+   */
+  private presentedAt: number[] = [];
+  private toSubmit: number[] = [];
+  private presentCpu: number[] = [];
+  presented(at: number, toSubmitMs: number, cpuMs: number, sentAt = at): void {
+    // a frame the page sent before the window opened (its report arrives after) is not this window's
+    if (this.t1 || sentAt < this.t0) return;
+    this.presentedAt.push(at); this.toSubmit.push(toSubmitMs); this.presentCpu.push(cpuMs);
+  }
   /** CPU ms per frame part (play.ts frameParts, and render:<drawable>), summed over every frame of the window. */
   private partSums: Record<string, number> = {};
 
@@ -88,6 +100,8 @@ export class FrameWindow {
       fpsP50: +(1000 / Math.max(0.01, dist(this.intervals).p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, dist(this.intervals).p99)).toFixed(1),
       frameMs: dist(this.intervals), cpuMs: dist(this.cpu), gpuMs: this.gpu.length ? dist(this.gpu) : null,
       gpuPassMs: Object.fromEntries(Object.entries(this.passes).map(([k, v]) => [k, dist(v).p50])),
+      // docs/RENDER-WORKER.md: what reached the screen (fps, intervals, hitches) and, with the worker, its CPU and latency
+      presented: presentedReport(this.presentedAt, this.toSubmit, this.presentCpu, secs),
       // docs/PERF.md frame round 2: mean CPU ms per frame of each part, over all frames (not only the slow ones)
       partsMeanMs: Object.fromEntries(Object.entries(this.partSums).sort((x, y) => y[1] - x[1]).map(([k, v]) => [k, +(v / Math.max(1, this.cpu.length)).toFixed(3)])),
       hitchesOver50: hitches.length, hitchesPerMin: +(hitches.length / (secs / 60)).toFixed(1), longestFrameMs: +maxOf(this.intervals).toFixed(1),
@@ -188,4 +202,16 @@ export function summarise(t: Trace, top = 25) {
   });
   const list = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).slice(0, top).map(([k, ms]) => ({ k, ms: Math.round(ms) }));
   return { busyMs: Math.round(busy), idleMs: Math.round(idle), samples: t.samples.length, byArea: list(area), self: list(self), total: list(total) };
+}
+
+/** docs/RENDER-WORKER.md: the presented frames of a window (the screen's frame rate when the worker draws). */
+function presentedReport(at: number[], toSubmit: number[], cpu: number[], secs: number) {
+  if (at.length < 2) return null;
+  const iv: number[] = [];
+  for (let i = 1; i < at.length; i++) iv.push(at[i] - at[i - 1]);
+  const d = dist(iv), hitches = iv.filter((x) => x > 50).length;
+  return {
+    frames: at.length, fps: +(iv.length / secs).toFixed(1), fpsP50: +(1000 / Math.max(0.01, d.p50)).toFixed(1), fpsP1: +(1000 / Math.max(0.01, d.p99)).toFixed(1),
+    frameMs: d, hitchesPerMin: +(hitches / (secs / 60)).toFixed(1), longestFrameMs: d.max, toSubmitMs: dist(toSubmit), cpuMs: dist(cpu),
+  };
 }

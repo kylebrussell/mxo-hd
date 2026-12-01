@@ -25,12 +25,13 @@ import { Avatars } from './game/avatars';
 import { PlateOcclusion } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { LocalBackend, renderWorkerSupport, type RenderBackend } from './render/backend';
+import { WorkerBackend } from './render/worker-backend';
 import { Camera, cameraBasis } from './render/math';
 import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from './vfs';
 import { assetHealth, onAssetEvent, showAssetNotice } from './platform/asset-health';
 import { MxoWasm } from './wasm';
 import { loadWorldIndex, nearestSectors } from './world/district';
-import { World, openExecutor, type WorldOptions } from './world/world';
+import { World, installSource, openExecutor, type WorldOptions } from './world/world';
 import type { Executor } from './workers/pool';
 import { SettingsPanel } from './render/settings-panel';
 import { snapDetail, worldQuality } from './render/settings';
@@ -122,6 +123,42 @@ let streaming: World | undefined;
 let pool: Promise<Executor> | undefined;
 /** World options that reuse the install's pool and AssetStore. */
 const shared = async (o: WorldOptions): Promise<WorldOptions> => ({ ...o, store, executor: await pool?.catch(() => undefined) });
+/**
+ * docs/RENDER-WORKER.md: a streaming world, on the page or (render worker) in the worker; there the page holds a
+ * WorldProxy with what it uses of World (ready, stats, setQuality, dispose, the A/B flags).
+ */
+async function openWorld(metr: string, o: WorldOptions): Promise<World> {
+  if (backend instanceof WorkerBackend) return await backend.openWorld({ metr, env: o.env, quality: o.quality, infos: o.infos }) as unknown as World;
+  return World.create(renderer!, store!.fs, metr, await shared(o));
+}
+/** &noentities=1: characters, doors, props and markers not drawn (the A/B against a render worker that doesn't draw them yet). */
+const noEntities = params.get('noentities') === '1';
+/** The post chain's numbers from whichever thread draws. */
+const chainStats = () => (backend instanceof WorkerBackend ? backend.chain.stats : renderer?.host?.chain.stats);
+
+/**
+ * docs/RENDER-WORKER.md: start the render worker when `settings.renderWorker` ('auto' / 'on') or `&worker=1` asks and
+ * the browser can (renderWorkerSupport). The canvas can only be handed over once: a worker that fails after that turns
+ * the setting off and reloads, so the next load draws on the page.
+ */
+async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend | undefined> {
+  const forced = params.get('worker');
+  if (forced === '0' || (forced !== '1' && settings.settings.renderWorker === 'off')) return undefined;
+  const sup = await renderWorkerSupport();
+  state.renderWorker = sup;
+  if (!sup.ok) { log(`render worker: not available (${sup.reason}); drawing on the page`); return undefined; }
+  try {
+    // &workerslow=N: the laptop model for the render worker (CDP's CPU throttling doesn't reach workers)
+    const b = await WorkerBackend.start(canvas, settings, { bc: params.get('bc') !== '0', log, slow: Number(params.get('workerslow') ?? 1) });
+    b.onPresented = (r) => perfWindow?.presented(r.submittedAt - performance.timeOrigin, r.submittedAt - r.sentAt, r.cpuMs, r.sentAt - performance.timeOrigin);
+    log(`render worker: drawing in a worker (BC textures ${b.supportsBC ? 'native' : 'decoded'})`);
+    return b;
+  } catch (e) {
+    log(`render worker: failed (${(e as Error).message}); turning it off and reloading`);
+    if (forced !== '1') { settings.set({ renderWorker: 'off' }); location.reload(); }
+    throw e;
+  }
+}
 let avatars: Avatars | undefined;
 /** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
 let objects: WorldObjects | undefined;
@@ -231,9 +268,12 @@ async function useInstall(fs: InstallFS) {
     const firstRun = !params.has('preset') && !hasSavedSettings();
     const mobile = params.has('preset') ? null : applyMobileDefaults(settings);
     if (mobile) log(`mobile device: first-run defaults ${mobile.preset} preset, HUD scale ${mobile.uiScale}`);
+    // docs/RENDER-WORKER.md: the renderer in a worker when the setting (or &worker=1) asks and the browser can (step 2:
+    // the world, sky and post chain draw there; the page's renderer below stays, headless, for the entities)
+    const wb = await startRenderWorker(settings);
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
-    renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
-    backend = new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => objects, occlusion: () => occlusion, occlude: () => occludePlates });
+    renderer = await Renderer.create(wb ? new OffscreenCanvas(1, 1) : canvas, { settings, bc: params.get('bc') !== '0', ...(wb ? { post: false } : {}) });
+    backend = wb ?? new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => (noEntities ? undefined : objects), occlusion: () => occlusion, occlude: () => occludePlates });
     log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
     // docs/RENDER-WORKER.md: &workerprobe=1 reports whether this browser could run the renderer in a worker
     if (params.has('workerprobe')) void renderWorkerSupport().then((r) => { state.renderWorker = r; log(`render worker: ${r.ok ? 'supported' : 'not available: ' + r.reason}`); });
@@ -268,18 +308,24 @@ async function useInstall(fs: InstallFS) {
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
-    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => renderer?.host?.chain, hotkey: '' });
+    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain), hotkey: '' });
     renderer.settings.subscribe((s) => streaming?.setQuality(worldQuality(s)));
   }
   if (!markers) {
     markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
-    renderer.drawables.add(markers);
+    if (!noEntities) renderer.drawables.add(markers);
   }
   store = await AssetStore.open(fs);
   // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
   if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
   // docs/PERF.md "Hosted load": &derived=<url> reads prebuilt sector bundles and textures (tools/prebuild.ts) from a host
-  pool = openExecutor(fs, renderer.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: params.get('derived') ?? undefined });
+  pool = openExecutor(fs, renderer.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : backend instanceof WorkerBackend ? { workers: 2 } : {}), derived: params.get('derived') ?? undefined });
+  // docs/RENDER-WORKER.md: the render worker reads the same install with its own reader and asset workers
+  if (backend instanceof WorkerBackend) {
+    const src = installSource(fs);
+    if (!src) throw new Error('this install source can not be opened in the render worker');
+    backend.setInstall(src, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: params.get('derived') ?? undefined, urgentBelow: Number(params.get('urgent') ?? 1600) });
+  }
   // the spawn's sectors (priority = distance, < 1500) and their textures (d / 4 + 100) first, alone (src/workers/pool.ts)
   { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
   // docs/PERF.md "Laptop load": the GOB's field tables (HUD names and icons, door and prop models) from an asset worker
@@ -291,7 +337,7 @@ async function useInstall(fs: InstallFS) {
   const rs = renderer.settings;
   avatars = new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
   avatars.log = log;
-  renderer.drawables.add(avatars);
+  if (!noEntities) renderer.drawables.add(avatars);
   // [s8social] your 3D character in the Status and Inventory windows (src/game/character-preview.ts)
   {
     const mp = (window as any).mxoPlay;
@@ -302,7 +348,7 @@ async function useInstall(fs: InstallFS) {
   if (objects) { renderer.drawables.delete(objects); objects.clear(); }
   objects = new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   objects.log = log;
-  renderer.drawables.add(objects);
+  if (!noEntities) renderer.drawables.add(objects);
   nav.gate = objects.gate;
   // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
@@ -312,7 +358,7 @@ async function useInstall(fs: InstallFS) {
     const { WorldProps } = await import('./world/props');
     mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
     mp.props.log = log;
-    renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
+    if (!noEntities) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
   }
   // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
@@ -574,7 +620,7 @@ async function loadInto(w: LoadWorld) {
   // (sky, silhouette index) while the server spawns us, and combat mounts alongside (its data was preloaded at install).
   streaming?.dispose(); streaming = undefined;
   const combatP = startCombat();
-  const worldP = World.create(renderer, store.fs, w.metr, await shared({ env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log, infos: net.sectors }));
+  const worldP = openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log, infos: net.sectors });
   const cmark = c.creations.length;
   c.rpc(RPC.spawnReady);
   log('sent 05 CLIENT_SPAWN_READY; waiting for the self spawn');
@@ -612,10 +658,12 @@ async function loadInto(w: LoadWorld) {
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)
-  const ex = params.get('hold') !== '0' ? await pool?.catch(() => null) : null;
+  const wk = backend instanceof WorkerBackend ? backend : null; // docs/RENDER-WORKER.md: its asset workers stream the world
+  const ex = params.get('hold') !== '0' && !wk ? await pool?.catch(() => null) : null;
   if (ex) ex.holdAbove = Number(params.get('urgent') ?? 1600);
+  if (wk && params.get('hold') !== '0') wk.hold(Number(params.get('urgent') ?? 1600));
   const readyP = streaming.ready(spawn, 20000, Number(params.get('readyRadius') ?? 1500)).then(() => perfMark('worldReady'))
-    .finally(() => { if (ex) ex.holdAbove = Infinity; });
+    .finally(() => { if (ex) ex.holdAbove = Infinity; if (wk && params.get('hold') !== '0') wk.hold(Infinity); });
   const t2 = performance.now();
   const navCount = await navP;
   await readyP;
@@ -1098,7 +1146,7 @@ async function walkOffline(name: string, at: number[]) {
   const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
   streaming?.dispose();
   // the fixed-view shots (&shotview) follow the settings' draw distances, like play does; plain offline walks stay medium
-  streaming = await World.create(renderer, store.fs, metr, await shared({ env: params.get('env') ?? '', quality: params.get('quality') ?? (params.has('shotview') ? worldQuality(renderer.settings.settings) : 'medium'), log }));
+  streaming = await openWorld(metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? (params.has('shotview') ? worldQuality(renderer.settings.settings) : 'medium'), log });
   await streaming.ready(spawn);
   const here = sectorAt(spawn) ?? net.sectors[0];
   await loadNav(nearestSectors(net.sectors, here, 25));
@@ -1324,7 +1372,7 @@ async function loadLoadingArea(w: LoadWorld) {
   const hi = [0, 1, 2].map((i) => Math.max(...net.sectors.map((s) => s.max[i])));
   const centre: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   streaming?.dispose();
-  streaming = await World.create(renderer, store.fs, w.metr, await shared({ env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log }));
+  streaming = await openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
   await streaming.ready(centre);
   Object.assign(cam, { pos: [centre[0], centre[1] + 200, hi[2] + 600], yaw: Math.PI, pitch: -0.15 });
   for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);
@@ -1670,7 +1718,7 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
         avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null,
-        render: renderer?.host ? { ...renderer.host.chain.stats, passes: undefined, dpr: devicePixelRatio, preset: renderer.settings.preset } : null,
+        render: chainStats() ? { ...chainStats()!, passes: undefined, dpr: devicePixelRatio, preset: renderer!.settings.preset, backend: backend?.kind } : null,
         gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null };
     },
   };
@@ -2136,6 +2184,7 @@ function frame(now: number) {
   if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
   if (net.inWorld) perfMark('firstFrame');
   perfWindow?.frame(now, performance.now() - fStart, backend?.lastGpuMs ?? null, frameParts, backend?.lastParts, backend?.passes);
+  if (backend?.kind === 'main') perfWindow?.presented(now, 0, lastRenderCpuMs);
   requestAnimationFrame(frame);
 }
 let hudAt = -Infinity;
