@@ -1847,7 +1847,7 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
     params, log, runSpeed: RUN,
     enter: () => enterWorld(ch.charId, ch.handle),
     setWindow: (w) => { perfWindow = w; },
-    worldStats: () => (streaming ? ({ ...streaming.stats(), readyTrace: streaming.readyTrace } as unknown as Record<string, any>) : null),
+    worldStats: () => (streaming ? ({ ...streaming.stats(), readyTrace: streaming.readyTrace, shadowLayers: renderer?.host ? { ...renderer.host.features.shadows.stats } : null } as unknown as Record<string, any>) : null),
     memory: (label) => memNote(label),
     feet: () => net.feet,
     walkTo: (x, z, speed, maxMs) => walkTo(x, z, speed, maxMs),

@@ -2217,3 +2217,62 @@ in. `&selectfps=N` sets the rate (`0`: every frame, as before).
   83%), and in 4 of 6 to controllable.
 - **What a player sees:** while the characters appear the lineup scene updates 10 times a second instead of ~18 on a
   slow machine (it's a still row of characters; the camera doesn't move); full rate as soon as they're in.
+
+## Frame round 7: the far shadow cascades every other frame (2026-12-01)
+
+**Where it went.** On the laptop model (`--cpu 4`, high, page mode), the sun-shadow cascades (`host.shadows`) took
+4.5 ms a frame standing and 6.0 ms running, all of them encoded every frame. High uses the medium shadows (three
+cascades; Remastered has four). Same page, every cascade drawn every frame, page slowed 4x, ms per cascade:
+
+| Caster | Cascade 0 | Cascade 1 | Cascade 2 |
+|---|---:|---:|---:|
+| World sectors | 0.50 | 0.51 | 0.70 |
+| Characters (avatars, NPCs) | 0.77 (0.66 of it the frame's pose upload) | 0.27 | 0.32 |
+| Doors and booths | 0.14 | 0.20 | 0.40 |
+| Props, markers | 0.35 (markers' per-frame sync) | 0.12 | 0.14 |
+
+Cascade 0 carries per-frame work that happens on the first shadow draw (the pose upload, the markers' sync) and
+isn't shadow cost. The far cascade has the most casters.
+
+**What changed** (`render/post/shadows.ts`):
+
+- The cascades past the nearest are drawn on alternate frames (`cascadePeriods`: four cascades `[1, 1, 2, 2]`,
+  staggered so each frame draws three; three `[1, 1, 2]`; two `[1, 2]`).
+- Between its turns a layer keeps the map and the matrix it was drawn with, and the receivers sample it with that
+  matrix. A kept layer is exactly what was drawn, so static shadows don't move or swim.
+- A layer is drawn off its turn when its map no longer covers its slice of the view. The test projects the slice's
+  eight corners through the kept matrix with a 4-texel margin for the receivers' normal offset and filter (a fast
+  turn, a teleport). A layer is also drawn off its turn when the sun moved more than a degree, or when the map, the
+  splits or the settings changed.
+- What's left stale: a moving caster's shadow in a far cascade (past about 21 m on high) is one frame old every
+  other frame.
+- `ShadowMaps.stagger = false` is the old path, for A/B. Perf runs now report each cascade's encode time
+  (`host.shadow0..3`) and the layers drawn, kept and forced (`world.shadowLayers`).
+
+**Measured.** Master `8d61b815` against this, on the laptop model (`--cpu 4`, high, `stand=20`, page mode), 5 rotated
+rounds 45 s apart. Each run first waited up to 3 min for a 5 s CPU sample under 40%. The machine was shared with
+other agents and the native client: 63–98% during runs. Median [min–max], ms per frame:
+
+| | Master | This |
+|---|---:|---:|
+| `host.shadows` standing | 5.50 [3.76–7.73] | **4.06** [3.62–5.40] |
+| `host.shadows` running | 7.28 [5.54–9.73] | **6.02** [4.47–8.15] |
+| render CPU standing / running | 17.1 / 21.4 | 13.6 / 19.7 |
+| fps standing / running | 22.9 / 10.8 | 28.6 / 12.0 |
+| machine CPU (mean of the runs) | 82.5% [68–98] | 79.7% [63–97] |
+
+- Per cascade on this build, standing: 1.97 / 1.25 / 0.73 ms. Cascade 2 averages half of the 1.3–1.6 ms it costs
+  on a frame it's drawn. Running: 2.72 / 1.91 / 1.28 ms.
+- Load swings are as large as the change. Per round, `host.shadows` was lower in 3 of 5 standing and in 3 of 5
+  running. The two rounds where master ran at 96–98% machine load make the biggest differences.
+- **Same page** (stagger toggled every 60 directly drawn frames, 8 blocks each, page slowed 4x, standing at Mara):
+  4.12 ms [3.19–6.07] → **3.59 ms** [2.73–5.36] (−13%). The frame went from 19.6 to 19.1 ms.
+- **Kept layers:** standing, 1 in 6 layers was kept (`drawn / kept` 2,091 / 417 for a 20 s window) and 0–1 was
+  drawn off its turn. Running the route, 2–4 were drawn off their turn out of about 3,000.
+- **What a player sees:** nothing. On one page at Mara, the same view with and without the stagger differs by a mean
+  of 1.22 / 255 per pixel. The same mode twice differs by 1.18 (the animated sky and NPCs). Tests:
+  `tests/shadow-cascade-reuse.test.ts` covers the schedule, coverage, kept matrices while walking, a half turn
+  drawing a layer off its turn, and teleport, sun and settings resets.
+
+**Not done:** casters per cascade still cost per instance for characters, doors and booths (four encoder calls each
+per cascade). Recording them per cascade is the next step.

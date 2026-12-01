@@ -115,13 +115,13 @@ export class FrameHost {
     const vp = f.taa ? mul4(PostChain.jittered(proj, f), view) : vpStable;
     this.lastViewProj = vpStable;
     const linear = s.hdr;
-    const { f: fwd } = cameraBasis(cam);
+    const { f: fwd, r: right, u: up } = cameraBasis(cam);
 
     // shadows + features
     const shadowCfg = s.shadows === 'off' ? null : SHADOW_CONFIGS[s.shadows];
     this.features.shadows.configure(shadowCfg ? { ...shadowCfg, distance: shadowCfg.distance * Math.max(1, Math.sqrt(s.drawDistance)) } : null);
     const sun = input.sunDir;
-    this.features.shadows.update({ eye: [...cam.pos], forward: fwd, fovY, aspect, near, sunDir: [sun[0], sun[1], sun[2]] });
+    this.features.shadows.update({ eye: [...cam.pos], forward: fwd, right, up, fovY, aspect, near, sunDir: [sun[0], sun[1], sun[2]] });
     const time = input.time ?? (now - this.t0) / 1000;
     this.features.write({
       eye: cam.pos, forward: fwd, sunDir: sun, linear, mipBias: f.mipBias,
@@ -138,6 +138,9 @@ export class FrameHost {
       shadowDraws = st.drawCalls;
     }
     mark('shadows');
+    // docs/PERF.md frame round 7: each cascade's share (0 on frames it is kept)
+    const sm = this.features.shadows.encodeMs;
+    for (let i = 0; i < 4; i++) P['shadow' + i] = shadowCfg && input.drawShadows ? sm[i] ?? 0 : 0;
     const clear = input.clearColor ?? input.fogColor;
     const cc = linear ? clear.map((c) => Math.pow(c, 2.2)) : [...clear];
     f.color.clearValue = [cc[0], cc[1], cc[2], 1];
