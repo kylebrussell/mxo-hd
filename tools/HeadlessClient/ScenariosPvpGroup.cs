@@ -46,14 +46,15 @@ public static partial class Scenarios
         int entriesBefore = CombatEntries(observer, ov).Count;
         c.SendRpc("44");
         await c.WaitForRpcAsync($"46 {HandleOf(await c.WaitForViewNamedAsync("GroupB"))} 00", TimeSpan.FromSeconds(120));
-        Check.That(observer.World.ViewSnapshot().Any(section =>
+        // The observer's removal record is its own view update; it can reach the observer after the withdrawer's 46.
+        await observer.WaitUntilAsync(() => observer.World.ViewSnapshot().Any(section =>
         {
             byte[] marker = WireFormat.FromHex($"{Le(ov)} 01");
             for (int at = BytePattern.IndexOf(section, marker, 0); at >= 0; at = BytePattern.IndexOf(section, marker, at + 1))
                 if (at + 40 <= section.Length && BitConverter.ToUInt32(section, at + 31) == 0x80000000 &&
                     BitConverter.ToUInt32(section, at + 35) == 4) return true;
             return false;
-        }), "Only the withdrawing player's slot is detached for survivors and the observer");
+        }), "Only the withdrawing player's slot is detached for survivors and the observer", TimeSpan.FromSeconds(10));
         await observer.WaitUntilAsync(() => CombatEntries(observer, ov).Count > entriesBefore + 3,
             "group rounds continue after withdrawal", TimeSpan.FromSeconds(15));
         Check.Equal(av, CombatViewOf(a), "A participant's departure preserves the shared view");
