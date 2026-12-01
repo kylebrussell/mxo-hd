@@ -87,29 +87,31 @@ public sealed class GroupInviteLifecycleParityTests
     }
 
     [Fact]
-    public void GetGroupInviteAndAcceptRefusal_CoversCrewAndFactionStatesAndLeavesTeamsUntouched()
+    public void GetGroupInviteAndAcceptRefusal_CoversTeamCrewAndFactionStates()
     {
         var inviter = MakeClient(95201, "InviteCap");
         var invitee = MakeClient(95202, "InviteTarget");
 
-        // Healthy in-world clients pass for both Crew and Faction.
-        Assert.Null(SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupCrew, out bool ignore));
+        // Healthy in-world clients pass for Team, Crew, and Faction.
+        Assert.Null(SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupTeam, out bool ignore));
+        Assert.False(ignore);
+        Assert.Null(SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupCrew, out ignore));
         Assert.False(ignore);
         Assert.Null(SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupFaction, out ignore));
+        Assert.False(ignore);
+        Assert.Null(SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupTeam, out ignore));
         Assert.False(ignore);
         Assert.Null(SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupCrew, out ignore));
         Assert.False(ignore);
         Assert.Null(SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupFaction, out ignore));
         Assert.False(ignore);
 
-        // Teams (GroupType = 3) are explicitly out of scope and untouched.
+        // Dead inviter refused for Team, Crew, and Faction.
         inviter.playerData.isDead = true;
-        Assert.Null(SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupTeam, out ignore));
-        Assert.False(ignore);
-        Assert.Null(SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupTeam, out ignore));
-        Assert.False(ignore);
-
-        // Dead inviter refused for Crew & Faction.
+        Assert.Equal("You cannot send a mission team invitation right now.",
+            SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupTeam, out _));
+        Assert.Equal("The mission team invitation cannot be accepted right now.",
+            SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupTeam, out _));
         Assert.Equal("You cannot send a crew invitation right now.",
             SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupCrew, out _));
         Assert.Equal("You cannot send a faction invitation right now.",
@@ -122,6 +124,10 @@ public sealed class GroupInviteLifecycleParityTests
 
         // Duel-defeated / jacking out invitee refused.
         invitee.playerData.duelDeath = true;
+        Assert.Equal("That player cannot accept a mission team invitation right now.",
+            SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupTeam, out _));
+        Assert.Equal("You cannot join a mission team right now.",
+            SocialHandler.GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupTeam, out _));
         Assert.Equal("That player cannot accept a crew invitation right now.",
             SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupCrew, out _));
         Assert.Equal("You cannot join a crew right now.",
@@ -146,6 +152,7 @@ public sealed class GroupInviteLifecycleParityTests
         Assert.True(ignore);
         Assert.Equal("That player cannot accept a faction invitation right now.",
             SocialHandler.GetGroupInviteRefusal(inviter, invitee, SocialPackets.GroupFaction, out _));
+        Assert.Equal(SocialPackets.TeamNotAllowed, SocialHandler.LifecycleRefusalCode(SocialPackets.GroupTeam));
         Assert.Equal(SocialPackets.CrewPreviousRequestInProgress, SocialHandler.LifecycleRefusalCode(SocialPackets.GroupCrew));
         Assert.Equal(SocialPackets.FactionPreviousRequestInProgress, SocialHandler.LifecycleRefusalCode(SocialPackets.GroupFaction));
     }
