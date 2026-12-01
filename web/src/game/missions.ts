@@ -12,6 +12,7 @@
  */
 import type { ProxyClient, ProxyEvent } from '../net/client';
 import * as M from '../net/mission';
+import { exitConfirmRecord } from '../net/session';
 import { decodeBackground, marginRecords, MARGIN } from '../net/margin';
 import { hexAttrUint, hexAttrText, findViewDeletes } from '../net/attrs';
 import { attrPosition } from '../net/views';
@@ -51,7 +52,7 @@ export type MissionEvent =
   | { t: 'objective'; row: ObjectiveRow } | { t: 'dialogue'; line: DialogueLine } | { t: 'modal'; modal: M.Modal }
   | { t: 'item'; item: M.MissionItem; added: boolean } | { t: 'loot'; loot: M.Loot }
   | { t: 'end'; result: MissionResult } | { t: 'levelUp'; level: M.LevelUp } | { t: 'teleport'; pos: V3; source: 'view' | '8199'; teleport?: M.Teleport }
-  | { t: 'npc'; npc: MissionNpc } | { t: 'contacts' };
+  | { t: 'npc'; npc: MissionNpc } | { t: 'contacts' } | { t: 'tutorialSkip'; shown: boolean };
 
 const NPC_GOID = 599;
 /** Goals that are won by a kill. */
@@ -62,6 +63,8 @@ let txnSeed = 0x200;
 export class MissionState {
   /** sponsors.xml, once the install is read. */
   contacts: Contact[] = [];
+  /** The chat window's Skip Tutorial button is up: an 81 02 arrived since the last world load (../net/mission.ts SKIP_TUTORIAL). */
+  tutorialSkip = false;
   /** The intro-state byte: bit org-1 shows that org's contact (margin 02, then each 80 a2). */
   storyMask: number | null = null;
   /** Neighbourhood contacts whose list the player has had (by using them in the world). */
@@ -139,6 +142,12 @@ export class MissionState {
   }
   accept() { if (!this.info) return false; this.step('send', `80 9b txn ${this.info.txn}`); this.send(M.missionAcceptRequest(this.info.txn)); return true; }
   abort() { this.step('send', '80 a6'); this.send(M.missionAbortRequest()); }
+  /** Skip Tutorial's Yes: 80 a6, then the client's own exit to the Loading Area, 80 fc 01 (as retail's client sent them). */
+  skipTutorial() {
+    this.step('send', '80 a6 skip tutorial, 80 fc 01');
+    this.send(M.missionAbortRequest());
+    this.send(exitConfirmRecord(1));
+  }
   use(view: number, spawn: number, use: number) { this.step('send', `80 c7 view ${view} spawn ${spawn} use ${use.toString(16)}`); this.send(M.useRecord(view, spawn, use)); }
   useStatic(mxoId: number, use = 3) { this.step('send', `80 c8 0x${mxoId.toString(16)} use ${use}`); this.send(M.staticUse(mxoId, use)); }
   answer(message: number, left: boolean) { this.send(M.modalAnswer(message, left)); }
@@ -317,6 +326,14 @@ export class MissionState {
         this.emit({ t: 'dialogue', line });
         break;
       }
+      case 0x8102: {
+        const tv = M.parseToggleView(b); if (!tv) break;
+        this.step('8102', `view 0x${tv.view.toString(16)} ${tv.show ? 'on' : 'off'}`, at);
+        if (M.togglesSkipTutorial(tv.view) && !this.tutorialSkip) { this.tutorialSkip = true; this.emit({ t: 'tutorialSkip', shown: true }); }
+        break;
+      }
+      // A world load re-creates the chat view, whose setup hides Skip again (0x6206b74b).
+      case 0x06: if (this.tutorialSkip) { this.tutorialSkip = false; this.emit({ t: 'tutorialSkip', shown: false }); } break;
       case 0x818f: { const md = M.parseModal(b); if (md) { this.modals.push(md); this.step('818f', `message ${md.message}`, at); this.emit({ t: 'modal', modal: md }); } break; }
       case 0x8199: { const tp = M.parseMissionTeleport(b); if (tp) { this.teleports.push({ at, pos: tp.pos, source: '8199' }); this.step('8199', tp.pos.map((v) => v.toFixed(0)).join(', '), at); this.emit({ t: 'teleport', pos: tp.pos, source: '8199' }); } break; }
       case 0x5e: {
