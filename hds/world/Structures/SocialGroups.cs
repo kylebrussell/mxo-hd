@@ -119,6 +119,9 @@ namespace hds.world.Structures
         /// <summary>An unanswered invite blocks a second one to the same player for this long.</summary>
         public static readonly TimeSpan InviteLifetime = TimeSpan.FromSeconds(60);
 
+        /// <summary>Stock MxO mission team roster limit.</summary>
+        public const int MaxTeamMembers = 8;
+
         private readonly object sync = new object();
         private readonly Dictionary<UInt32, LiveTeam> teams = new Dictionary<UInt32, LiveTeam>();
         private readonly Dictionary<string, PendingInvite> invites = new Dictionary<string, PendingInvite>(StringComparer.OrdinalIgnoreCase);
@@ -339,6 +342,31 @@ namespace hds.world.Structures
                 invites.Remove(inviteeHandle);
                 return nowUtc - invite.CreatedUtc < InviteLifetime ? invite : null;
             }
+        }
+
+        /// <summary>Removes any pending invites targeting <paramref name="handle"/> or sent by <paramref name="charId"/>
+        /// (e.g. on disconnect) so future invites are not wedged until <see cref="InviteLifetime"/> expires.</summary>
+        public List<PendingInvite> ClearInvitesFor(string handle, UInt32 charId)
+        {
+            List<PendingInvite> removed = new List<PendingInvite>();
+            lock (sync)
+            {
+                List<string> keys = new List<string>();
+                foreach (KeyValuePair<string, PendingInvite> entry in invites)
+                {
+                    if ((!string.IsNullOrEmpty(handle) && string.Equals(entry.Key, handle, StringComparison.OrdinalIgnoreCase)) ||
+                        (charId != 0 && entry.Value.InviterCharId == charId))
+                    {
+                        keys.Add(entry.Key);
+                        removed.Add(entry.Value);
+                    }
+                }
+                foreach (string key in keys)
+                {
+                    invites.Remove(key);
+                }
+            }
+            return removed;
         }
     }
 }

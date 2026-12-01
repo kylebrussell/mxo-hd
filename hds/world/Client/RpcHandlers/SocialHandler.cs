@@ -300,6 +300,18 @@ namespace hds
             }
 
             WorldClient inviter = Store.currentClient;
+            string inviterRefusal = GetGroupInviteRefusal(inviter, null, SocialPackets.GroupTeam, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (inviterRefusal != null)
+            {
+                Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupTeam, LifecycleRefusalCode(SocialPackets.GroupTeam), handle ?? ""));
+                Send(inviter, ServerPackets.BuildSystemChatMessage(inviterRefusal, "BROADCAST"));
+                return;
+            }
+
             WorldClient invitee = FindOnlineByHandle(handle);
             if (invitee == null || invitee == inviter)
             {
@@ -344,7 +356,7 @@ namespace hds
         internal static string GetGroupInviteRefusal(WorldClient inviter, WorldClient invitee, byte groupType, out bool ignoreSilently)
         {
             ignoreSilently = false;
-            if (groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
+            if (groupType != SocialPackets.GroupTeam && groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
             {
                 return null;
             }
@@ -356,7 +368,9 @@ namespace hds
                 return null;
             }
 
-            string kind = groupType == SocialPackets.GroupFaction ? "faction" : "crew";
+            string kind = groupType == SocialPackets.GroupFaction ? "faction"
+                : groupType == SocialPackets.GroupCrew ? "crew"
+                : "mission team";
             if (TradeHandler.HasActiveSession(inviter))
             {
                 return $"You cannot invite players to a {kind} while trading.";
@@ -388,7 +402,7 @@ namespace hds
         internal static string GetGroupAcceptRefusal(WorldClient inviter, WorldClient invitee, byte groupType, out bool ignoreSilently)
         {
             ignoreSilently = false;
-            if (groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
+            if (groupType != SocialPackets.GroupTeam && groupType != SocialPackets.GroupCrew && groupType != SocialPackets.GroupFaction)
             {
                 return null;
             }
@@ -400,7 +414,9 @@ namespace hds
                 return null;
             }
 
-            string kind = groupType == SocialPackets.GroupFaction ? "faction" : "crew";
+            string kind = groupType == SocialPackets.GroupFaction ? "faction"
+                : groupType == SocialPackets.GroupCrew ? "crew"
+                : "mission team";
             if (TradeHandler.HasActiveSession(invitee))
             {
                 return $"You cannot join a {kind} while trading.";
@@ -424,7 +440,7 @@ namespace hds
 
         private static void Invite(WorldClient inviter, byte groupType, string inviteeHandle, string groupName)
         {
-            if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
+            if (groupType == SocialPackets.GroupTeam || groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
             {
                 string inviterRefusal = GetGroupInviteRefusal(inviter, null, groupType, out bool ignoreSilently);
                 if (ignoreSilently)
@@ -461,7 +477,7 @@ namespace hds
             }
 
             inviteeHandle = HandleOf(invitee);
-            if (groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
+            if (groupType == SocialPackets.GroupTeam || groupType == SocialPackets.GroupCrew || groupType == SocialPackets.GroupFaction)
             {
                 string targetRefusal = GetGroupInviteRefusal(inviter, invitee, groupType, out bool ignoreSilently);
                 if (ignoreSilently)
@@ -484,26 +500,45 @@ namespace hds
                 InviteeHandle = inviteeHandle
             };
 
-            byte[] invitePacket;
+            byte[] invitePacket = null;
             switch (groupType)
             {
                 case SocialPackets.GroupTeam:
                 {
-                    LiveTeam team = EnsureTeam(inviter);
-                    if (team.LeaderCharId != inviter.playerData.getCharID())
+                    if (IgnoreFilter.Ignores(invitee, inviter))
                     {
-                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.TeamNotTeamLeader, inviteeHandle));
+                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.TeamInviteDeclined, inviteeHandle));
                         return;
                     }
 
-                    if (team.HasMember(invitee.playerData.getCharID()))
+                    UInt32 inviterCharId = inviter.playerData.getCharID();
+                    LiveTeam existingTeam = Groups.FindTeamOf(inviterCharId);
+                    if (existingTeam != null)
+                    {
+                        if (existingTeam.LeaderCharId != inviterCharId)
+                        {
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.TeamNotTeamLeader, inviteeHandle));
+                            return;
+                        }
+
+                        if (existingTeam.Members.Count >= SocialGroups.MaxTeamMembers)
+                        {
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.TeamNotAllowed, inviteeHandle));
+                            Notice(inviter, "Your mission team is full.");
+                            return;
+                        }
+                    }
+
+                    UInt32 inviteeCharId = invitee.playerData.getCharID();
+                    LiveTeam inviteeTeam = Groups.FindTeamOf(inviteeCharId);
+                    // client.dll 0x62212350 maps 0x0d000030 -> 0x80000002 ("%s is already a member of another mission team.").
+                    // Solo 1-member placeholder teams (e.g. mission list) may still accept an invite to join a real team.
+                    if (inviteeTeam != null && ((existingTeam != null && inviteeTeam.Id == existingTeam.Id) || inviteeTeam.Members.Count >= 2))
                     {
                         Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.TeamCurrentMember, inviteeHandle));
                         return;
                     }
 
-                    pending.GroupName = team.Name;
-                    invitePacket = SocialPackets.TeamInvite(inviterHandle, team.Name);
                     break;
                 }
 
@@ -604,18 +639,28 @@ namespace hds
                 return;
             }
 
+            if (groupType == SocialPackets.GroupTeam)
+            {
+                // Defer EnsureTeam until after all refusals and AddInvite succeed so refused invites
+                // never strand the inviter in a phantom 1-member team (80 8d).
+                LiveTeam team = EnsureTeam(inviter);
+                pending.GroupName = team.Name;
+                invitePacket = SocialPackets.TeamInvite(inviterHandle, team.Name);
+            }
+
             Send(invitee, invitePacket);
             SocialBot.OnInvited(invitee, pending);
         }
 
         /// <summary>
-        /// Neutral client-mapped status for Crew/Faction lifecycle refusals.
-        /// In stock client.dll, unmapped codes (including LT_ERROR = 1) fall through to "%s has declined to join your crew/faction."
-        /// in CrewManager::GetInviteError (0x621a3ad0) / FactionManager::GetInviteError (0x621b63c0), and to
-        /// "Crew could not be created (error = ERROR)." in CrewManager::OnCrewCreated (0x621a96e8).
-        /// 0x0d00001f and 0x0d00000c are the only mapped entries without a target "%s" blame string or raw LTRESULT fallback.
+        /// Neutral client-mapped status for Team/Crew/Faction lifecycle refusals.
+        /// In stock client.dll, unmapped codes (including LT_ERROR = 1) fall through to "%s has declined to join..."
+        /// in TeamManager::GetInviteError (0x62212350), CrewManager::GetInviteError (0x621a3ad0) and
+        /// FactionManager::GetInviteError (0x621b63c0). 0x0d000038 maps to "%s is not allowed to join mission teams.",
+        /// while 0x0d00001f and 0x0d00000c are the neutral mapped entries for Crew and Faction.
         /// </summary>
-        internal static UInt32 LifecycleRefusalCode(byte groupType) => PreviousRequestCode(groupType);
+        internal static UInt32 LifecycleRefusalCode(byte groupType) =>
+            groupType == SocialPackets.GroupTeam ? SocialPackets.TeamNotAllowed : PreviousRequestCode(groupType);
 
         private static UInt32 PreviousRequestCode(byte groupType)
         {
@@ -678,14 +723,14 @@ namespace hds
             }
         }
 
-        /// <summary>Declines any pending Crew or Faction invitations to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
+        /// <summary>Declines any pending Mission Team, Crew, or Faction invitations to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
         internal static void DeclinePendingInvitesFrom(WorldClient ignorer, string ignoredHandle)
         {
             if (ignorer == null || string.IsNullOrEmpty(ignoredHandle)) return;
             string myHandle = HandleOf(ignorer);
             if (string.IsNullOrEmpty(myHandle)) return;
             DateTime now = DateTime.UtcNow;
-            foreach (byte groupType in new[] { SocialPackets.GroupCrew, SocialPackets.GroupFaction })
+            foreach (byte groupType in new[] { SocialPackets.GroupTeam, SocialPackets.GroupCrew, SocialPackets.GroupFaction })
             {
                 PendingInvite invite = Groups.TakeInvite(myHandle, groupType, ignoredHandle, now);
                 if (invite == null) continue;
@@ -704,6 +749,24 @@ namespace hds
 
         private static void JoinTeam(WorldClient invitee, PendingInvite invite)
         {
+            WorldClient inviter = FindOnlineByCharId(invite.InviterCharId);
+            string lifecycleRefusal = GetGroupAcceptRefusal(inviter, invitee, SocialPackets.GroupTeam, out bool ignoreSilently);
+            if (ignoreSilently)
+            {
+                return;
+            }
+            if (lifecycleRefusal != null)
+            {
+                if (inviter != null)
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupTeam, LifecycleRefusalCode(SocialPackets.GroupTeam), HandleOf(invitee)));
+                }
+                byte[] notice = ServerPackets.BuildSystemChatMessage(lifecycleRefusal, "BROADCAST");
+                Send(invitee, notice);
+                if (inviter != null) Send(inviter, notice);
+                return;
+            }
+
             LiveTeam team = Groups.FindTeamOf(invite.InviterCharId);
             if (team == null)
             {
@@ -711,11 +774,26 @@ namespace hds
                 return;
             }
 
+            if (team.Members.Count >= SocialGroups.MaxTeamMembers)
+            {
+                Notice(invitee, "That mission team is full.");
+                if (inviter != null)
+                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupTeam, SocialPackets.TeamNotAllowed, HandleOf(invitee)));
+                return;
+            }
+
             UInt32 charId = invitee.playerData.getCharID();
-            // A player is on one team: leave the old one (usually the solo team made for the mission list).
+            // Refuse silently stealing a player who already joined another multi-member team while the invite was open.
             LiveTeam old = Groups.FindTeamOf(charId);
             if (old != null && old.Id != team.Id)
             {
+                if (old.Members.Count >= 2)
+                {
+                    Notice(invitee, "You are already on another mission team.");
+                    if (inviter != null)
+                        Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupTeam, SocialPackets.TeamCurrentMember, HandleOf(invitee)));
+                    return;
+                }
                 LeaveTeam(invitee, false);
             }
 
@@ -1389,6 +1467,7 @@ namespace hds
             }
 
             UInt32 leftCharId = client.playerData.getCharID();
+            Groups.ClearInvitesFor(client.playerInstance != null ? HandleOf(client) : null, leftCharId);
             Groups.RemoveSeeker(leftCharId);
             IgnoreFilter.RemovePlayer(leftCharId);
             CoderPets.ClearSimulacraCounter(leftCharId);

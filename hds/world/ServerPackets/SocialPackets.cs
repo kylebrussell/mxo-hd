@@ -58,7 +58,9 @@ namespace hds
         public const uint TeamPreviousRequestInProgress = 0x0d00002f;
         public const uint TeamCurrentMember = 0x0d000030;
         public const uint TeamInvalidCharacterName = 0x0d000031;
+        public const uint TeamNotAllowed = 0x0d000038;
         public const uint TeamNotTeamLeader = 0x0d000039;
+        public const uint TeamHostilePlayer = 0x0d00003f;
 
         /// <summary>Retail's loot mode in every team packet (80 8d / 80 8e); the client's own 80 90 picks 1..4.</summary>
         public const byte DefaultLootMode = 4;
