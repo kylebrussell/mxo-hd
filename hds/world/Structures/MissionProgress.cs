@@ -28,6 +28,8 @@ namespace hds
         // A generated phase's placement, for this player: mission definitions are shared.
         public MissionSite site;
         internal MissionOpenFloorPendingAdmission pendingOpenFloor;
+        /// <summary>The next area's open-floor layout job this phase is waiting for (not saved; MissionOpenFloorGeometryJobs).</summary>
+        internal System.Threading.Tasks.Task openFloorGeometryWait;
         internal bool openFloorCheckpoint;
         internal int? openFloorResolvedPhase;
         internal int? openFloorLegacyPhase;
