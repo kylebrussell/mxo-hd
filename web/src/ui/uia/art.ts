@@ -15,6 +15,16 @@ import { DerivedCache, fingerprint } from '../../cache/opfs';
 /** Bump when the decoded output changes (part of every cache key). */
 export const UI_ART_CACHE_VERSION = 1;
 const cacheKey = (rid: number) => `uiart${UI_ART_CACHE_VERSION}-${(rid >>> 0).toString(16).padStart(8, '0')}`;
+/** The derived-cache key of a decoded UI texture (a PNG), shared with the asset workers (src/workers/handler.ts). */
+export const uiArtCacheKey = cacheKey;
+
+/**
+ * docs/PERF.md "HUD round 7": decodes a UI texture somewhere else (an asset worker: TXA -> RGBA -> PNG, written to
+ * the cache there) and gives the PNG's bytes, or null to decode it here. play.ts sets it when the asset workers open;
+ * `?uiartworker=0` leaves it unset.
+ */
+let pngProvider: ((rid: number) => Promise<Uint8Array | null>) | null = null;
+export function setUiArtDecoder(p: ((rid: number) => Promise<Uint8Array | null>) | null): void { pngProvider = p; }
 
 /** The derived-data cache for this install (null where OPFS is unavailable, or with ?nocache). */
 export async function openUiArtCache(store: AssetStore): Promise<DerivedCache | null> {
@@ -38,6 +48,8 @@ export class UiArt {
   /** Textures read from the local cache / decoded from the install (and written to the cache). */
   cacheHits = 0;
   cacheMisses = 0;
+  /** Of the misses, decoded in an asset worker (the rest on this thread). */
+  workerDecodes = 0;
 
   constructor(private store: AssetStore | undefined, private disk: DerivedCache | null = null) {}
 
@@ -118,6 +130,13 @@ export class UiArt {
     const t0 = performance.now();
     const cached = await this.fromCache(rid);
     if (cached) { this.cacheHits++; this.decodeMs += performance.now() - t0; return cached; }
+    if (pngProvider && typeof createImageBitmap === 'function') {
+      try {
+        const png = await pngProvider(rid);
+        const t = png?.length ? await this.fromPng(rid, png) : undefined;
+        if (t) { this.workerDecodes++; this.cacheMisses++; this.decodeMs += performance.now() - t0; return t; }
+      } catch { /* decode it here */ }
+    }
     try {
       const px = txaToRgba(parseTxa(await store.read(rid)));
       const c = document.createElement('canvas');
@@ -140,6 +159,11 @@ export class UiArt {
     if (!this.disk || typeof createImageBitmap !== 'function') return undefined;
     const bytes = await this.disk.get(cacheKey(rid));
     if (!bytes) return undefined;
+    return this.fromPng(rid, bytes);
+  }
+
+  /** A PNG (the cache's, or an asset worker's): decoded by the browser off the main thread, and as a blob: URL. */
+  private async fromPng(rid: number, bytes: Uint8Array): Promise<UiTexture | undefined> {
     try {
       const blob = new Blob([bytes as BlobPart], { type: 'image/png' });
       // The browser decodes the PNG off the main thread; the bitmap is drawable as it is.
