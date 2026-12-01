@@ -56,9 +56,10 @@ export class SessionPanel {
   hide() { clearInterval(this.timer); this.showing = ''; this.el.style.display = 'none'; this.el.innerHTML = ''; }
 
   /** A hardline booth: what to do here. */
-  booth(name: string, acts: { travel: () => void; jackOut: () => void; loadingArea: () => void; upload: () => void }) {
+  booth(name: string, acts: { travel: () => void; jackOut: () => void; loadingArea: () => void; upload: () => void; marketplace?: () => void }) {
     this.open('booth', `Hardline: ${name}`);
     this.button('Travel to another hardline…', acts.travel);
+    if (acts.marketplace) this.button('Marketplace', () => { this.hide(); this.onClose(); acts.marketplace!(); });
     this.button('Jack out here', acts.jackOut);
     this.button('Exit to the Loading Area', acts.loadingArea);
     this.button('Upload', acts.upload);
@@ -66,8 +67,9 @@ export class SessionPanel {
   }
 
   /** District tabs and their hardlines (from the .hdl names and the server's 6d list). */
-  picker(title: string, districts: PickerDistrict[], pick: (logical: number, hardline: number) => void, opts: { closable?: boolean; current?: number } = {}) {
+  picker(title: string, districts: PickerDistrict[], pick: (logical: number, hardline: number) => void, opts: { closable?: boolean; current?: number; extra?: { label: string; f: () => void }[] } = {}) {
     this.open('picker', title);
+    for (const x of opts.extra ?? []) this.button(x.label, x.f);
     const tabs = document.createElement('div');
     tabs.className = 'tabs';
     this.el.append(tabs);

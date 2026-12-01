@@ -13,6 +13,9 @@
  *            open it (81 f0 → 81 f3), Take All (81 fc → 81 fd, the Code Bit in the bag); Reply with a long body (81 ab /
  *            81 ac before 81 e5) and the Code Bit attached ("Mail sent successfully.", 5f); MailBot's answer carries
  *            both back; Delete (81 f4 4), close (81 f6 4 5, 1 2) and open again: the deleted one is gone.
+ *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
+ *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
+ *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
  */
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
@@ -218,7 +221,12 @@ export async function parityE2e(o: ParityE2eOptions) {
     r.usage = inboxNode('MAIL_Label-Usage')?.textContent;
     // 3. Read it and take the Code Bit.
     const first = await openMessage(SUBJECT);
-    r.read = { body: inboxNode('MAIL_message_text')?.textContent?.slice(0, 60), attachments: inboxNode('MAIL_attachments_list')?.textContent?.trim(), items: first.items.length };
+    // An item's name comes from the GOB on first use (HudCore.named: "item <goid>" until it arrives, then a redraw):
+    // the row is read when the message arrives and again once the name is in.
+    const attachmentText = () => inboxNode('MAIL_attachments_list')?.textContent?.trim() ?? '';
+    const atArrival = attachmentText(), t0 = performance.now();
+    const named = await until(() => { const x = attachmentText(); return x && !/item \d+/.test(x) ? x : null; }, "the attachment's name", 5000);
+    r.read = { body: inboxNode('MAIL_message_text')?.textContent?.slice(0, 60), attachments: named, atArrival, nameMs: Math.round(performance.now() - t0), items: first.items.length };
     const hadCodeBit = bagHas(CODE_BIT);
     t = performance.now();
     clickWidget(inboxNode('MAIL_Button-takeall_yourmail'), 'Take All');
@@ -262,6 +270,54 @@ export async function parityE2e(o: ParityE2eOptions) {
     clickWidget(inboxNode('MAIL_Button-close_yourmail'), 'Close');
     const a = r.answer as { hasLong: boolean; items: number[] };
     return { pass: to === 'MailBot' && subject === `RE: ${SUBJECT}` && a.hasLong && a.items.includes(CODE_BIT) && r.deletedGone === true && (r.read as any).items === 1, ...r };
+  });
+
+  // ---------------------------------------------------------------- the marketplace
+  await step('market', async () => {
+    const CODE_BIT = 7332, PRICE = 1000, FEE = 30;
+    const P = () => o.parity()!, m = P().market, W = () => P().marketWin;
+    const st = hud.state, r: Record<string, unknown> = {};
+    const bits = () => [...st.inventory.values()].filter((i) => i.goid === CODE_BIT && i.slot >= 1 && i.slot <= 96);
+    const count = () => bits().reduce((n, i) => n + i.count, 0);
+    const before = count();
+    chat(`?additem ${CODE_BIT}`); // stacks onto a Code Bit already in the bag
+    await until(() => count() > before, '?additem Code Bit 1');
+    const owned = count(), slot = bits()[0].slot;
+    const info0 = st.info;
+    P().openMarket();
+    await until(() => W().isOpen && W().buy && !W().buy!.el.classList.contains('uia-hidden'), 'the Marketplace (Buying)');
+    const frame = () => W().win!.view, buyView = () => W().buy!, sellView = () => W().sell;
+    const click = (el: Element | null | undefined, what: string) => { if (!el) throw new Error('no ' + what); el.dispatchEvent(new MouseEvent('click', { bubbles: true })); };
+    // 1. List it.
+    const poss = await until(() => frame().node('CS_List_Items_Code')?.el.querySelector<HTMLElement>(`[data-slot="${slot}"]`), 'the Code Bit in Possessions');
+    click(poss, 'the Possessions row');
+    const dlg = await until(() => (W().dialog?.isOpen ? W().dialog : null), 'the Sell dialog');
+    const input = dlg.view.node('EditText_SellingPrice')!.input as HTMLInputElement;
+    input.value = String(PRICE); input.dispatchEvent(new Event('input'));
+    await until(() => dlg.view.node('Text_ListingFee')?.el.textContent === String(FEE), 'the listing fee shown');
+    r.fee = dlg.view.node('Text_ListingFee')?.el.textContent;
+    click(dlg.view.node('Button_Accept')?.el, 'Accept');
+    const listed = await until(() => m.mine.find((l) => l.price === PRICE && l.goid === CODE_BIT), 'the listing (81 2c)');
+    await until(() => !bits().some((i) => i.slot === slot) && st.info === info0 - FEE, 'the stack gone (5f) and the fee paid');
+    r.listed = { id: listed.id, fee: listed.fee, info: st.info - info0 };
+    // 2. Find it under Code Fragments > Code Bit.
+    const catRow = (name: string) => buyView().node('MP_List_Buying')?.el.querySelector<HTMLElement>(`[data-category="${name}"]`);
+    click(await until(() => catRow('Code Fragments'), 'Code Fragments'), 'Code Fragments');
+    click(await until(() => catRow('Code Bit'), 'Code Bit'), 'Code Bit');
+    const found = await until(() => buyView().node('MP_List_Buying')?.el.querySelector<HTMLElement>(`[data-listing-id="${listed.id}"]`), 'our listing under Code Bit (81 24 → 81 25)');
+    r.browse = { rows: m.listings.length, text: found.textContent?.trim().slice(0, 60) };
+    // 3. Selling.
+    click(buyView().node('MP_Option_Sell')?.el, 'Selling');
+    const mineRow = await until(() => sellView()?.node('MP_List_Selling')?.el.querySelector<HTMLElement>(`[data-listing-id="${listed.id}"]`), 'our listing in Selling (81 29 → 81 2a)');
+    r.selling = mineRow.textContent?.trim().slice(0, 60);
+    // 4. De-list.
+    const info1 = st.info;
+    click(mineRow.querySelector('.mxo-market-act'), 'De-list');
+    await until(() => count() === owned && !m.mine.some((l) => l.id === listed.id), 'the stack back (81 27, 5e)');
+    await until(() => st.info === info1 - FEE, 'the de-list fee');
+    r.delisted = { info: st.info - info1, count: count() };
+    W().close();
+    return { pass: r.fee === String(FEE) && (r.listed as any).info === -FEE && (r.delisted as any).info === -FEE, ...r };
   });
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
