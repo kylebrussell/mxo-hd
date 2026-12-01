@@ -1,7 +1,8 @@
 namespace HeadlessClient;
 public static partial class Scenarios
 {
-    private static readonly IReadOnlyDictionary<string, string> NpcRegenEnvironment =
+    // A property, not a field: the scenario list in Scenarios.cs reads it before this file's static initialisers run.
+    private static IReadOnlyDictionary<string, string> NpcRegenEnvironment =>
         StillNpcs.Concat(new Dictionary<string, string> { ["MXO_NPC_REGEN"] = "1" }).ToDictionary(p => p.Key, p => p.Value);
 
     /// <summary>
