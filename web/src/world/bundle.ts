@@ -86,6 +86,11 @@ export interface BundleStats {
   bytesRead: number;
   /** Served from the local cache. */
   cached?: boolean;
+  /**
+   * Interiors: which of the sector's placements it holds (interiorPicks). docs/PERF.md frame round 12: two interior
+   * bundles of a sector with the same picks are the same geometry, so a new camera cell needn't upload it again.
+   */
+  picks?: string;
 }
 
 export interface SectorBundle {

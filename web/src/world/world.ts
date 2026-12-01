@@ -100,6 +100,8 @@ interface GpuBundle {
   cullCount?: number;
   /** When its load was asked for (ms; the request -> visible latency). */
   requestedAt?: number;
+  /** Interiors: the placements it holds (BundleStats.picks). */
+  picks?: string;
 }
 
 interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
@@ -155,6 +157,8 @@ export interface WorldStats {
   triangles: number; drawCalls: number;
   gpuBytes: number; bufferBytes: number; textureBytes: number; textures: number;
   built: number; cached: number; buildMsAvg: number;
+  /** docs/PERF.md frame round 12: interior bundles kept instead of uploaded (same placements). */
+  interiorsKept?: number;
   /** Request -> visible latency of recent loads (ms). */
   latency: { p50: number; p95: number; max: number; n: number };
   uploadMsLastFrame: number; updateMs: number;
@@ -167,6 +171,16 @@ export interface WorldStats {
  */
 export function layerSettled(L: { pending?: unknown; staged?: unknown; shown?: { variant: string } }, want: string | null): boolean {
   return !L.pending && !L.staged && (want === null ? !L.shown : L.shown?.variant === want);
+}
+
+/**
+ * docs/PERF.md frame round 12: the layer's bundle that holds the same interior placements as an incoming one (so the
+ * same geometry) and can stand for it: the staged one if there is one (it is the newer), else the shown one.
+ */
+export function sameInterior<G extends { picks?: string }>(L: { shown?: G; staged?: G }, picks: string | undefined): G | undefined {
+  if (picks === undefined) return undefined;
+  if (L.staged) return L.staged.picks === picks ? L.staged : undefined;
+  return L.shown?.picks === picks ? L.shown : undefined;
 }
 
 /** Exterior tier variants ('0', '1', …) without a string per sector per plan. */
@@ -216,6 +230,10 @@ export class World implements Drawable {
   decalStats = { batches: 0, triangles: 0 };
   private latencies: number[] = [];
   private built = 0; private cachedN = 0; private buildMs = 0;
+  /** docs/PERF.md frame round 12: false uploads every interior bundle that arrives (before that round); a test switch for A/B. */
+  reuseInteriors = true;
+  /** docs/PERF.md frame round 12: interior bundles not uploaded because the sector already had the same placements (cumulative). */
+  interiorsKept = 0;
   private lastUploadMs = 0; private lastUpdateMs = 0;
   private drawn = { drawCalls: 0, triangles: 0 };
   /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
@@ -813,6 +831,10 @@ export class World implements Drawable {
       const L = s[b.layer];
       const want = b.layer === 'ext' ? (s.extWant >= 0 ? String(s.extWant) : null) : b.layer === 'int' ? s.intWant : (s.slodWant ? '0' : null);
       if (want !== variant) continue; // superseded while in flight
+      // docs/PERF.md frame round 12: a new camera cell asks every sector in reach for its interiors again, and most come
+      // back holding the same placements as what the sector shows: keep that, under the new cell, and upload nothing
+      const same = b.layer === 'int' && this.reuseInteriors ? sameInterior(L, b.stats.picks) : undefined;
+      if (same) { same.variant = variant; this.interiorsKept++; continue; }
       budget -= bundleBytes(b);
       this.built++; this.buildMs += b.stats.buildMs; if (b.stats.cached) this.cachedN++;
       const g = this.createGpu(b, variant);
@@ -896,6 +918,7 @@ export class World implements Drawable {
       batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,
       stagedAt: undefined, compiling: undefined, rb: undefined, sb: undefined, special: undefined, fadeIn: undefined,
       fadeBuf: undefined, fadeGroup: undefined, slot0: undefined, cullCount: undefined, requestedAt: undefined,
+      picks: b.stats.picks,
     };
     this.r.bufferBytes += g.bytes;
     for (const x of b.batches) {
@@ -1349,7 +1372,7 @@ export class World implements Drawable {
       sectors: this.sectors.length, resident: { ext, int, slod }, pending, queued: this.exec.queued, running: this.exec.running,
       triangles: tris, drawCalls: this.drawn.drawCalls,
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
-      built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0,
+      built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
       latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
       uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
       nearMissing: this.nearMissing(),
