@@ -2163,3 +2163,32 @@ draws in `copy` mode, so a frame replaces the last without a `clearRect` first.
 - **The tick** (master against this, alternating page loads, 3 pairs, two traced 10 s blocks each; machine 74–100%,
   master's runs more often at 100%): 1.50 ms a call (1.20–1.97) → **1.27 ms** (0.90–1.52); lower in each pair.
 - **What a player sees:** the same animation (the same frames at the same times).
+
+## HUD round 7: the HUD's textures decoded in the asset workers on a cold load (2026-12-01)
+
+**Where it went.** Load time to controllable, profiled on master (high; perf runs with `--delay 35`: without it a run
+started within 30 s of the previous one waits out the server's character hold, 26.7 s of a 28.8 s "load"). On the laptop
+model (page slowed 4x, `workers=3`) the biggest client phase of a cold load is the character-select screen: 5–8 s with
+the main thread ~99% busy while the lineup's characters load. Part of that is the HUD's art, preloaded there
+(`loadHudLayouts` at select): with an empty cache each of its 42 textures was decoded on the main thread (TXA, BC
+decode, RGBA, a canvas, a PNG for the cache): 0.6–0.7 s of main-thread work in all.
+
+**What changed:** on a cache miss `UiArt` asks an asset worker for the texture (`uiArt` job, src/workers/handler.ts):
+the worker decodes it, encodes the PNG on an `OffscreenCanvas` and writes it to the derived cache under the page's own
+key, and the page turns the PNG into an `ImageBitmap` (decoded off the main thread) and a blob URL, as on a warm load.
+Without `OffscreenCanvas` in workers, or with `&uiartworker=0`, the page decodes as before. Warm loads are unchanged
+(the PNGs come from the cache; a cold load through the workers leaves the same 42 entries for the next one).
+
+**Measured** (master against this, alternating cold loads (fresh profile) on the laptop model, `--delay 35`, high;
+machine 79–95% loaded):
+
+| | Master | This |
+|---|---:|---:|
+| Main thread in `UiArt` decode during the select screen (traced, 2 pairs) | 700 / 623 ms | **71 + 88 / 71 + 88 ms** (decode + PNG to bitmap) |
+| Main thread busy, select screen (traced, 2 pairs) | 5,670 / 5,331 ms | **3,901 / 3,523 ms** |
+| Select screen, wall (5 pairs, median) | 5,382 ms (4,848–5,820) | **4,022 ms** (3,557–6,472) |
+| Login → controllable (5 pairs, median) | 9,753 ms (8,965–11,062) | **8,079 ms** (6,686–11,114) |
+
+- One untraced pair went the other way (this 6.5 s against master 4.8 s on the select screen, the machine at 95%); the
+  traced pairs show the main thread's share directly.
+- **What a player sees:** the same HUD art (42 textures from the workers on a cold load, 42 cache hits on the next).

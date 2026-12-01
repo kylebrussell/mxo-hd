@@ -22,6 +22,9 @@ import { buildSectorNavPack, navPackKey, packSectorNav } from '../world/sector-n
 import { GOB_PACK, GOB_START, parseGobHeader, parseInfoFields } from '../ui/install/gob';
 import { GOB_TABLES_KEY, packGobTables } from '../ui/install/gob-tables';
 import { parseModelFields } from '../world/objects';
+import { parseTxa } from '../formats/txa';
+import { txaToRgba } from '../ui/install/pixels';
+import { uiArtCacheKey } from '../ui/uia/art';
 import type { NavPolygon } from '../world/nav';
 
 export interface HandlerOptions {
@@ -161,6 +164,22 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
             if (cache) void cache.put(GOB_TABLES_KEY, bytes.slice());
           }
           return { result: { type: 'blob', bytes }, transfer: [bytes.buffer as ArrayBuffer] };
+        }
+        case 'uiArt': {
+          // docs/PERF.md "HUD round 7": a cold HUD texture (TXA -> RGBA -> PNG) off the page's main thread; the PNG
+          // goes to the same cache entry the page reads on a warm load. No OffscreenCanvas: null (the page decodes).
+          let bytes: Uint8Array | null = null;
+          if (typeof OffscreenCanvas !== 'undefined') {
+            const ctx = await open();
+            if (ctx.store.has(job.rid)) {
+              const px = txaToRgba(parseTxa(await ctx.store.read(job.rid)));
+              const c = new OffscreenCanvas(px.width, px.height);
+              c.getContext('2d')!.putImageData(new ImageData(px.rgba, px.width, px.height), 0, 0);
+              bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+              if (cache) void cache.put(uiArtCacheKey(job.rid), bytes.slice());
+            }
+          }
+          return { result: { type: 'blob', bytes }, transfer: bytes ? [bytes.buffer as ArrayBuffer] : [] };
         }
         case 'navpack': {
           // docs/PERF.md "Laptop load": the record reads and parsing of a sector's nav and statics happen here; the page

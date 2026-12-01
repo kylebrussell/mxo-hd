@@ -39,6 +39,8 @@ export type Job =
   | { type: 'hlod'; metr: string; id: number; key: string; sectors: { info: SectorInfo; rid: number }[]; place?: { x: number; z: number; yaw: number } }
   /** docs/PERF.md "Laptop load": the GOB's Info and Model field tables (src/ui/install/gob-tables.ts), packed. */
   | { type: 'gobTables' }
+  /** docs/PERF.md "HUD round 7": one HUD texture (src/ui/uia/art.ts) decoded and encoded as a PNG here, and cached. */
+  | { type: 'uiArt'; rid: number }
   /** docs/PERF.md "Laptop load": a sector's nav and statics (src/world/sector-nav-pack.ts), built or read here, packed. */
   | { type: 'navpack'; metr: string; sector: SectorInfo }
   /** docs/PERF.md: the near ring around a spawn as one cache file (cached bundles and textures), read in one go. */

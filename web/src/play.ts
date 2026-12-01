@@ -85,6 +85,7 @@ import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
 import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
 import { setGobTablesProvider, unpackGobTables } from './ui/install/gob-tables';
+import { setUiArtDecoder } from './ui/uia/art';
 import { CancelledError } from './workers/pool';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
@@ -337,6 +338,9 @@ async function useInstall(fs: InstallFS) {
   // (src/ui/install/gob-tables.ts), not parsed on this thread twice; `&gobtables=0` parses them here, as before
   { const p = pool; setGobTablesProvider(params.get('gobtables') === '0' ? null : () => p.then((ex) => ex.submit('gobTables', { type: 'gobTables' }, -1))
     .then((r) => (r.type === 'blob' && r.bytes?.length ? unpackGobTables(r.bytes) : null))); }
+  // docs/PERF.md "HUD round 7": the HUD's textures decoded in an asset worker on a cold load; `&uiartworker=0` here
+  { const p = pool; setUiArtDecoder(params.get('uiartworker') === '0' ? null : (rid) => p.then((ex) => ex.submit('uiart:' + rid, { type: 'uiArt', rid }, 1700))
+    .then((r) => (r.type === 'blob' ? r.bytes : null))); }
   if (avatars) { if (avatars instanceof Avatars) renderer.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
   const rs = renderer.settings;
