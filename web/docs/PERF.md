@@ -2471,3 +2471,84 @@ the scene pass, the shadow pass and the uploads' promotion.
   the same direction.
 - **What a player sees:** the same frames. `tests/world-shapes.test.ts` checks that batches with and without the
   optional fields share one key order, and keep their fields.
+
+## Frame round 7, checked in motion: the far cascades' stagger (2026-12-01)
+
+Round 7 left a moving caster's shadow in a far cascade one frame old every other frame. Checked with frames captured
+from the canvas right after the game drew them (in-page, `vite preview` build, high, page mode). Each check ran the
+same sequence twice on one page, once with `ShadowMaps.stagger` and once without, and compared the two frame by frame.
+
+- **A caster running across the far cascade.** A character held at run speed (1,600 units/s) along a line 37 m from a
+  fixed camera, in cascade 2 (25–122 m on high, 15 cm texels), with the other characters hidden and its pose frozen so
+  only the shadow can differ. Low sun (8:00, the longest shadows), the default shadow strength. Steps of 53 and 133
+  units a frame (30 and 12 fps). Pixels per frame that differ by more than 3/255 (luminance) around the caster:
+
+| | Frames where the far layer was drawn | Frames where it was kept |
+|---|---:|---:|
+| AA off, 30 fps steps | 1 (noise) | 329, at most 29/255 |
+| AA off, 12 fps steps | 2 | 466, at most 35/255 |
+| TAA (high's default), 30 fps steps | 2,207 | 2,122 |
+| TAA, 12 fps steps | 2,210 | 2,098 |
+
+  With AA off the kept frames show the stale part: a sliver along the shadow's edges, one frame's motion long. With
+  TAA, the default on high and Remastered, it is lost in TAA's own frame-to-frame differences (the same count with or
+  without a kept layer). At this distance a character's shadow is a faint streak at full strength: no popping is seen.
+- **The camera running, static shadows.** The camera stepped along a fixed path at run speed (53 and 133 units a
+  frame), also with turns of 0.12 and 0.2 rad a frame (3–4 layers drawn off their turn). Frames with a kept far layer
+  differ from the unstaggered ones no more than frames where it was drawn: px > 8/255 median 2 against 1, 1 against
+  2, and 11 against 9 for the three paths. The only spot that differed was an animated prop. Kept layers keep their
+  snapped matrices, so static shadows don't shimmer.
+- **Verdict:** no visible shimmer or popping; the stagger stays as it is.
+
+## Frame round 12: interiors kept across camera cells (2026-12-01)
+
+**Where it went.** Round 8 put the running world update's uploads at about 3.7 ms of its 6–10 ms. Timed by layer on
+one page through the route (page slowed 4x, high; `World.createGpu`, `device.createBuffer` and `queue.writeBuffer`
+wrapped), 47 s of running:
+
+| | Uploads | MB written | `createGpu` ms |
+|---|---:|---:|---:|
+| Interiors | 431 (300 of them empty) | 729 | 1,768 |
+| Exteriors | 227 | 97 | 456 |
+| Silhouettes | 56 | 1 | 16 |
+
+All of `World.upload` was 3.3 s (4.4 ms a frame), 1.5 s of it in `writeBuffer`. The interiors were three quarters of
+the bytes, from 22 sectors. Interiors follow a 15 m camera cell (`INTERIOR_CELL`): each new cell asks every sector in
+reach for its interiors again, and each answer was uploaded. 348 of the 431 held the same placements as what the
+sector already showed (419 MB, 965 ms of `createGpu`).
+
+**What changed** (`world/sector-build.ts`, `world/world.ts`):
+
+- An interior bundle carries its picks (`BundleStats.picks`, `interiorPicks`): the build options and the indices of
+  the sector's placements it took. Equal picks are the same geometry.
+- `World.upload` keeps the staged or shown interior bundle with the same picks under the new cell
+  (`sameInterior`) and drops the incoming one: no buffers, no `writeBuffer`, no new recordings.
+- Interior cache entries get a `-p` suffix (entries made since bundles carry their picks). Interiors aren't in the
+  prebuilt derived data, so the hosted load is unchanged.
+- `World.reuseInteriors = false` (`&intreuse=0`, page mode) is the old path, for A/B; `world.interiorsKept` counts
+  what was kept.
+
+**Measured.**
+
+- **The same instrumented route** on this build: interiors 89 uploads (262 kept), 294 MB, 730 ms of `createGpu`.
+  `World.upload` 2.5 ms a frame (from 4.4), MB written 368 (from 827), uploads over 30 ms in a frame 8 (from 36).
+- **Perf runs** (`&intreuse=0` against the default on one build, and master `f416192f`; laptop model, high, `stand=20`;
+  5 rotated rounds 45 s apart, each after a wait of at most 3 min for a CPU sample under 40%). Median [min–max]:
+
+| Running | Every interior uploaded | Kept | Master |
+|---|---:|---:|---:|
+| `streaming` (ms per frame) | 3.69 [3.52–5.78] | **3.48** [3.31–5.03] | 3.79 [3.53–4.09] |
+| bundles uploaded on the route | 526–622 | **266–291** (254–283 kept) | 526–598 |
+| frame p95 (ms) | 75 [67–133] | 83 [75–133] | 75 [67–92] |
+| machine CPU (mean of the runs) | 46.6% [43–69] | 58.8% [45–69] | 45.9% [45–54] |
+
+- `streaming` was lower in all 5 rounds against `&intreuse=0`, though the machine was busier during those runs. With
+  the workers slowed 4x too, fewer bundles reach the page during the route than in the page-only instrumented run, so
+  the gain per frame is smaller there (about 0.2 ms). The long frames didn't change: p95 and p99 are within the runs'
+  spread.
+- **What a player sees:** the same interiors. Tests: `tests/interior-reuse.test.ts` (the picks for two cells that
+  take the same placements, and for one where another comes into reach; which bundle is kept).
+
+**Not done:** an interior bundle whose picks change is still uploaded whole (89 on the route, 294 MB). Keeping each
+placement's geometry in its own buffers would upload only the one that came into reach, but the draw, shadow and
+culling paths treat a sector's interiors as one bundle.
