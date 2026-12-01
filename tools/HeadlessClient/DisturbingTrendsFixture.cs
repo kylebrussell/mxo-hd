@@ -53,10 +53,15 @@ public static class DisturbingTrendsFixture
     {
         var npc=MissionNpcInteriorRide.ForSite(state);
         if(npc!=null)return npc.Lobby.Key;
+        return MeasuredLobbyKey(state)??DoorAt(rawRows,state.Exits.Single());
+    }
+    // The current site's committed measured lobby key, checked against the saved door, exit and sources; null when the site has no witness.
+    public static uint? MeasuredLobbyKey(hds.MissionProgress.SavedState state)
+    {
         hds.MissionElevatorWitness? witness=null;
         if(state.OpenFloorCurrentSiteIndex is int index&&index>=0&&state.OpenFloorSites!=null&&index<state.OpenFloorSites.Length)
             witness=state.ElevatorWitnesses?.SingleOrDefault(w=>w.SiteFingerprint==state.OpenFloorSites[index].Fingerprint);
-        if(witness==null)return DoorAt(rawRows,state.Exits.Single());
+        if(witness==null)return null;
         var door=state.Waypoints.Single();var lobby=state.Exits.Single();
         if(witness.Version!=1||witness.Floor?.Length!=3||witness.Lobby?.Length!=3||witness.FloorKey!=BitConverter.ToUInt32(Convert.FromHexString(door.doorHex))||witness.LobbyKey==0||
             !witness.Floor.SequenceEqual(new[]{door.x,door.y,door.z})||!witness.Lobby.SequenceEqual(lobby))
