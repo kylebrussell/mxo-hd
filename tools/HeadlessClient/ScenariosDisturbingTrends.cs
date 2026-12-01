@@ -129,6 +129,24 @@ public static partial class Scenarios
         }
         async Task<ViewCreation> Ophiuchi(int number)
         {var current=await Saved();Check.Equal(current.Phase+1,authored.npcs.Single(n=>n.id==number).at,"Ophiuchi definition belongs to current story stage");return await CurrentActor(checked((ushort)number),current.Phase);}
+        // After an ordinary exit, the lobby's street waypoint (#269) arrives before the phase commits: the next area is chosen and
+        // planned off the mission tick first (#1517, #1548). So wait for the committed phase, then for its briefing and a waypoint
+        // after it: to the new area's elevator or, while the player is still in a street-guided building, that building's public door.
+        async Task<MissionProgress.SavedState> CommittedPhase(int phase,int exitRpc)
+        {
+            await p.WaitUntilAsync(()=>context.Database.ScalarAsync($"SELECT IFNULL((SELECT JSON_EXTRACT(payload,'$.Phase') FROM char_active_missions WHERE charId={id}),'NULL')").GetAwaiter().GetResult()==phase.ToString(CultureInfo.InvariantCulture),
+                "Phase "+phase+" committed after the ordinary exit",TimeSpan.FromSeconds(30));
+            var now=await Saved();Check.Equal(phase,now.Phase,"Committed phase after the ordinary exit");
+            var guided=now.Waypoints.Select(w=>new[]{w.x,w.y,w.z}).ToList();Check.That(guided.Count>0,"Committed phase has a waypoint");
+            if(now.StreetAccess.ValueKind==JsonValueKind.Object)
+                foreach(var w in now.StreetAccess.GetProperty("Witnesses").EnumerateArray())
+                    if(w.TryGetProperty("Context",out var street)&&street.ValueKind==JsonValueKind.Object&&street.TryGetProperty("Door",out var door)&&door.ValueKind==JsonValueKind.Object)
+                        guided.Add(door.GetProperty("Position").EnumerateArray().Select(v=>v.GetDouble()).ToArray());
+            bool PhaseWaypoint()=>p.World.RpcSnapshot().Skip(exitRpc).Select(r=>r.Bytes).SkipWhile(b=>!(b.Length>2&&b[0]==0x80&&b[1]==0xa3)).Skip(1)
+                .Any(b=>b.Length>=27&&b[0]==0x80&&b[1]==0x9e&&b[2]==0&&guided.Any(g=>Enumerable.Range(0,3).All(i=>BitConverter.ToDouble(b,3+8*i)==g[i])));
+            await p.WaitUntilAsync(PhaseWaypoint,"Phase "+phase+" briefing, then its elevator or street-guidance waypoint",TimeSpan.FromSeconds(10));
+            return now;
+        }
         try
         {
             await p.EnterWorldAsync();await p.WaitUntilAsync(()=>Wire().Any(b=>b.Length==10&&b[0]==0x80&&b[1]==0xe5)&&Wire().Any(b=>b.Length==10&&b[0]==0x80&&b[1]==0xe4),"Initial received wallet baselines",TimeSpan.FromSeconds(10));var initialWallet=DisturbingTrendsRewardLedger.ReadBaseline(Wire());step="normal-offer";int cursor=p.World.RpcSnapshot().Count;preOfferCursor=cursor;p.SendRpc("80 94 05 00 02");await p.WaitForRpcAsync("80 97 05 00");
@@ -137,8 +155,8 @@ public static partial class Scenarios
             Check.Equal(201201,(await Saved()).Mission,"Normal accepted definition, never granted");acceptance=DisturbingTrendsProgressProof.Capture(await Saved());
             step="phase1-talk";await Ride(true);var first=await Ophiuchi(1);p.SendRpc($"80 c7 {MissionNpcId(first)} 09 00");await p.WaitForRpcAsync("80 a0 01 06 00 01");
             step="phase2-admission";int creationStart=p.World.CreationSnapshot().Count;
-            await Ride(false);await p.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(30));
-            var before=await Saved();Check.Equal(1,before.Phase,"Operations post phase");
+            int exitRpc=p.World.RpcSnapshot().Count;await Ride(false);
+            var before=await CommittedPhase(1,exitRpc);
             var source=before.Objects.Single(o=>o.Id==1);Check.Equal((ushort)3,source.Goid,"Actual normal GO3");
             Check.That(source.OpenFloor!=null,"Current master must admit an open-floor Computer before the phase advances");
             var witness=MissionOpenFloorWitness.Read(JsonSerializer.SerializeToElement(source.OpenFloor,options));
@@ -180,7 +198,7 @@ public static partial class Scenarios
             if(taken.Phase==1)
             {
                 Check.That(taken.Done.Contains(1),"Take completed its current goal before ordinary exit");
-                await Ride(false,taken);await p.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(30));
+                int deliveryRpc=p.World.RpcSnapshot().Count;await Ride(false,taken);await CommittedPhase(2,deliveryRpc);
             }
             else Check.Equal(2,taken.Phase,"Only the normal next delivery phase may already have advanced");
             step="carry-before-relog";var carried=await Saved();Check.Equal(2,carried.Phase,"Stable delivery phase before carry logout");
