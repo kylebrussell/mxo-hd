@@ -17,6 +17,8 @@
  *            then with the timer cut to 3 s the client reconstructs by itself.
  *   Both steps rerun on one database: they count items before and after, delete their mail and recycle the item
  *   stacks they added; a send or listing refused by the client or the server fails at once with its line.
+ *   hardline — the booth menu, InGame_HardlineSelection.uia (Teleport to another city), the booth's Loading Area
+ *            prompt and LoadingArea_HardlineSelection.uia back to the first hardline (./hardline-e2e.ts).
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
  *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
  *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
@@ -27,6 +29,7 @@ import type { ParityMount } from './mount';
 import { isStation } from './subway-model';
 import { nearestUsable } from '../../world/interact';
 import { recycleRecord } from '../../net/items';
+import { hardlineE2e, type HardlineE2eHooks } from './hardline-e2e';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
@@ -36,6 +39,8 @@ export interface ParityE2eOptions {
   client: ProxyClient;
   feet(): V3 | null;
   log(s: string): void;
+  /** The stock hardline windows' step (./hardline-e2e.ts): play.ts's booth, session phase and windows. */
+  hardline?: HardlineE2eHooks;
   /** The logical district we are in (1 Richland, 2 Downtown, 3 International), and a hardline trip (play.ts hardlineTrip). */
   district?(): number | null;
   travel?(logical: number, hardline: number): Promise<unknown>;
@@ -134,6 +139,12 @@ export async function parityE2e(o: ParityE2eOptions) {
   });
 
   // ---------------------------------------------------------------- collectors
+  // ---------------------------------------------------------------- the stock hardline windows (./hardline-e2e.ts)
+  await step('hardline', async () => {
+    if (!o.hardline) throw new Error('no hardline hooks');
+    return hardlineE2e(o.hardline, hud, client, log);
+  });
+
   await step('collector', async () => {
     const AZUNA = 0x2890033d, FUNCTION_DATA = 48150, SURVEILLANCE = 48149, SPOT: V3 = [-146195, -54, 50682];
     const r: Record<string, unknown> = {};
