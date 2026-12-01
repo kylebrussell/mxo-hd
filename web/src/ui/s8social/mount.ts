@@ -48,6 +48,8 @@ export interface SocialOptions {
 }
 
 export type SocialMount = ReturnType<typeof mountSocial>;
+/** "You are now susceptible to PvP." / "You are no longer susceptible to PvP." (client.dll 0x625fdca0 picks them). */
+export const PVP_ON_STRING = 0xd8000009, PVP_OFF_STRING = 0xd800000a;
 
 let cssDone = false;
 
@@ -145,6 +147,8 @@ export function mountSocial(o: SocialOptions) {
     state.changed();
   };
   offs.push(model.on(sync));
+  // The own PvP flag's changes, in the stock client's words (stringtable_client ID 0xd8000009 / 0xd800000a).
+  offs.push(state.onPvpFlag((on) => { state.sys(data.str(on ? PVP_ON_STRING : PVP_OFF_STRING) ?? (on ? 'You are now susceptible to PvP.' : 'You are no longer susceptible to PvP.')); state.changed(); }));
   offs.push(hud.core.onChange(() => { vendor.render(); trade.render(); compile.render(); crew.render(); faction.render(); team.render(); }));
   offs.push(hud.onViewChange(() => {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.

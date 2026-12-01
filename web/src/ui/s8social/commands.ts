@@ -99,6 +99,12 @@ export const COMMANDS: Command[] = [
   { ids: [0x3a00000a, 0x3a00000b, 0x3a000073, 0x3a000074], words: ['dance', 'dance1', 'dance2', 'dance3'], help: 'dance (stances 0x11..0x14)', run: (_a, h, w) => h.rpc(S.stanceRecord(S.STANCE.dance + (Number(/\d$/.exec(w)?.[0] ?? 0)))) },
   // ---- position and session
   { ids: [0x2e000014], words: ['whereami'], help: 'the server\'s idea of where you are', run: (_a, h) => h.rpc(G.whereAmIRecord()) },
+  // /stuck (0x3a000052) sends 81 55. The stock client first runs a local check (0x62605da0) and says "You do not appear to
+  // be stuck…" (0x3a000055) when it fails; that check isn't recovered, so the server's answer decides (ClientActionsHandler.Stuck).
+  { ids: [0x3a000052], words: ['stuck'], help: 'stuck: back to the Loading Area (once per five minutes)', run: (_a, h) => h.rpc(G.stuckRecord()) },
+  // /pvp (0x7a000295) sends 81 9e. No reply but the own flag: "You are now / no longer susceptible to PvP." comes from the
+  // flag's change (HudState.onPvpFlag); off a PvP server the server sends "Cannot change flag. Not a PvP server." (0x7a000294).
+  { ids: [0x7a000295], words: ['pvp'], help: 'toggle your PvP flag (PvP servers)', run: (_a, h) => h.rpc(G.pvpToggleRecord()) },
   { ids: [0x600000bd], words: ['loc'], help: 'your position', run: (_a, h) => { const p = h.position(); h.sys(p ? `Location: ${p.map((v) => v.toFixed(0)).join(', ')}` : 'No position yet.'); } },
   { ids: [0x2e000015], words: ['time'], help: 'the time', run: (_a, h) => h.sys(new Date().toLocaleTimeString()) },
   { ids: [0x6000008f], words: ['reconstruct'], help: 'return to the Loading Area after death', run: (_a, h) => h.rpc(G.respawnRecord()) },

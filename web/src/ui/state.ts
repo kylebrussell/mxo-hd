@@ -25,10 +25,15 @@ export interface Mission {
 
 export const PLAYER_GOID = 12;
 
+/** ConditionStateFlags bit of the PvP flag (hds PvpFlag.Bit; web/src/net/combat.ts Condition.PVP). */
+export const PVP_FLAG = 0x01000000;
+
 export class HudState {
   margin: MarginCharacter | null = null;
   marginTypes: { type: number; name: string; bytes: number }[] = [];
-  self = { view: 2, name: '', first: '', last: '', charId: 0, level: 0, health: 0, maxHealth: 0, is: 0, isMax: 0, factionId: 0, crewId: 0, teamId: 0, missionKey: 0, isDead: false, pos: null as V3 | null };
+  self = { view: 2, name: '', first: '', last: '', charId: 0, level: 0, health: 0, maxHealth: 0, is: 0, isMax: 0, factionId: 0, crewId: 0, teamId: 0, missionKey: 0, isDead: false, pos: null as V3 | null,
+    /** The own view's ConditionStateFlags (null until the own view's creation); `pvp` is its bit 0x01000000. */
+    conditions: null as number | null, pvp: false };
   exp = 0; info = 0;
   attributes = new Map<number, number>();
   /** Ability bar: slot → ability (margin 06, then 80 b2 / 80 b3). */
@@ -63,6 +68,7 @@ export class HudState {
   /** [s8social] Chat lines pass every filter to be kept (the ignore list: the server leaves ignoring to the client). */
   chatFilters: ((l: G.ChatLine) => boolean)[] = [];
   private listeners = new Set<() => void>();
+  private pvpListeners = new Set<(on: boolean) => void>();
   private pendingInfo: { txn: number; index: number; org: number } | null = null;
 
   constructor(readonly client: ProxyClient) {
@@ -74,6 +80,18 @@ export class HudState {
 
   on(f: () => void) { this.listeners.add(f); return () => this.listeners.delete(f); }
   changed() { this.version++; for (const f of this.listeners) f(); }
+  /** The own PvP flag changed after world entry (client.dll 0x625fdca0 prints a line for each change). */
+  onPvpFlag(f: (on: boolean) => void) { this.pvpListeners.add(f); return () => this.pvpListeners.delete(f); }
+
+  /**
+   * The own view's ConditionStateFlags. The own view's creation sets the baseline silently (a new world, a respawn);
+   * a later update that flips bit 0x01000000 (PvpFlag.Bit) is a change the stock client announces.
+   */
+  private setConditions(flags: number, announce: boolean) {
+    const s = this.self, pvp = (flags & PVP_FLAG) !== 0, was = s.conditions === null ? null : s.pvp;
+    s.conditions = flags; s.pvp = pvp;
+    if (announce && was !== null && was !== pvp) for (const f of this.pvpListeners) f(pvp);
+  }
 
   private onEvent(e: ProxyEvent) {
     if (e.t === 'margin') this.onMargin(e as any);
@@ -114,6 +132,7 @@ export class HudState {
       s.crewId = hexAttrUint(a.CrewID) ?? s.crewId;
       s.charId = hexAttrUint(a.CharacterID) ?? s.charId;
       s.pos = parsePosition(a.Position) ?? s.pos;
+      this.setConditions(hexAttrUint(a.ConditionStateFlags) ?? 0, false);
       return;
     }
     const kind: EntityKind = e.goid === PLAYER_GOID ? 'player' : (a.Health !== undefined || a.NPCRank !== undefined || a.IsEnemy !== undefined) ? 'npc' : 'object';
@@ -136,7 +155,9 @@ export class HudState {
     s.isMax = n('InnerStrengthMax', 65000) ?? s.isMax;
     s.health = n('Health', 65000) ?? s.health;
     s.maxHealth = n('MaxHealth', 65000) || s.maxHealth;
-    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before) this.changed();
+    const flags = attrUint(attrs.ConditionStateFlags), pvpBefore = s.pvp;
+    if (flags !== undefined) this.setConditions(flags, true);
+    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before || s.pvp !== pvpBefore) this.changed();
   }
 
   onView(section: Uint8Array) {

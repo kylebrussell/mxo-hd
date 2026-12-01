@@ -465,6 +465,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const s = state.self;
     player.text('Player_Label_Name', s.name || '—');
     player.text('Player_Label_Level', s.level ? String(s.level) : '');
+    player.show('Player_PVP_Flag', s.pvp); // the own PvP flag (ConditionStateFlags 0x01000000, HudState.setConditions)
     split(player, 'Player_Image_Health_Filled', 'Player_Image_Health_Empty', s.maxHealth ? s.health / s.maxHealth : 0);
     split(player, 'Player_Image_InnerStrength', 'Player_Image_InnerStrength_Committed', s.isMax ? s.is / s.isMax : 0);
     player.text('Player_Label_Health', s.maxHealth ? `${s.health} / ${s.maxHealth}` : '');
