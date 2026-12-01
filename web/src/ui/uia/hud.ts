@@ -43,6 +43,7 @@ import { fontSize as chatFontSize } from '../parity/chat-options';
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
+import { toolbarNumberRect } from './toolbar-numbers';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -609,6 +610,21 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   for (let i = 1; i <= 10; i++) { toolbar.show('Image_Number_Red' + i, false); toolbar.show('Image_Number_Red' + i + '_alt', false); }
   // Toolbar_EmptySlot_REF is the editor's reference copy of an empty slot (off the bar, at 238,180).
   for (const n of ['Toolbar_SpecMoveHit', 'Toolbar_SpecMoveFail', 'Toolbar_EmptySlot_REF']) toolbar.show(n, false);
+  /** The slot numbers cut from Image_ToolBar's texture, as the client's setup does (./toolbar-numbers.ts). */
+  function cutNumbers() {
+    const im = toolbar.node('Image_ToolBar')?.w.images[0];
+    const tex = im ? L.art.get(im.rid) : undefined;
+    if (!inputs.changed('toolbar:numbers', tex) || !tex) return;
+    for (const row of [0, 1] as const) for (let i = 0; i < 10; i++) {
+      const n = toolbar.node('Image_Number' + (i + 1) + (row ? '_alt' : ''));
+      if (!n) continue;
+      const st = spriteStyle(tex, toolbarNumberRect(row, i), n.w.w, n.w.h);
+      n.el.style.backgroundImage = `url("${tex.url}")`;
+      n.el.style.backgroundSize = st.size;
+      n.el.style.backgroundPosition = st.position;
+      n.el.dataset.cut = `${row}:${i}`;
+    }
+  }
   let pane = 0;
   const PANES = 10;
   /** Every loaded ability by slot; pane p shows the p-th ten on the first row, the next ten on the second. */
@@ -652,6 +668,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
   }
   function renderBar() {
+    cutNumbers();
     const now = performance.now();
     const loaded = allLoaded();
     renderRow(0, loaded);
