@@ -3,11 +3,15 @@ public static partial class Scenarios
 {
     private static async Task CombatDepthMitigation(ScenarioContext context)
     {
-        var caster=await context.AddPlayerAsync(new CharacterSeed("DepthCaster"){Level=10,Organization=1});
+        var caster=await context.AddPlayerAsync(new CharacterSeed("DepthCaster"){Level=50,Experience=(int)hds.PlayerProgression.ExperienceForLevel(50),Organization=1});
         var target=await context.AddPlayerAsync(new CharacterSeed("DepthTarget"){X=17120,Level=50,Organization=2});
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id IN ({caster.CharId},{target.CharId})");
+        // Since #212 an ordinary load of 315 needs its shipped prerequisites loaded at their required training levels.
+        await LoadPrerequisitesAsync(context, caster, 315);
         await caster.EnterWorldAsync(); await target.EnterWorldAsync();
-        target.SendChat("?combatdepth determination 75"); await target.WaitForTextAsync("Determination 75");
+        // Mitigate: seconds * (1 - max(0, determination / 5 - casterLevel) * .066). 315's prerequisites no longer fit a
+        // level-10 memory, so a level-50 caster faces Determination 275: the same 5-point margin, 7 s -> 4.69 s.
+        target.SendChat("?combatdepth determination 275"); await target.WaitForTextAsync("Determination 275");
         target.SendChat("?pvpflag on"); await target.WaitForViewUpdateAsync(2,OwnPvpFlagOn);
         var view=await caster.WaitForViewNamedAsync(target.Handle);
         await PrepareFreeCastViralFixture(context,caster,315);
@@ -20,6 +24,16 @@ public static partial class Scenarios
         target.SendChat("?combatdepth stun");
         await target.WaitForTextAsync("level 5 stun applied");
         Check.Equal(0,caster.World.Problems.Count+target.World.Problems.Count,"Mitigation protocol");
+    }
+    /// <summary>Owned, loaded rows for every shipped prerequisite of these abilities (not the abilities themselves).</summary>
+    private static Task LoadPrerequisitesAsync(ScenarioContext context, HeadlessPlayer player, params ushort[] abilities)
+    {
+        var rows = abilities.SelectMany(id => hds.AbilityPrerequisites.Current.Closure(id))
+            .GroupBy(p => p.Key).Select(g => (Id: g.Key, Level: Math.Max(1, g.Max(p => p.Value))))
+            .Where(p => !abilities.Contains(p.Id)).OrderBy(p => p.Id).ToArray();
+        if (rows.Length == 0) return Task.CompletedTask;
+        return context.Database.ExecuteAsync("INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES " +
+            string.Join(",", rows.Select((r, i) => $"({player.CharId},{300 + i},{unchecked((int)(0x80000000u | (uint)r.Id << 10))},{r.Level},1)")));
     }
     private static async Task CombatDepthSneakOpener(ScenarioContext context)
     {
