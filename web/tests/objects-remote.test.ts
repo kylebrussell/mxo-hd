@@ -143,7 +143,7 @@ describe('doors and props drawn in the render worker (page side)', () => {
     const report = {
       seq: 1, cpuMs: 1, renderCpuMs: 1, updateMs: 0, lastGpuMs: null, parts: {}, passes: null,
       chain: { renderWidth: 800, renderHeight: 600, outputWidth: 800, outputHeight: 600, scale: 1, gpuMs: null, passes: null, aa: 'off', sampleCount: 1 },
-      sampleCount: 1, drawCalls: 0, triangles: 0, submittedAt: 0, sentAt: 0,
+      sampleCount: 1, drawCalls: 0, triangles: 0, submittedAt: 0, sentAt: 0, fresh: true,
       objects: { drawn: 1, shown: [['s1', { drawn: true, model: 'door01', failed: null, playing: null, clip: null, clipTime: null, clips: [] }]], props: { stats: props.stats(), shown: [] } },
     };
     port.onmessage!({ data: { type: 'frame', report } } as unknown as MessageEvent<FromWorker>);

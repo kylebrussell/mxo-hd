@@ -57,10 +57,11 @@ export class FrameWindow {
   private presentedAt: number[] = [];
   private toSubmit: number[] = [];
   private presentCpu: number[] = [];
-  presented(at: number, toSubmitMs: number, cpuMs: number, sentAt = at): void {
+  presented(at: number, toSubmitMs: number | undefined, cpuMs: number, sentAt = at): void {
     // a frame the page sent before the window opened (its report arrives after) is not this window's
     if (this.t1 || sentAt < this.t0) return;
-    this.presentedAt.push(at); this.toSubmit.push(toSubmitMs); this.presentCpu.push(cpuMs);
+    // toSubmitMs: only for a frame that drew a camera for the first time (a redraw of an older one isn't latency)
+    this.presentedAt.push(at); if (toSubmitMs !== undefined) this.toSubmit.push(toSubmitMs); this.presentCpu.push(cpuMs);
   }
   /** CPU ms per frame part (play.ts frameParts, and render:<drawable>), summed over every frame of the window. */
   private partSums: Record<string, number> = {};

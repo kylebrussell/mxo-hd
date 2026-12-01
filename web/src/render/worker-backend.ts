@@ -13,7 +13,7 @@ import type { AdapterFacts } from './gpu-class';
 import type { InstallSource } from '../workers/protocol';
 import type { Quality } from '../world/quality';
 import type { WorldStats } from '../world/world';
-import type { FrameReport, FromWorker, ToWorker, WorldOpen } from './worker-protocol';
+import type { FramePace, FrameReport, FromWorker, ToWorker, WorldOpen } from './worker-protocol';
 import type { AssetStore } from '../assets';
 import { AvatarsRemote } from '../game/avatars-remote';
 import { ObjectsRemote, PropsRemote } from '../world/objects-remote';
@@ -88,6 +88,8 @@ export class WorkerBackend implements RenderBackend {
   /** Errors and log lines from the worker. */
   onLog: (s: string) => void = () => {};
   private seq = 0;
+  /** What drives the worker's frames (its answer to init: 'raf' unless asked otherwise or unavailable). */
+  pace: FramePace = 'message';
   private inFlight = false;
   private pending: Extract<ToWorker, { type: 'frame' }> | null = null;
   private rid = 0;
@@ -125,7 +127,7 @@ export class WorkerBackend implements RenderBackend {
    * canvas or resize it any more (the backing size goes to the worker); a failure leaves the canvas transferred, so the
    * caller reloads with the main-thread path.
    */
-  static async start(canvas: HTMLCanvasElement, settings: SettingsStore, o: { bc: boolean; log: (s: string) => void; timeoutMs?: number; slow?: number }): Promise<WorkerBackend> {
+  static async start(canvas: HTMLCanvasElement, settings: SettingsStore, o: { bc: boolean; log: (s: string) => void; timeoutMs?: number; slow?: number; pace?: FramePace }): Promise<WorkerBackend> {
     const sizer = new CanvasSizer(canvas);
     sizer.maxPixels = settings.settings.maxPixels;
     const size = sizer.peek();
@@ -134,7 +136,7 @@ export class WorkerBackend implements RenderBackend {
     const b = new WorkerBackend(worker, sizer, settings);
     b.onLog = o.log;
     b.size = size;
-    worker.postMessage({ type: 'init', canvas: off, settings: settings.settings, bc: o.bc, size, slow: o.slow } satisfies ToWorker, [off]);
+    worker.postMessage({ type: 'init', canvas: off, settings: settings.settings, bc: o.bc, size, slow: o.slow, pace: o.pace } satisfies ToWorker, [off]);
     let timer = 0;
     await Promise.race([b.readyP, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('render worker: no device in time')), o.timeoutMs ?? 15000) as unknown as number; })])
       .finally(() => clearTimeout(timer));
@@ -151,7 +153,7 @@ export class WorkerBackend implements RenderBackend {
 
   private receive(m: FromWorker, ready: () => void, fail: (e: Error) => void): void {
     switch (m.type) {
-      case 'ready': this.supportsBC = m.supportsBC; this.adapter = m.adapter; ready(); return;
+      case 'ready': this.supportsBC = m.supportsBC; this.adapter = m.adapter; this.pace = m.pace; ready(); return;
       case 'installed': return;
       case 'worldOpened': this.worlds.get(m.id)?.opened(true); return;
       case 'worldFailed': this.worlds.get(m.id)?.opened(false, m.error); return;
@@ -171,8 +173,10 @@ export class WorkerBackend implements RenderBackend {
         if (r.fx) this.fxRemote?.report(r.fx);
         if (r.plates) this.occlusion.apply(r.plates);
         this.onPresented?.(r);
-        this.inFlight = false;
-        if (this.pending) { const p = this.pending; this.pending = null; this.inFlight = true; this.post(p); }
+        if (this.pace === 'message') {
+          this.inFlight = false;
+          if (this.pending) { const p = this.pending; this.pending = null; this.inFlight = true; this.post(p); }
+        }
         return;
       }
     }
@@ -249,7 +253,9 @@ export class WorkerBackend implements RenderBackend {
     // step 3c: this frame's nameplate anchors, for the worker's depth test after it draws
     const pl = this.occlude() ? i.plates?.() : null;
     if (pl?.length) { const a: number[] = []; for (const p of pl) a.push(p.id, p.pos[0], p.pos[1], p.pos[2]); msg.plates = a; }
-    if (this.inFlight) this.pending = msg; // the worker is behind: draw the newest camera next, not every one
+    // 'raf': the worker draws on its own clock with the newest camera it has; every frame's camera goes at once
+    if (this.pace === 'raf') this.post(msg);
+    else if (this.inFlight) this.pending = msg; // the worker is behind: draw the newest camera next, not every one
     else { this.inFlight = true; this.post(msg); }
     u = performance.now(); parts.render = u - t;
   }

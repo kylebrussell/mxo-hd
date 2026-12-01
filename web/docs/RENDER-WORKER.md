@@ -529,3 +529,85 @@ opt-in for testing.
   first, so a loop needs `&worker=1` forced).
 - **Measurement:** CDP's `--cpu` doesn't reach workers. Laptop-model numbers for the worker rely on `&workerslow=N`,
   which slows only its frames, not its message handling. Confirm on a real laptop before relying on the flip.
+
+## Frame pacing: the worker draws on its own requestAnimationFrame (2026-12-01)
+
+Step 4 found worker mode less smooth than page mode on a fast desktop at vsync. Pacing was the likely cause: each
+worker frame started when the page's frame message arrived, one frame in flight, so a late message or a busy worker
+missed the vblank.
+
+- **The worker now drives its frames** from its own `requestAnimationFrame` (Chrome has it on
+  `DedicatedWorkerGlobalScope` with an OffscreenCanvas), drawing the newest camera the page sent.
+  - A frame message only replaces that camera; the page posts every frame's camera at once, with no in-flight gate.
+  - The worker draws on every vblank, again with the last camera if no new one came, so animation keeps moving
+    while the page is busy.
+  - The plate anchors are depth-tested once, with the frame that first draws their camera.
+- **`FramePace`** (`'raf'` / `'message'`) is chosen at `init`. `&workerpace=message` keeps the old pacing, which is
+  also the fallback where a worker has no `requestAnimationFrame`. The worker's `ready` reports the pacing it uses,
+  and so do the perf result's `render.pace` and the log.
+- **Frame reports say whether a frame drew a camera for the first time** (`fresh`). The page-to-submit latency
+  counts only those, so a redraw of an older camera isn't counted as latency.
+
+### Measured: before and after (one build, one session)
+
+`b20b5073`, the perf e2e at vsync (120 Hz), high preset. Three modes per condition in one series, 3 rounds, the
+mode order rotated each round, 45 s apart on one server, all 18 runs passing:
+
+- page mode (`&worker=0`);
+- worker with the old pacing (`&worker=1&workerpace=message`, "before");
+- worker with the new pacing (`&worker=1`, "after").
+
+The laptop model is `--cpu 4`, plus `&workerslow=4` for the worker. Machine CPU was 54–81%, lower than step 4's
+68–98%, so compare within this table; step 4's numbers are the same comparison on a busier machine.
+
+| Medians of 3 | Page mode | Worker, before (message) | Worker, after (rAF) |
+|---|---:|---:|---:|
+| **Desktop standing:** fps / 1 % low | 111.2 / 59.9 | 116.7 / 52.4 | **119.8 / 95.2** |
+| frame p95 / p99; longest (ms) | 16.6 / 16.7; 25.0 | 10.3 / 19.1; 36.4 | **9.6 / 10.5; 12.9** |
+| hitches per minute | 0 | 0 | 0 |
+| **Desktop running:** fps / 1 % low; p99 (ms) | 108.8 / 59.5; 16.8 | 117.0 / 56.5; 17.7 | **117.6 / 67.1; 14.9** |
+| **Desktop:** page `frame()` CPU p50 (ms); page busy standing (s of 20) | 3.6; 8.3 | 0.5; 1.9 | 0.4; 1.7 |
+| **Desktop:** page-to-submit p50 / p95 (ms) | (in the frame: ~3.5) | 3.1 / 4.9 | 10.5 / 11.9 |
+| **Laptop model standing:** fps / 1 % low; hitches per minute | 20.1 / 9.1; 514 | 62.0 / 22.6; 18 | **64.4 / 33.0; 3** |
+| **Laptop model running:** fps / 1 % low; hitches per minute | 11.2 / 4.4; 476 | 32.3 / 6.6; 297 | **56.4 / 18.1; 42** |
+| **Laptop model:** page `frame()` CPU p50 (ms) | 32.1 | 1.9 | 2.2 |
+| **Laptop model:** page-to-submit p50 / p95, standing (ms) | (in the frame: ~32) | 15.9 / 28.0 | 20.1 / 31.9 |
+| Load to controllable (ms), desktop / laptop model | 2,486 / 5,992 | 1,710 / 4,055 | 2,166 / 5,139 |
+
+- **Desktop at vsync:** the worker now sits on the refresh. Its 1% low is 95 against 60 for page mode and 52 for the
+  old pacing; p99 is 10.5 ms; its longest frame was 12.9 ms. Step 4's shortfall is gone, and it now beats page mode,
+  whose frames occasionally take two vblanks (p95 16.6 ms).
+- **Laptop model:** the new pacing keeps the old pacing's frame rate standing and adds a lot running: 56 fps against
+  32 and 11 on the page, with a 1% low of 18 against 7 and 4. Hitches per minute drop to 3 standing and 42 running.
+- **The cost is one frame of latency.** The worker draws the camera the page sent on the previous vblank: 10.5 ms
+  page-to-submit on the desktop against 3.1 ms with message pacing, about one frame at 120 Hz. At 60 Hz it would be
+  about 16.7 ms more. On the laptop model it's still less than page mode spends inside its own frame (20 ms
+  against ~32).
+  - A later step can win most of it back with a late latch: the worker waits a few ms after its rAF for the camera
+    of the current vblank before drawing.
+- Load to controllable moves within the noise between the worker modes; both are faster than page mode.
+
+### NOTE: recommendation (updated)
+
+With this pacing the step 4 condition is met: on the desktop at vsync worker mode now matches page mode on the 1%
+low and hitches, and does better on p99 and the longest frame. It keeps a large lead on the laptop model.
+
+**Recommend flipping the default to `renderWorker: 'auto'` in its own PR** (not this one): the worker where
+`renderWorkerSupport()` says yes, the page otherwise. Before that PR:
+
+1. Check on a real laptop (the laptop model is CDP plus `workerslow`, not a slow CPU) and on a 60 Hz display, where
+   the added frame of latency is 16.7 ms. If mouse-look feels late there, do the late latch first.
+2. Run `?e2e=worker` in both modes on that PR (and in CI or nightly afterwards). Today's set passes in both at this
+   PR, below.
+
+`?e2e=worker` at `b20b5073` (the worker's log: "frames on its own requestAnimationFrame"):
+
+| | `worker=1` (rAF pacing) | `worker=0` |
+|---|---|---|
+| select, `avatarCheck`, doors drawn open | pass, 28/28, 2/2 | pass, 27/27, 2/2 |
+| emote, Status / Inventory preview, props near us | pass, pass, 51 | pass, pass, 50 |
+| plates: tested / hidden | 5 / 2 | 3 / 2 |
+| fight clips; `.ana` events; FX played / frames drawn; gun shots (per target tried) | 101/101; 178; 172 / 3,246; 5 | 53/53; 83; 78 / 1,627; 0 then 5 |
+| overall | pass | pass |
+
+The failure modes from step 4 still apply. Pacing is no longer one of them; latency at 60 Hz moves up the list.

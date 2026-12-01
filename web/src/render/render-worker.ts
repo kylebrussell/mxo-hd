@@ -60,6 +60,27 @@ const decoder = async () => (renderer!.supportsBC ? null : await (wasm ??= MxoWa
  * out the rest, as an N-times slower core would.
  */
 let slow = 1;
+/**
+ * docs/RENDER-WORKER.md "Frame pacing": with 'raf' the worker draws on its own requestAnimationFrame (the display's
+ * clock), the newest camera the page sent; a frame message only replaces that camera. 'message' draws on each frame
+ * message (one in flight), the steps 2–4 behaviour, and the fallback where a worker has no requestAnimationFrame.
+ */
+let pace: import('./worker-protocol').FramePace = 'message';
+let latest: { seq: number; cam: CameraState; sentAt: number; plates?: number[]; drawn: boolean } | undefined;
+
+function startFrameLoop(): void {
+  const raf = (self as unknown as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame.bind(self);
+  const tick = () => {
+    raf(tick);
+    const l = latest;
+    if (!l || !renderer) return;
+    const fresh = !l.drawn;
+    l.drawn = true;
+    // the plate anchors go with the camera they were placed for: tested once, after its first frame
+    try { frame(l.seq, l.cam, l.sentAt, fresh ? l.plates : undefined, fresh); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); }
+  };
+  raf(tick);
+}
 
 function fsFrom(src: InstallSource): Promise<InstallFS> | InstallFS {
   if (src.kind === 'http') return src.hosted ? HostedFS.open(src.base, src.hosted) : new HttpRangeFS(src.base);
@@ -80,7 +101,10 @@ async function handle(m: ToWorker): Promise<void> {
       (renderer.host!.sizer as FixedSizer).setSize(m.size[0], m.size[1]);
       renderer.device.lost.then((i) => post({ type: 'error', error: 'WebGPU device lost: ' + i.message, fatal: true }));
       defaultLighting = structuredClone(renderer.lighting);
-      post({ type: 'ready', supportsBC: renderer.supportsBC, adapter: renderer.adapter });
+      const hasRaf = typeof (self as unknown as { requestAnimationFrame?: unknown }).requestAnimationFrame === 'function';
+      pace = (m.pace ?? 'raf') === 'raf' && hasRaf ? 'raf' : 'message';
+      post({ type: 'ready', supportsBC: renderer.supportsBC, adapter: renderer.adapter, pace });
+      if (pace === 'raf') startFrameLoop();
       return;
     }
     case 'install': {
@@ -133,7 +157,7 @@ async function handle(m: ToWorker): Promise<void> {
     }
     case 'hold': { const ex = await install?.executor; if (ex) ex.holdAbove = m.above; return; }
     case 'disposeWorld': if (world?.id === m.id) disposeWorld(); return;
-    case 'frame': frame(m.seq, m.cam, m.sentAt, m.plates); return;
+    case 'frame': onFrame(m); return;
     case 'idle': await renderer?.device.queue.onSubmittedWorkDone(); post({ type: 'idleDone', rid: m.rid }); return;
     case 'avatarsInit': {
       if (!renderer || !install) throw new Error('avatarsInit before init / install');
@@ -200,7 +224,13 @@ function disposeWorld(): void {
   if (defaultLighting) Object.assign(renderer.lighting, structuredClone(defaultLighting));
 }
 
-function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors?: number[]): void {
+/** A frame message: with 'raf' pacing the newest camera for the next vblank, else drawn now. */
+function onFrame(m: Extract<ToWorker, { type: 'frame' }>): void {
+  if (pace === 'raf') { latest = { seq: m.seq, cam: m.cam, sentAt: m.sentAt, plates: m.plates, drawn: false }; return; }
+  frame(m.seq, m.cam, m.sentAt, m.plates, true);
+}
+
+function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors: number[] | undefined, fresh: boolean): void {
   if (!renderer || !canvas) return;
   const t0 = performance.now();
   world?.w.update(cam.pos);
@@ -230,7 +260,7 @@ function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors?: num
     seq, cpuMs: t2 - t0, renderCpuMs: t2 - t1, updateMs: t1 - t0, lastGpuMs: renderer.lastGpuMs,
     parts: { ...renderer.lastParts, 'worker.update': ta - t0, 'worker.entities': t1 - ta, 'worker.frame': t2 - t0 }, passes: chain.stats.passes,
     chain: { ...chain.stats, passes: null }, sampleCount: chain.sampleCount, drawCalls: st.drawCalls, triangles: st.triangles,
-    submittedAt: performance.timeOrigin + t2, sentAt,
+    submittedAt: performance.timeOrigin + t2, sentAt, fresh,
   };
   // the world's and the avatars' numbers every 4th frame (stats() walks every sector)
   if (++reportEvery % 4 === 0) {
@@ -260,7 +290,7 @@ function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors?: num
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   // frames don't wait behind a slow message (a world opening); everything else keeps its order
-  if (m.type === 'frame' && renderer) { try { frame(m.seq, m.cam, m.sentAt, m.plates); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
+  if (m.type === 'frame' && renderer) { try { onFrame(m); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
   // the avatars' calls and placements apply on arrival too (in order; before the avatars exist they wait for them)
   if (m.type === 'fx') { try { if (fx) applyFxOps(fx, m.ops); else fxPending.push(m.ops); } catch (err) { post({ type: 'error', error: 'fx: ' + (err as Error).message, fatal: false }); } return; }
   if (m.type === 'objects') { try { if (ob) applyObjectOps(ob, m.ops); else obPending.push(m.ops); } catch (err) { post({ type: 'error', error: 'objects: ' + (err as Error).message, fatal: false }); } return; }

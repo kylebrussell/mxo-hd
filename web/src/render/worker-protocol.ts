@@ -13,6 +13,12 @@ import type { AvatarBatch, AvatarReply, AvatarReport } from '../game/avatars-rem
 import type { ObjectOp, ObjectsReport } from '../world/objects-remote';
 import type { FxOp, FxReport } from './fx-remote';
 
+/**
+ * What starts a frame in the render worker: its own requestAnimationFrame, drawing the newest camera the page sent
+ * ('raf'), or each frame message from the page ('message', one in flight: steps 2–4).
+ */
+export type FramePace = 'raf' | 'message';
+
 export interface CameraState { pos: [number, number, number]; yaw: number; pitch: number }
 
 /** What the page asks of a world opened in the worker. */
@@ -27,7 +33,8 @@ export interface WorldOpen {
 }
 
 export type ToWorker =
-  | { type: 'init'; canvas: OffscreenCanvas; settings: RenderSettings; bc: boolean; size: [number, number]; slow?: number }
+  /** `pace`: what drives the worker's frames (docs/RENDER-WORKER.md "Frame pacing"); 'raf' unless asked otherwise. */
+  | { type: 'init'; canvas: OffscreenCanvas; settings: RenderSettings; bc: boolean; size: [number, number]; slow?: number; pace?: FramePace }
   | { type: 'install'; source: InstallSource; workers?: number; derived?: string; urgentBelow?: number }
   | { type: 'settings'; settings: RenderSettings }
   | { type: 'size'; size: [number, number] }
@@ -68,6 +75,8 @@ export interface FrameReport {
   /** performance.timeOrigin-relative ms in the worker when the frame was submitted; and the page's send time. */
   submittedAt: number;
   sentAt: number;
+  /** The frame drew a camera not drawn before (with 'raf' pacing the worker also draws the last one again). */
+  fresh: boolean;
   world?: { id: number; stats: WorldStats; readyTrace: unknown; night: boolean };
   avatars?: AvatarReport;
   objects?: ObjectsReport;
@@ -77,7 +86,7 @@ export interface FrameReport {
 }
 
 export type FromWorker =
-  | { type: 'ready'; supportsBC: boolean; adapter: AdapterFacts }
+  | { type: 'ready'; supportsBC: boolean; adapter: AdapterFacts; pace: FramePace }
   | { type: 'installed' }
   | { type: 'worldOpened'; id: number }
   | { type: 'worldFailed'; id: number; error: string }
