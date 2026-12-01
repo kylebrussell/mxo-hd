@@ -13,7 +13,8 @@ import { isStation } from './subway-model';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
-  parity: ParityMount;
+  /** The live mount: play.ts remounts it on every world load (startSocial), so a ride replaces it. */
+  parity(): ParityMount | undefined;
   hud: Hud;
   client: ProxyClient;
   feet(): V3 | null;
@@ -33,7 +34,7 @@ async function until<T>(f: () => T | null | undefined | false, what: string, ms 
 export const clickWidget = (el: Element | undefined | null, what: string) => { if (!el) throw new Error('no widget ' + what); el.dispatchEvent(new MouseEvent('click', { bubbles: true })); };
 
 export async function parityE2e(o: ParityE2eOptions) {
-  const { parity, hud, client, log } = o;
+  const { hud, client, log } = o;
   const out: Record<string, any> = { steps: {} as Record<string, any> };
   const want = (params.get('steps') ?? 'subway').split(',');
   const step = async (name: string, f: () => Promise<Record<string, unknown>>) => {
@@ -46,7 +47,8 @@ export async function parityE2e(o: ParityE2eOptions) {
   const serverRecordAfter = (since: number, op: [number, number]) => client.rpcs.find((r) => r.src === 'self' && r.at >= since && r.bytes[0] === op[0] && r.bytes[1] === op[1]);
 
   await step('subway', async () => {
-    const m = parity.subway, r: Record<string, unknown> = {};
+    let parity = o.parity()!, m = parity.subway;
+    const r: Record<string, unknown> = {};
     const widget = (name: string) => parity.subwayWin.win?.view.node(name)?.el;
     // 1. Open (dev ?subway: the nearest station of the district, wherever we stand) and cancel.
     let t = performance.now();
@@ -79,6 +81,10 @@ export async function parityE2e(o: ParityE2eOptions) {
     r.ride = { to: `${v.world}/${line.index}/${to.index}`, ms: Math.round(performance.now() - t), from: before?.map(Math.round), at: f.map(Math.round), off: Math.round(Math.hypot(f[0] - to.pos[0], f[2] - to.pos[2])) };
 
     // 3. The subway car at the arrival platform: E on it (80 c7 … 02 00) opens the map without the dev command.
+    // Wait for the arrival world to finish loading (its parity remount), else the map opens in the mount it replaces.
+    const rideMount = parity;
+    parity = await until(() => { const p = o.parity(); return p && p !== rideMount ? p : null; }, 'the arrival world to finish loading', 30000, 100);
+    m = parity.subway;
     const car = await until(() => parity.subwayCars(o.feet() ?? f)[0], 'a subway car view near the platform', 30000, 250).catch(() => null);
     if (car) {
       t = performance.now();

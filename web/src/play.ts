@@ -1770,7 +1770,7 @@ async function e2e() {
       out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
-    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: parity!, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
+    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
     if (params.get('e2e') === 'travel') {
       out.travel = await travelE2e();
       out.pass = out.pass && (out.travel as any).pass;
