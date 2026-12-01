@@ -27,7 +27,8 @@ import type { Hud } from '../index';
 import { useVendorRecord, type SocialMount } from './mount';
 import { handleOf } from '../../net/economy';
 import { demeanorId, demeanorOfStance, moodChoices } from './moods';
-import { abilityLoadRecord, parseChatLine } from '../../net/game';
+import { parseChatLine } from '../../net/game';
+import { compileE2e } from './compile-e2e';
 
 type V3 = [number, number, number];
 export interface SocialE2eOptions {
@@ -221,76 +222,8 @@ export async function socialE2e(o: SocialE2eOptions) {
   });
 
   // ---------------------------------------------------------------- compile
-  await step('compile', async () => {
-    const r: Record<string, unknown> = {};
-    // Compile Items (969) is granted by CompileAbility (277). Load it with its prerequisite closure (hds
-    // AbilityPrerequisites over data/ability_catalog.json: 277 <- 275 <- 276 5, 297 4, 512 4 <- 18 <- 27, 36, 37 2,
-    // 1008 2 <- 2), bottom-up: the server refuses a batch whose archived parents are trained above the character's level
-    // (Awakened and Write Code are 50 in the template), so those two load alone first, as roots.
-    const loaded = () => [...st.loaded.values()].some((a) => a.id === 969 || a.id === 277);
-    const isLoaded = (id: number) => [...st.loaded.values()].some((a) => a.id === id);
-    if (!loaded()) {
-      r.known277 = st.known.some((k) => k.id === 277);
-      const loads: Record<string, unknown>[] = [];
-      for (const batch of [[2], [37], [1008, 27, 36, 18, 276, 297, 512, 275, 277]]) {
-        const rows = batch.filter((id) => !isLoaded(id)).map((id) => st.known.filter((k) => k.id === id).sort((a, b) => b.level - a.level)[0]).filter(Boolean)
-          // An ability loads into its own archive slot (the slot margin 07 lists it under), as the server checks.
-          .map((k) => ({ slot: k.slot, id: k.id, level: k.level }));
-        if (!rows.length) continue;
-        const t = performance.now();
-        client.rpc(abilityLoadRecord(rows));
-        const ok = await until(() => rows.every((x) => isLoaded(x.id)), `abilities ${rows.map((x) => x.id)} loaded (80 b2)`, 6000).catch(() => false);
-        const refusal = [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t)?.line.text;
-        loads.push({ ids: rows.map((x) => x.id), ok: !!ok, ...(ok ? {} : { refusal }) });
-        if (!ok) break;
-      }
-      r.loads = loads;
-    }
-    r.loaded = loaded();
-    const fragments = [2435, 2438, 7458, 2472, 2454];
-    for (const g of fragments) if (!bagHas(g)) await grant(g);
-    const c = social.compile;
-    if (!c.activate()) throw new Error('no compiler');
-    const info0 = st.info;
-    const opened = await until(() => m.compile.open, 'the Compile session (80 bc 969/968)', 6000).catch(() => false);
-    r.session = opened;
-    if (!opened) {
-      // The seeded characters don't own Compile Items (969, granted by CompileAbility 277, which needs the Coder
-      // chain): the server refuses the session. Check that refusal, that 81 2e without a session is refused by the
-      // server (81 2f result 0), then compile through the server's own dev path (?compile, CraftingHandler.Compile).
-      const refusal = [...st.chat].reverse().find((e) => e.line.kind === 'system' && /Compile Items requires/i.test(e.line.text));
-      r.refusal = refusal?.line.text;
-      let t = performance.now();
-      if (!(await c.compile(2399))) throw new Error('no recipe or tool for 81 2e');
-      const native = await until(() => m.compileResults.find((x) => x.at > t), 'the 81 2f refusal', 6000).catch(() => null);
-      const nativeMsg = [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t && /compile request/i.test(e.line.text));
-      r.native = native ? { result: native.result, item: native.item, message: nativeMsg?.line.text } : null;
-      t = performance.now();
-      chat('?compile 2399');
-      const dev = await until(() => [...st.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= t && /Compiled|Missing|full/i.test(e.line.text)), 'the ?compile answer', 6000);
-      await until(() => bagHas(2399), 'Health Pill 1.0 in the bag (5e)', 5000).catch(() => null);
-      r.dev = { message: dev.line.text, pill: !!bagHas(2399), fragmentsLeft: fragments.filter((g) => bagHas(g)).length };
-      return { pass: !!refusal && native?.result === 0 && native.item === 2399 && /Compiled/.test(dev.line.text) && !!bagHas(2399) && (r.dev as any).fragmentsLeft === 0, nativeSession: false, ...r };
-    }
-    await until(() => c.isOpen, 'Compile.uia');
-    c.sel = 2399; c.render();
-    let tries = 0, res: { result: number; slot: number; item: number; at: number } | undefined;
-    for (; tries < 8; tries++) {
-      const t = performance.now();
-      click(c.win!.view.node('Crafting_Button_Action')?.el, 'Compile');
-      res = await until(() => m.compileResults.find((x) => x.at > t), 'the compile result (81 2f)', 8000);
-      if (res.result === 1) break;
-      await sleep(300);
-      if (!c.ready(2399)) break;
-    }
-    const msg = [...st.chat].reverse().find((e) => e.line.kind === 'system' && /Compiled|Failed to compile|Missing|Not enough/i.test(e.line.text));
-    if (res?.result === 1) await until(() => bagHas(2399), 'Health Pill 1.0 in the bag (5e)', 5000);
-    r.result = { ...res, tries: tries + 1, message: msg?.line.text, infoDelta: st.info - info0, pill: !!bagHas(2399), fragmentsLeft: fragments.filter((g) => bagHas(g)).length };
-    click(c.win!.view.node('Crafting_Button_Close')?.el, 'Crafting_Button_Close');
-    const closed = await until(() => !m.compile.open, 'the session to close (80 bc off)', 5000).catch(() => false);
-    r.closed = !!closed;
-    return { pass: res?.result === 1 && !!bagHas(2399) && (r.result as any).fragmentsLeft === 0 && (r.result as any).infoDelta < 0 && !!closed, ...r };
-  });
+  // Compile.uia on the stock 60 / 61 path, the code written first with the Writer (./compile-e2e.ts).
+  await step('compile', () => compileE2e({ hud, social, client, log }));
 
   // ---------------------------------------------------------------- chat channels (area, tell, broadcast, room, ignore, who)
   const chatResults: Record<string, boolean> = {};
