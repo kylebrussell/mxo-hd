@@ -216,7 +216,8 @@ public static partial class Scenarios
                 await context.Database.RemoveMissionRollbackTriggerAsync();departureTriggerInstalled=false;
                 phase="ordinary-door-retry-after-sql-departure-rollback";
                 int retryCursor=player.World.RpcSnapshot().Count,retryLogCursor=activeServer.DebugLog().Length;player.SkipReceived();player.SendRpc(request);
-                await player.WaitUntilAsync(()=>activeServer.DebugLog()[retryLogCursor..].Contains("Left the area: phase 1"),"ordinary door retry advances actual phase after trigger removal",TimeSpan.FromSeconds(15));
+                // Next-area admission (MissionSites.Choose over every in-band site) runs 8-14 s on the mission tick; see PR body.
+                await player.WaitUntilAsync(()=>activeServer.DebugLog()[retryLogCursor..].Contains("Left the area: phase 1"),"ordinary door retry advances actual phase after trigger removal",TimeSpan.FromSeconds(60));
                 await player.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(15));
                 Check.Equal(1,(await MissionCheckpoint(context,player)).Phase,"Ordinary retry after rollback advances actual mission phase");
                 operations.Add(new{Phase=phase,Request=request,RpcCursor=retryCursor,

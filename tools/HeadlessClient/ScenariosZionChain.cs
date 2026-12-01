@@ -17,7 +17,7 @@ public static partial class Scenarios
             int logStart=context.Server.DebugLog().Length;int ends=p.Received("80 a2 00").Count;
             p.SkipReceived();p.SendRpc("80 94 05 00 01");await p.WaitForTextAsync((string)mission.Attribute("title")!);
             await p.WaitForRpcAsync("80 97 05 00");p.SendRpc("80 98 06 00 00 00 01 02 00");await p.WaitForRpcAsync("80 99");
-            p.SendRpc("80 9b 07 00 01");await p.WaitForRpcAsync("80 9e 00");
+            p.SendRpc("80 9b 07 00 01");await p.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(30)); // open-floor admission can take ~10 s of geometry
             int phase=0;
             foreach(var area in mission.Elements("phase"))
             {

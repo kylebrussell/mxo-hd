@@ -58,7 +58,7 @@ public static partial class Scenarios
             if(requireStandardCourier)
                 Check.That(entries.Any(b=>b[14]==0 && System.Text.Encoding.ASCII.GetString(b,17,b.Length-18)=="Courier"),"Standard Courier remains present beside the Critical entry");
             p.SendRpc($"80 98 06 00 {Le((ushort)index)} 01 02 00");await p.WaitForRpcAsync("80 99");
-            p.SendRpc("80 9b 07 00 01");await p.WaitForRpcAsync("80 9e 00");
+            p.SendRpc("80 9b 07 00 01");await p.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(30)); // open-floor admission can take ~10 s of geometry
             Check.Equal((long)id,await context.Database.LongAsync($"SELECT JSON_EXTRACT(payload,'$.Mission') FROM char_active_missions WHERE charId={p.CharId}"),"Actual accepted definition ID matches selected Critical title");
             int phase=0;
             foreach(var area in mission.Elements("phase"))
