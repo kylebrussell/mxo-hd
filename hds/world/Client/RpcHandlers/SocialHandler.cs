@@ -177,7 +177,7 @@ namespace hds
             SetOwnGroupIds(client, null, null, team.Id);
         }
 
-        private static void LeaveTeam(WorldClient client, bool tellLeaver)
+        internal static void LeaveTeam(WorldClient client, bool tellLeaver)
         {
             UInt32 charId = client.playerData.getCharID();
             LiveTeam team = Groups.FindTeamOf(charId);
@@ -186,21 +186,84 @@ namespace hds
                 return;
             }
 
+            UInt32 previousLeader = team.LeaderCharId;
             List<UInt32> before = team.MemberIds();
             LiveTeam after = Groups.RemoveTeamMember(team.Id, charId);
-            byte[] left = SocialPackets.LeftGroup(SocialPackets.GroupTeam, charId);
-            // Rajko capture: the leaver got 72 03 with its own char id; the others are told the same.
-            foreach (UInt32 memberId in before.Where(id => id != charId))
+            // Rajko capture (07:30:42-43): the leaver got 72 03 with its own char id and MissionTeamID 0;
+            // the remaining teammates also get 72 03, plus 75 03 on leader promotion or 77 03 when dropping 2->1.
+            FinalizeTeamDeparture(Groups, before, previousLeader, charId, after, client,
+                tellDeparted: tellLeaver, clearDepartedGroupId: tellLeaver, FindOnlineByCharId);
+            MissionTeamHud.RefreshMembers(before, client);
+        }
+
+        /// <summary>
+        /// Completes a Mission Team departure (self-leave, disconnect, team switch, or leader boot) after
+        /// <see cref="SocialGroups.RemoveTeamMember"/> has removed <paramref name="departedCharId"/>:
+        /// sends 72 03 to remaining members (and optionally to the departed member), auto-disbands (77 03 +
+        /// MissionTeamID 0) when a multi-member team drops to a sole survivor without an active mission, and
+        /// broadcasts 75 03 whenever leadership changes on a surviving team so client.dll (0x621c00b0 -> 0x62216750)
+        /// updates leader controls and prints the leader-change line.
+        /// </summary>
+        internal static void FinalizeTeamDeparture(
+            SocialGroups groups,
+            List<UInt32> beforeMemberIds,
+            UInt32 previousLeaderCharId,
+            UInt32 departedCharId,
+            LiveTeam after,
+            WorldClient departedClient,
+            bool tellDeparted,
+            bool clearDepartedGroupId,
+            Func<UInt32, WorldClient> findOnline)
+        {
+            byte[] left = SocialPackets.LeftGroup(SocialPackets.GroupTeam, departedCharId);
+            foreach (UInt32 memberId in beforeMemberIds)
             {
-                Send(FindOnlineByCharId(memberId), left);
+                if (memberId == departedCharId) continue;
+                Send(findOnline(memberId), left);
             }
 
-            if (tellLeaver)
+            if (tellDeparted && departedClient != null)
             {
-                Send(client, left);
-                SetOwnGroupIds(client, null, null, 0);
+                Send(departedClient, left);
             }
-            MissionTeamHud.RefreshMembers(before, client);
+
+            if (clearDepartedGroupId && departedClient != null)
+            {
+                SetOwnGroupIds(departedClient, null, null, 0);
+            }
+
+            if (after == null)
+            {
+                return;
+            }
+
+            // Drop a multi-member team that falls to one survivor unless that survivor holds an active
+            // mission (solo missions rely on a 1-member team so client.dll's Mission Window Abort works).
+            if (beforeMemberIds.Count >= 2 && after.Members.Count == 1)
+            {
+                UInt32 survivorId = after.Members[0].Key;
+                WorldClient survivor = findOnline(survivorId);
+                bool keepSoloMissionTeam = survivor?.playerData?.activeMission != null;
+                if (!keepSoloMissionTeam)
+                {
+                    groups.DisbandTeam(after.Id);
+                    if (survivor != null)
+                    {
+                        Send(survivor, SocialPackets.GroupDisbanded(SocialPackets.GroupTeam));
+                        SetOwnGroupIds(survivor, null, null, 0);
+                    }
+                    return;
+                }
+            }
+
+            if (after.LeaderCharId != previousLeaderCharId)
+            {
+                byte[] promoted = SocialPackets.NewLeader(SocialPackets.GroupTeam, after.LeaderCharId);
+                foreach (UInt32 memberId in after.MemberIds())
+                {
+                    Send(findOnline(memberId), promoted);
+                }
+            }
         }
 
         // ---- invites ------------------------------------------------------------------------------------------
@@ -1137,11 +1200,13 @@ namespace hds
                     LiveTeam team = Groups.FindTeamOf(client.playerData.getCharID());
                     if (team == null)
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         return;
                     }
 
                     if (team.LeaderCharId != client.playerData.getCharID())
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         Send(client, SocialPackets.InviteAnswer(type, SocialPackets.TeamNotTeamLeader, handle));
                         return;
                     }
@@ -1354,6 +1419,8 @@ namespace hds
             {
                 if (rpcData.Length > 0 && rpcData[0] == SocialPackets.GroupCrew)
                     RefuseCrewRemoval(client);
+                else if (rpcData.Length > 0 && rpcData[0] == SocialPackets.GroupTeam)
+                    Send(client, SocialPackets.ReleaseTeamRosterInput());
                 return;
             }
 
@@ -1364,6 +1431,8 @@ namespace hds
             {
                 if (type == SocialPackets.GroupCrew)
                     RefuseCrewRemoval(client, "Use Leave Crew to remove yourself.");
+                else if (type == SocialPackets.GroupTeam)
+                    Send(client, SocialPackets.ReleaseTeamRosterInput());
                 return; // the client sends 71 to leave
             }
 
@@ -1374,28 +1443,23 @@ namespace hds
                     LiveTeam team = Groups.FindTeamOf(me);
                     if (team == null || team.LeaderCharId != me)
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         Send(client, SocialPackets.InviteAnswer(type, SocialPackets.TeamNotTeamLeader, HandleOf(client)));
                         return;
                     }
 
                     if (!team.HasMember(target))
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         return;
                     }
 
+                    UInt32 previousLeader = team.LeaderCharId;
                     List<UInt32> before = team.MemberIds();
-                    Groups.RemoveTeamMember(team.Id, target);
-                    byte[] removed = SocialPackets.LeftGroup(type, target);
-                    foreach (UInt32 memberId in before)
-                    {
-                        Send(FindOnlineByCharId(memberId), removed);
-                    }
-
+                    LiveTeam after = Groups.RemoveTeamMember(team.Id, target);
                     WorldClient booted = FindOnlineByCharId(target);
-                    if (booted != null)
-                    {
-                        SetOwnGroupIds(booted, null, null, 0);
-                    }
+                    FinalizeTeamDeparture(Groups, before, previousLeader, target, after, booted,
+                        tellDeparted: true, clearDepartedGroupId: true, FindOnlineByCharId);
                     MissionTeamHud.RefreshMembers(before);
 
                     Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " boots " + target + " from " + team.Name);
@@ -1484,6 +1548,8 @@ namespace hds
             {
                 if (rpcData.Length > 0 && rpcData[0] == SocialPackets.GroupCrew)
                     RefuseCrewRosterAction(client, crewRefusal);
+                else if (rpcData.Length > 0 && rpcData[0] == SocialPackets.GroupTeam)
+                    Send(client, SocialPackets.ReleaseTeamRosterInput());
                 return;
             }
 
@@ -1497,12 +1563,14 @@ namespace hds
                     LiveTeam team = Groups.FindTeamOf(me);
                     if (team == null || team.LeaderCharId != me)
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         Send(client, SocialPackets.InviteAnswer(type, SocialPackets.TeamNotTeamLeader, HandleOf(client)));
                         return;
                     }
 
                     if (target == me || !Groups.SetLeader(team.Id, target))
                     {
+                        Send(client, SocialPackets.ReleaseTeamRosterInput());
                         return;
                     }
 

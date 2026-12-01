@@ -489,6 +489,7 @@ public static partial class Scenarios
         new Scenario("team-helper-mission-hud", TeamHelperMissionHud, StillNpcs, "team-helper.xml"),
         new Scenario("crew-invite-and-chat", CrewInviteAndChat),
         new Scenario("team-new-leader-and-boot", TeamNewLeaderAndBoot),
+        new Scenario("team-lifecycle-parity", TeamLifecycleParity, StillNpcs),
         new Scenario("socialbot-on-a-team", SocialBotOnATeam),
         new Scenario("crew-create-first-mate-captain-and-remove", CrewCreateFirstMateCaptainAndRemove),
         new Scenario("faction-ranks-and-removing-a-crew", FactionRanksAndRemovingACrew),

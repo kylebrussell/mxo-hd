@@ -133,6 +133,8 @@ namespace hds
         // Zero is neither the recipient nor a roster entry, so the acknowledgement changes no membership.
         internal static byte[] ReleaseCrewRosterInput() => LeftGroup(GroupCrew, 0);
 
+        internal static byte[] ReleaseTeamRosterInput() => LeftGroup(GroupTeam, 0);
+
         /// <summary>77 &lt;type&gt;: the group was disbanded (retail sent 77 03 to the leader and the member).</summary>
         public static byte[] GroupDisbanded(byte groupType)
         {
