@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { drawableStatics, pickStatics, type PlanEntry, type StaticObject } from '../src/world/objects';
+import { StaticGrid, drawableStatics, pickStatics, pickStaticsIn, type PlanEntry, type StaticObject } from '../src/world/objects';
 import { BOOTH_GOID } from '../src/net/session';
 
 // docs/PERF.md "HUD round 3": the doors' and booths' plan picks the same statics as before without allocating.
@@ -67,6 +67,44 @@ describe('world objects plan', () => {
     const c = new Map<string, PlanEntry>();
     pickStatics(list, passed, new Set(), (p) => p[0] > 0.5, c);
     expect([...c.keys()]).toEqual(['sk2']);
+  });
+});
+
+describe('world objects plan from a grid (docs/PERF.md frame round 9)', () => {
+  it('picks exactly what the full scan picks, plan after plan, along a walk', () => {
+    let seed = 11;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const statics: StaticObject[] = [];
+    for (let i = 0; i < 3000; i++) {
+      const id = 100 + Math.floor(rnd() * 200);
+      const base: V3 = [(rnd() - 0.3) * 40000, 0, (rnd() - 0.3) * 40000];
+      statics.push(stat(i, id, base, rnd() < 0.7, rnd() > 0.9 ? BOOTH_GOID : 6954));
+      // repeats of the same id at nearly the same spot, some straddling cell edges and the reach
+      if (rnd() < 0.3) statics.push(stat(10000 + i, id, [base[0] + rnd() * 4, 0, base[2] + rnd() * 4], true));
+    }
+    const list = drawableStatics(statics);
+    const grid = new StaticGrid(list);
+    const pA = new Uint8Array(list.length), pB = new Uint8Array(list.length), touched: number[] = [], cand: number[] = [];
+    const r = 4000;
+    for (let step = 0; step < 120; step++) {
+      const eye: V3 = [-8000 + step * 230, 0, -5000 + step * 170 + Math.sin(step) * 900];
+      const near = (p: V3) => { const dx = p[0] - eye[0], dz = p[2] - eye[2]; return dx * dx + dz * dz < r * r; };
+      const live = new Set<number>(step % 3 ? [100 + (step % 200)] : []);
+      const a = new Map<string, PlanEntry>(), b = new Map<string, PlanEntry>();
+      pickStatics(list, pA, live, near, a);
+      pickStaticsIn(list, grid.query(eye[0], eye[2], r, cand), pB, touched, live, near, b);
+      expect([...b.keys()], `step ${step}`).toEqual([...a.keys()]);
+      expect(cand.length).toBeLessThan(list.length / 2);
+    }
+  });
+
+  it('a query covers every cell the reach touches, ascending', () => {
+    const statics = [stat(1, 1, [-1, 0, -1], true), stat(2, 2, [1023, 0, 0], true), stat(3, 3, [1025, 0, 0], true), stat(4, 4, [5000, 0, 0], true)];
+    const list = drawableStatics(statics);
+    const g = new StaticGrid(list);
+    expect(g.query(0, 0, 10, [])).toEqual([0, 1]);
+    expect(g.query(1024, 0, 10, [])).toEqual([1, 2]);
+    expect(g.query(3000, 0, 2000, [])).toEqual([1, 2, 3]);
   });
 });
 

@@ -320,6 +320,52 @@ export function pickStatics(list: readonly DrawableStatic[], passed: Uint8Array,
   }
 }
 
+/**
+ * docs/PERF.md frame round 9: pickStatics over `candidates` only (ascending indices: every drawable that can be near,
+ * from StaticGrid), with the same result. `touched` holds the indices the last call passed; they are cleared first, so
+ * a repeat checked against an index outside the candidates finds it unpassed, as the full scan would (out of reach).
+ */
+export function pickStaticsIn(list: readonly DrawableStatic[], candidates: readonly number[], passed: Uint8Array, touched: number[], live: ReadonlySet<number>, near: (p: V3) => boolean, want: Map<string, PlanEntry>) {
+  for (const i of touched) passed[i] = 0;
+  touched.length = 0;
+  for (const i of candidates) {
+    const d = list[i];
+    passed[i] = 0;
+    if (live.has(d.o.mxoId) || !near(d.o.pos)) continue;
+    if (d.dups.length && d.dups.some((j) => passed[j])) continue;
+    passed[i] = 1;
+    touched.push(i);
+    want.set(d.key, d.entry);
+  }
+}
+
+/** docs/PERF.md frame round 9: drawable statics' indices by square XZ cell, made once per set of statics. */
+export class StaticGrid {
+  private cells = new Map<number, number[]>();
+  constructor(list: readonly DrawableStatic[], readonly size = 1024) {
+    list.forEach((d, i) => {
+      const k = this.key(Math.floor(d.o.pos[0] / size), Math.floor(d.o.pos[2] / size));
+      const c = this.cells.get(k);
+      if (c) c.push(i); else this.cells.set(k, [i]);
+    });
+  }
+
+  private key(cx: number, cz: number): number { return (cx + 32768) * 65536 + (cz + 32768); }
+
+  /** Every index in a cell the square of half-side r around (x, z) touches, ascending, into `out`. */
+  query(x: number, z: number, r: number, out: number[]): number[] {
+    out.length = 0;
+    const s = this.size, x0 = Math.floor((x - r) / s), x1 = Math.floor((x + r) / s), z0 = Math.floor((z - r) / s), z1 = Math.floor((z + r) / s);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const c = this.cells.get(this.key(cx, cz));
+        if (c) for (const i of c) out.push(i);
+      }
+    }
+    return out.sort((a, b) => a - b);
+  }
+}
+
 interface Shown {
   key: string;
   character?: Character;
@@ -722,8 +768,16 @@ export class WorldObjects extends ObjectIndex implements Drawable, WorldObjectsA
     this.drawableFor = this.staticsGen;
     this.drawable = drawableStatics(this.statics);
     this.passed = new Uint8Array(this.drawable.length);
+    this.grid = new StaticGrid(this.drawable);
+    this.touched.length = 0;
     return this.drawable;
   }
+  /** docs/PERF.md frame round 9: the drawables by cell, and the plan's candidates and last passes (scratch). */
+  private grid: StaticGrid | null = null;
+  private candidates: number[] = [];
+  private touched: number[] = [];
+  /** docs/PERF.md frame round 9: false scans every drawable static each plan, as before (a test switch for A/B). */
+  useGrid = true;
 
   update(dt: number, eye: readonly number[]): void {
     if (!this.catalog) return;
@@ -748,7 +802,9 @@ export class WorldObjects extends ObjectIndex implements Drawable, WorldObjectsA
       want.set(v.statik ? 's' + v.statik.key : 'v' + e.view, { goid: e.goid, pos, yaw, state: v.state });
     }
     // Closed doors and hardline booths from the statics; of the statics one server id names at one spot, the first only.
-    pickStatics(this.drawables(), this.passed, live, near, want);
+    const list = this.drawables();
+    if (this.useGrid && this.grid) pickStaticsIn(list, this.grid.query(eye[0], eye[2], this.drawRadius, this.candidates), this.passed, this.touched, live, near, want);
+    else { pickStatics(list, this.passed, live, near, want); this.touched.length = 0; for (let i = 0; i < list.length; i++) if (this.passed[i]) this.touched.push(i); }
     for (const key of this.shown.keys()) if (!want.has(key)) this.hide(key);
     let drawn = 0;
     for (const [key, w] of want) {
