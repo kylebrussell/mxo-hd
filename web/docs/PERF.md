@@ -2291,7 +2291,7 @@ main-thread time per frame while running:
 | `Sky.update` (every frame, standing too; 0.08 ms when timed alone in a loop on a settled page, so most of this is likely GC landing in it) | 1.0 |
 
 The uploads grow with movement: about 640 tiers came in on the 32 s route, against none standing. They're the
-geometry itself, and their mean can't be cut without sending less. In single frames they reach 70 ms (round 9).
+geometry itself, and their mean can't be cut without sending less. In single frames they reach 70 ms (spreading them over frames was tried: round 9).
 `plan()` was 3–4 ms a call, standing or running, though almost every sector's plan comes out the same as the last.
 
 **What changed** (`world/world.ts` `plan`, `world/quality.ts` `planBreaks` / `planBand`):
@@ -2333,3 +2333,49 @@ bundle per cascade, recorded again only when the set of casters changed. On the 
 alternating blocks of 60 frames), `host.shadows` was 4.52 ms recorded against 4.18 ms encoded directly, and avatars
 1.15 against 1.05 ms. That's no gain: the time is in the per-instance cull and in the frame's pose upload, which
 happens on the first shadow draw, not in the four encoder calls per instance.
+
+## Frame round 9: the doors' and booths' plan from a grid (2026-12-01)
+
+**Where it went.** `objects` (doors and hardline booths, `WorldObjects.update`) was 1.9 ms a frame standing and
+3.1 ms running on the laptop model. Each plan scanned every drawable static of the loaded sectors (3,851 at Mara)
+for the 4,000-unit reach, then showed 46–54 of them. A plan runs when the eye moves 50 units or every 100 ms, so
+while running it runs nearly every frame. One plan took 5.1 ms with the page slowed 4x.
+
+**What changed** (`world/objects.ts`):
+
+- The drawable statics go into a 1,024-unit XZ grid (`StaticGrid`) once per set of statics.
+- A plan checks only the cells its reach touches (109 candidates at Mara), in index order (`pickStaticsIn`), so it
+  picks the same statics as the full scan, including "the first of a spot's repeats".
+- The last plan's passes are cleared first. A repeat outside the cells then reads as out of reach, as it did.
+- `WorldObjects.useGrid = false` (`&objgrid=0`) is the old scan, for A/B.
+
+**Measured** (laptop model: page slowed 4x, high):
+
+- **One plan** (same page at Mara, 8 alternating blocks of 30 plans): 5.08 ms [0.88–7.76] → **0.30 ms**
+  [0.20–0.61], with the same 46 shown.
+- **Perf runs** (`&objgrid=0` against the default on the same build, 5 rotated rounds 45 s apart, each after a wait
+  of at most 3 min for a CPU sample under 40%; machine 52–82%). Median [min–max], ms per frame:
+
+| `objects` | Scan | Grid |
+|---|---:|---:|
+| Standing | 1.89 [0.83–2.47] | **0.46** [0.44–0.60] |
+| Running | 2.03 [1.47–3.17] | **0.63** [0.55–0.74] |
+
+- `objects` was lower in all 5 rounds, standing and running.
+- **What a player sees:** the same doors and booths. `tests/objects-plan.test.ts` checks the grid's picks against the
+  full scan plan after plan along a 120-step walk over 3,000+ synthetic statics with repeats.
+
+**Tried, not kept: far tiers' uploads spread over frames.** After 4 ms of a frame's uploads, `World.upload` put far
+tiers off to the next frame; the near ground and interiors still went at once. A/B on one build (`&uploadms=inf`
+against 4), same method, 5 rounds, machine 56–82%. Median [min–max]:
+
+| Running | Every upload in its frame | 4 ms a frame |
+|---|---:|---:|
+| `streaming` (ms) | 6.23 [6.07–8.85] | 6.78 [5.49–8.31] |
+| frame p95 (ms) | 133 [125–208] | 142 [125–175] |
+| frame p99 (ms) | 175 [158–250] | 192 [167–258] |
+| longest frame (ms) | 267 [217–350] | 250 [200–358] |
+
+Neither the mean nor the long frames got better. Putting uploads off also made the world take more of them (one run
+uploaded 3,966 tiers against about 1,500), so it isn't in.
+

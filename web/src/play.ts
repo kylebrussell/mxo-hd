@@ -419,6 +419,8 @@ async function useInstall(fs: InstallFS) {
   // docs/RENDER-WORKER.md step 3b: with the render worker the doors, booths and props draw there; the page keeps the index
   const remoteObjects = backend instanceof WorkerBackend ? backend.objects(store) : null;
   objects = remoteObjects?.objects ?? new WorldObjects(renderer!.device, renderer!.colorFormat, store, { decodeBC: bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  // docs/PERF.md frame round 9: `&objgrid=0` plans doors and booths by scanning every static, as before (A/B)
+  if (objects instanceof WorldObjects && params.get('objgrid') === '0') objects.useGrid = false;
   objects.log = log;
   if (!noStatic && objects instanceof WorldObjects) renderer!.drawables.add(objects);
   nav.gate = objects.gate;
