@@ -16,6 +16,7 @@ import { buildLevelUp } from './levelup';
 import { buildLoot } from './loot';
 import { buildStorage } from './storage';
 import { h } from '../dom';
+import { CHOOSE_AMOUNT_LAYOUT, ITEM_MENU_LAYOUT } from './split';
 
 /** Layouts beyond the HUD's own (inventory and abilities are HUD_LAYOUTS keys, mounted by key the same way). */
 export const ITEM_LAYOUTS: ModuleLayout[] = [
@@ -23,6 +24,8 @@ export const ITEM_LAYOUTS: ModuleLayout[] = [
   { key: 'levelup', rid: 0xb2001642, file: 'LevelUp', root: 'LevelUp_MainFrame' },
   { key: 'levelupItem', rid: 0x020000bf, file: 'LevelUpAbilityListItem', root: 'BG' },
   { key: 'storage', rid: 0x280006aa, file: 'LoadingArea_CentralStorage_Items', root: 'Tan' },
+  // The bag's split (./split.ts): the right-click menu and "Choose Amount".
+  { ...ITEM_MENU_LAYOUT }, { ...CHOOSE_AMOUNT_LAYOUT },
 ];
 
 export interface ItemsWindows {
@@ -116,7 +119,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       if (toastUntil && performance.now() > toastUntil) { toast.style.opacity = '0'; toastUntil = 0; }
       if (cx.notice && cx.notice.until < performance.now()) { cx.notice = null; w.inventory?.render(); }
     },
-    close() { cx.dispose(); toast.remove(); if (currentItems === w) currentItems = undefined; },
+    close() { cx.dispose(); w.inventory?.split.dispose(); toast.remove(); if (currentItems === w) currentItems = undefined; },
   };
 }
 

@@ -8,13 +8,17 @@
  *    onto a stack of the same item merges (67);
  *  - double-click: a pill is used through the cast path (80 b9 with its slot), clothing and guns are equipped (63 auto),
  *    a worn item is taken off (64);
- *  - shift-click a stack: split half of it off to the first free slot (68);
+ *  - right-click a stack: the stock PopupMenu.uia "Split Quantity...", "Choose Amount" (DepositWithdraw.uia), then the
+ *    amount rides the cursor until a bag slot or the page's empty space is clicked (68; ./split.ts, ./split-window.ts).
+ *    Shift-click opens "Choose Amount" directly (ours, for a mouse without a right button);
  *  - the recycle button (Inventory_Button_Recycle): recycle the selected item (5d) after a second click.
  */
 import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { BAGS, bagSlots, EQUIP, PILLS, isWorn, type EquipName } from '../../net/items';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
+import { buildSplit } from './split-window';
+import { canSplit } from './split';
 
 /** Paper doll widgets → worn slots. */
 export const DOLL: Record<string, EquipName> = {
@@ -50,13 +54,18 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
   function bindSlot(el: HTMLElement, s: number) {
     el.draggable = true;
     el.dataset.slot = String(s);
-    el.addEventListener('dragstart', (e) => { if (!state.inventory.has(s)) { e.preventDefault(); return; } e.dataTransfer!.setData(dragType, String(s)); e.dataTransfer!.effectAllowed = 'move'; });
+    el.addEventListener('dragstart', (e) => { if (!state.inventory.has(s) || split?.carry) { e.preventDefault(); return; } e.dataTransfer!.setData(dragType, String(s)); e.dataTransfer!.effectAllowed = 'move'; });
     el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes(dragType)) { e.preventDefault(); el.classList.add('uia-dropover'); } });
     el.addEventListener('dragleave', () => el.classList.remove('uia-dropover'));
     el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('uia-dropover'); const f = Number(e.dataTransfer!.getData(dragType)); if (f) drop(f, s); });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (canSplit(s, state.inventory.get(s))) { select(null); split?.openMenu(s, { x: e.clientX, y: e.clientY }); }
+    });
     el.addEventListener('click', (e) => {
+      if (split?.dropOnSlot(s)) { e.stopPropagation(); return; }
       const it = state.inventory.get(s);
-      if (e.shiftKey && it && it.count > 1) { cx.send.split(s, Math.floor(it.count / 2)); return; }
+      if (e.shiftKey && canSplit(s, it)) { select(null); split?.choose(s); return; }
       if (sel != null && sel !== s && (state.inventory.has(sel))) drop(sel, s);
       else select(it ? (sel === s ? null : s) : null);
     });
@@ -64,6 +73,11 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
   }
 
   const win: ModuleWindow = { ids: ['inventory'], render: () => render() };
+  // The stock split: PopupMenu.uia → Choose Amount → the amount on the cursor → a slot or the page (68).
+  const split = buildSplit(host, cx, { view, page: () => bagSlots(bag), render: () => render(), icon: (s) => itemName(s)?.icon });
+  // A click on the page's empty space (between and around the cells) while a split rides the cursor.
+  const list = view.node('Inventory_List')?.el;
+  list?.addEventListener('click', (e) => { if (!(e.target as HTMLElement).closest('.uia-cell')) split.dropOnPage(); });
   view.onClick('Inventory_Button_Close', () => host.toggle('inventory', false));
   for (let b = 1; b <= BAGS; b++) view.onClick('Inventory_Option_Bag' + b, () => { bag = b - 1; render(); });
   const recycle = view.node('Inventory_Button_Recycle');
@@ -96,6 +110,7 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
     const it = state.inventory.get(s);
     const n = itemName(s);
     el.classList.toggle('sel', sel === s);
+    el.classList.toggle('split-src', split.carry?.source === s);
     el.classList.toggle('uia-filled', !!it);
     el.title = n ? `${n.name}${it!.count > 1 ? ' ×' + it!.count : ''}${n.description ? '\n' + n.description : ''}\n${isWorn(s) ? 'double-click: take off' : PILLS[it!.goid] ? 'double-click: use' : 'double-click: equip'}` : isWorn(s) ? `${Object.entries(EQUIP).find(([, v]) => v === s)?.[0]} (empty)` : '';
     el.style.backgroundImage = n?.icon ? `url("${n.icon}")` : '';
@@ -128,5 +143,5 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
     view!.disabled('Inventory_Button_Recycle', sel == null || isWorn(sel));
     view!.textParams('Inventory_Info_Label', state.info.toLocaleString());
   }
-  return { win, render, view, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); } };
+  return { win, render, view, split, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); }, page: () => bag };
 }

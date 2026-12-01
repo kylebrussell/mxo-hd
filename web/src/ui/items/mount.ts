@@ -311,7 +311,7 @@ async function stackPhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rpcM
   const s0 = stacks()[0];
   const out: Record<string, any> = { goid, added: s0 ? { slot: s0.slot, count: s0.count } : null };
   if (!s0 || s0.count < 2) return { ...out, pass: false, error: 'no stack of Code Bits' };
-  // Split one off (shift-click splits half; one is what the client's split dialog would send for "1").
+  // Split one off (68 as "Choose Amount" sends it for 1; the windows' own path is ?e2e=parity&steps=split).
   w.cx.send.split(s0.slot, 1);
   const two = await until(() => (stacks().length >= 2 ? stacks() : undefined), 6000);
   out.split = two?.map((i) => `${i.slot}×${i.count}`) ?? null;
