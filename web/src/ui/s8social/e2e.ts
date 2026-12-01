@@ -359,6 +359,20 @@ export async function socialE2e(o: SocialE2eOptions) {
     await until(() => st.team && st.team.members.size === 2 && pst.team && pst.team.members.size === 2, 'a two-member team on both');
     chat(`/tc team ${tag}`);
     chatResults.team = !!(await peerLine((l) => l.channel === 'team' && l.text === `team ${tag}`, 'the team line').catch(() => null));
+    // Our own team line is drawn in the stock team colour (src/ui/uia/chat-colors.ts: Text_Mission_Team, as client.dll).
+    r.teamLineColor = await until(() => {
+      const row = [...document.querySelectorAll<HTMLElement>('.uia-chatlines > *')].reverse().find((e) => e.textContent?.includes(`team ${tag}`));
+      if (!row) return null;
+      const want = o.hud.skin?.color('Text_Mission_Team');
+      if (!want) return { pass: false, why: 'no Text_Mission_Team in the colormap' };
+      const probe = document.createElement('span'); probe.style.color = want; document.body.append(probe);
+      const w = getComputedStyle(probe).color; probe.remove(); probe.style.color = '';
+      probe.style.color = row.dataset.color ?? ''; document.body.append(probe);
+      const got = getComputedStyle(probe).color; probe.remove();
+      return { pass: got === w, got, want: w };
+    }, 'our team line in the chat list', 6000).catch((e) => ({ pass: false, why: (e as Error).message }));
+    chatResults.teamColor = (r.teamLineColor as { pass: boolean }).pass;
+    o.log(`social e2e team line colour: ${JSON.stringify(r.teamLineColor)}`);
     social.team.sel = scoutId; social.team.render();
     click(social.team.win!.view.node('MissionTeam_Button_MakeLeader')?.el, 'Promote');
     await until(() => m.teamLeader === scoutId && pm.teamLeader === scoutId, 'WebScout as leader on both (75 03)');
@@ -402,7 +416,7 @@ export async function socialE2e(o: SocialE2eOptions) {
     await until(() => !m.crew, 'the crew disbanded (77 02)', 8000);
     (r.crew as any).kicked = true; (r.crew as any).disbanded = true;
     social.crew.toggle(false);
-    return { pass: !!chatResults.team && !!chatResults.crew && !!chatResults.faction && (r.crew as any).captain && (r.crew as any).bank.money >= 100, ...r, chat: { team: chatResults.team, crew: chatResults.crew, faction: chatResults.faction } };
+    return { pass: !!chatResults.team && !!chatResults.teamColor && !!chatResults.crew && !!chatResults.faction && (r.crew as any).captain && (r.crew as any).bank.money >= 100, ...r, chat: { team: chatResults.team, crew: chatResults.crew, faction: chatResults.faction } };
   });
 
   // ---------------------------------------------------------------- emote
