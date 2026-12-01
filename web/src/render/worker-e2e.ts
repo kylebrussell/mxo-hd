@@ -7,7 +7,10 @@
  * - **preview**: the Status window (`character`) and the Inventory paper doll draw our character on the page
  *   (CharacterPreview: frames drawn, the model, its canvases);
  * - **props**: props drawn near us (the props layer's numbers, from the worker in worker mode);
- * - **combat**: a fight (src/combat/e2e.ts) and its clip counts (requested, played, missing, without a character).
+ * - **plates**: the nameplate occlusion test answers (step 3c: in the worker, against its depth buffer) and the camera
+ *   matrices the page projects with (nameplates, picking a character, the combat UI) are there;
+ * - **combat**: a fight (src/combat/e2e.ts), its clip counts (requested, played, missing, without a character) and its
+ *   effects (step 3c: played on the page's request, drawn in the worker; at least one drew).
  *
  * It reports which backend drew, so the same URL with `&worker=0` and `&worker=1` gives the pair.
  */
@@ -25,6 +28,9 @@ export interface WorkerE2eHost {
   props(): { drawnNear(pos: readonly number[], r?: number): unknown[]; stats(near?: readonly number[], r?: number): Record<string, unknown> } | undefined;
   feet(): readonly number[] | null;
   fight(): Promise<Record<string, any>>;
+  /** The nameplate occlusion test's last answer, and how many plates were up this frame. */
+  plates(): { tested: number; occluded: number; ms: number; shown: number } | undefined;
+  viewProj(): Float32Array | null;
 }
 
 let clock: () => number = () => performance.now();
@@ -78,15 +84,25 @@ export async function workerE2e(h: WorkerE2eHost, o: { combat?: boolean } = {}):
     return { pass: !!near, near: near?.length ?? 0, drawn: s.drawn, drawCalls: s.drawCalls, failed: s.failed };
   });
 
+  await step('plates', async () => {
+    const t = await until(() => { const p = h.plates(); return p && p.tested > 0 ? p : null; }, 8000, h.sleep);
+    const vp = h.viewProj();
+    const p = h.plates();
+    return { pass: !!t && !!vp, tested: p?.tested ?? 0, occluded: p?.occluded ?? 0, shown: p?.shown ?? 0, ms: p?.ms ?? null, viewProj: !!vp };
+  });
+
   if (o.combat !== false) {
     await step('combat', async () => {
       const r = await h.fight();
       const c = r.checks?.clips ?? r.clips ?? null;
+      // the effects: played (the controller's requests) and drawn (the FX layer, wherever it draws)
+      const fx = r.checks?.fx ?? null;
       // the clips' .ana events (hit timing) come back from the thread that animates the fighters
-      return { pass: !!r.pass, clips: c, clipEvents: r.checks?.controller?.clipEvents ?? null, passParts: r.passParts ?? null, error: r.error ?? null };
+      const fxOk = !!fx && fx.played > 0 && fx.framesDrawn > 0;
+      return { pass: !!r.pass && fxOk, clips: c, clipEvents: r.checks?.controller?.clipEvents ?? null, fx, passParts: r.passParts ?? null, error: r.error ?? null };
     });
   }
 
-  out.pass = ['emote', 'preview', 'props', ...(o.combat !== false ? ['combat'] : [])].every((k) => out[k]?.pass);
+  out.pass = ['emote', 'preview', 'props', 'plates', ...(o.combat !== false ? ['combat'] : [])].every((k) => out[k]?.pass);
   return out;
 }

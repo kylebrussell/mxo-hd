@@ -40,7 +40,13 @@ struct P { x: f32, y: f32, depth: f32, pad: f32 };
   out[i] = visible;
 }`;
 
-export class PlateOcclusion {
+/** What the page reads of the nameplate occlusion test (PlateOcclusion, or the render worker's answers). */
+export interface PlateOcclusionApi {
+  occluded(id: number): boolean;
+  readonly last: { tested: number; occluded: number; at: number; ms: number };
+}
+
+export class PlateOcclusion implements PlateOcclusionApi {
   private pipeline: GPUComputePipeline;
   private uniform: GPUBuffer;
   private points?: GPUBuffer;
@@ -51,6 +57,8 @@ export class PlateOcclusion {
   private results = new Map<number, boolean>();
   /** Statistics of the last answer: plates tested, occluded, and when (performance.now()). */
   last = { tested: 0, occluded: 0, at: 0, ms: 0 };
+  /** docs/RENDER-WORKER.md: bumped with each answer (the render worker sends the hidden ids when it changes). */
+  version = 0;
   private bindCache?: { depth: GPUTexture; group: GPUBindGroup };
 
   constructor(private device: GPUDevice) {
@@ -59,6 +67,9 @@ export class PlateOcclusion {
   }
 
   occluded(id: number): boolean { return this.results.get(id) === true; }
+
+  /** The plates the last answer hid. */
+  occludedIds(): number[] { const out: number[] = []; for (const [id, o] of this.results) if (o) out.push(id); return out; }
 
   private grow(n: number) {
     this.points?.destroy(); this.out?.destroy(); this.read?.destroy();
@@ -123,6 +134,7 @@ export class PlateOcclusion {
       ids.forEach((id, i) => { const o = v[i] === 0; this.results.set(id, o); if (o) occ++; });
       read.unmap();
       this.last = { tested: ids.length, occluded: occ, at: performance.now(), ms: +(performance.now() - t0).toFixed(2) };
+      this.version++;
     }).catch(() => {}).finally(() => { this.busy = false; });
   }
 }

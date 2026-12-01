@@ -1,7 +1,7 @@
 /**
  * Combat in the browser client: one call wires the Stage 6 controller into play.html (docs/COMBAT.md).
  *
- *   const combat = await mountCombat({ client, store, renderer, avatars, world, hud, canvas, container, selfId, ... });
+ *   const combat = await mountCombat({ client, store, scene, avatars, world, hud, canvas, container, selfId, ... });
  *   // each frame, before drawing:  const p = combat.placement(id, now) ?? <the entity's own position>
  *   //                              combat.frame(now, dt, eye, forward)
  *   combat.dispose();               // before a new client / install
@@ -12,7 +12,8 @@
  *  - animation: the Stage 3 avatars (`avatars.character(id).play(clip)`), with the clips' `.ana` events fed back to
  *    the controller (`mc hit_mf` → fx_handcombat_Hit_MF) and to the exact hit times (ClipEventCache);
  *  - placement: interlock positions and facing override the entities' own positions while a fight lasts;
- *  - FX: an FxRenderer drawable (`renderer.addDrawable`), anchored on the fighters;
+ *  - FX: the scene's FX layer (an FxRenderer drawable on the page, or the render worker's: `CombatScene`), anchored on
+ *    the fighters;
  *  - sound: WebAudio (CombatAudio), listener on the camera;
  *  - HUD: CombatHud panels through `hud.addPanel` (combat log, round/tactic display, buff bar at the client's own
  *    BuffsHud.uia rect, actions) and damage numbers over the fighters;
@@ -24,7 +25,7 @@ import type { InputManager } from '../input/manager';
 import type { AssetStore } from '../assets';
 import { parseAnimTable } from '../formats/animtbl';
 import { FxRenderer } from '../render/fx';
-import type { Renderer } from '../render/renderer';
+import type { FxApi } from '../render/fx';
 import type { AvatarsApi } from '../game/avatars';
 import type { EntityStore } from '../game/entities';
 import type { ProxyClient } from '../net/client';
@@ -43,10 +44,20 @@ import { FxLibrary } from './fxlib';
 import { ANIMATIONS_TBL_RID, loadInterlock } from './index';
 import type { AnimationSink, EntityId, EntityResolver, HudEvent, HudSink, PlacementSink, PlayOptions, Vec3 } from './types';
 
+/**
+ * Where combat draws: the page's renderer, or (docs/RENDER-WORKER.md step 3c) the render worker. play.ts makes one.
+ */
+export interface CombatScene {
+  /** This mount's FX layer, and how to take it out again (dispose). */
+  fx(lib: FxLibrary): { fx: FxApi; remove(): void };
+  /** The view-projection the last frame was drawn with (picking a character, the combat UI's anchors). */
+  viewProj(): Float32Array | null;
+}
+
 export interface CombatHostOptions {
   client: ProxyClient;
   store: AssetStore;
-  renderer: Renderer;
+  scene: CombatScene;
   avatars: AvatarsApi;
   /** The client's own entity store (views it sees). */
   world: EntityStore;
@@ -192,7 +203,7 @@ export interface CombatMount {
   controller: CombatController;
   ui: CombatHud;
   audio: CombatAudio;
-  fx: FxRenderer;
+  fx: FxApi;
   placements: Placements;
   readonly inFight: boolean;
   /** The own player is in an at-rest opener's presentation (no fight; the host holds walking meanwhile). */
@@ -224,7 +235,7 @@ export function preloadCombat(store: AssetStore) {
 
 export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const log = o.log ?? (() => {});
-  const { client, store, renderer, avatars, world, hud } = o;
+  const { client, store, scene, avatars, world, hud } = o;
   const t0 = performance.now();
   const [moves0, fxLib, table] = await preloadCombat(store);
   const events = new ClipEventCache(store, table);
@@ -264,8 +275,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     prefetch(entity, clip) { avatars.prefetchClip(entity, clip); },
   };
 
-  const fx = new FxRenderer(renderer.device, renderer.colorFormat, store, fxLib, { decodeBC: o.decodeBC, supportsBC: renderer.supportsBC });
-  const removeFx = renderer.addDrawable(fx);
+  const { fx, remove: removeFx } = scene.fx(fxLib);
   const fxStats = { played: 0, failures: 0 };
   const audio = new CombatAudio(store, fxLib, { positionOf: chest, selfEntity: o.selfId });
 
@@ -458,7 +468,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   // a select from a pad button or touch, which has no cursor).
   const pick = (cx?: number, cy?: number) => {
     void audio.resume();
-    const vp = renderer.lastViewProj;
+    const vp = scene.viewProj();
     if (!vp || !hud) return;
     const rect = o.canvas.getBoundingClientRect();
     const centre = document.pointerLockElement === o.canvas || cx === undefined || cy === undefined;
@@ -485,7 +495,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       fx.update(dt);
       audio.setListener(eye, forward);
       const sz = o.cssSize?.();
-      ui.frame(renderer.lastViewProj, sz?.w ?? o.canvas.clientWidth, sz?.h ?? o.canvas.clientHeight);
+      ui.frame(scene.viewProj(), sz?.w ?? o.canvas.clientWidth, sz?.h ?? o.canvas.clientHeight);
     },
     checks() {
       const shown = ui.shown.damage.map((d) => ({ entity: d.entity, amount: d.amount }));

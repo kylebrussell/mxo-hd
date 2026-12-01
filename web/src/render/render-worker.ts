@@ -21,6 +21,10 @@ import { WorldObjects } from '../world/objects';
 import { WorldProps } from '../world/props';
 import { applyObjectOps, type ObjectOp } from '../world/objects-remote';
 import type { Entity } from '../game/entities';
+import { FxRenderer } from './fx';
+import { FxLibrary } from '../combat/fxlib';
+import { applyFxOps, fxDone, type FxOp, type FxTarget } from './fx-remote';
+import { PlateOcclusion } from '../game/occlusion';
 import { MxoWasm } from '../wasm';
 import type { CameraState, FromWorker, FrameReport, ToWorker } from './worker-protocol';
 
@@ -44,6 +48,11 @@ let ob: { objects: WorldObjects; props: WorldProps; entities: Map<number, Entity
 const obPending: ObjectOp[][] = [];
 /** The last frame's start (the frame time the avatars and doors animate by). */
 let lastFrameAt = 0;
+/** Step 3c: the combat FX layer (one per page FxRemote); batches before it wait. */
+let fx: (FxTarget & { renderer: FxRenderer }) | undefined;
+const fxPending: FxOp[][] = [];
+/** Step 3c: the nameplate occlusion test, against this thread's depth buffer. */
+let plates: { occ: PlateOcclusion; version: number } | undefined;
 const decoder = async () => (renderer!.supportsBC ? null : await (wasm ??= MxoWasm.load().catch(() => null)));
 /**
  * docs/RENDER-WORKER.md "Measuring": the laptop model for this thread. CDP's CPU throttling reaches pages only ("only
@@ -124,7 +133,7 @@ async function handle(m: ToWorker): Promise<void> {
     }
     case 'hold': { const ex = await install?.executor; if (ex) ex.holdAbove = m.above; return; }
     case 'disposeWorld': if (world?.id === m.id) disposeWorld(); return;
-    case 'frame': frame(m.seq, m.cam, m.sentAt); return;
+    case 'frame': frame(m.seq, m.cam, m.sentAt, m.plates); return;
     case 'idle': await renderer?.device.queue.onSubmittedWorkDone(); post({ type: 'idleDone', rid: m.rid }); return;
     case 'avatarsInit': {
       if (!renderer || !install) throw new Error('avatarsInit before init / install');
@@ -161,6 +170,20 @@ async function handle(m: ToWorker): Promise<void> {
       return;
     }
     case 'objects': if (ob) applyObjectOps(ob, m.ops); else obPending.push(m.ops); return;
+    case 'fxInit': {
+      if (!renderer || !install) throw new Error('fxInit before init / install');
+      if (fx) { renderer.removeDrawable(fx.renderer); fx.renderer.dispose(); }
+      const lib = await FxLibrary.load(install.store);
+      const w = await decoder();
+      const r = new FxRenderer(renderer.device, renderer.colorFormat, install.store, lib, {
+        decodeBC: w ? (f, d, x, y) => w.decodeBC(f, d, x, y) : undefined, supportsBC: renderer.supportsBC,
+      });
+      renderer.addDrawable(r);
+      fx = { renderer: r, fx: r, playing: new Map(), failedId: (id) => lib.failures.has(id) };
+      for (const ops of fxPending.splice(0)) applyFxOps(fx, ops);
+      return;
+    }
+    case 'fx': if (fx) applyFxOps(fx, m.ops); else fxPending.push(m.ops); return;
   }
 }
 
@@ -177,7 +200,7 @@ function disposeWorld(): void {
   if (defaultLighting) Object.assign(renderer.lighting, structuredClone(defaultLighting));
 }
 
-function frame(seq: number, cam: CameraState, sentAt: number): void {
+function frame(seq: number, cam: CameraState, sentAt: number, plateAnchors?: number[]): void {
   if (!renderer || !canvas) return;
   const t0 = performance.now();
   world?.w.update(cam.pos);
@@ -186,16 +209,26 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
   lastFrameAt = t0;
   // step 3b: which doors and booths are drawn, their clips from the views' states
   ob?.objects.update(dt, cam.pos);
-  // step 3a: the avatars' speeds, animation LOD and poses for this frame (the page placed them)
+  // step 3a: the avatars' speeds, animation LOD and poses for this frame (the page placed them); with the doors and FX
+  // these are the `worker.entities` part
   if (av) av.a.update(dt, cam.pos, cameraMatrices(cam, canvas.width, canvas.height, settings.settings.fovDeg, 10).viewProj);
+  // step 3c: the combat effects advance (their anchors came with this frame's batch)
+  fx?.renderer.update(dt);
   const t1 = performance.now();
   const st = renderer.render({ pos: [cam.pos[0], cam.pos[1], cam.pos[2]], yaw: cam.yaw, pitch: cam.pitch }, canvas);
+  // step 3c: depth-test the page's nameplate anchors against what was just drawn (answered a frame or two later)
+  if (plateAnchors?.length) {
+    plates ??= { occ: new PlateOcclusion(renderer.device), version: 0 };
+    const anchors: { id: number; pos: [number, number, number] }[] = [];
+    for (let i = 0; i + 4 <= plateAnchors.length; i += 4) anchors.push({ id: plateAnchors[i], pos: [plateAnchors[i + 1], plateAnchors[i + 2], plateAnchors[i + 3]] });
+    plates.occ.test(renderer.depthTexture, renderer.lastViewProj, anchors);
+  }
   let t2 = performance.now();
   if (slow > 1) { const until = t2 + (t2 - t0) * (slow - 1); while (performance.now() < until) { /* the modelled slower core */ } t2 = performance.now(); }
   const chain = renderer.host!.chain;
   const report: FrameReport = {
     seq, cpuMs: t2 - t0, renderCpuMs: t2 - t1, updateMs: t1 - t0, lastGpuMs: renderer.lastGpuMs,
-    parts: { ...renderer.lastParts, 'worker.update': ta - t0, 'worker.avatars': t1 - ta, 'worker.frame': t2 - t0 }, passes: chain.stats.passes,
+    parts: { ...renderer.lastParts, 'worker.update': ta - t0, 'worker.entities': t1 - ta, 'worker.frame': t2 - t0 }, passes: chain.stats.passes,
     chain: { ...chain.stats, passes: null }, sampleCount: chain.sampleCount, drawCalls: st.drawCalls, triangles: st.triangles,
     submittedAt: performance.timeOrigin + t2, sentAt,
   };
@@ -214,14 +247,22 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
     };
     ob.failures = o.failures.size; ob.propsVersion = p.version;
   }
+  // the combat effects' numbers, and the ones that finished (the page drops their anchors), every 8th frame
+  if (fx && reportEvery % 8 === 0) report.fx = { stats: { ...fx.renderer.stats }, ...fxDone(fx) };
+  // a new occlusion answer: the plates it hid
+  if (plates && plates.occ.version !== plates.version) {
+    plates.version = plates.occ.version;
+    report.plates = { occluded: plates.occ.occludedIds(), last: { ...plates.occ.last } };
+  }
   post({ type: 'frame', report });
 }
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   // frames don't wait behind a slow message (a world opening); everything else keeps its order
-  if (m.type === 'frame' && renderer) { try { frame(m.seq, m.cam, m.sentAt); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
+  if (m.type === 'frame' && renderer) { try { frame(m.seq, m.cam, m.sentAt, m.plates); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
   // the avatars' calls and placements apply on arrival too (in order; before the avatars exist they wait for them)
+  if (m.type === 'fx') { try { if (fx) applyFxOps(fx, m.ops); else fxPending.push(m.ops); } catch (err) { post({ type: 'error', error: 'fx: ' + (err as Error).message, fatal: false }); } return; }
   if (m.type === 'objects') { try { if (ob) applyObjectOps(ob, m.ops); else obPending.push(m.ops); } catch (err) { post({ type: 'error', error: 'objects: ' + (err as Error).message, fatal: false }); } return; }
   if (m.type === 'avatars') { try { if (av) applyAvatars(m); else avPending.push(m); } catch (err) { post({ type: 'error', error: 'avatars: ' + (err as Error).message, fatal: false }); } return; }
   chain = chain.then(() => handle(m)).catch((err) => post({ type: 'error', error: `${m.type}: ${(err as Error).message}`, fatal: m.type === 'init' }));
