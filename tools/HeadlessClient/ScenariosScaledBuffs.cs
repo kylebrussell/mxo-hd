@@ -169,13 +169,19 @@ public static partial class Scenarios
     private static async Task AbilityDrainFirewalls(ScenarioContext context)
     {
         var strong=await context.AddPlayerAsync(new CharacterSeed("StrengthDrainer") {Level=20,InnerStrength=25,MaxInnerStrength=25});
-        var aim=await context.AddPlayerAsync(new CharacterSeed("AimDrainer") {X=17120,Level=20,InnerStrength=30,MaxInnerStrength=30});
+        var aim=await context.AddPlayerAsync(new CharacterSeed("AimDrainer") {X=17120,Level=20,InnerStrength=30,MaxInnerStrength=30,Items=new[]{(105,692u,1)}});
         var caster=await context.AddPlayerAsync(new CharacterSeed("FirewallCaster") {X=17220,Level=20,InnerStrength=2000,MaxInnerStrength=2000});
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id IN ({strong.CharId},{aim.CharId},{caster.CharId}); " +
-            $"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({strong.CharId},1,{AbilityGoid(13)},20,1)");
+            $"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({strong.CharId},1,{AbilityGoid(13)},20,1),"+
+            // Steady Aim now needs itself loaded, a held rifle and the active Rifles style; guardian supports and Viral
+            // Shielding need their own loaded rows; Personal Firewall 2.0 (319) needs the active Hacker Style.
+            $"({aim.CharId},1,{AbilityGoid(442)},20,1),({aim.CharId},2,{AbilityGoid(CombatStyles.Rifles)},20,1),"+
+            string.Join(",",new ushort[]{68,319,63,436,16,CombatStyles.HackerStyle}.Select((id,i)=>$"({caster.CharId},{1+i},{AbilityGoid(id)},20,1)")));
         foreach(var p in new[]{strong,aim,caster}) await p.EnterWorldAsync();
+        SelectStyle(caster,CombatStyles.HackerStyle);
         Cast(strong,13); var boost=await strong.WaitForRpcAsync(ModPattern(13,159));
         Check.Equal(40,BitConverter.ToInt32(boost.Bytes,13),"Hyper-Strength uses learned20 x2");
+        SelectStyle(aim,CombatStyles.Rifles);
         Cast(aim,442); await aim.WaitForRpcAsync(ModPattern(442,524));
         await strong.WaitForRpcAsync(ModPattern(13,159,true),TimeSpan.FromSeconds(8));
         await aim.WaitForRpcAsync(ModPattern(442,524,true),TimeSpan.FromSeconds(8));

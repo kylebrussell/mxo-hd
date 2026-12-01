@@ -7,7 +7,8 @@ public static partial class Scenarios
         const ushort detection = 298, invisibility = 1116;
         var spy = await context.AddPlayerAsync(SixthSenseFixture.At("Veiled") with
         {
-            Organization = 1, OwnedLoadedAbilities = new (ushort, ushort)[] { (175, 25) }
+            // Invisibility (1116) now needs a carried Invisibility Belt (b57b1ead4).
+            Organization = 1, Items = new[] { (40, hds.SpyGroundBombs.InvisibilityBeltGoid, 1) }, OwnedLoadedAbilities = new (ushort, ushort)[] { (175, 25) }
         });
         var low = await context.AddPlayerAsync(SixthSenseFixture.At("LowDetect", 17500) with
         {

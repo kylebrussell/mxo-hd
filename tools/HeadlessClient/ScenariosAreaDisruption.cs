@@ -36,7 +36,9 @@ public static partial class Scenarios
                 var lines=context.Server.DebugLog()[logStart..].Split('\n').Where(l=>l.Contains("[FREECAST-VIRAL] ability=38 source="+caster.Handle+" ")).ToArray();
                 Check.Equal(2,lines.Length,"Exactly two legal PvP recipients, no ambient overlap");
                 foreach(string name in new[]{near.Handle,edge.Handle})Check.Equal(1,lines.Count(l=>l.Contains("target="+name+" ")&&l.Contains("hit="+(hit?"True":"False")+" qa=True")),"One contest per legal recipient");
-                Check.That(ViewUpdateValues(caster,2,"02 80 80 80 10").Contains((ushort)1986),"IS14 paid once");
+                // Loaded parents can raise max IS above the seeded 2000, so regen moves the base: look for the 14 debit itself.
+                var isHistory=new[]{(ushort)2000}.Concat(ViewUpdateValues(caster,2,"02 80 80 80 10")).ToArray();
+                Check.That(isHistory.Zip(isHistory.Skip(1)).Any(p=>p.First-p.Second==14),"IS14 paid once");
                 Check.That(caster.Received("80 bd 01 26 00 04 00 00 2c 42 01").Count>0,"Source43s reuse timer");
                 int casts=caster.Received("80 ac 26 00").Count;caster.SkipReceived();Cast(caster,38,selected);await caster.WaitForRpcAsync("80 ba 26 00");Check.Equal(casts,caster.Received("80 ac 26 00").Count,"Reuse does not publish another cast");
             }

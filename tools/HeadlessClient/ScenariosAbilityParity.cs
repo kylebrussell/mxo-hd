@@ -168,6 +168,7 @@ public static partial class Scenarios
         var rootStarted = System.Diagnostics.Stopwatch.StartNew();
         Cast(rooted, 967); // root permits abilities
         await rooted.WaitForRpcAsync("80 bd 01 c7 03");
+        SelectStyle(caster, hds.CombatStyles.HackerStyle); // 329 is a Hacker debuff: it needs the active Hacker Style
         Cast(caster, 329, rootView.ViewId);
         await rooted.WaitForRpcAsync(ModPattern(1135, 99, true), TimeSpan.FromSeconds(5));
         Check.That(rootStarted.Elapsed < TimeSpan.FromSeconds(7), "Damage breaks the root before its eight-second expiry");

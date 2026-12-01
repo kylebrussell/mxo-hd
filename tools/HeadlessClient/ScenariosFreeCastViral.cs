@@ -19,9 +19,60 @@ public static partial class Scenarios
             int slot=500;while(await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={caster.CharId} AND slot={slot}")>0)slot++;
             Check.That(slot<0x208,"Owned active fixture ability fits an ordinary archive slot");
             await context.Database.ExecuteAsync($"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({caster.CharId},{slot},{code},50,0)");
-            int before=caster.Received($"80 b2 {Le(id)}").Count;
-            caster.SendChat("?qaload "+id);
-            await caster.WaitUntilAsync(()=>caster.Received($"80 b2 {Le(id)}").Count>before,"Owned fixture ability loaded through ordinary80ae: "+id,TimeSpan.FromSeconds(5));
+            string refusal=await QaLoadAsync(caster,id);
+            if(refusal==null)continue;
+            // The 80ae rules (#206 memory from exp, #212 prerequisites) judge the archive as stored. A seed's exp of 0 gives
+            // a level-1 memory budget, and a bare fixture row has no loaded parents. Only when the plain load is refused for
+            // that reason: give the stored exp a full budget, load the owned parents at their required levels as the native
+            // client's batch would, and archive unrelated template rows (largest first) while the loadout would not fit.
+            Check.That(refusal.Contains("prerequisite")||refusal.Contains("memory capacity")||refusal.Contains("level is too low"),
+                "Fixture load of "+id+" refused for a reason other than the archive rules; server said: "+refusal);
+            await QualifyFixtureArchiveAsync(context,caster,abilities);
+            refusal=await QaLoadAsync(caster,id);
+            if(refusal!=null)throw new ScenarioFailure("Fixture load of "+id+" refused after qualifying its archive; server said: "+refusal);
+        }
+    }
+    /// <summary>Sends ?qaload and waits for 80 b2; null when loaded, else the text the server sent instead.</summary>
+    private static async Task<string?> QaLoadAsync(HeadlessPlayer caster,ushort id)
+    {
+        int before=caster.Received($"80 b2 {Le(id)}").Count;
+        int cursor=caster.World.RpcSnapshot().Count;
+        caster.SendChat("?qaload "+id);
+        try{await caster.WaitUntilAsync(()=>caster.Received($"80 b2 {Le(id)}").Count>before,"Owned fixture ability loaded through ordinary80ae: "+id,TimeSpan.FromSeconds(5));return null;}
+        catch(TimeoutException)
+        {
+            var said=caster.World.RpcSnapshot().Skip(cursor).Select(r=>System.Text.RegularExpressions.Regex.Matches(System.Text.Encoding.Latin1.GetString(r.Bytes),@"[ -~]{16,}"))
+                .SelectMany(m=>m).Select(m=>m.Value).Distinct();
+            return string.Join(" | ",said);
+        }
+    }
+    private static async Task QualifyFixtureArchiveAsync(ScenarioContext context,HeadlessPlayer caster,ushort[] abilities)
+    {
+        await context.Database.ExecuteAsync($"UPDATE characters SET exp=GREATEST(exp,{hds.PlayerProgression.ExperienceForLevel(50)}) WHERE charId={caster.CharId}");
+        var parents=abilities.SelectMany(id=>hds.AbilityPrerequisites.Current.Closure(id)).Where(p=>!abilities.Contains(p.Key))
+            .GroupBy(p=>p.Key).Select(g=>(Id:g.Key,Level:Math.Max(1,g.Max(p=>p.Value)))).ToArray();
+        var needed=abilities.Select(hds.AbilityCatalog.Canonical).Concat(parents.Select(p=>p.Id)).ToHashSet();
+        string raw=await context.Database.ScalarAsync($"SELECT IFNULL(GROUP_CONCAT(ability_id),'') FROM char_abilities WHERE char_id={caster.CharId} AND is_loaded=1 AND slot<520");
+        var loaded=raw.Split(',',StringSplitOptions.RemoveEmptyEntries).Select(v=>unchecked((uint)int.Parse(v)))
+            .Where(hds.AbilityMemory.IsAbility).Select(d=>hds.AbilityCatalog.Canonical(hds.AbilityCatalog.IdOf(d)))
+            .Where(id=>hds.AbilityCatalog.Find(id)!=null).ToHashSet();
+        int used=loaded.Union(needed).Sum(hds.AbilityMemory.Cost);
+        foreach(ushort spare in loaded.Where(id=>!needed.Contains(id)).OrderByDescending(hds.AbilityMemory.Cost).ToArray())
+        {
+            if(used<=hds.AbilityMemory.ForLevel(50))break;
+            await context.Database.ExecuteAsync($"UPDATE char_abilities SET is_loaded=0 WHERE char_id={caster.CharId} AND ability_id={AbilityGoid(spare)}");
+            used-=hds.AbilityMemory.Cost(spare);
+        }
+        foreach(var parent in parents)
+        {
+            if(await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={caster.CharId} AND ability_id={AbilityGoid(parent.Id)} AND slot<520")>0)
+            {
+                await context.Database.ExecuteAsync($"UPDATE char_abilities SET is_loaded=1,level=GREATEST(level,{parent.Level}) WHERE char_id={caster.CharId} AND ability_id={AbilityGoid(parent.Id)} AND slot<520");
+                continue;
+            }
+            int free=200;while(await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={caster.CharId} AND slot={free}")>0)free++;
+            Check.That(free<0x208,"Owned fixture parent fits an ordinary archive slot");
+            await context.Database.ExecuteAsync($"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({caster.CharId},{free},{AbilityGoid(parent.Id)},{parent.Level},1)");
         }
     }
     private static IReadOnlyDictionary<string,string> FreeCastViralEnvironment(bool hit)=>new Dictionary<string,string>(StillNpcs)
