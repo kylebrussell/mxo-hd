@@ -221,7 +221,12 @@ export async function parityE2e(o: ParityE2eOptions) {
     r.usage = inboxNode('MAIL_Label-Usage')?.textContent;
     // 3. Read it and take the Code Bit.
     const first = await openMessage(SUBJECT);
-    r.read = { body: inboxNode('MAIL_message_text')?.textContent?.slice(0, 60), attachments: inboxNode('MAIL_attachments_list')?.textContent?.trim(), items: first.items.length };
+    // An item's name comes from the GOB on first use (HudCore.named: "item <goid>" until it arrives, then a redraw):
+    // the row is read when the message arrives and again once the name is in.
+    const attachmentText = () => inboxNode('MAIL_attachments_list')?.textContent?.trim() ?? '';
+    const atArrival = attachmentText(), t0 = performance.now();
+    const named = await until(() => { const x = attachmentText(); return x && !/item \d+/.test(x) ? x : null; }, "the attachment's name", 5000);
+    r.read = { body: inboxNode('MAIL_message_text')?.textContent?.slice(0, 60), attachments: named, atArrival, nameMs: Math.round(performance.now() - t0), items: first.items.length };
     const hadCodeBit = bagHas(CODE_BIT);
     t = performance.now();
     clickWidget(inboxNode('MAIL_Button-takeall_yourmail'), 'Take All');
