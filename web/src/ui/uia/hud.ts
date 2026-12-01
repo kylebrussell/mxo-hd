@@ -525,8 +525,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const vt = vitalsText(str, s, reading.prefs.playerBarText);
     player.text('Player_Label_Health', vt.healthLabel ?? '');
     player.text('Player_Label_InnerStrength', vt.innerStrengthLabel ?? '');
-    player.show('Player_Label_Health', vt.healthLabel !== null);
-    player.show('Player_Label_InnerStrength', vt.innerStrengthLabel !== null);
+    // only the labels' text: in Player.uia the bars' images are the labels' children
+    player.node('Player_Label_Health')?.el.classList.toggle('uia-notext', vt.healthLabel === null);
+    player.node('Player_Label_InnerStrength')?.el.classList.toggle('uia-notext', vt.innerStrengthLabel === null);
     tip('Player_Image_Health_BG', vt.healthTip);
     tip('Player_Image_InnerStrength_BG', vt.innerStrengthTip);
     // Experience: the ten pips count tenths of the level (PlayerProgression.cs thresholds), the thin bar fills within one.
@@ -1473,6 +1474,7 @@ const HUD_UIA_CSS = `
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
 .uia-artbtn .uia-text { position: absolute; justify-content: center; align-items: center; }
 .uia-w.uia-tip { pointer-events: auto; }
+.uia-notext > .uia-text { display: none; }
 .uia-prompt { position: absolute; left: 3px; top: 3px; pointer-events: none; z-index: 1; }
 .uia-popup-btns { position: absolute; right: 8px; bottom: 4px; pointer-events: auto; }
 .uia-listitem { position: relative !important; transform: none !important; display: block; }

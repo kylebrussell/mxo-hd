@@ -1,6 +1,7 @@
 /**
  * play.html?e2e=bartext: the player window's bar numbers follow the client's PlayerProgressBarText option
- * (./player-vitals.ts). In the world: with the option off (its default) both labels are hidden and no style shows
+ * (./player-vitals.ts). In the world: with the option off (its default) both labels' text is hidden (and the bars,
+ * which are the labels' children in Player.uia, still drawn) and no style shows
  * them on hover; the bars' backgrounds carry the client tooltips ("Health\nHP h / max", "Inner Strength\nIS i / max")
  * and take the pointer; with the option on (Readability) the labels show "HP h / max" and "IS i / max"; off again
  * hides them. The option is put back as it was.
@@ -25,8 +26,13 @@ const el = (name: string) => document.querySelector<HTMLElement>(`[data-name="${
 function label(name: string) {
   const e = el(name);
   const text = e?.querySelector<HTMLElement>('.uia-text');
-  const shown = !!e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0 && (!text || getComputedStyle(text).opacity !== '0');
+  const shown = !!e && !!text && e.getClientRects().length > 0 && text.getClientRects().length > 0 && getComputedStyle(text).opacity !== '0';
   return { shown, text: text?.dataset.src ?? text?.textContent ?? null };
+}
+/** The bars' filled images are the labels' children in Player.uia: hiding a label must not hide its bar. */
+function bars() {
+  const w = (n: string) => Math.round(el(n)?.getBoundingClientRect().width ?? 0);
+  return { health: w('Player_Image_Health_Filled'), is: w('Player_Image_InnerStrength') };
 }
 /** Any style rule that would show a bar label on hover (the web's old rule did). */
 function hoverRules(): string[] {
@@ -50,17 +56,20 @@ export async function barTextE2e(o: BarTextE2eOptions) {
     store.set({ playerBarText: false });
     await sleep(300);
     const tipOf = (n: string) => { const e = el(n); return e ? { title: e.title, pointer: getComputedStyle(e).pointerEvents } : null; };
-    out.off = { health: label('Player_Label_Health'), is: label('Player_Label_InnerStrength'), hoverRules: hoverRules(),
+    out.off = { health: label('Player_Label_Health'), is: label('Player_Label_InnerStrength'), hoverRules: hoverRules(), bars: bars(),
       healthTip: tipOf('Player_Image_Health_BG'), isTip: tipOf('Player_Image_InnerStrength_BG'), want: want() };
     store.set({ playerBarText: true });
     const on = await until(() => { const h = label('Player_Label_Health'), i = label('Player_Label_InnerStrength'); return h.shown && i.shown ? { health: h, is: i } : null; }, 'the labels with the option on', 5000).catch(() => null);
-    out.on = on ? { ...on, want: want() } : null;
+    out.on = on ? { ...on, want: want(), bars: bars() } : null;
     store.set({ playerBarText: false });
     await sleep(300);
-    out.offAgain = { health: label('Player_Label_Health').shown, is: label('Player_Label_InnerStrength').shown };
+    out.offAgain = { health: label('Player_Label_Health').shown, is: label('Player_Label_InnerStrength').shown, bars: bars() };
+    // full health and Inner Strength at rest: both bars drawn (> 0 wide) with the option off and on
+    const barsOk = (b?: { health: number; is: number }) => !!b && b.health > 0 && b.is > 0;
+    out.barsOk = barsOk((out.off as any).bars) && barsOk((out.on as any)?.bars) && barsOk((out.offAgain as any).bars);
     const off = out.off as { health: { shown: boolean }; is: { shown: boolean }; hoverRules: string[]; healthTip: { title: string; pointer: string } | null; isTip: { title: string; pointer: string } | null; want: { hp: string; is: string } };
     const w = off.want;
-    out.pass = !off.health.shown && !off.is.shown && off.hoverRules.length === 0
+    out.pass = !!out.barsOk && !off.health.shown && !off.is.shown && off.hoverRules.length === 0
       && off.healthTip?.title === 'Health\n' + w.hp && off.healthTip.pointer === 'auto'
       && off.isTip?.title === 'Inner Strength\n' + w.is && off.isTip.pointer === 'auto'
       && !!on && on.health.text === want().hp && on.is.text === want().is
