@@ -1,0 +1,50 @@
+{
+ "rounds": {
+  "Speed hit": {
+   "condition": 0,
+   "rounds": 231
+  },
+  "Speed miss": {
+   "condition": 1,
+   "rounds": 248
+  },
+  "Power hit": {
+   "condition": 1,
+   "rounds": 138
+  },
+  "Power miss": {
+   "condition": 0,
+   "rounds": 245
+  },
+  "Grab hit": {
+   "condition": 1,
+   "rounds": 28
+  },
+  "Grab miss": {
+   "condition": 0,
+   "rounds": 26
+  }
+ },
+ "landed_hits": 397,
+ "conditions_after_landed_hits": 2,
+ "per_mille": 5.0,
+ "durations_s": {
+  "Daze": {
+   "n": 5,
+   "median": 10.0,
+   "min": 9.2,
+   "max": 10.7
+  },
+  "Staggered": {
+   "n": 3,
+   "median": 19.1,
+   "min": 6.1,
+   "max": 30.6
+  }
+ },
+ "examples": [
+  "mxopackets1_luizoe_old_sniffer_Recursion.log.txt L39654 Power hit=True -> 0x100008 at L39907",
+  "mxopackets1_luizoe_old_sniffer_Unknown.log.txt L34690 Grab hit=True -> 0x100004 at L34932",
+  "mxopackets1_crashover2k_afterwhoruneo_old_world_packets_Vector45.log.txt L22747 Speed hit=False -> 0x100002 at L22962"
+ ]
+}
