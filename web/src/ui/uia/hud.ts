@@ -35,6 +35,7 @@ import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
 import { conditionsOf } from './conditions';
 import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
+import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabel } from './map-labels';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -1000,9 +1001,13 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     g.fillStyle = '#40ff40'; g.strokeStyle = '#000'; g.lineWidth = 2;
     g.beginPath(); g.moveTo(0, -14); g.lineTo(9, 9); g.lineTo(0, 4); g.lineTo(-9, 9); g.closePath(); g.fill(); g.stroke();
     g.restore();
-    const hood = data.neighbourhoodAt(f[0], f[2], page).map((p) => data.str(p.header)).filter(Boolean);
-    map.text('Map_Label_Location', `${data.str(page.header) ?? 'district'}${hood.length ? ' · ' + hood.join(' / ') : ''}`);
-    map.text('Map_Label_Coords', showCoords ? `${f[0].toFixed(0)}, ${f[2].toFixed(0)}` + (state.serverPos ? `  (server ${state.serverPos.pos[0].toFixed(0)}, ${state.serverPos.pos[2].toFixed(0)})` : '') : '');
+    // As client.dll's map refresh (./map-labels.ts): the neighbourhood you're in, else the district; "X: %I  Y: %I  Z: %I".
+    const hood = data.neighbourhoodAt(f[0], f[2], page).map((p) => data.str(p.header));
+    map.text('Map_Label_Location', mapLocationLabel(data.str(page.header), hood) ?? 'district');
+    map.text('Map_Label_Coords', showCoords ? mapCoordsLabel([f[0], f[1], f[2]], data.str(MAP_COORDS_STRING) ?? MAP_COORDS_FALLBACK) : '');
+    // the raw position (and the server's) stay in the label's tooltip for debugging
+    const coordsEl = map.node('Map_Label_Coords')?.el;
+    if (coordsEl) coordsEl.title = `${f[0].toFixed(0)}, ${f[1].toFixed(0)}, ${f[2].toFixed(0)}` + (state.serverPos ? ` (server ${state.serverPos.pos[0].toFixed(0)}, ${state.serverPos.pos[2].toFixed(0)})` : '');
     mapCanvas.dataset.marker = `${x.toFixed(0)},${y.toFixed(0)}`;
   }
   windows.map = { ids: ['map'], render: renderMap };
