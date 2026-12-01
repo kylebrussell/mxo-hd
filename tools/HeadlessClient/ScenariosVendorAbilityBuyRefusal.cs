@@ -29,7 +29,8 @@ public static partial class Scenarios
             if (useQaOpener)
                 buyer.SendChat("?abvendor");
             else
-                buyer.SendRpc($"80 c8 {Le(AbilityAcquisitionQa.Vendor)} 02 00");
+                // Vendor 277874480 has no placed static object, so its 80 c8 open is refused since #1383; use the dev opener.
+                buyer.SendChat($"?clientactions vendor {AbilityAcquisitionQa.Vendor}");
             var stock = await buyer.WaitForRpcAsync("81 0d");
             Check.That(Enumerable.Range(0, BitConverter.ToUInt16(stock.Bytes, 32))
                 .Any(i => BitConverter.ToUInt32(stock.Bytes, 34 + i * 4) == CalmMindCode),

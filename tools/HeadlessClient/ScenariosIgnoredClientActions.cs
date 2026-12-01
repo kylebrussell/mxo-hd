@@ -72,19 +72,20 @@ public static partial class Scenarios
     }
     private static async Task IgnoredActionsPresenceTradeCompile(ScenarioContext context)
     {
-        var players=await context.AddPlayersInWorldAsync(new CharacterSeed("ActionOwner"){Level=50,Info=100000,Items=new[]{(3,2399u,1)}},
-            new CharacterSeed("ActionObserver"){X=17120});
+        var players=await context.AddPlayersInWorldAsync(new CharacterSeed("ActionOwner"){X=23455,Z=11995,Level=50,Info=100000,Items=new[]{(3,2399u,1)}},
+            new CharacterSeed("ActionObserver"){X=23575,Z=11995});
         var p=players[0];var observer=players[1];
         var view=await observer.WaitForViewNamedAsync(p.Handle);
         p.SendRpc("2a 01");await p.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 80 20 01");
         await observer.WaitForViewUpdateAsync(view.ViewId,"02 80 80 80 80 80 01 01");
-        var late=(await context.AddPlayersInWorldAsync(new CharacterSeed("ActionLate"){X=17220}))[0];
+        var late=(await context.AddPlayersInWorldAsync(new CharacterSeed("ActionLate"){X=23675,Z=11995}))[0];
         var seen=await late.WaitForViewNamedAsync(p.Handle);
         Check.Equal((byte)1,seen.Attributes["AFK"][0],"Late observer sees current away flag");
         p.SendRpc("2a 00");await p.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 80 20 00");
         p.SendRpc("81 4d 78 56 34 12");await p.WaitForRpcAsync("81 4d 78 56 34 12");
         p.SendRpc("80 c6 03 00");await p.WaitForRpcAsync("5f 03 00 01");
-        p.SendRpc("80 c8 62 00 00 00 02 00");await p.WaitForRpcAsync("81 0d"); // fixture vendor98, tools
+        // Mara's tools vendor98 by its placed NPC 219153620 at (23555,495,11995); 80 c8 opens are proximity-checked since #1383.
+        p.SendRpc("80 c8 d4 04 10 0d 02 00");await p.WaitForRpcAsync("81 0d");
         p.SendRpc($"81 0e {Le(4u)} 00");await p.WaitForRpcAsync("81 0f");
         p.SendRpc("81 10 00 00 00 00 00"); // CloseUI=false must preserve valid session
         p.SendRpc($"81 0e {Le(4u)} 00");await p.WaitForRpcAsync("81 0f");
