@@ -35,6 +35,19 @@ export const PREVIEW_WIDGETS = ['StatusBase_CharacterRenderPlaceholder', 'Invent
  */
 export const PORTRAIT_WIDGET = 'Player_Image_Portrait';
 export const PORTRAIT = { camY: 72, camZ: -80, fovDeg: 20, originAboveFeet: 95 } as const;
+/**
+ * The portrait's frame (0x62008ca0 with its clear flag, which 0x620e8f60 passes as 1): the widget's rect is cleared to
+ * the D3D colour 0x00305090 (bytes 90 50 30 00 at 0x62008d28..0x62008d33, Clear flags 0xf), RGB (48, 80, 144), and the
+ * character is drawn in that rect inset by 2 on each side (0x62008d3d..0x62008d54: x + 2, y + 2, w - 4, h - 4).
+ * Sizes are Player.uia's (the widget is 37 x 36); the inset scales with the drawn size.
+ */
+export const PORTRAIT_FRAME = { background: [0x30, 0x50, 0x90] as const, inset: 2, width: 37 } as const;
+/** The portrait's inner viewport in a canvas of `cw` x `ch` pixels. Pure, for tests. */
+export function portraitViewport(cw: number, ch: number): { x: number; y: number; w: number; h: number } {
+  const i = Math.max(1, Math.round((PORTRAIT_FRAME.inset * cw) / PORTRAIT_FRAME.width));
+  return { x: i, y: i, w: Math.max(1, cw - 2 * i), h: Math.max(1, ch - 2 * i) };
+}
+const PORTRAIT_CLEAR = [...PORTRAIT_FRAME.background.map((v) => v / 255), 1];
 /** The portrait camera, in the preview's frame (feet on y = 0, facing the camera). Pure, for tests. */
 export function portraitCamera(): Camera {
   return { pos: [0, PORTRAIT.originAboveFeet + PORTRAIT.camY, PORTRAIT.camZ], yaw: 0, pitch: 0 };
@@ -80,6 +93,8 @@ export class CharacterPreview {
   private last = 0;
   private hiddenSince = 0;
   private disposed = false;
+  /** A pending read of one pixel of the portrait's canvas (for checks: samplePortrait). */
+  private probe: { x: number; y: number; resolve: (v: number[] | null) => void } | null = null;
 
   constructor(readonly device: GPUDevice, private o: PreviewOptions) {
     this.format = navigator.gpu.getPreferredCanvasFormat();
@@ -150,7 +165,7 @@ export class CharacterPreview {
     if (getComputedStyle(widget).position === 'static') widget.style.position = 'relative';
     widget.prepend(canvas); // before the slot buttons, so they draw on top
     const ctx = canvas.getContext('webgpu') as GPUCanvasContext;
-    ctx.configure({ device: this.device, format: this.format, alphaMode: 'premultiplied' });
+    ctx.configure({ device: this.device, format: this.format, alphaMode: 'premultiplied', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     t = { widget, canvas, ctx, depth: null, frames: 0 };
     this.targets.set(widget, t);
     return t;
@@ -183,16 +198,19 @@ export class CharacterPreview {
         t.depth?.destroy();
         t.depth = this.device.createTexture({ size: [cw, ch], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
       }
+      const portrait = w.dataset.name === PORTRAIT_WIDGET;
       const pass = enc.beginRenderPass({
-        colorAttachments: [{ view: t.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        colorAttachments: [{ view: t.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: portrait ? PORTRAIT_CLEAR : [0, 0, 0, 0] }],
         depthStencilAttachment: { view: t.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
       });
       if (this.model && this.character) {
-        const portrait = w.dataset.name === PORTRAIT_WIDGET;
-        const cam = portrait ? portraitCamera() : frameModel(this.model.min, this.model.max, cw / ch);
-        this.renderer.draw(pass, mul4(perspectiveReversedLH(portrait ? PORTRAIT_FOV : 0.5, cw / ch, 5), viewLH(cam)), cam.pos);
+        let aspect = cw / ch;
+        if (portrait) { const v = portraitViewport(cw, ch); pass.setViewport(v.x, v.y, v.w, v.h, 0, 1); aspect = v.w / v.h; }
+        const cam = portrait ? portraitCamera() : frameModel(this.model.min, this.model.max, aspect);
+        this.renderer.draw(pass, mul4(perspectiveReversedLH(portrait ? PORTRAIT_FOV : 0.5, aspect, 5), viewLH(cam)), cam.pos);
       }
       pass.end();
+      if (portrait && this.probe) this.readPixel(enc, t, this.probe), this.probe = null;
       t.frames++;
     }
     this.device.queue.submit([enc.finish()]);
@@ -200,9 +218,30 @@ export class CharacterPreview {
     this.stats.lastMs = +(performance.now() - t0).toFixed(2);
   }
 
+  /** For checks: the RGBA of one pixel of the portrait as the next frame draws it (null if it is not drawn). */
+  samplePortrait(x = 0, y = 0, ms = 3000): Promise<number[] | null> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { if (this.probe?.resolve === done) this.probe = null; resolve(null); }, ms);
+      const done = (v: number[] | null) => { clearTimeout(timer); resolve(v); };
+      this.probe = { x, y, resolve: done };
+    });
+  }
+  private readPixel(enc: GPUCommandEncoder, t: Target, p: { x: number; y: number; resolve: (v: number[] | null) => void }) {
+    const buf = this.device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: t.ctx.getCurrentTexture(), origin: [Math.min(p.x, t.canvas.width - 1), Math.min(p.y, t.canvas.height - 1)] }, { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+    const bgra = this.format === 'bgra8unorm';
+    queueMicrotask(() => {
+      this.device.queue.onSubmittedWorkDone().then(() => buf.mapAsync(GPUMapMode.READ)).then(() => {
+        const b = new Uint8Array(buf.getMappedRange().slice(0, 4));
+        buf.unmap(); buf.destroy();
+        p.resolve(bgra ? [b[2], b[1], b[0], b[3]] : [b[0], b[1], b[2], b[3]]);
+      }, () => { buf.destroy(); p.resolve(null); });
+    });
+  }
+
   /** For checks: each canvas and what it shows. */
   info() {
-    return { ...this.stats, targets: [...this.targets.values()].map((t) => ({ widget: t.widget.dataset.name, width: t.canvas.width, height: t.canvas.height, frames: t.frames, camera: t.widget.dataset.name === PORTRAIT_WIDGET ? 'portrait' : 'body' })) };
+    return { ...this.stats, targets: [...this.targets.values()].map((t) => ({ widget: t.widget.dataset.name, width: t.canvas.width, height: t.canvas.height, frames: t.frames, camera: t.widget.dataset.name === PORTRAIT_WIDGET ? 'portrait' : 'body', ...(t.widget.dataset.name === PORTRAIT_WIDGET ? { background: [...PORTRAIT_FRAME.background], viewport: portraitViewport(t.canvas.width, t.canvas.height) } : {}) })) };
   }
 
   dispose() {

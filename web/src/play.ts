@@ -2020,7 +2020,7 @@ async function e2e() {
       out.pass = out.pass && (out.skiptutorial as any).pass;
     }
     if (params.get('e2e') === 'compile') { if (!social) throw new Error('the social layer did not mount'); out.compile = await compileE2e({ hud: gameHud!, social, client: client!, log }); out.pass = out.pass && (out.compile as any).pass; } // Compile.uia on the stock 60 / 61 path
-    if (params.get('e2e') === 'portrait') { out.portrait = await portraitE2e({ hud: gameHud!, preview: () => (window as any).mxoPlay.preview?.info(), log }); out.pass = out.pass && (out.portrait as any).pass; } // the player window's portrait
+    if (params.get('e2e') === 'portrait') { out.portrait = await portraitE2e({ hud: gameHud!, preview: () => (window as any).mxoPlay.preview?.info(), sample: (x, y) => (window as any).mxoPlay.preview?.samplePortrait(x, y) ?? Promise.resolve(null), log }); out.pass = out.pass && (out.portrait as any).pass; } // the player window's portrait
     if (params.get('e2e') === 'target') { out.target = await targetE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.target as any).pass; } // the target window's rank chevrons
     if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log, combat: combat?.ui }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons
     if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
