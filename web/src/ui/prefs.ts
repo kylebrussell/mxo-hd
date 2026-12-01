@@ -29,6 +29,12 @@ export interface HudPrefs extends HudLayout {
   secondHotbar: boolean;
   /** Chat streams (Chat_Streams.uia): subscribed, and which list shows them (the system list on top, or the text list). */
   chatStreams: Record<string, { on: boolean; panel: 'system' | 'text' }>;
+  /** [parity] Chat Options' Colors: colormap entries the user recoloured (name → '#rrggbb'), as the stock Accept writes them. */
+  chatColors: Record<string, string>;
+  /** [parity] Chat Options' font size: the .uia font class of the chat lines (1 tiny, 0 small, 2 medium, 3 large). */
+  chatFont: number;
+  /** [parity] Chat Options' "Panel" dropdown: the chat's active channel (area, team, crew, faction). */
+  chatChannel: string;
   profiles: LayoutProfile[];
 }
 
@@ -83,8 +89,11 @@ function sanitizeLayout(o: unknown): HudLayout {
 }
 
 export function sanitizePrefs(o: unknown): HudPrefs {
-  const p: HudPrefs = { ...DEFAULTS, ...sanitizeLayout(o), chatStreams: defaultStreams(), profiles: [] };
+  const p: HudPrefs = { ...DEFAULTS, ...sanitizeLayout(o), chatStreams: defaultStreams(), chatColors: {}, chatFont: 0, chatChannel: 'area', profiles: [] };
   if (!record(o)) return p;
+  if (record(o.chatColors)) for (const [k, v] of Object.entries(o.chatColors)) if (/^Text_[A-Za-z_]{1,60}$/.test(k) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) p.chatColors[k] = v.toLowerCase();
+  if (o.chatFont === 0 || o.chatFont === 1 || o.chatFont === 2 || o.chatFont === 3) p.chatFont = o.chatFont;
+  if (o.chatChannel === 'area' || o.chatChannel === 'team' || o.chatChannel === 'crew' || o.chatChannel === 'faction') p.chatChannel = o.chatChannel;
   if (o.chatStreams && typeof o.chatStreams === 'object') {
     for (const st of CHAT_STREAMS) {
       const v = o.chatStreams[st.id];

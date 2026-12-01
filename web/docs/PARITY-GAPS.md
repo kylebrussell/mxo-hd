@@ -30,7 +30,7 @@ L = several windows, long records or new install parsing.
 | 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Done: Seek (`80 91`, the client's own lines, the button highlighted while seeking) and Find in `MissionTeamFind.uia` (own-level search on opening, rows from `MissionTeamFindListItem.uia`, Invite) and `MissionTeamAdvancedFind.uia` (`ui/parity/team-find*.ts`) | L | M | ready |
 | 12 | **Split quantity dialog** | Inventory | Right-click a stack: `PopupMenu.uia` "Split Quantity..." opens "Choose Amount" (`DepositWithdraw.uia`; `Quantity.uia` is built but never opened by client.dll), OK puts the amount on the cursor, a slot or the page's empty space sends `68` | Done: the menu, "Choose Amount" (Total, Amount from 1, Up/Down, typing) and the drop rules (`ui/items/split*.ts`); shift-click opens "Choose Amount" too | L | S | ready |
 | 13 | **Faction members / status / alignment** | Crew & faction | `Faction.uia`'s More opens `FactionMembers.uia` (rank tree, crew menu: Remove / Promote / Demote, Disband); `FactionStatus.uia` (balance, bank, war status, transactions) and `FactionAlignment.uia` (only its tabs: client.dll fills nothing) open from each other's tabs; banks in `DepositWithdraw.uia` | Done: all four as client.dll refreshes them (`ui/parity/faction-*.ts`); Members has no tabs in 7.6005, so the web adds Status / Alignment buttons to its title bar | L | M | partial: no war status, alignment or transaction history are sent (the lists stay empty, as the stock client's would) |
-| 14 | **Chat options and colours** | Chat | `Chat_Options.uia`, `ColorOptions.uia`, `/chatcolor` style settings | Fixed colours from `colormap.xml` | L | M | client-only |
+| 14 | **Chat options and colours** | Chat | The chat's options button opens `Chat_Options.uia`: Colors (a row per channel but Admin, `ColorPick.uia`), Streams (with the active-channel dropdown), Options (eight checks bound to client settings, the chat font size). client.dll never loads `Chat_Streams.uia` or `ColorOptions.uia`; there is no `/chatcolor` command | Done: the window and its three tabs (`ui/parity/chat-options*.ts`, `ui/uia/hud.ts`): colours, font size and active channel saved per browser and applied to the chat; the eight option checks are listed but disabled (no web counterpart yet) | L | M | client-only |
 | 15 | **Elevator panel** | Travel | `ElevatorPanel.uia` | Custom HTML floor list (works) | L | S | ready |
 | 16 | **Simulacra / constructs windows** | Abilities | `Simulacra.uia` (`81 7a`–`81 7c` orders), `HackConstructs.uia` | Not bound | L | M | ready |
 | 17 | **Help / CCR petition** | Support | `HELP_CS_*.uia`, `CCRPetition_Dialog.uia` (`81 b0`…`81 bd`) | Not bound | L | M | ready (`ClientActionsHandler.Support`) |
@@ -46,7 +46,7 @@ Small text parity items, done with the nearest feature PR:
 | Area | Stock client | Web client | Gaps |
 |---|---|---|---|
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump aiming by click isn't done (CTRL+Space jumps forward) | Hyper Jump click-aim (L, M) |
-| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms | Stock "Unrecognized command." text; chat options (#14) |
+| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14) | Stock "Unrecognized command." text; the eight chat option checks |
 | Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes, paired emotes, stances, the emote list window | Moods (#7); 46 emote rows without a resolved clip |
 | Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
@@ -85,4 +85,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 10 stock hardline windows | #1504 | merged: `?e2e=parity&steps=hardline` |
 | 11 Team Find / Seek | #1506 | merged: `?e2e=parity&steps=teamfind` (SocialBot) |
 | 12 split quantity | #1513 | merged: `?e2e=parity&steps=split` |
-| 13 faction windows | `opus/web-parity-13-faction` | open: `?e2e=social&steps=peer,faction` (WebScout) |
+| 13 faction windows | #1519 | merged: `?e2e=social&steps=peer,faction` (WebScout) |
+| 14 chat options | `opus/web-parity-14-chat` | open: `?e2e=parity&steps=chatoptions` |
