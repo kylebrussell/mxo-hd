@@ -15,6 +15,8 @@ public static partial class Scenarios
             await target.EnterWorldAsync();await a.EnterWorldAsync();await b.EnterWorldAsync();
             await a.WaitUntilAsync(()=>ReverseBulldogFixture.Current(a.World.CreationSnapshot(),target.Handle)!=null,"actual primary target view",TimeSpan.FromSeconds(10));
             await b.WaitUntilAsync(()=>ReverseBulldogFixture.Current(b.World.CreationSnapshot(),target.Handle)!=null,"actual negative target view",TimeSpan.FromSeconds(10));
+            // 388 is a Spy Style move and needs that style active (native refusal 13 otherwise).
+            SelectStyle(a,hds.CombatStyles.SpyStyle);SelectStyle(b,hds.CombatStyles.SpyStyle);
             await ReverseBulldogFixture.SneakAsync(a);await ReverseBulldogFixture.SneakAsync(b);
             stage="positive";int cursor=target.World.RpcSnapshot().Count,sourceViews=a.World.ViewSnapshot().Count;ushort before=RefusalOwnValue(a,"InnerStrengthAvailable","02 80 80 80 10");
             ushort targetHealthBefore=RefusalOwnValue(target,"Health","02 80 80 80 40");Check.Equal((ushort)10000,targetHealthBefore,"Fresh target health before normal388");int targetViews=target.World.ViewSnapshot().Count;

@@ -8,6 +8,7 @@ public static partial class Scenarios
         await LoadAbilitiesAsync(context,enemy,1006,97,343,401,476);
         foreach(var p in new[]{patient,enemy}) {await p.EnterWorldAsync();p.SendChat("?pvpflag on");await p.WaitForViewUpdateAsync(2,OwnPvpFlagOn);}
         var target=await enemy.WaitForViewNamedAsync(patient.Handle);
+        SelectStyle(enemy,hds.CombatStyles.HackerStyle); // 343 and the other Hacker debuffs need the active Hacker Style
         var candidates=new[]{(Ability:(ushort)97,Stat:(ushort)342),(Ability:(ushort)343,Stat:(ushort)1009),(Ability:(ushort)401,Stat:(ushort)117),(Ability:(ushort)476,Stat:(ushort)106)};
         foreach(var candidate in candidates)
         { Cast(enemy,candidate.Ability,target.ViewId);await patient.WaitForRpcAsync(ModPattern(candidate.Ability,candidate.Stat)); }
