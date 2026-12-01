@@ -501,6 +501,7 @@ public static partial class Scenarios
         new Scenario("crew-create-first-mate-captain-and-remove", CrewCreateFirstMateCaptainAndRemove),
         new Scenario("faction-ranks-and-removing-a-crew", FactionRanksAndRemovingACrew),
         new Scenario("team-seekers-list", TeamSeekersList),
+        new Scenario("team-seek-find-parity", TeamSeekFindParity, StillNpcs),
         new Scenario("paired-emote-ask-accept-and-refuse", PairedEmoteAskAcceptAndRefuse),
         new Scenario("stances-seen-by-others", StancesSeenByOthers),
         new Scenario("stance-emote-parity", StanceEmoteParity, StillNpcs),

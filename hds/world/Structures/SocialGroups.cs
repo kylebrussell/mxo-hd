@@ -47,6 +47,8 @@ namespace hds.world.Structures
         public byte Org;
         public UInt32 FactionId;
         public UInt32 BestDiscipline;
+        public List<UInt32> ExtraDisciplines = new List<UInt32>();
+        public List<byte> OrgsToWorkWith = new List<byte>();
     }
 
     /// <summary>The filters of a team search (client 80 92).</summary>
@@ -261,6 +263,10 @@ namespace hds.world.Structures
 
         // ---- looking for team (80 91 / 80 92) ------------------------------------------------------------------
 
+        /// <summary>Stock client.dll "Any" dropdown sentinels (0x620d87ef and 0x620d8821).</summary>
+        public const UInt32 AnyDisciplineSentinel = 0x1000;
+        public const byte AnyOrgSentinel = 8;
+
         private readonly Dictionary<UInt32, TeamSeeker> seekers = new Dictionary<UInt32, TeamSeeker>();
 
         public void AddSeeker(TeamSeeker seeker)
@@ -287,27 +293,59 @@ namespace hds.world.Structures
             }
         }
 
+        public bool IsOnMultiMemberTeam(UInt32 charId)
+        {
+            lock (sync)
+            {
+                return teams.Values.Any(t => t.Members.Count >= 2 && t.HasMember(charId));
+            }
+        }
+
+        public List<TeamSeeker> SnapshotSeekers()
+        {
+            lock (sync)
+            {
+                return seekers.Values.ToList();
+            }
+        }
+
         /// <summary>Seekers other than the searcher that pass the filters, by level then handle. A level range of 0..0
         /// takes every level; an empty discipline or organisation list takes all.</summary>
         public List<TeamSeeker> FindSeekers(UInt32 searcherCharId, SeekerSearch search)
         {
             lock (sync)
             {
-                byte min = search.MinLevel, max = search.MaxLevel;
-                if (min > max)
-                {
-                    byte swap = min;
-                    min = max;
-                    max = swap;
-                }
-
-                return seekers.Values.Where(s => s.CharId != searcherCharId &&
-                                                 (max == 0 || (s.Level >= min && s.Level <= max)) &&
-                                                 (!search.MyFactionOnly || (search.FactionId != 0 && s.FactionId == search.FactionId)) &&
-                                                 (search.Disciplines.Count == 0 || search.Disciplines.Contains(s.BestDiscipline)) &&
-                                                 (search.Orgs.Count == 0 || search.Orgs.Contains(s.Org)))
-                    .OrderBy(s => s.Level).ThenBy(s => s.Handle, StringComparer.OrdinalIgnoreCase).ToList();
+                return FilterSeekers(seekers.Values, searcherCharId, search);
             }
+        }
+
+        /// <summary>Shared filter/sort pipeline for both unit callers and live-refreshed 80 92 queries.</summary>
+        public static List<TeamSeeker> FilterSeekers(IEnumerable<TeamSeeker> candidates, UInt32 searcherCharId, SeekerSearch search)
+        {
+            byte min = search.MinLevel, max = search.MaxLevel;
+            if (min > max)
+            {
+                byte swap = min;
+                min = max;
+                max = swap;
+            }
+
+            List<UInt32> effectiveDisciplines = search.Disciplines == null
+                ? new List<UInt32>()
+                : search.Disciplines.Where(d => d != 0 && d != AnyDisciplineSentinel).ToList();
+            List<byte> effectiveOrgs = search.Orgs == null
+                ? new List<byte>()
+                : search.Orgs.Where(o => o != AnyOrgSentinel).ToList();
+
+            return candidates.Where(s => s != null &&
+                                         s.CharId != searcherCharId &&
+                                         (max == 0 || (s.Level >= min && s.Level <= max)) &&
+                                         (!search.MyFactionOnly || (search.FactionId != 0 && s.FactionId == search.FactionId)) &&
+                                         (effectiveDisciplines.Count == 0 ||
+                                          effectiveDisciplines.Contains(s.BestDiscipline) ||
+                                          (s.ExtraDisciplines != null && s.ExtraDisciplines.Any(d => effectiveDisciplines.Contains(d)))) &&
+                                         (effectiveOrgs.Count == 0 || effectiveOrgs.Contains(s.Org)))
+                .OrderBy(s => s.Level).ThenBy(s => s.Handle, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         /// <summary>Records an invite; false when the invitee already has an unanswered one (retail: "previous request in progress").</summary>
