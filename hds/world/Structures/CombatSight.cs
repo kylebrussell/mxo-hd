@@ -41,10 +41,10 @@ namespace hds
 
         /// <summary>
         /// The client scripts' <c>physics.clearLine</c>, approximated. With the user's client install configured
-        /// (MXO_INSTALL) and the sectors loaded, an eye-height line is tested against exterior prefabs and props: a hit
-        /// blocks; outdoors a miss is clear, replacing the floor path, whose nav-mesh holes around props and low walls
-        /// block lines a physics ray passes over. While either end is indoors (interiors are not loaded) the floor path
-        /// must also be clear, and without geometry the floor path decides alone, as before.
+        /// (MXO_INSTALL) and the sectors loaded, an eye-height line is tested against exterior prefabs and props and the
+        /// placed interior prefabs: a hit blocks; a miss is clear and replaces the floor path, whose nav-mesh holes around
+        /// props and low walls block lines a physics ray passes over. An indoor end counts only once the interior it
+        /// stands in is loaded (ClientGeometry.InteriorLoaded); until then, or without geometry, the floor path decides.
         /// </summary>
         internal static Result Check(ushort district, double x, double y, double z, double tx, double ty, double tz,
             bool rejectUnmappedHeightDifference = true)
@@ -52,10 +52,14 @@ namespace hds
             if (rejectUnmappedHeightDifference && Math.Abs(y - ty) > 150) return Result.FloorBlocked;
             bool? eye = ClientGeometry.Clear(district, x, y + EyeAbovePosition, z, tx, ty + EyeAbovePosition, tz);
             if (eye == false) return Result.GeometryBlocked;
-            if (eye == true && !Indoors(district, x, y, z) && !Indoors(district, tx, ty, tz)) return Result.Clear;
+            if (eye == true && Covered(district, x, y, z) && Covered(district, tx, ty, tz)) return Result.Clear;
             return NavMesh.HasSightPath(district, x, y, z, tx, ty, tz, rejectUnmappedHeightDifference)
                 ? Result.Clear : Result.FloorBlocked;
         }
+
+        /// <summary>Outdoors, or inside an interior whose geometry is loaded.</summary>
+        internal static bool Covered(ushort district, double x, double y, double z) =>
+            !Indoors(district, x, y, z) || ClientGeometry.InteriorLoaded(district, x, y + EyeAbovePosition, z);
 
         internal static bool Indoors(ushort district, double x, double y, double z) =>
             NavMesh.Locate(district, x, y, z, out NavLocation at) && at.indoors;
