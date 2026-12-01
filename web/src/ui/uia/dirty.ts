@@ -2,6 +2,7 @@
  * docs/PERF.md "HUD round 2": the HUD's renders remember the inputs they last drew, and skip the DOM when those are the
  * same. The 250 ms timer and every state change still call them (cooldowns, the cast bar, distances and the compass
  * move with time), but a render whose inputs held does no DOM reads or writes, so nothing waits on a value change.
+ * A render's inputs must list every value it shows: one left out (or added to the render later) stops updating.
  */
 export class RenderInputs {
   private last = new Map<string, unknown[]>();

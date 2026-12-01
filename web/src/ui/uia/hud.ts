@@ -33,6 +33,7 @@ import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
+import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -468,7 +469,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
   function renderVitals() {
     const s = state.self;
-    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, state.exp, state.info)) return;
+    // every value this render reads must be an input (a value left out stops updating: the PvP flag did)
+    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info)) return;
     player.text('Player_Label_Name', s.name || '—');
     player.text('Player_Label_Level', s.level ? String(s.level) : '');
     player.show('Player_PVP_Flag', s.pvp); // the own PvP flag (ConditionStateFlags 0x01000000, HudState.setConditions)
@@ -831,11 +833,34 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     compass.onClick('Compass_ButtonHide', () => {});
     for (const n of ['Compass_PVP_Indicator', 'Compass_Mission_Indicator', 'AccessNode_Meter']) compass.show(n, false);
   }
+  /**
+   * The compass ring (Compass_BG's _v2_compass_ring) turns by -yaw under the base's fixed pointer, as the client's does:
+   * every animation frame the heading changed, not on the 250 ms timer (the dial stepped 4 times a second while
+   * turning). Drawn rotated into a canvas in the widget (compassRing), so only the ring turns: its children, the PvP and
+   * mission plaques in the compass's centre, stay upright; and a turn costs the page no paint or layerization.
+   */
+  const ring = compass ? compassRing(compass, L.art) : null;
+  let ringYaw = NaN;
+  let ringRaf = 0;
+  const ringTick = () => {
+    const yaw = game.yaw();
+    if (ring && !(Math.abs(yaw - ringYaw) <= 1e-3)) { ringYaw = yaw; ring.draw(-yaw); } // NaN at first: draw
+    ringRaf = requestAnimationFrame(ringTick);
+  };
+  if (ring) ringRaf = requestAnimationFrame(ringTick);
+  cleanups.push(() => cancelAnimationFrame(ringRaf));
   function renderCompass() {
     if (!compass) return;
     const bg = compass.node('Compass_BG');
     const yaw = game.yaw();
-    if (bg && inputs.changed('compass', yaw)) bg.el.style.transform = `rotate(${-yaw}rad)`;
+    if (!ring && bg && inputs.changed('compass', yaw)) bg.el.style.transform = `rotate(${-yaw}rad)`;
+    // The centre's plaques: PvP (red, the own ConditionStateFlags PvP bit, as Player_PVP_Flag) over an active mission's
+    // (blue). They share one rect, so one shows at a time.
+    const mission = !!missionsOf(state.client).active;
+    if (inputs.changed('compassFlags', state.self.pvp, mission)) {
+      compass.show('Compass_PVP_Indicator', state.self.pvp);
+      compass.show('Compass_Mission_Indicator', mission && !state.self.pvp);
+    }
   }
   const tabs = mount('tabs', ['Tab_Parent'], true, 'tabs', false);
   tabs?.onClick('Tab_Button_Options', () => toggleOptions());
@@ -1245,3 +1270,32 @@ body:has(.mxo-hud-uia) > .mxo-gfx-btn { display: none; }
 `;
 
 export type { Rect };
+
+/**
+ * The compass ring drawn into a canvas child of Compass_BG (the widget's own background cleared): `draw(angle)` paints
+ * the ring's texels rotated about the centre. Null when the widget or its art isn't there (the CSS rotate stays).
+ */
+function compassRing(view: UiaView, art: UiArt): { draw(angle: number): void } | null {
+  const n = view.node('Compass_BG');
+  const im = n?.w.images.find((i) => i.state === 0 && i.rid);
+  const tex = im && art.get(im.rid);
+  if (!n || !im || !tex || typeof document === 'undefined') return null;
+  const W = n.w.w, H = n.w.h, k = 2; // twice the design size: crisp at the usual HUD scales
+  const cv = document.createElement('canvas');
+  cv.className = 'uia-piece uia-compass-ring';
+  cv.width = W * k; cv.height = H * k;
+  Object.assign(cv.style, { left: '0', top: '0', width: W + 'px', height: H + 'px' });
+  const g = cv.getContext('2d');
+  if (!g) return null;
+  n.el.style.backgroundImage = 'none';
+  n.el.prepend(cv);
+  return {
+    draw(angle: number) {
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, cv.width, cv.height);
+      g.setTransform(k, 0, 0, k, (W * k) / 2, (H * k) / 2);
+      g.rotate(angle);
+      g.drawImage(tex.canvas, im.src.x, im.src.y, im.src.w, im.src.h, -W / 2, -H / 2, W, H);
+    },
+  };
+}
