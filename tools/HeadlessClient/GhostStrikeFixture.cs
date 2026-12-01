@@ -2,7 +2,10 @@ using hds;
 namespace HeadlessClient;
 public static class GhostStrikeFixture
 {
-    public const int CsrX=24800,FloorY=495,CsrZ=-1498,EnemyX=25200,FriendZ=-1098;
+    // Since b57b1ead4 (#1022) a hostile NPC within 8 m that faces the player (60 degrees of its yaw) refuses Invisibility.
+    // The MXO_MOBS=test stack (24499/495/-1498 and -1698, yaw 0 = facing +z) faced the old 24800/-1498 stand. South of
+    // the stack every member has the CSR behind it, and Trainman stays 4 m away for the NPC stage.
+    public const int CsrX=24500,FloorY=495,CsrZ=-1900,EnemyX=24900,FriendZ=-2300;
     // Literal stored type39 prerequisite closure of175/365;54 memory (+ordinary17) fits level50 capacity100.
     //1116 is a hidden grant from175, not a separately archived/loaded player action.
     public static ushort[] Abilities=>new ushort[]{2,17,113,130,185,143,1112,151,121,152,1125,123,155,120,292,142,131,175,291,1128,290,363,1130,365};

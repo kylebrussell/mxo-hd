@@ -2,13 +2,18 @@ namespace HeadlessClient;
 
 public static partial class Scenarios
 {
+    /// <summary>The abilities themselves, loaded at level 50, with their owned prerequisite closure.</summary>
+    private static (ushort Ability, ushort Level)[] PetLoadout(params ushort[] abilities) =>
+        HackerRegressionAncestors(abilities).Concat(abilities.Select(id => (id, (ushort)50))).Distinct().ToArray();
+
     /// <summary>
     /// Coder simulacra (docs/CODER-PETS.md): Logic Daemon 4.0 summons an owned NPC_BASE_SIMULACRA that a second player
     /// sees too; the client's 81 7c / 81 7a orders change its mode and dismiss it; Drain Code destroys a resummoned one.
     /// </summary>
     private static async Task CoderPetLifecycle(ScenarioContext context)
     {
-        var players = await context.AddPlayersInWorldAsync(NearNpc("PetOwner") with { Level = 50 }, NearNpc("PetWatcher", 100));
+        // Summons land only while their ability is loaded (d7faa28ab, #624) and Drain Code must stay loaded (af28437c4, #767).
+        var players = await context.AddPlayersInWorldAsync(NearNpc("PetOwner") with { Level = 50, OwnedLoadedAbilities = PetLoadout(616, 19, 34) }, NearNpc("PetWatcher", 100));
         var owner = players[0]; var watcher = players[1];
 
         Cast(owner, 616); // Logic Daemon 4.0: 8 s cast, then the summon
@@ -95,7 +100,10 @@ public static partial class Scenarios
     }
     private static async Task CoderPetPowerBoost(ScenarioContext context)
     {
-        var players = await context.AddPlayersInWorldAsync(NearNpc("PowerOwner") with { InnerStrength=1000,MaxInnerStrength=1000 }, NearNpc("PowerWatcher",100));
+        // Power Boost and Drain Code must be loaded through landing (af28437c4, #767); Logic Daemon 2.0 (609) too.
+        var players = await context.AddPlayersInWorldAsync(
+            NearNpc("PowerOwner") with { InnerStrength=1000,MaxInnerStrength=1000,OwnedLoadedAbilities=PetLoadout(25,19,609) },
+            NearNpc("PowerWatcher",100) with { OwnedLoadedAbilities=PetLoadout(25) });
         var owner=players[0]; var watcher=players[1];
         owner.SendChat("?pet summon 594"); await owner.WaitForRpcAsync("81 76"); await owner.WaitForTextAsync("is next to you");
         var friend=await owner.WaitForViewNamedAsync("PowerWatcher");
@@ -104,6 +112,10 @@ public static partial class Scenarios
         watcher.SendChat("?pet summon 594"); await watcher.WaitForRpcAsync("81 76");
         ViewCreation? foreign=null;
         await owner.WaitUntilAsync(()=> (foreign=owner.World.CreationSnapshot().LastOrDefault(v=>v.Goid==40376 && BitConverter.ToUInt32(v.Attributes["OwnerCharacterID"])==watcher.CharId))!=null,"foreign owned simulacrum view",TimeSpan.FromSeconds(10));
+        // The server counts a second press of one ability within DuplicateAbilityWindowSeconds as the client's double-click
+        // and ignores it ("Duplicate use ignored", 530627ada). The watcher's summon can arrive inside that window, so this
+        // separate press waits it out.
+        await Task.Delay(TimeSpan.FromSeconds(hds.AbilityHandler.DuplicateAbilityWindowSeconds + 0.25));
         Cast(owner,25,foreign!.ViewId); await owner.WaitForTextAsync("That is not your simulacrum");
         Cast(owner,25);
         owner.SendChat("?pet summon 594"); await owner.WaitForRpcAsync("81 76"); await owner.WaitForTextAsync("is next to you");

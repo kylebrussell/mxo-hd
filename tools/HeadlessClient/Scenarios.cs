@@ -21,6 +21,11 @@ public static partial class Scenarios
         ["MXO_DEV_COMMANDS"]="1",["MXO_CALLBACK_QA_ROLL15"]="0",["MXO_CALLBACK_QA_ROLL100"]="0"
     }).ToDictionary(p=>p.Key,p=>p.Value);
 
+    // ?combatdepth offbalance (CombatDepthOffBalance): Martial Arts specials with CastRequiredStates need their state on the opponent.
+    private static readonly IReadOnlyDictionary<string,string> OffBalanceFixtureNpcs = StillNpcs.Concat(new Dictionary<string,string> {
+        ["MXO_DEV_COMMANDS"]="1",["MXO_CONDITIONAL_THROW_QA"]="1"
+    }).ToDictionary(p=>p.Key,p=>p.Value);
+
     public static readonly IReadOnlyList<Scenario> All = new[]
     {
         new Scenario(AccountSignupScenario,AccountSignup,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(4)),
@@ -383,13 +388,13 @@ public static partial class Scenarios
         new Scenario("buff-dismiss-dev-disabled", BuffDismissDevDisabled,
             new Dictionary<string,string>(StillNpcs) { ["MXO_DEV_COMMANDS"] = "0" }),
         new Scenario("gunman-upgrades-and-evasive", GunmanUpgradesAndEvasive, StillNpcs),
-        new Scenario("combat-style-switching", CombatStyleSwitching, StillNpcs),
+        new Scenario("combat-style-switching", CombatStyleSwitching, OffBalanceFixtureNpcs),
         new Scenario("combat-gun-special-queue-disarming", c => CombatGunSpecialQueue(c, 126), StillNpcs),
         new Scenario("combat-gun-special-queue-covering", c => CombatGunSpecialQueue(c, 176), StillNpcs),
         new Scenario("combat-rifle-opener-immobilizing", c => CombatRifleOpener(c, 254), StillNpcs),
         new Scenario("combat-rifle-opener-disabling", c => CombatRifleOpener(c, 255), StillNpcs),
         new Scenario("combat-gun-special-queue-aerial", c => CombatGunSpecialQueue(c, 243), StillNpcs),
-        new Scenario("combat-style-rule-choreography", RuleBoundStyleChoreography, StillNpcs),
+        new Scenario("combat-style-rule-choreography", RuleBoundStyleChoreography, OffBalanceFixtureNpcs),
         new Scenario("martial-hotbar-conditions", MartialHotbarConditions, new Dictionary<string, string>(StillNpcs)
         {
             ["MXO_DEV_COMMANDS"] = "1",
