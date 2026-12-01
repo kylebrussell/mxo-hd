@@ -496,7 +496,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const s = state.self;
     renderConditions(player, 'BuffHud_CondFlag_List', s.conditions);
     // every value this render reads must be an input (a value left out stops updating: the PvP flag did)
-    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info)) return;
+    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info, state.stockRelease)) return;
     player.text('Player_Label_Name', s.name || '—');
     player.text('Player_Label_Level', s.level ? String(s.level) : '');
     player.show('Player_PVP_Flag', s.pvp); // the own PvP flag (ConditionStateFlags 0x01000000, HudState.setConditions)
@@ -511,7 +511,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     player.progress('Player_Progress_Experience', s.level >= MAX_LEVEL ? 1 : frac * 10 - pips);
     const hp = player.node('Player_Window')!.el;
     hp.title = `Health ${s.health} / ${s.maxHealth} · Inner Strength ${s.is} / ${s.isMax} · Info ${state.info.toLocaleString()} · Exp ${state.exp.toLocaleString()} (${Math.round(frac * 100)}% of level ${s.level || '?'})`;
-    respawn.classList.toggle('uia-hidden', !(s.isDead || (s.maxHealth > 0 && !s.health)));
+    respawn.classList.toggle('uia-hidden', state.stockRelease || !(s.isDead || (s.maxHealth > 0 && !s.health)));
   }
 
   await yieldNow();

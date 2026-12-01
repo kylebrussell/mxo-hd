@@ -69,6 +69,8 @@ export class HudState {
   version = 0;
   /** [s8social] Chat lines pass every filter to be kept (the ignore list: the server leaves ignoring to the client). */
   chatFilters: ((l: G.ChatLine) => boolean)[] = [];
+  /** [parity] The stock ReleaseTimer.uia is up on death (src/ui/parity/release-timer.ts): no plain Respawn button. */
+  stockRelease = false;
   private listeners = new Set<() => void>();
   private pvpListeners = new Set<(on: boolean) => void>();
   private pendingInfo: { txn: number; index: number; org: number } | null = null;

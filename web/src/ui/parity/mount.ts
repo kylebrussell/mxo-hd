@@ -6,7 +6,7 @@
  *   parity.destroy();   // with the HUD
  *
  * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts), the marketplace
- * (./market-*.ts), player Info and backgrounds (./player-info.ts).
+ * (./market-*.ts), player Info and backgrounds (./player-info.ts), the death window (./release-timer.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -30,6 +30,7 @@ import { MarketWindow, MARKET_LAYOUTS } from './market-window';
 import { ItemCategories } from './market-categories';
 import { GOB_PACK } from '../install/gob';
 import { PlayerInfoModel, PlayerInfoWindows, INFO_LAYOUTS } from './player-info';
+import { ReleaseTimer, ReleaseWindow, RELEASE_LAYOUT } from './release-timer';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -165,6 +166,12 @@ export function mountParity(o: ParityOptions) {
     vitals: (handle) => { const e = [...state.entities.values()].find((x) => x.kind === 'player' && x.name.toLowerCase() === handle.toLowerCase()); return e ? { level: e.level, health: e.health, maxHealth: e.maxHealth } : handle.toLowerCase() === state.self.name.toLowerCase() ? { level: state.self.level, health: state.self.health, maxHealth: state.self.maxHealth } : null; },
   });
   offs.push(hud.core.onChange(() => infoWin.render()));
+  // ---- death: the stock ReleaseTimer.uia (Reconstruct, and the 590 s auto-reconstruct) instead of the plain Respawn
+  const release = new ReleaseTimer({ send: (b, note) => rpc(b, note), dead: () => state.self.isDead || (state.self.maxHealth > 0 && !state.self.health) });
+  const releaseWin = new ReleaseWindow(host, release, layoutByRid(store, RELEASE_LAYOUT));
+  state.stockRelease = true;
+  offs.push(() => { state.stockRelease = false; });
+  offs.push(hud.core.onChange(() => { void releaseWin.sync(); }));
   function playerInfo(cmd: 'details' | 'set' | 'get', arg: string) {
     if (cmd === 'details') { info.ask(arg); void infoWin.showInfo(); }
     else if (cmd === 'set') void infoWin.showEditor();
@@ -183,13 +190,13 @@ export function mountParity(o: ParityOptions) {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); }));
+  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); }));
 
   const api = {
     subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
-    market, marketWin, info, infoWin, playerInfo,
+    market, marketWin, info, infoWin, playerInfo, release, releaseWin,
     /** A booth's or the Loading Area's Marketplace. */
     openMarket() { void marketWin.open(); },
     /** Subway cars the server shows near a point, nearest first (for tests). */
@@ -198,7 +205,7 @@ export function mountParity(o: ParityOptions) {
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); infoWin.reset(); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); infoWin.reset(); releaseWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;

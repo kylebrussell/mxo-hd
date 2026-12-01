@@ -13,6 +13,8 @@
  *            open it (81 f0 → 81 f3), Take All (81 fc → 81 fd, the Code Bit in the bag); Reply with a long body (81 ab /
  *            81 ac before 81 e5) and the Code Bit attached ("Mail sent successfully.", 5f); MailBot's answer carries
  *            both back; Delete both (81 f4 4), close (81 f6 4 5, 1 2) and open again: they are gone.
+ *   release — ?die: ReleaseTimer.uia (590 s, the old Respawn button hidden); Reconstruct (81 4c) → the Loading Area → Mara;
+ *            then with the timer cut to 3 s the client reconstructs by itself.
  *   Both steps rerun on one database: they count items before and after, delete their mail and recycle the item
  *   stacks they added; a send or listing refused by the client or the server fails at once with its line.
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
@@ -40,6 +42,9 @@ export interface ParityE2eOptions {
   /** Where the stock client lets mail carry items (play.ts nearHardline), and the nearest hardline's arrival spot. */
   nearHardline?(): boolean;
   nearestHardlineSpot?(): Promise<V3 | null>;
+  /** The session phase (world, loadingArea …) and leaving the Loading Area for a hardline (src/game/session.ts). */
+  phase?(): string;
+  leaveLoadingArea?(to: { logical: number; hardline: number }): boolean;
 }
 const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -374,6 +379,40 @@ export async function parityE2e(o: ParityE2eOptions) {
     r.leftover = await trimTo(CODE_BIT, before);
     r.codeBits = { before, after: count() };
     return { pass: r.fee === String(FEE) && (r.listed as any).info === -FEE && (r.delisted as any).info === -FEE, ...r };
+  });
+
+  // ---------------------------------------------------------------- death and reconstruct
+  await step('release', async () => {
+    if (!o.phase || !o.leaveLoadingArea) throw new Error('no session hooks for the Loading Area');
+    const P = () => o.parity()!, r: Record<string, unknown> = {};
+    const respawnBtn = () => document.querySelector<HTMLElement>('.uia-respawn');
+    const backToMara = async (what: string) => {
+      await until(() => o.phase!() === 'loadingArea', `the Loading Area after ${what} (81 4c → 80 fd)`, 30000);
+      const before = o.parity();
+      await sleep(1500);
+      if (!o.leaveLoadingArea!({ logical: 1, hardline: 152 })) throw new Error('leaving the Loading Area was refused');
+      await until(() => o.phase!() === 'world' && o.parity() && o.parity() !== before, 'Richland again', 60000);
+      await sleep(1000);
+    };
+    // 1. ?die: the stock window, the old Respawn button hidden; Reconstruct.
+    chat('?die');
+    await until(() => P().releaseWin.win?.isOpen, 'ReleaseTimer.uia on death', 10000);
+    await sleep(600);
+    const w = P().releaseWin.win!, t = P().release;
+    r.window = { title: w.view.node('Release_Timer')?.el.textContent, fraction: +t.fraction().toFixed(3), max: t.maxSeconds, oldRespawnHidden: !respawnBtn() || respawnBtn()!.classList.contains('uia-hidden') };
+    clickWidget(w.view.node('Release_Button')?.el, 'Reconstruct');
+    r.button = t.last?.why;
+    await backToMara('Reconstruct');
+    // 2. The timer running out reconstructs by itself (ui_ReleaseTimeMax cut to 3 s for the test).
+    chat('?die');
+    await until(() => P().releaseWin.win?.isOpen, 'ReleaseTimer.uia on the second death', 10000);
+    // Cut on the mount that shows the window (a world load remounts it): the countdown runs from the death.
+    const t2 = P().release;
+    t2.maxSeconds = 3;
+    await until(() => t2.last, 'the automatic reconstruct', 10000); // the respawn heal clears `sent` quickly
+    r.auto = t2.last?.why;
+    await backToMara('the timer');
+    return { pass: (r.window as any).oldRespawnHidden && (r.window as any).max === 590 && (r.window as any).fraction > 0.95 && r.button === 'button' && r.auto === 'auto', ...r };
   });
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
