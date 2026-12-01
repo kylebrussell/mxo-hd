@@ -69,6 +69,7 @@ import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
 import { HardlineWindows } from './ui/parity/hardline-window'; // [parity] the stock hardline windows (PARITY-GAPS #10)
+import { ElevatorWindow } from './ui/parity/elevator-panel'; // [parity] the stock elevator panel (PARITY-GAPS #15)
 import { SelectScreen, fetchDevRsi, rememberLook, selectEntries } from './game/select';
 import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
 import * as SN from './net/session';
@@ -265,7 +266,7 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[], renderWorker: null as unknown, gpuProbe: null as unknown };
-(window as any).mxoPlay = { state, cam, plates, get renderer() { return renderer; }, get streaming() { return streaming; }, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
+(window as any).mxoPlay = { state, cam, plates, get renderer() { return renderer; }, get streaming() { return streaming; }, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, get elevatorUi() { return elevatorUi; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
 
@@ -454,7 +455,7 @@ async function login() {
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   perfMark('connected');
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; // the HUD mounts with the character (enterWorld)
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // the HUD mounts with the character (enterWorld)
   // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
   missions?.dispose();
   missions = mountMissions({
@@ -542,6 +543,7 @@ function remountHud() {
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
   hardlineUi?.destroy(); hardlineUi = new HardlineWindows(gameHud, () => store, log); // [parity] with the HUD, so the Loading Area has it too
+  elevatorUi?.reset(); elevatorUi = new ElevatorWindow(hardlineUi.host); // [parity] ElevatorPanel.uia
 }
 
 /** Character select: the account's characters as avatars in a row, a button each, and the create form. */
@@ -1258,6 +1260,7 @@ const panel = new SessionPanel();
 let panelRemove: (() => void) | null = null;
 /** [parity] The booth menu, the hardline selection windows and the exit prompt in the stock layouts (the panel without them). */
 let hardlineUi: HardlineWindows | undefined;
+let elevatorUi: ElevatorWindow | undefined;
 /** The booth used last (its hardline is the source of 81 8e) and the elevator panel used last. */
 let boothAt: { logical: number; hardline: number; mxoId: number; name: string } | null = null;
 let elevatorAt: StaticObject | null = null;
@@ -1332,7 +1335,7 @@ async function leaveToSelect(why: string) {
   const t = performance.now();
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; // no HUD at character select
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // no HUD at character select
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
@@ -1357,7 +1360,7 @@ async function logout() {
   if (net.inWorld || streaming) await teardownWorld('logout');
   client?.close();
   client = undefined;
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined;
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined;
   $('chars').innerHTML = '';
   $<HTMLButtonElement>('logout').disabled = true;
   log('logged out');
@@ -1503,8 +1506,11 @@ function showFloors(p: { sector: number; region: number }) {
   const here = shaft.find((f) => f.panel.mxoId === at.mxoId);
   elevatorLog.push({ at: performance.now(), panel: '0x' + at.mxoId.toString(16), serverRegion: p.region, ourRegion: here?.region ?? null, floors: shaft.length, match: here?.region === p.region });
   log(`elevator: ${shaft.length} floors; the server's region ${p.region}, ours ${here?.region ?? '?'}`);
-  panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`, here: f.panel.mxoId === at.mxoId })),
-    (b) => pickFloor(b), () => { elevatorRide.cancel(); session.closePanel(); });
+  const cancel = () => { elevatorRide.cancel(); session.closePanel(); };
+  // [parity] PARITY-GAPS #15: the stock ElevatorPanel.uia; the HTML floor list without it
+  const list = () => panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`, here: f.panel.mxoId === at.mxoId })), (b) => pickFloor(b), cancel);
+  if (!elevatorUi) { list(); return; }
+  void elevatorUi.open({ last: Math.max(...shaft.map((f) => f.button)), here: here?.button ?? 1, pick: (b) => pickFloor(b), cancel }).then((ok) => { if (!ok) list(); });
 }
 let pendingFloor: number | null = null;
 /** The ride under way (81 40 sent): the ding and the server's own-view teleport may come in either order. */
@@ -1521,7 +1527,7 @@ function pickFloor(b: number) {
  */
 function elevatorArrive(d: { region: number; sector: number }) {
   const at = elevatorAt;
-  panel.hide();
+  panel.hide(); elevatorUi?.close();
   if (!at || !objects || !net.feet) { elevatorRide.cancel(); return; }
   const shaft = objects.elevatorShaft(at);
   const to = shaft.find((f) => f.region === d.region) ?? shaft.find((f) => f.button === pendingFloor);
@@ -1716,7 +1722,11 @@ async function respawnCheck() {
 }
 
 /** An elevator ride: the nearest panel with more than one floor, up one floor (or down), against ?sector. */
-async function elevatorCheck() {
+/**
+ * ?e2e=travel's elevator step; with `viaWindow` ([parity] ?e2e=parity&steps=elevator) the stock ElevatorPanel.uia is
+ * used as a player would: Cancel first (81 41), then the panel again and the next floor's button (81 40).
+ */
+async function elevatorCheck(opts: { viaWindow?: boolean } = {}) {
   if (!objects || !net.feet) return { pass: false, error: 'not in world' };
   const f0: V3 = [...net.feet];
   const seen = new Set<number>();
@@ -1746,10 +1756,30 @@ async function elevatorCheck() {
   const shaft = objects.elevatorShaft(p);
   const here = shaft.find((s) => s.panel.mxoId === p.mxoId)!;
   const target = shaft.find((s) => s.button === here.button + 1) ?? shaft.find((s) => s.button === here.button - 1)!;
+  let window: Record<string, unknown> | null = null;
+  if (opts.viaWindow) {
+    // [parity] the stock panel: Cancel (81 41, the server's panel closed), then use it again.
+    const ui = await client!.waitFor(() => (elevatorUi?.isOpen ? elevatorUi : null), 'ElevatorPanel.uia', 5000);
+    const pg = ui.page!;
+    const cell = (n: number) => ui.win!.view.el.querySelector<HTMLElement>(`[data-floor="${n}"]`);
+    window = { cols: pg.cols, start: pg.start, cells: pg.cells.length, live: pg.cells.filter((c) => c.live).map((c) => c.floor), prev: pg.prev, next: pg.next, here: here.button,
+      display: (ui.win!.view.node('Elevator_Floor_Ones')?.el.style.backgroundPosition ?? ''), targetCell: !!cell(target.button), noPanel: panel.showing };
+    ui.win!.view.node('Elevator_Button_Cancel')!.el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    window.cancelled = !ui.isOpen && !session.panel;
+    await sleep(300);
+    client!.rpc(staticUseRecord(p.mxoId, SN.PANEL_USE));
+    await client!.waitFor(() => (session.panel && elevatorUi?.isOpen ? true : null), 'the elevator panel again', 8000);
+  }
   const t1 = performance.now();
   const before = net.feet![1];
   const log0 = elevatorLog.length;
-  pickFloor(target.button);
+  if (opts.viaWindow && target.button > 1) {
+    const b = elevatorUi!.button(target.button);
+    if (!b) return { pass: false, error: `no button for floor ${target.button} on the page`, window };
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  } else if (opts.viaWindow) {
+    elevatorUi!.win!.view.node('Elevator_Button_Lobby')!.el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  } else pickFloor(target.button);
   // The ding's entry (not just a height change: the server's own-view teleport can come first and move us already).
   await client!.waitFor(() => (elevatorLog.slice(log0).some((e) => (e as { arrived?: number }).arrived !== undefined) ? true : null), 'the elevator ding (81 42)', 8000);
   const rideMs = Math.round(performance.now() - t1);
@@ -1759,9 +1789,9 @@ async function elevatorCheck() {
   const r = { panel: '0x' + p.mxoId.toString(16), sector: p.sector, floors: shaft.length, from: here.button, to: target.button, panelMs, rideMs,
     serverRegion: (elevatorLog.at(-2) as any)?.serverRegion ?? null, ourRegion: here.region, dy: +(net.feet![1] - before).toFixed(1),
     floorStep: +(target.panel.pos[1] - here.panel.pos[1]).toFixed(1), serverFirst: (elevatorLog.at(-1) as any)?.by === 'server',
-    startCheck: start.match, endCheck: end, log: elevatorLog.slice(-2), pass: false };
+    startCheck: start.match, endCheck: end, log: elevatorLog.slice(-2), window, windowClosed: opts.viaWindow ? !elevatorUi?.isOpen : undefined, pass: false };
   // One floor's step, never two: the ding and the own-view teleport can come in either order (src/game/elevator-ride.ts).
-  r.pass = (elevatorLog.at(-2) as any)?.match === true && end.match && Math.abs(r.dy - r.floorStep) < 2;
+  r.pass = (elevatorLog.at(-2) as any)?.match === true && end.match && Math.abs(r.dy - r.floorStep) < 2 && (!opts.viaWindow || (!!window?.cancelled && !!window?.targetCell && r.windowClosed === true));
   net.feet = f0; nav.current = null; sendPosition(true);
   return r;
 }
@@ -1977,7 +2007,7 @@ async function e2e() {
       out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
-    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), hardline: { ui: () => hardlineUi, useBooth: useNearestBooth, phase: () => session.phase, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, feet: () => (net.feet ? [...net.feet] as V3 : null) }, teamFind: () => (social ? { team: social.team, teamFind: social.teamFind } : undefined) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
+    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), hardline: { ui: () => hardlineUi, useBooth: useNearestBooth, phase: () => session.phase, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, feet: () => (net.feet ? [...net.feet] as V3 : null) }, teamFind: () => (social ? { team: social.team, teamFind: social.teamFind } : undefined), elevator: () => elevatorCheck({ viaWindow: true }) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
     if (params.get('e2e') === 'pda') { out.pda = await pdaE2e({ hud: gameHud!, parity: () => parity, log }); out.pass = out.pass && (out.pda as any).pass; } // the level-up advice in the stock PDA message box
     if (params.get('e2e') === 'map') { out.map = await mapE2e({ hud: gameHud!, position: () => gameHud!.core.game.position() ?? null, log }); out.pass = out.pass && (out.map as any).pass; } // the map window's location and coordinate labels
     if (params.get('e2e') === 'listcolors') { out.listcolors = await listColorsE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.listcolors as any).pass; } // the Buddy List's stock name colours

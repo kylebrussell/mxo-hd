@@ -29,6 +29,7 @@ captures of the exploration runs (`explore-*.jsonl`).
 | Character select lineup, its looks | `src/game/select.ts` | — |
 | rsivalues row packed into RSIDescription | `src/game/rsi-pack.ts` | `tests/rsi-pack.test.ts` (3) |
 | Session panel: jack-out countdown, floor list; the booth menu, pickers and prompt only without the stock layouts | `src/game/session-panel.ts` | — |
+| The stock elevator panel (ElevatorPanel.uia): floor buttons by page, the floor display, Lobby, Cancel | `src/ui/parity/elevator-panel.ts` | `tests/elevator-panel.test.ts`, `?e2e=parity&steps=elevator` |
 | The stock hardline windows: booth menu (PopupMenu.uia), InGame_/LoadingArea_HardlineSelection.uia, the Loading Area's tabs and "Jack into the Matrix", the exit prompt (MessageBox.uia) | `src/ui/parity/hardline-*.ts` | `tests/hardline.test.ts`, `?e2e=parity&steps=hardline` |
 | GPU memory accounting and leak tracing | `src/game/memory.ts` | — |
 | World generation: stale views and loads after an unload | `src/game/session.ts` (`acceptsViews`, `token`) | `tests/session.test.ts` (2) |
