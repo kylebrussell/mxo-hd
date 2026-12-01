@@ -44,6 +44,8 @@ Use the console plan for `combat-insight-engagement`. With Power, 113 changes fo
 
 ## Qualified results
 
+For a proof run, set `MXO_COMBAT_INSIGHT_SOURCE_SHA256` to the SHA256 of the `hds.dll` the harness launches (`MXO_HEADLESS_SERVER_DLL`, or the newest under `hds/bin`); any other source fails before authentication. Without it the scenario still runs and checks the behaviour, but its proof file records `SourcePinned: false` and is not evidence.
+
 Runtime source `38934ac` and test-only child `71f73fa882f68f47f6ab17f0f9fbde951059d86f` passed61 focused tests and the full5927-test Release suite, plus two Python controls for old/new49 audit classification. Debug/Release builds, supported read-only plans/build-info and exact case/mode discovery passed. Generated Temp review rows49 and113 are `partial` with the explicit OURS entry label. The conditional212 audit bridge correctly stays `total only` in this source because the separate Punishing Blows257 consumer is absent. No generated snapshot is committed.
 
 One normal wire run passed35.4s/held exit0 at71f73fa8. Mandatory expected source equalled actual launch source SHA256 `C7A0F5701CEE781B3620405C10FAD306F8F880ED8327681702A2FFE8938E861A`, driver `0CC7DF1B47E9A2A19C1FBA296CD30660D735266C2B5428C3821DBC9DBDF057A6`. It normally unloaded/reloaded the same owned113 row and observed1048 removal/add10. The actual four outcomes were100<110 refused,110==110 admitted,110<135 refused after normal49+25/600s, then220>=135 admitted with ordinary Grab. Both admitted fights ended by paired normal44. Parsers were zero for94/67 received RPCs. Normal217/49 casts use this server's existing nonspecial-style policy; native-player Hacker-style autoswitch was not demonstrated.

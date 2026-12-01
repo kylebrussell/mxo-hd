@@ -8,8 +8,11 @@ public static partial class Scenarios
 {
     private static async Task CombatInsightWire(ScenarioContext context)
     {
-        string expected=System.Environment.GetEnvironmentVariable("MXO_COMBAT_INSIGHT_SOURCE_SHA256")??throw new InvalidOperationException("Exact Combat Insight source pin required");
-        Check.Equal(expected,context.Server.SourceAssemblySha256,"Actual selected server source before authentication");
+        // Proof runs pin the server they mean to test (docs/ABILITY-COMBAT-INSIGHT.md) and fail on any other source.
+        // Unpinned runs (ordinary suites, bisects) still check the behaviour and record SourcePinned=false in the proof file.
+        string? expected=System.Environment.GetEnvironmentVariable("MXO_COMBAT_INSIGHT_SOURCE_SHA256");
+        if(expected!=null)Check.Equal(expected,context.Server.SourceAssemblySha256,"Actual selected server source before authentication");
+        else Console.WriteLine("Combat Insight: MXO_COMBAT_INSIGHT_SOURCE_SHA256 unset; running unpinned (not proof evidence).");
         var actor=await context.AddPlayerAsync(CombatInsightFixture.Seed("InsightAttacker",false));
         var target=await context.AddPlayerAsync(CombatInsightFixture.Seed("InsightTarget",true));
         var observations=new List<object>();string stage="entry";bool passed=false;Exception? failure=null;
@@ -73,7 +76,7 @@ public static partial class Scenarios
             string stem=Path.Combine(Path.GetTempPath(),"mxo-combat-insight-"+context.Database.Name);
             try
             {
-                await File.WriteAllTextAsync(stem+".json",JsonSerializer.Serialize(new{Passed=passed,Stage=stage,Failure=failure?.ToString(),ExpectedSource=expected,
+                await File.WriteAllTextAsync(stem+".json",JsonSerializer.Serialize(new{Passed=passed,Stage=stage,Failure=failure?.ToString(),ExpectedSource=expected,SourcePinned=expected!=null,
                     ActualLaunchSource=context.Server.SourceAssemblySha256,Source=context.Server.SourceAssembly,SourceFileSha=Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(context.Server.SourceAssembly))),
                     ServerPid=context.Server.ProcessId,Schema=context.Database.Name,Workdir=context.Server.WorkingDirectory,Observations=observations,
                     OwnedRows=await context.Database.ExecuteAsync($"SELECT char_id,slot,ability_id,level,is_loaded FROM char_abilities WHERE char_id IN({actor.CharId},{target.CharId}) ORDER BY char_id,slot"),
