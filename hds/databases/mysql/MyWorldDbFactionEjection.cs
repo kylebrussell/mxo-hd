@@ -23,12 +23,29 @@ namespace hds.databases
                 "WHERE p.charId=@captain AND p.crewId=@captainCrew AND p.factionId=@faction AND p.is_deleted=0 " +
                 "AND (c.deleted_at IS NULL OR c.deleted_at < '1971-01-01') " +
                 "AND (f.deleted_at IS NULL OR f.deleted_at < '1971-01-01') FOR UPDATE";
+            ushort actorRank;
+            string factionLeader;
             using (var row = command.ExecuteReader())
             {
                 if (!row.Read() || !string.Equals(row.GetString(0), row.GetString(1), StringComparison.OrdinalIgnoreCase))
                     return false;
-                bool leadsFaction = string.Equals(row.GetString(1), row.GetString(3), StringComparison.OrdinalIgnoreCase);
-                if (FactionRanks.Effective(unchecked((ushort)row.GetInt16(2)), leadsFaction) != SocialPackets.TopFactionRank)
+                factionLeader = row.IsDBNull(3) ? "" : row.GetString(3);
+                bool actorLeadsFaction = string.Equals(row.GetString(1), factionLeader, StringComparison.OrdinalIgnoreCase);
+                actorRank = FactionRanks.Effective(unchecked((ushort)row.GetInt16(2)), actorLeadsFaction);
+                if (actorRank != SocialPackets.TopFactionRank)
+                    return false;
+            }
+
+            command.Parameters.AddWithValue("@ejectTarget", targetCrew);
+            command.CommandText = "SELECT faction_rank,master_player_handle FROM crews WHERE id=@ejectTarget AND faction_id=@faction " +
+                "AND (deleted_at IS NULL OR deleted_at < '1971-01-01') FOR UPDATE";
+            using (var row = command.ExecuteReader())
+            {
+                if (!row.Read()) return false;
+                string targetMaster = row.IsDBNull(1) ? "" : row.GetString(1);
+                bool targetLeadsFaction = string.Equals(targetMaster, factionLeader, StringComparison.OrdinalIgnoreCase);
+                ushort targetRank = FactionRanks.Effective(unchecked((ushort)row.GetInt16(0)), targetLeadsFaction);
+                if (!FactionRanks.CanEjectCrew(actorRank, targetRank, targetLeadsFaction))
                     return false;
             }
 
