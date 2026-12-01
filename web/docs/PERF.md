@@ -2003,3 +2003,39 @@ standing, high, 1600x900, the page slowed 4x (`--cpu 4`; CDP throttling doesn't 
   no paint, but Chrome recalculates style for every running animation each frame and still layerizes (in game, style
   0.48 → 2.0 ms a frame; synthetic, 0.25–0.34 ms unthrottled for 22 animations). `will-change: opacity` on the DOM
   plates: layerization stays.
+
+## HUD round 2: the HUD's renders skip the DOM when nothing they show changed (2026-11-30)
+
+**Where it went.** Traced at Mara standing (high, the page slowed 4x, `workers=3`), the HUD's own work outside frames:
+the 250 ms timer (target, bar, compass, map, popup, module ticks) took ~2.6 ms a call, and the full re-render on every
+state change (`core.onChange`: any server view, so NPCs wandering in range; ~2.3 a second) ~7.1 ms a call. Most of it
+redrew what hadn't changed: the 20 slots of the ability bar (and a sort of the loaded abilities for each of them),
+chat's scroll positions read (a forced layout) with no new line, the casting window brought to the front every 250 ms
+while it showed, the compass written at the same angle.
+
+**What changed** (`ui/uia/hud.ts`, `ui/uia/dirty.ts`, `ui/uia/render.ts`):
+
+- Each render remembers its inputs (`RenderInputs.changed(key, ...values)`: compared by `Object.is`) and skips its DOM
+  work when they're the same: vitals, the target window (distance at the title's 0.1 m), each bar slot (ability,
+  name, icon, the cooldown's whole seconds), the lag meter, the compass angle, the two-part bars. The timer and every
+  state change still call them, so a change shows on the same tick or frame as before.
+- Chat appends, and reads its scroll positions, only when there are new lines.
+- The bar sorts the loaded abilities once per render, not once per slot.
+- The casting window is shown or hidden on a change only.
+- `UiaView.progress` and `.icon` write only a changed value (no CSSOM read to compare).
+- `?hudlazy=0` (or `mxoUia.inputs.enabled = false`) draws everything every time, as before.
+
+**Measured** (same page, 8 alternating 8 s blocks ABBA, traced; page slowed 4x, `workers=3`, Mara standing, high;
+machine 60–96% loaded per block; ms of main thread, medians of 4 blocks):
+
+| | Before | After |
+|---|---:|---:|
+| HUD timer, per call | 2.60 | **1.30** |
+| HUD re-render on a state change, per call | 7.1 | **2.9** |
+| both, per frame (~24 fps) | 1.19 | **0.50** |
+| all timers, per frame | 2.12 | 1.82 |
+
+- The frame totals moved within the noise of this machine's load (busy 43.6 / 42.1 ms a frame); the per-call costs
+  are what the change touches.
+- The largest timer left is the flip-books' 50 ms tick (~0.85 ms a call, ~0.8 ms a frame: the toolbar's 22 empty-slot
+  icons change frame every 62–68 ms; measured before HUD round 1 drew them into canvases).

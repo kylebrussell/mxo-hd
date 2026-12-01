@@ -39,6 +39,9 @@ export interface UiaNode {
   btext?: BitmapText;
   fill?: HTMLElement;
   input?: HTMLInputElement;
+  /** docs/PERF.md "HUD round 2": the last progress width and icon written (no CSSOM read or write when they hold). */
+  fillWidth?: string;
+  iconUrl?: string;
 }
 
 /**
@@ -168,7 +171,8 @@ export class UiaView {
   progress(name: string, frac: number) {
     const n = this.node(name);
     if (!n?.fill) return;
-    n.fill.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    const w = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    if (n.fillWidth !== w) { n.fill.style.width = w; n.fillWidth = w; }
   }
   checked(name: string, v: boolean) { this.node(name)?.el.classList.toggle('on', v); }
   disabled(name: string, v: boolean) { this.node(name)?.el.classList.toggle('off', v); }
@@ -176,6 +180,8 @@ export class UiaView {
   icon(name: string, url: string | undefined) {
     const n = this.node(name);
     if (!n) return;
+    if (n.iconUrl === (url ?? '')) return;
+    n.iconUrl = url ?? '';
     const v = url ? `url("${url}")` : '';
     if (n.el.style.backgroundImage !== v) { n.el.style.backgroundImage = v; n.el.style.backgroundSize = '100% 100%'; n.el.style.backgroundRepeat = 'no-repeat'; n.el.style.backgroundPosition = '0 0'; }
   }
