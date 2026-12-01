@@ -353,3 +353,30 @@ describe('slash commands and emotes', () => {
     expect(clipForEmote('nothing', names)).toBeUndefined();
   });
 });
+
+import { SocialModel } from '../src/ui/s8social/model';
+
+describe('crew founding on the founder (80 85, then 70 02)', () => {
+  // The server answers the crew creation window like retail: 80 85 status 0 to the founder (client.dll 0x621a9520 makes
+  // them captain of a one-member crew), then 70 02 for the recruit; no 80 86 (hds NotifyCrewFoundingToFounder, #1414).
+  const model = () => new SocialModel({ rpcs: [], on: () => () => {} } as any, () => ({ charId: 4101, name: 'WebRunner' }));
+  const created = (status: number) => { const w = new W().u8(0x80).u8(0x85).u32(77).u16(0x0d).u8(1).u32(status); sized(w, 'Zion Crew'); return w.bytes(); };
+  const joined = new W().u8(0x70).u8(2).u32(4102).u16(9).u8(0);
+  sized(joined, 'WebScout');
+
+  it('makes the founder captain of the new crew, and adds the recruit from 70 02', () => {
+    const m = model();
+    expect(m.onRpc(created(0), 0)).toBe(true);
+    expect(m.crew).toMatchObject({ crewId: 77, org: 1, captain: 4101, name: 'Zion Crew', members: [{ charId: 4101, handle: 'WebRunner', online: true }] });
+    expect(m.onRpc(joined.bytes(), 1)).toBe(true);
+    expect(m.crew!.members.map((x) => x.handle)).toEqual(['WebRunner', 'WebScout']);
+  });
+
+  it('keeps no crew when the creation failed', () => {
+    const m = model();
+    m.onRpc(created(0x0d00001e), 0);
+    expect(m.crew).toBeNull();
+    m.onRpc(joined.bytes(), 1);
+    expect(m.crew).toBeNull();
+  });
+});

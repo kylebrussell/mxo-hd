@@ -177,6 +177,13 @@ export class SocialModel {
       case 0x8085: {
         const c = S.parseCrewCreated(b); if (!c) return false;
         this.note(c.status === 0 ? `Crew ${c.name || ''} created.` : `The crew could not be created: ${S.GROUP_RESULT[c.status] ?? '0x' + c.status.toString(16)}.`, at);
+        // Status 0 sets the crew up with the creator as its captain, as client.dll's 80 85 handler (0x621a9520) does
+        // through CrewManager::AddMember; the server then sends 70 02 for the recruit, not 80 86 (which would make the
+        // stock Crew window list the founder twice; hds SocialHandler.NotifyCrewFoundingToFounder, #1414).
+        if (c.status === 0 && c.crewId) {
+          const me = this.self();
+          this.crew = { crewId: c.crewId, org: c.org, captain: me.charId, firstMate: 0, money: 0, name: c.name, members: [{ charId: me.charId, handle: me.name, online: true }] };
+        }
         return true;
       }
       case 0x8087: { const id = S.parseFirstMate(b); if (id === null) return false; if (this.crew) this.crew.firstMate = id; return true; }
