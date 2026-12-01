@@ -69,8 +69,7 @@ public static partial class Scenarios
         ushort fv=await WaitForCombatView(fighter),ov=await WaitForCombatView(observer);
         await WaitForEntry(observer,ov);
         second.SendRpc($"40 {HandleOf(b)} 00 6b");
-        Cast(fighter,197,a.ViewId);
-        await fighter.WaitUntilAsync(()=>context.Server.DebugLog().Contains("animation 284 (HeadButt)"),"Own special choreography",TimeSpan.FromSeconds(25));
+        await SpecialFiresAsync(context,()=>Cast(fighter,197,a.ViewId),"Own special choreography");
         await WaitForEntry(observer,ov,3); VerifySharedEntry(fighter,fv,observer,ov);
         await Task.Delay(5000);
         string log=context.Server.DebugLog();
@@ -85,6 +84,32 @@ public static partial class Scenarios
         fighter.SendRpc("44 00");
         Check.Equal(0,fighter.World.Problems.Count+second.World.Problems.Count+observer.World.Problems.Count,"Shared special protocol");
     }
+    /// <summary>
+    /// Waits for HeadButt (197) to fire, on the fight's own events rather than a fixed time. A special cast before the
+    /// fight's first tick sets its current move is refused, and one whose round roll loses is dropped (CombatHandler:
+    /// ResolveCloseCombatRound), so after three combat ticks with no choreography the cast is repeated.
+    /// </summary>
+    private static async Task SpecialFiresAsync(ScenarioContext context, Action cast, string label, bool castFirst = true)
+    {
+        const string Fired = "animation 284 (HeadButt)", Tick = "[COMBAT] Tick - Round";
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        int attempts = 0, cursor = context.Server.DebugLog().Length;
+        if (castFirst) { cast(); attempts++; }
+        else attempts++;
+        while (true)
+        {
+            string since = context.Server.DebugLog()[cursor..];
+            if (since.Contains(Fired)) return;
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException($"{label}: HeadButt did not fire after {attempts} casts in 60 s");
+            if (System.Text.RegularExpressions.Regex.Matches(since, System.Text.RegularExpressions.Regex.Escape(Tick)).Count >= 3)
+            {
+                cursor = context.Server.DebugLog().Length;
+                cast(); attempts++;
+            }
+            await Task.Delay(100);
+        }
+    }
     private static async Task CombatDepthFixture(ScenarioContext context)
     {
         var player=await context.AddPlayerAsync(NearNpc("DepthFixture") with {Level=50,Organization=1,Health=5000,MaxHealth=5000});
@@ -96,7 +121,7 @@ public static partial class Scenarios
         player.SendChat("?combatdepth join");await player.WaitForTextAsync("joins selected NPC");
         await Task.Delay(4000);player.SendChat("?combatdepth status");await player.WaitForTextAsync("combatants 2");
         player.SendChat("?combatdepth cast 197");await player.WaitForTextAsync("cast requested 197");
-        await player.WaitUntilAsync(()=>context.Server.DebugLog().Contains("animation 284 (HeadButt)"),"Fixture uses real ability queue",TimeSpan.FromSeconds(15));
+        await SpecialFiresAsync(context,()=>player.SendChat("?combatdepth cast 197"),"Fixture uses real ability queue",castFirst:false);
         player.SendChat("?combatdepth off");await player.WaitForTextAsync("fixture removed");
         player.SkipReceived();player.SendChat("?combatdepth status");await player.WaitForTextAsync("combatants 1");
         player.SendRpc("44 00");
