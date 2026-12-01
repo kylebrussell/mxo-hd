@@ -117,7 +117,7 @@ if (fixturePlan.HasHotbar && requestedAbilities.Length != 0)
     throw new ArgumentException("Seeded hotbars use the mode's fixed loadout.");
 byte[]? characterUi = fixturePlan.HasHotbar
     ? AbilitySweepHotbar.FromEnvironment(fixturePlan.HotbarAbilities, required: false, includeWithdraw: fixturePlan.HotbarWithdraw,
-        pageThree: fixturePlan.HotbarPageThree, inventory: fixturePlan.HotbarInventory)
+        pageThree: fixturePlan.HotbarPageThree, inventory: fixturePlan.HotbarInventory, account: endpoint.Account)
     : null;
 IReadOnlyList<string> manualHotbarMessages = fixturePlan.HasHotbar && characterUi == null
     ? AbilitySweepHotbar.ManualSetupMessages(fixturePlan)

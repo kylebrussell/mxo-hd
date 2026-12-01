@@ -68,13 +68,17 @@ Mode configuration and safe pending-branch ports are documented in [Modes/README
 
 For a pre-placed hotbar, supply the active ability and style IDs in order via `NativeQaModePlan(hotbarAbilities: ...)`. `--fixture-plan` and the READY output print the slot map on stock page 2. The launcher uses the retained disposable `cui.cfg` copy in Temp's `mxo-qa` folder (`%TEMP%\mxo-qa\cui-template-CSR_AbilityQA-CSR_Tester_6E.cfg`) or the file named by `MXO_NATIVE_QA_CUI_TEMPLATE`. It sends the patched copy to the disposable CSR account in the login response.
 
-If the disposable Temp template is absent (for example after disk cleanup) and `MXO_NATIVE_QA_CUI_TEMPLATE` is unset, hotbar modes (`multi-npc-aggro`, ability sweeps, etc.) still start cleanly without sending Margin character UI (type `0c`) and print manual hotbar setup instructions at startup and READY. To regenerate the template from a stock client profile (after logging in once as `CSR_AbilityQA` / `CSR_Tester` and exiting so the client writes `Profiles/CSR_AbilityQA/CSR_Tester_6E/cui.cfg`), run:
+The 7.6005 client keeps each character's UI under **`%APPDATA%\The Matrix Online\Profiles\<account>\<handle>_<charId hex>\cui.cfg`**, next to `ctclr.cfg`, `pblip.cfg` and `signpost.cfg`. It is not under the install folder, which has no `Profiles`. The account is `CSR_AbilityQA`, or `Codex_SecondQA` for the secondary endpoint, and the character folder is `CSR_Tester_6E`.
+
+If the Temp template is missing and `MXO_NATIVE_QA_CUI_TEMPLATE` is unset, the launcher takes that profile file automatically. It validates the file, installs a disposable copy at the Temp path, and seeds from it. Only when the profile does not exist either, because CSR_Tester has never logged in on this machine, do hotbar modes start without Margin character UI (type `0c`) and print manual hotbar steps.
+
+To install or refresh the template by hand, run:
 
 ```powershell
 dotnet tools/NativeQa/bin/Release/net8.0/NativeQa.dll --capture-cui-template "$env:USERPROFILE\Developer\mxo-client\MxO"
 ```
 
-You can also pass a direct path to any valid stock `cui.cfg` file (and an optional second argument for a custom output path). `--capture-cui-template` validates the version 2 / shortcuts version 1 binary layout before installing the template.
+A client folder without `Profiles` resolves to the `%APPDATA%` profile. You can also pass a direct path to any valid stock `cui.cfg`, plus an optional second argument for a custom output path. `--capture-cui-template` validates the version 2 / shortcuts version 1 binary layout before installing the template.
 
 ## Inventory hit-test A/B (PR640)
 
