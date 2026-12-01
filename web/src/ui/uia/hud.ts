@@ -45,6 +45,7 @@ import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
 import { targetWindowShown } from './target-clear';
+import { freeFireIcon } from './toolbar-tactics';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -616,6 +617,24 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   for (let i = 1; i <= 10; i++) { toolbar.show('Image_Number_Red' + i, false); toolbar.show('Image_Number_Red' + i + '_alt', false); }
   // Toolbar_EmptySlot_REF is the editor's reference copy of an empty slot (off the bar, at 238,180).
   for (const n of ['Toolbar_SpecMoveHit', 'Toolbar_SpecMoveFail', 'Toolbar_EmptySlot_REF']) toolbar.show(n, false);
+  // the tactic slots' statics are hidden at setup (./toolbar-tactics.ts)
+  for (const n of ['Image_IconStatic_ForceCombat', 'Image_IconStatic_FreeFire']) toolbar.show(n, false);
+  /** Free Fire's icon: the weapon's, or with none Toolbar_EmptySlot_REF's image (the fist), as the client does. */
+  function renderFreeFire() {
+    const ff = freeFireIcon(game.freeFireSlot?.(), (slot) => state.inventory.get(slot)?.goid);
+    const n = ff.kind === 'item' ? named('item', ff.goid) : undefined;
+    const ref = toolbar.node('Toolbar_EmptySlot_REF')?.w.images[0];
+    const tex = ref ? L.art.get(ref.rid) : undefined;
+    if (!inputs.changed('toolbar:freefire', ff.kind, ff.kind === 'item' ? ff.goid : 0, n?.icon, tex)) return;
+    const icon = toolbar.node('Image_Icon_FreeFire');
+    if (!icon) return;
+    icon.el.dataset.freefire = ff.kind;
+    if (ff.kind === 'item') { toolbar.icon('Image_Icon_FreeFire', n?.icon); return; }
+    toolbar.icon('Image_Icon_FreeFire', undefined);
+    if (!tex || !ref) return;
+    const st = spriteStyle(tex, ref.src, icon.w.w, icon.w.h);
+    Object.assign(icon.el.style, { backgroundImage: `url("${tex.url}")`, backgroundSize: st.size, backgroundPosition: st.position, backgroundRepeat: 'no-repeat' });
+  }
   /** The slot numbers cut from Image_ToolBar's texture, as the client's setup does (./toolbar-numbers.ts). */
   function cutNumbers() {
     const im = toolbar.node('Image_ToolBar')?.w.images[0];
@@ -674,6 +693,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
   }
   function renderBar() {
+    renderFreeFire();
     cutNumbers();
     const now = performance.now();
     const loaded = allLoaded();
