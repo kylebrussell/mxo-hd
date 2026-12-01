@@ -53,7 +53,9 @@ export interface CombatHudOptions {
   name(e: EntityId | undefined): string;
   /** Ability / buff name and icon (Stage 5 GameData). */
   ability?(id: number): Promise<{ name: string; icon?: string }>;
-  /** An ability's GOB fields (GameData.abilityFields): the buff bar leaves out what hiddenFromBuffBar says. */
+  /** Item name and icon (GameData.item): a buff bar entry from an equipment record (stockBypass) names its item. */
+  item?(goid: number): Promise<{ name: string; icon?: string }>;
+  /** An ability's GOB fields (GameData.abilityFields): the buff bar lists what listedInBuffBar says. */
   abilityFields?(id: number): Promise<Record<string, number>>;
   /** World position for floating text over an entity (above its head), or undefined. */
   anchor(e: EntityId): Vec3 | undefined;
@@ -70,7 +72,11 @@ export function stackCombatText(anchorY: number, scaledHeight: number, available
   const bottom = Math.min(anchorY, availableY);
   return { bottom, nextBottom: bottom - scaledHeight - 6 };
 }
-/** One `80 bc` modifier record on the own player (a stat change of an ability). */
+/**
+ * One `80 bc` record on the own player: a numeric modifier (locator type 0: a stat change of `ability`) or an ability
+ * grant (type 3: `ability` is the source, `stat` the granted ability). `kind` is the u16 after `80 bc`: its low byte the
+ * record's flags byte, its high byte the locator type. `until` is null when the record's seconds are 0.
+ */
 export interface BuffRecord { record: number; ability: number; kind: number; stat: number; value: number; until: number | null }
 
 /** One icon of the buff bar: an ability and its records. */
@@ -85,15 +91,15 @@ export interface BuffEntry {
 
 /**
  * The buff bar's entries: one per ability, as the stock BuffsHud shows them. client.dll viewbuffshud.cpp's add-entry
- * (0x6205e6a0, called for each modifier by the refresh at 0x6205e750) looks the ability id up in the ids it already
+ * (0x6205e6a0, called for each record by the refresh at 0x6205e750) looks the ability id up in the ids it already
  * listed (this+0x68, a std::find at 0x6205de30) and adds nothing when it's there. So sitting (ability 671, six stat records)
- * would be one icon, not six. In the order the abilities first appear. The same add-entry leaves out the abilities
- * `hidden` says (hiddenFromBuffBar): sitting is one of them.
+ * would be one icon, not six. In the order the abilities first appear. Only the records `listed` passes count
+ * (listedInBuffBar): add-entry filters before it looks the id up.
  */
-export function buffEntries(records: Iterable<BuffRecord>, hidden?: (ability: number) => boolean): BuffEntry[] {
+export function buffEntries(records: Iterable<BuffRecord>, listed?: (r: BuffRecord) => boolean): BuffEntry[] {
   const byAbility = new Map<number, BuffEntry>();
   for (const r of records) {
-    if (hidden?.(r.ability)) continue;
+    if (listed && !listed(r)) continue;
     let e = byAbility.get(r.ability);
     if (!e) byAbility.set(r.ability, e = { ability: r.ability, records: [], until: null, debuff: true });
     e.records.push(r);
@@ -103,27 +109,52 @@ export function buffEntries(records: Iterable<BuffRecord>, hidden?: (ability: nu
   return [...byAbility.values()];
 }
 
+/** Ability/StatusCategory: client.dll isABuffAbility (0x62515ef0) 'UBF0', isADebuffAbility (0x62515f30) 'UDB0'. */
+export const STATUS_BUFF = 0x30464255, STATUS_DEBUFF = 0x30424455;
+
 /**
- * Whether the stock buff bar leaves an ability out, from its GOB fields. client.dll BuffsHud add-entry (0x6205e6a0)
- * returns before listing an ability when
- *   - 0x62517a10 is true: the ability template's bool HideFromBuffedUI (the tactics, CurrentTacticAbility, the
+ * The record's add-entry flag. The `80 bc` dispatcher (0x625ebb90) copies the record's flags byte (the u8 after `80 bc`)
+ * into the stored modifier (+0x2c, map node +0x40; 0x625eb8a0) or grant (+0xc, node +0x20; 0x625e97e0), and the refresh
+ * (0x6205e750) passes `(byte & 6) == 6` for a modifier, `byte & 2` for a grant. Retail sets it on the equipment records:
+ * 0x56 modifiers (16,450 of 16,466 captured have an item GOID source; all untimed) and 0x46 grants.
+ */
+export function stockBypass(kind: number): boolean {
+  const byte = kind & 0xff, loc = kind >>> 8;
+  return loc === 0 ? (byte & 6) === 6 : loc === 3 ? (byte & 2) !== 0 : false;
+}
+
+/**
+ * Whether the stock bar can list an ability (for records without the add-entry flag), from its GOB fields. client.dll
+ * BuffsHud add-entry (0x6205e6a0) returns when
+ *   - 0x62517a10 is true: the template's bool HideFromBuffedUI (the tactics, CurrentTacticAbility, the
  *     Daze/Staggered/OffBalance effects, PVPEffectAbility, the event slots, the philosophy traits ...), or
  *   - 0x625174e0 is true: 0x625158d0 (the template's u8 AbilityClass) == 4, the condition-state abilities (stun, mez,
  *     root, concealed, stealth, sitting ...). Their conditions show as the state icons under the player and target
- *     windows (src/ui/uia/conditions.ts) instead.
- * Both lookups go through the template ((id & 0xfff | 0xffe00000) << 10) and only for ids up to 0x1000. Not modelled:
- * add-entry skips the two tests for a modifier whose node flag is set (node +0x40 & 6 == 6 in the refresh's first map,
- * +0x20 & 2 in its second) and then lists it only while the float at node +0x14 is > 0; which `80 bc` field sets that
- * flag isn't traced, so the filter applies to every record.
+ *     windows (src/ui/uia/conditions.ts) instead;
+ * and its row builder (0x6205e4d0) adds no row unless isABuffAbility or isADebuffAbility holds (Ability/StatusCategory
+ * UBF0 or UDB0). That leaves out the loaded passives (0x45/0x55 records), whose abilities have no status category.
+ * All lookups go through the template ((id & 0xfff | 0xffe00000) << 10) and only for ids up to 0x1000.
  */
-export function hiddenFromBuffBar(ability: number, fields: Record<string, number>): boolean {
-  if (ability > 0x1000) return false;
-  return !!fields['Ability/HideFromBuffedUI'] || fields['Ability/AbilityClass'] === 4;
+export function buffBarAbility(ability: number, fields: Record<string, number>): boolean {
+  if (ability > 0x1000 || fields['Ability/HideFromBuffedUI'] || fields['Ability/AbilityClass'] === 4) return false;
+  const cat = fields['Ability/StatusCategory'];
+  return cat === STATUS_BUFF || cat === STATUS_DEBUFF;
+}
+
+/**
+ * Whether the stock bar lists a record: with the add-entry flag (stockBypass) only while it's timed (seconds > 0; the
+ * row then uses the source id as it is, an item template); without it, by its ability (buffBarAbility).
+ */
+export function listedInBuffBar(r: BuffRecord, fields: Record<string, number>): boolean {
+  return stockBypass(r.kind) ? r.until !== null : buffBarAbility(r.ability, fields);
 }
 
 const signed = (v: number) => (v > 0 ? '+' : '') + v;
 
-/** `80 bc` kinds shown in the buff bar: stat buffs, states, linked records (tactic/style). Passives (0x45 ...) are counted only. */
+/**
+ * Without the GOB fields (no install or no HUD) the bar falls back to the kinds the server's buffs use: stat buffs,
+ * states, linked records. With them it follows the stock rule (listedInBuffBar).
+ */
 export const BUFF_KINDS = new Set([0x15, 0x19, 0x1d]);
 const TACTIC_NAMES = ['Speed', 'Power', 'Grab', 'Block'];
 
@@ -135,24 +166,25 @@ export class CombatHud {
   private roundEl: HTMLElement;
   private buffsEl: HTMLElement;
   private floaters: Floater[] = [];
-  /** The shown modifier records by record id, and the bar's icon per ability (./buffEntries). */
+  /** The player's modifier and grant records (key: locator type << 16 | record), and the bar's icon per ability. */
   private buffs = new Map<number, BuffRecord>();
   private buffIcons = new Map<number, { el: HTMLElement; until: number | null; name?: string }>();
   /**
-   * hiddenFromBuffBar per ability, from the GOB fields (o.abilityFields). Until an ability's fields are in, it's left
-   * out (sitting's six records would otherwise flash up); a failed lookup shows it.
+   * listedInBuffBar per record, with the ability's GOB fields from o.abilityFields. Until an ability's fields are in,
+   * its records are left out (sitting's six would otherwise flash up); a failed lookup reads as no fields.
    */
-  private hiddenBy = new Map<number, boolean | null>();
-  private hidden = (ability: number): boolean => {
-    if (!this.o.abilityFields) return false;
-    const known = this.hiddenBy.get(ability);
-    if (known !== undefined) return known ?? true;
-    this.hiddenBy.set(ability, null);
-    this.o.abilityFields(ability).then((f) => hiddenFromBuffBar(ability, f), () => false).then((h) => {
-      this.hiddenBy.set(ability, h);
-      if (!h) this.renderBuffs();
+  private fieldsBy = new Map<number, Record<string, number> | null>();
+  private listed = (r: BuffRecord): boolean => {
+    if (stockBypass(r.kind)) return r.until !== null;
+    if (!this.o.abilityFields) return r.kind >>> 8 === 0 && BUFF_KINDS.has(r.kind);
+    const known = this.fieldsBy.get(r.ability);
+    if (known !== undefined) return known !== null && listedInBuffBar(r, known);
+    this.fieldsBy.set(r.ability, null);
+    this.o.abilityFields(r.ability).then((f) => f, () => ({})).then((f) => {
+      this.fieldsBy.set(r.ability, f);
+      this.renderBuffs();
     });
-    return true;
+    return false;
   };
   private health = new Map<EntityId, number>();
   private reading = readabilityPrefs();
@@ -323,21 +355,23 @@ export class CombatHud {
   }
 
   private modifier(e: Extract<HudEvent, { type: 'modifier' }>) {
-    if (!BUFF_KINDS.has(e.kind)) { this.shown.passives++; return; }
+    // The dispatcher (0x625ebb90) keeps locator types 0 (modifiers) and 3 (grants); which show is listedInBuffBar's call.
+    const loc = e.kind >>> 8, key = loc << 16 | e.record;
+    if (loc !== 0 && loc !== 3) { this.shown.passives++; return; }
     if (!e.on) {
       this.shown.buffsOff++;
-      if (this.buffs.delete(e.record)) this.renderBuffs();
+      if (this.buffs.delete(key)) this.renderBuffs();
       return;
     }
     this.shown.buffsOn++;
-    this.buffs.set(e.record, { record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value, until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null });
+    this.buffs.set(key, { record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value, until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null });
     this.renderBuffs();
     this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${signed(e.value)})`, 'buffl');
   }
 
   /** The bar: one icon per ability (buffEntries), its tooltip listing the ability's stat changes. */
   private renderBuffs() {
-    const entries = buffEntries(this.buffs.values(), this.hidden);
+    const entries = buffEntries(this.buffs.values(), this.listed);
     for (const [ability, icon] of this.buffIcons) {
       if (!entries.some((x) => x.ability === ability)) { icon.el.remove(); this.buffIcons.delete(ability); }
     }
@@ -347,7 +381,8 @@ export class CombatHud {
         const el = h('div', { class: 'buff', 'data-ability': String(x.ability) }, h('i', {}, ''), h('span', {}, ''));
         const made = icon = { el, until: null as number | null, name: undefined as string | undefined };
         this.buffIcons.set(x.ability, made);
-        this.o.ability?.(x.ability).then((a) => {
+        // a flagged record's source is an item template (stockBypass; the row builder uses the id as it is)
+        (x.ability > 0x1000 && this.o.item ? this.o.item(x.ability) : this.o.ability?.(x.ability))?.then((a) => {
           if (this.buffIcons.get(x.ability) !== made) return;
           made.name = a.name;
           if (a.icon) el.style.backgroundImage = `url(${a.icon})`; else (el.firstChild as HTMLElement).textContent = a.name.slice(0, 6);
@@ -364,7 +399,7 @@ export class CombatHud {
   /** The bar's icons: ability, how many modifier records it groups, seconds left (null when untimed). */
   buffBar() {
     const now = performance.now();
-    return buffEntries(this.buffs.values(), this.hidden).map((x) => ({ ability: x.ability, records: x.records.length, remaining: x.until === null ? null : Math.max(0, (x.until - now) / 1000) }));
+    return buffEntries(this.buffs.values(), this.listed).map((x) => ({ ability: x.ability, records: x.records.length, remaining: x.until === null ? null : Math.max(0, (x.until - now) / 1000) }));
   }
 
   /** Active buffs (the modifier records behind the bar). */

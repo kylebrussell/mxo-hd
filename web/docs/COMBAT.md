@@ -67,14 +67,15 @@ placement override in `drawEntities`, `combat.frame` in `drawFrame`, and no walk
   - combat log (framed, draggable), round/tactic display, action bar;
   - **buff bar at the client's own `BuffHud_List` rect**: `BuffsHud.uia` (rid 0x60000029) has one widget,
     `BuffHud_List` [List] at (252, 81) 320×109 in 800×600 design space (`tools/probe-buffshud.ts`). Records come from
-    `80 bc` (kinds 0x15/0x19/0x1d shown, passives counted), with the ability's name and icon from the GOB. One icon per
-    ability, as the stock bar: client.dll's BuffsHud add-entry (0x6205e6a0) skips an ability id it already listed
-    (`buffEntries`). It also leaves out abilities whose GOB template has HideFromBuffedUI (0x62517a10: the tactics,
-    CurrentTacticAbility, the Daze/Staggered/OffBalance effects, PvP, event slots) or AbilityClass 4 (0x625174e0 via
-    0x625158d0: the condition states, sitting 671 among them, shown as state icons instead); `hiddenFromBuffBar` reads
-    both through `GameData.abilityFields`. Not modelled: add-entry's per-node flag that skips both tests for a timed
-    modifier (which `80 bc` field sets it isn't traced). `?e2e=conditions`: sitting's six records give no entry, a
-    Health Bolster pill's buff (187) one;
+    `80 bc` records (locator types 0, modifiers, and 3, grants), with the ability's name and icon from the GOB. What
+    shows follows client.dll's BuffsHud (`listedInBuffBar`): add-entry (0x6205e6a0) lists an ability once; a record
+    whose flags byte (the u8 after `80 bc`) has the add-entry flag (`(byte & 6) == 6` for a modifier, `byte & 2` for a
+    grant; retail sets it on the 0x56 / 0x46 equipment records) shows only while timed, under its item; any other record
+    shows only if its ability isn't HideFromBuffedUI (0x62517a10) or AbilityClass 4 (0x625174e0) and is a buff or
+    debuff (StatusCategory UBF0 / UDB0, row builder 0x6205e4d0). So sitting (class 4) and the loaded passives (no
+    category) give no entry, while the retail 0x01 / 0x09 / 0x11 records of buff or debuff abilities (Death Effect 202,
+    the control immunity timer 734 ...) now do. Without the GOB fields the bar falls back to kinds 0x15/0x19/0x1d.
+    `?e2e=conditions` checks sitting (0 entries), the passives (0) and a Health Bolster pill (1);
   - floating damage numbers above the fighter's head at the hit time, red for the own player.
 
 ## Ranged
