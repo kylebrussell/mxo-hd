@@ -14,7 +14,7 @@ namespace hds
     /// </summary>
     public static class ProgressionQa
     {
-        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | info <amount>";
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | unsync | info <amount>";
 
         /// <summary>
         /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
@@ -136,6 +136,23 @@ namespace hds
                         data.getDistrictId(), hx, hy, hz);
                     Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " killshare npc level " + shareLevel + " paid " + KillShares.Describe(awards));
                     Notice(client, "Kill share for a level " + shareLevel + " weakling: " + KillShares.Describe(awards) + ".");
+                    return true;
+
+                case "unsync":
+                    // Forgets the nearest hardline in this district, so the next Synchronize there is a new discovery and pays.
+                    if (words.Length != 2) break;
+                    double ux = 0, uy = 0, uz = 0;
+                    NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref ux, ref uy, ref uz);
+                    ushort district = (ushort)data.getDistrictId();
+                    ushort nearest = HardlineNetwork.Nearest(district, ux, uz);
+                    bool forgot = nearest != 0 && Store.dbManager.WorldDbHandler.RemoveUploadedHardline(data.getCharID(), district, nearest);
+                    Notice(client, nearest == 0 ? "No hardline in this district." :
+                        "Hardline " + district + "/" + nearest + (forgot ? " forgotten" : " was not discovered") +
+                        "; Synchronize there pays " + HardlineDiscovery.For(district, nearest, level) + " XP at level " + level + "." +
+                        // The booth offers Synchronize only for a hardline missing from the login list (KnownCache), and that
+                        // list holds every hardline unless HardlineUploadRequired is on.
+                        (Store.worldConfig.HardlineUploadRequired ? " Relog so the booth offers Synchronize."
+                            : " HardlineUploadRequired is off, so the booth will not offer Synchronize."));
                     return true;
 
                 case "info":

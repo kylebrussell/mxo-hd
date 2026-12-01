@@ -477,6 +477,17 @@ namespace hds.databases{
 			return true;
 		}
 
+		public bool RemoveUploadedHardline(UInt32 charId, UInt16 district, UInt16 hardline)
+		{
+			if (!GetUploadedHardlines(charId, district).Contains(hardline))
+			{
+				return false;
+			}
+			NonQuery("DELETE FROM char_hardlines WHERE char_id = @charId AND hl_id = @hardline AND district_id = @district",
+				P("@charId", charId), P("@hardline", hardline), P("@district", district));
+			return true;
+		}
+
 		public void updateLocationByHL(UInt16 district, UInt16 hardline)
 		{
 			QueryRows(

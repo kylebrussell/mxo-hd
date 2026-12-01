@@ -277,9 +277,16 @@ namespace hds
                 }
                 // serverrules.HardlineSync/10040: add discovery and break shadow. An already-known
                 // row still receives the incremental reply, so retries repair stale client state.
-                Store.dbManager.WorldDbHandler.AddUploadedHardline(client.playerData.getCharID(), district, hardline);
+                bool isNew = Store.dbManager.WorldDbHandler.AddUploadedHardline(client.playerData.getCharID(), district, hardline);
                 Stealth.BreakForAction(client, "synchronized hardline");
                 client.messageQueue.addRpcMessage(discovered);
+                if (isNew)
+                {
+                    // Retail: a new discovery's 80 fa was followed by 80 e6/80 e5 with reason 0x1b (HardlineDiscovery)
+                    UInt32 experience = HardlineDiscovery.For(district, hardline, client.playerInstance.Level.getValue()[0]);
+                    Output.WriteDebugLog("[HARDLINE] Discovered " + district + "/" + hardline + ": " + experience + " experience");
+                    PlayerRewards.GrantExperience(client, experience, HardlineDiscovery.ExpGainHardline);
+                }
                 client.FlushQueue();
                 return;
             }
