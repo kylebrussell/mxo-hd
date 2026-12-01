@@ -522,6 +522,21 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   const api = {
     /** The mission state (checks and the perf harness's synthetic markers) and the markers' canvas (A/B switch). */
     state: ms, markers: markerCanvas,
+    /**
+     * [QA / perf] `n` synthetic waypoints 15 m apart in front of the player (n = 0 removes them), so the world markers
+     * show without a mission: mxoMissions.seedMarkers() in the console.
+     */
+    seedMarkers(n = 4) {
+      const f = core.game.position(), yaw = core.game.yaw();
+      if (!f || (!n && !ms.active)) return 0;
+      const m = (ms as unknown as { ensureActive(at: number): { waypoints: Map<number, unknown> } }).ensureActive(performance.now());
+      for (const i of [...m.waypoints.keys()]) if (i >= 100) m.waypoints.delete(i);
+      for (let i = 0; i < n; i++) {
+        const ang = yaw + (i - (n - 1) / 2) * 0.25, d = 1500 + i * 500;
+        m.waypoints.set(100 + i, { index: 100 + i, pos: [f[0] + Math.sin(ang) * d, f[1] - 160, f[2] + Math.cos(ang) * d], door: 0, at: 0 });
+      }
+      return n;
+    },
     open: () => toggle(true), close: () => toggle(false), page: () => (ms.active ? 'status' : page),
     pickContact(id: number) { selContact = ms.contactList().find((c) => c.id === id) ?? null; render(); return !!selContact; },
     call: () => callSelected(),
