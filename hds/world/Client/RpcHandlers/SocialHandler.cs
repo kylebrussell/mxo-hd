@@ -189,20 +189,27 @@ namespace hds
             UInt32 previousLeader = team.LeaderCharId;
             List<UInt32> before = team.MemberIds();
             LiveTeam after = Groups.RemoveTeamMember(team.Id, charId);
-            // Rajko capture (07:30:42-43): the leaver got 72 03 with its own char id and MissionTeamID 0;
-            // the remaining teammates also get 72 03, plus 75 03 on leader promotion or 77 03 when dropping 2->1.
+            // Stock client.dll 0x621c0540 (MTLC / MILc Leave sender) sets state=4 and calls vtable[+0x28]
+            // (0x622146c0) immediately before waiting for a reply, resetting state=0, closing the Team Window,
+            // and printing 0xb2000055 ("Your mission team has been disbanded!") once. Answering 71 03 with
+            // 72 03 <self> hits 0x621c2500 -> prints 0x74000001 ("You are no longer in a Mission Team."),
+            // forces state=4 (0x621c254c), and invokes 0x622146c0 a second time (duplicate disband line).
+            // Answering 71 03 with 77 03 hits 0x621bf8f0 -> 0x622146c0 without setting state=4, which is a
+            // clean no-op when state==0 (1 stock line total) and still disbands if a client's state is 3.
+            byte[] departedRpc = tellLeaver ? SocialPackets.GroupDisbanded(SocialPackets.GroupTeam) : null;
             FinalizeTeamDeparture(Groups, before, previousLeader, charId, after, client,
-                tellDeparted: tellLeaver, clearDepartedGroupId: tellLeaver, FindOnlineByCharId);
+                departedRpc: departedRpc, clearDepartedGroupId: tellLeaver, FindOnlineByCharId);
             MissionTeamHud.RefreshMembers(before, client);
         }
 
         /// <summary>
         /// Completes a Mission Team departure (self-leave, disconnect, team switch, or leader boot) after
         /// <see cref="SocialGroups.RemoveTeamMember"/> has removed <paramref name="departedCharId"/>:
-        /// sends 72 03 to remaining members (and optionally to the departed member), auto-disbands (77 03 +
-        /// MissionTeamID 0) when a multi-member team drops to a sole survivor without an active mission, and
-        /// broadcasts 75 03 whenever leadership changes on a surviving team so client.dll (0x621c00b0 -> 0x62216750)
-        /// updates leader controls and prints the leader-change line.
+        /// sends 72 03 to remaining members (and <paramref name="departedRpc"/> to the departed member when non-null:
+        /// 77 03 on self-leave, 72 03 &lt;target&gt; on boot), auto-disbands (77 03 + MissionTeamID 0) when a
+        /// multi-member team drops to a sole survivor without an active mission, and broadcasts 75 03 whenever
+        /// leadership changes on a surviving team so client.dll (0x621c00b0 -> 0x62216750) updates leader controls
+        /// and prints the leader-change line.
         /// </summary>
         internal static void FinalizeTeamDeparture(
             SocialGroups groups,
@@ -211,7 +218,7 @@ namespace hds
             UInt32 departedCharId,
             LiveTeam after,
             WorldClient departedClient,
-            bool tellDeparted,
+            byte[] departedRpc,
             bool clearDepartedGroupId,
             Func<UInt32, WorldClient> findOnline)
         {
@@ -222,9 +229,9 @@ namespace hds
                 Send(findOnline(memberId), left);
             }
 
-            if (tellDeparted && departedClient != null)
+            if (departedRpc != null && departedClient != null)
             {
-                Send(departedClient, left);
+                Send(departedClient, departedRpc);
             }
 
             if (clearDepartedGroupId && departedClient != null)
@@ -1459,7 +1466,8 @@ namespace hds
                     LiveTeam after = Groups.RemoveTeamMember(team.Id, target);
                     WorldClient booted = FindOnlineByCharId(target);
                     FinalizeTeamDeparture(Groups, before, previousLeader, target, after, booted,
-                        tellDeparted: true, clearDepartedGroupId: true, FindOnlineByCharId);
+                        departedRpc: SocialPackets.LeftGroup(SocialPackets.GroupTeam, target),
+                        clearDepartedGroupId: true, FindOnlineByCharId);
                     MissionTeamHud.RefreshMembers(before);
 
                     Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " boots " + target + " from " + team.Name);

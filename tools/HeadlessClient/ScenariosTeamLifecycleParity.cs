@@ -91,11 +91,11 @@ public static partial class Scenarios
         await WaitSinceAsync(subject, sRef1, "72 03 00 00 00 00", "non-leader promote unlocks input");
         await WaitSinceAsync(subject, sRef1, $"6f 03 08 00 {Le(0x0d000039u)}", "non-leader promote gets TeamNotTeamLeader");
 
-        // 2. Leader (friend) leaves -> remaining 3 get 72 03 <friend> AND 75 03 <subject> (next in join order).
+        // 2. Leader (friend) leaves -> remaining 3 get 72 03 <friend> AND 75 03 <subject>; self-leaver gets 77 03 (no 72 03 <self>).
         int fL1 = friend.World.RpcSnapshot().Count, sL1 = subject.World.RpcSnapshot().Count;
         int oL1 = other.World.RpcSnapshot().Count, farL1 = far.World.RpcSnapshot().Count;
         friend.SendRpc("71 03");
-        await WaitSinceAsync(friend, fL1, $"72 03 {Le(friend.CharId)}", "leaving leader gets own 72 03");
+        await WaitSinceAsync(friend, fL1, "77 03", "leaving leader gets 77 03");
         await WaitSinceAsync(subject, sL1, $"72 03 {Le(friend.CharId)}", "subject sees leader leave");
         await WaitSinceAsync(subject, sL1, $"75 03 {Le(subject.CharId)}", "subject promoted to leader");
         await WaitSinceAsync(other, oL1, $"72 03 {Le(friend.CharId)}", "other sees leader leave");
@@ -103,6 +103,7 @@ public static partial class Scenarios
         await WaitSinceAsync(far, farL1, $"72 03 {Le(friend.CharId)}", "far sees leader leave");
         await WaitSinceAsync(far, farL1, $"75 03 {Le(subject.CharId)}", "far sees subject promoted");
         await Task.Delay(150);
+        Check.Equal(0, CountSince(friend, fL1, $"72 03 {Le(friend.CharId)}"), "self-leaver must not get 72 03 <self> (duplicates stock disband line)");
         Check.Equal(0, CountSince(subject, sL1, "77 03"), "3-member team must not disband when leader leaves");
 
         // Team chat after leader leave: reaches remaining 3, excludes & refuses departed friend.
@@ -143,12 +144,14 @@ public static partial class Scenarios
         Check.Equal(0, far.World.RpcSnapshot().Skip(farC3).Count(r => Contains(r.Bytes, "tl-step3-two-left")),
             "booted member must not receive team chat");
 
-        // 4. Teammate (other) leaves 2-member team (2 -> 1): subject gets 72 03 <other> AND 77 03 auto-disband!
+        // 4. Teammate (other) leaves 2-member team (2 -> 1): subject gets 72 03 <other> AND 77 03 auto-disband; leaver gets 77 03 only!
         int sL2 = subject.World.RpcSnapshot().Count, oL2 = other.World.RpcSnapshot().Count;
         other.SendRpc("71 03");
-        await WaitSinceAsync(other, oL2, $"72 03 {Le(other.CharId)}", "leaving teammate gets own 72 03");
+        await WaitSinceAsync(other, oL2, "77 03", "leaving teammate gets 77 03");
         await WaitSinceAsync(subject, sL2, $"72 03 {Le(other.CharId)}", "survivor sees teammate leave");
         await WaitSinceAsync(subject, sL2, "77 03", "survivor receives 77 03 auto-disband on 2->1 leave");
+        await Task.Delay(150);
+        Check.Equal(0, CountSince(other, oL2, $"72 03 {Le(other.CharId)}"), "2->1 self-leaver must not get 72 03 <self>");
 
         int sC4 = subject.World.RpcSnapshot().Count, oC4 = other.World.RpcSnapshot().Count;
         subject.SendChat("tl-step4-after-leave-disband", ChatTeam);
@@ -180,19 +183,22 @@ public static partial class Scenarios
         await InviteAndJoinAsync(friend, other, subject);
         int sSelf = subject.World.RpcSnapshot().Count, fSelf = friend.World.RpcSnapshot().Count, oSelf = other.World.RpcSnapshot().Count;
         subject.SendRpc("71 03");
-        await WaitSinceAsync(subject, sSelf, $"72 03 {Le(subject.CharId)}", "self-leaver gets own 72 03");
+        await WaitSinceAsync(subject, sSelf, "77 03", "self-leaver gets 77 03");
         await WaitSinceAsync(friend, fSelf, $"72 03 {Le(subject.CharId)}", "friend sees subject self-leave");
         await WaitSinceAsync(other, oSelf, $"72 03 {Le(subject.CharId)}", "other sees subject self-leave");
+        await Task.Delay(150);
+        Check.Equal(0, CountSince(subject, sSelf, $"72 03 {Le(subject.CharId)}"), "3->2 self-leaver must not get 72 03 <self>");
         int oC6 = other.World.RpcSnapshot().Count;
         friend.SendChat("tl-step6-two-remain", ChatTeam);
         await WaitTextSinceAsync(other, oC6, "tl-step6-two-remain");
 
         int oDis = other.World.RpcSnapshot().Count, fDis = friend.World.RpcSnapshot().Count;
         friend.SendRpc("71 03");
-        await WaitSinceAsync(friend, fDis, $"72 03 {Le(friend.CharId)}", "2-member leader gets own 72 03");
+        await WaitSinceAsync(friend, fDis, "77 03", "2-member leader gets 77 03");
         await WaitSinceAsync(other, oDis, $"72 03 {Le(friend.CharId)}", "last survivor sees leader leave");
         await WaitSinceAsync(other, oDis, "77 03", "last survivor gets 77 03 auto-disband");
         await Task.Delay(150);
+        Check.Equal(0, CountSince(friend, fDis, $"72 03 {Le(friend.CharId)}"), "2->1 leader self-leaver must not get 72 03 <self>");
         Check.Equal(0, CountSince(other, oDis, "75 03"), "2->1 leader leave must auto-disband cleanly without spurious 75 03");
         int oC7 = other.World.RpcSnapshot().Count;
         other.SendChat("tl-step6-after-disband", ChatTeam);
