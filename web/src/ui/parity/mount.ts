@@ -31,6 +31,7 @@ import { ItemCategories } from './market-categories';
 import { GOB_PACK } from '../install/gob';
 import { PlayerInfoModel, PlayerInfoWindows, INFO_LAYOUTS } from './player-info';
 import { ReleaseTimer, ReleaseWindow, RELEASE_LAYOUT } from './release-timer';
+import { PDA_BOX_LAYOUT, PdaBox, PdaQueue } from './pda-box';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -185,15 +186,18 @@ export function mountParity(o: ParityOptions) {
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
 
   // ---- server records
-  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b)) subway.onRpc(b); };
+  // ---- the PDA message box: 81 8c with PDA set (the server's level-up advice), as client.dll shows it (./pda-box.ts)
+  const pdaBox = new PdaBox(host, new PdaQueue((id) => data.str(id)), layoutByRid(store, PDA_BOX_LAYOUT));
+
+  const onRpc = (b: Uint8Array) => { if (!pdaBox.onRpc(b) && !collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); }));
+  offs.push(hud.onViewChange(() => { pdaBox.win?.show(false); pdaBox.win = null; void pdaBox.sync(); subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); }));
 
   const api = {
-    subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin,
+    subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin, pdaBox,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
     market, marketWin, info, infoWin, playerInfo, release, releaseWin,
