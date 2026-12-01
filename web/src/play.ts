@@ -1569,13 +1569,19 @@ async function goHome() {
   const plan = homePlan(SN.districtOfMetr(net.metr ?? '')?.logical, net.feet);
   if (plan.go === 'none' || plan.go === 'stay') return { from, plan: plan.go };
   if (plan.go === 'trip') await hardlineTrip({ logical: plan.logical, hardline: plan.hardline });
-  net.feet = [...E2E_HOME]; nav.current = null; nav.vy = 0;
-  sendPosition(true);
-  // The nav around home loads after the move (ensureNav): the nav checks need it there (src/game/e2e-home.ts).
-  const navMs = await untilNavAt(() => !!nav.locate(E2E_HOME[0], E2E_HOME[1], E2E_HOME[2]), () => ensureNav(E2E_HOME));
-  await sleep(400);
-  log(`e2e: home at ${fmt(E2E_HOME)} (from ${from ? fmt(from as V3) : '?'}, ${plan.go}; nav there ${navMs === null ? 'not loaded' : `after ${navMs} ms`})`);
-  return { from, plan: plan.go, at: net.feet.map((v) => +v.toFixed(1)), navMs };
+  // Right after entering the world the missions' teleport follow (src/game/mission-mount.ts, 150 ms after the spawn's
+  // own view) can still put us back on the spawn: move, wait for the nav at home (it loads after the move, ensureNav;
+  // the nav checks need it, src/game/e2e-home.ts), and move again if we are not there.
+  let navMs: number | null = null, tries = 0;
+  const atHome = () => !!net.feet && Math.hypot(net.feet[0] - E2E_HOME[0], net.feet[2] - E2E_HOME[2]) < 1;
+  for (; tries < 3 && (tries === 0 || !atHome()); tries++) {
+    net.feet = [...E2E_HOME]; nav.current = null; nav.vy = 0;
+    sendPosition(true);
+    navMs = await untilNavAt(() => !!nav.locate(E2E_HOME[0], E2E_HOME[1], E2E_HOME[2]), () => ensureNav(E2E_HOME));
+    await sleep(400);
+  }
+  log(`e2e: home at ${fmt(net.feet as V3)} (from ${from ? fmt(from as V3) : '?'}, ${plan.go}; ${tries} move(s); nav there ${navMs === null ? 'not loaded' : `after ${navMs} ms`})`);
+  return { from, plan: plan.go, at: net.feet!.map((v) => +v.toFixed(1)), navMs, moves: tries };
 }
 
 /** [parity] The hardline e2e: stand at this district's nearest hardline's spot and use its booth (E): its menu opens. */

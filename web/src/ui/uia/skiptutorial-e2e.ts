@@ -46,6 +46,7 @@ export async function skipTutorialE2e(o: SkipTutorialE2eOptions) {
   const { hud, missions: ms, log } = o, data = hud.core.data, client = hud.core.client;
   const out: Record<string, unknown> = {};
   const skip = () => document.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Skip"]');
+  let tutorialMark = 0;
   const serverAfter = (mark: number, a: number, b: number) => client.rpcs.slice(mark).some((r) => r.src === 'self' && r.bytes[0] === a && r.bytes[1] === b);
   try {
     // 1. Into the Loading Area: die and reconstruct (81 4c -> 80 fd), as the parity e2e's release step.
@@ -57,16 +58,22 @@ export async function skipTutorialE2e(o: SkipTutorialE2eOptions) {
       await until(() => o.phase() === 'loadingArea', 'the Loading Area', 30000);
       await sleep(1500);
       // 2. The tutorial (81 00: TeleportHandler.EnterTutorial answers 81 07 and loads tutorial_v2).
+      // Hidden before the tutorial (the Loading Area's chat view); the tutorial's first 81 02 can come while its world
+      // still loads, so this is checked here, and at arrival Skip must match whether an 81 02 came.
+      out.hiddenInLoadingArea = !visible(skip()) && !ms.tutorialSkip;
+      tutorialMark = client.rpcs.length;
       client.rpc(new Uint8Array([0x81, 0x00]));
       await until(() => o.phase() === 'world' && o.district() === TUTORIAL, 'the tutorial world', 90000, 250);
     }
     out.inTutorial = o.district() === TUTORIAL;
     await sleep(1000);
-    out.hiddenBefore = !visible(skip()) && !ms.tutorialSkip;
+    const early = serverAfter(tutorialMark, 0x81, 0x02);
+    out.onArrival = { toggledYet: early, visible: visible(skip()) };
+    out.hiddenBefore = out.hiddenInLoadingArea !== false && (early ? ms.tutorialSkip : !visible(skip()) && !ms.tutorialSkip);
     // 3. Move and turn until the first panel reveal (81 02); the camera goal opens about 26 s in.
     const mark = client.rpcs.length;
     let d = 40;
-    await until(() => { o.nudge(d); d = -d; return serverAfter(mark, 0x81, 0x02) && ms.tutorialSkip; }, 'the first 81 02 (panel reveal)', 90000, 1500);
+    await until(() => { if (ms.tutorialSkip) return true; o.nudge(d); d = -d; return serverAfter(mark, 0x81, 0x02) && ms.tutorialSkip; }, 'the first 81 02 (panel reveal)', 90000, 1500);
     await sleep(500);
     const btn = skip();
     const label = data.str(SKIP_TUTORIAL.button) ?? 'Skip Tutorial';
