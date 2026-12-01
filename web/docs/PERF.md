@@ -2116,3 +2116,32 @@ waypoints 15–30 m ahead set through `mxoMissions.state`, the camera swaying ±
   the same values. The cost was in moving, which is how missions are played.
 - **What a player sees:** the same markers in the same places (screenshots of both modes match: diamond, glow, label
   and its distance); `tests/marker-canvas.test.ts` covers the redraw check.
+
+## HUD round 5: the floating combat numbers (2026-11-30)
+
+**Found on the way: the numbers weren't shown in game.** `CombatHud` puts its overlay (the floating damage, heal and
+XP numbers) in `#ui`; since the `.uia` HUD is built after control (Laptop load, step 1) it empties `#ui` after the
+combat mount, so the overlay was detached (`mxoPlay.combat.ui.root.isConnected === false`) and every number went
+nowhere. The log, round, buff and action panels survived because they had already moved into the HUD's frames, and
+the HUD preview (`hud.html?e2e=readability`) still showed the numbers, so it went unnoticed. **Fixed:** the overlay goes
+back on the page (on `body`, outside the HUD's zoom: the numbers are placed in the game canvas's CSS pixels) when it
+has numbers to show. Also: a timed buff's countdown is written only when its text changes (the same text every frame
+replaced the text node).
+
+**Tried, not kept: the numbers drawn into a canvas** (as the nameplates and mission markers, HUD rounds 1 and 4: each
+number a sprite drawn once at its largest, scaled and faded per frame). Same page, alternating 8 s blocks, a synthetic
+fight (a number every 150 ms on five on-screen NPCs, ~9 at once; page slowed 4x, Mara; ms per frame, medians; the
+machine was at 84–100% load throughout):
+
+| Round | Layerize, DOM → canvas | Style | Commit | `requestAnimationFrame` JS | Busy |
+|---|---:|---:|---:|---:|---:|
+| 1 | 11.54 → 2.96 | 2.40 → 0.66 | 7.00 → 8.38 | 39.4 → 36.7 | 114.7 → 104.5 |
+| 2 | 9.98 → 3.78 | 2.04 → 0.78 | 4.73 → 7.80 | 32.4 → 38.3 | 87.3 → 102.8 |
+| 3 (clearing only last frame's boxes) | 10.16 → 3.29 | 2.34 → 0.80 | 5.46 → 8.16 | 35.6 → 41.0 | 103.3 → 105.6 |
+| 4 (as 3, `desynchronized` context) | 9.93 → 2.69 | 2.28 → 0.98 | 5.35 → 6.42 | 35.2 → 48.9 | 105.8 → 136.4 |
+
+The canvas removes the layerization and style recalculation (−8 ms), but redrawing scaled, fading sprites every frame
+and handing the canvas over costs about as much again (commit +2–3 ms, the frame's JavaScript +3–6 ms, paint +1–2 ms),
+so the main thread isn't less busy. Unlike nameplates and markers, which stand still or move together, every number
+changes size and opacity every frame of its 1.4 s. Kept as DOM numbers (composited transforms and opacity); the
+canvas version is on branch `opus/web-hud-5-canvas-tried` if a GPU-drawn version (the renderer's own quads) is wanted later.
