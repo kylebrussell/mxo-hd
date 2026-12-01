@@ -295,3 +295,70 @@ Inventory windows still draws on the page, with our own model loaded there.
 - **Not measured yet; browser QA wanted:** worker-mode load, standing and route with NPCs drawn; `avatarCheck` and the
   combat e2e's clip counts (`clips.played`, `noCharacter`); emotes; character select; and the pair against
   `&worker=0&noentities=static`.
+
+## Step 3b: doors, booths and props in the render worker (2026-11-30)
+
+With the render worker on, the doors, hardline booths and props now draw in the worker, and the page keeps the
+gameplay index. Combat FX and the nameplate occlusion test are step 3c.
+
+- **The page keeps the index** (`src/world/objects-remote.ts`). `ObjectsRemote` is an `ObjectIndex`: every static,
+  the server's object views and their states, the elevator data and the nav gate. Use, doors, the gate, elevators
+  and missions ask the page as before. Reading a sector's statics moved from `WorldObjects` into `ObjectIndex`
+  (`readSector`), so both read the same way.
+- **The worker draws.** `objectsInit` creates a `WorldObjects` and a `WorldProps` over the worker's own store. The
+  page forwards, in call order at the end of each task:
+  - each sector's statics;
+  - the object views' events (a slim copy of the entity, updated in place in the worker, because `WorldObjects`
+    re-reads it when it plans);
+  - the 08 creations' static ids, `clear` and `reset`.
+
+  Each worker frame runs `objects.update`. The props layer plans on its own timer there, as it did on the page.
+- **Back to the page with every 8th frame:** each shown static's model and clip state (`info()` joins it with the
+  page's view state, as `WorldObjects.info` did), the failures, and the props layer's numbers. The shown props
+  `[key, model, failure]` are sent only when that set changed (`WorldProps.version`).
+- **Props on the page** (`PropsRemote`, the same `PropsApi` as `WorldProps`): picks, use handlers and the candidates
+  come from the page's index and its gob catalog. Which props are drawn comes from the worker. `refresh` and
+  `playClip` are forwarded.
+- **Interfaces:** `WorldObjectsApi` (implemented by `WorldObjects` and `ObjectsRemote`) and `PropsApi` are what
+  play.ts, the backend and the e2e modules take.
+
+**Fixed with this, from step 3a:** in worker mode a clip's `.ana` events stopped after its first frame. The page
+dropped the listener when the worker answered "playing", which comes when the clip starts. Now the listener stays
+until the worker reports the clip's end (`avatarClipEnd`), another clip replaces it on that entity, or the entity
+stops or goes away. A caller's `onEnd` is now supported too. In the fight below, worker mode went from 1 clip event
+for 24 clips (and 16 for 115) to 59 for 26; the page path had 16 for 11 and 62 for 23. Damage matched in every run
+through combat's fallback timing, which is why only the new e2e showed it.
+
+### Checks: `?e2e=worker` (src/render/worker-e2e.ts)
+
+The generic world e2e (character select, `avatarCheck`, the indoor check with its doors and gate), plus:
+
+- **emote:** `/clap` through the HUD's chat line; our own view's emote block arrives and its clip plays on our
+  character.
+- **preview:** the Status window and the Inventory paper doll draw our character on the page (frames, model,
+  canvases).
+- **props:** props drawn near us.
+- **combat:** a fight, with its clip counts (requested, played, missing, without a character) and `.ana` events.
+
+It reports which backend drew, so `&worker=1` and `&worker=0` give the pair:
+`tools/perf-run.mjs --e2e worker --query worker=1`.
+
+Results at this branch (desktop, vsync; machine 96–100% loaded by other agents):
+
+| Check | `worker=1` | `worker=0` |
+|---|---|---|
+| Backend | worker | main |
+| Character select (both rows as avatars) | pass | pass |
+| `avatarCheck` | 27/27 | 26/26 |
+| Doors drawn open with their opening clip; gate blocks / passes | 2/2; 20 / 6 | 2/2; 20 / 6 |
+| Emote `/clap` (`stand_emote_clap` played on our character) | pass | pass |
+| Status / Inventory preview (frames drawn) | pass (15) / pass | pass (7) / pass |
+| Props drawn near us | 51 | 51 |
+| Fight: clips played / requested, missing, without a character; `.ana` events | 26/26, 0, 0; 59 | 11/11, 0, 0; 16 |
+| Overall | pass | pass |
+
+Tests: `tests/objects-remote.test.ts` covers forwarding in order, page-side queries and the gate, updates in place
+on the worker's entity copy, creations, clear/reset with the reset hooks, `info()` from both halves, props picks,
+handlers, drawn props, clips and refresh, and the backend's routing. `tests/worker-e2e.test.ts` covers the e2e's
+steps and failures. `tests/avatars-remote.test.ts` covers clip events after the start, ending, replacement and
+stop.
