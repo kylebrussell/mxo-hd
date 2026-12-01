@@ -799,8 +799,12 @@ namespace hds
 
             int place = Groups.AddTeamMember(team.Id, charId, HandleOf(invitee));
             if (place >= 0)
+            {
+                Groups.RemoveSeeker(charId);
+                Groups.RemoveSeeker(invite.InviterCharId);
                 Output.WriteDebugLog("[SOCIAL] " + HandleOf(invitee) + " accepted " + invite.InviterHandle +
                     "'s invite and joined mission team " + team.Id);
+            }
             // Two-person capture 09:40:44-45: the newcomer gets 80 8e and MissionTeamID, the others 70 03.
             Send(invitee, SocialPackets.TeamInfo(charId, team.Id, team.LeaderCharId, team.Name, team.Members.ToList()));
             SetOwnGroupIds(invitee, null, null, team.Id);
@@ -1998,11 +2002,11 @@ namespace hds
         /// <summary>
         /// Client 80 91 &lt;RemoveFromSeekerList&gt; &lt;ExtraDisciplines offset&gt; &lt;OrgsToWorkWith offset&gt;: the team
         /// window's Seek button puts the player on the list, or takes them off. The client says so itself; nothing goes
-        /// back.
+        /// back. Players already on a multi-member mission team or in the Loading Area are not kept on the seeker list.
         /// </summary>
         public static void ProcessSeekTeam(WorldClient client, byte[] rpcData)
         {
-            if (rpcData.Length < 1)
+            if (client?.playerData == null || client.playerInstance == null || rpcData.Length < 1)
             {
                 return;
             }
@@ -2015,28 +2019,71 @@ namespace hds
                 return;
             }
 
-            Groups.AddSeeker(SeekerOf(client));
+            if (client.playerData.DistrictIsLA() || Groups.IsOnMultiMemberTeam(charId))
+            {
+                Groups.RemoveSeeker(charId);
+                Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " cannot flag seeking while already teamed or in Loading Area");
+                return;
+            }
+
+            TeamSeeker seeker = SeekerOf(client);
+            if (rpcData.Length >= 5)
+            {
+                int extraOffset = (rpcData[1] | (rpcData[2] << 8)) - 2;
+                int orgsOffset = (rpcData[3] | (rpcData[4] << 8)) - 2;
+                if (extraOffset >= 0 && extraOffset + 2 <= rpcData.Length)
+                {
+                    int count = rpcData[extraOffset] | (rpcData[extraOffset + 1] << 8);
+                    for (int i = 0; i < count && extraOffset + 2 + i * 4 + 4 <= rpcData.Length && seeker.ExtraDisciplines.Count < SocialPackets.MaxSeekerExtraDisciplines; i++)
+                    {
+                        UInt32 abilityId = BitConverter.ToUInt32(rpcData, extraOffset + 2 + i * 4);
+                        if (abilityId != 0 && abilityId != SocialGroups.AnyDisciplineSentinel && !seeker.ExtraDisciplines.Contains(abilityId))
+                        {
+                            seeker.ExtraDisciplines.Add(abilityId);
+                        }
+                    }
+                }
+
+                if (orgsOffset >= 0 && orgsOffset + 2 <= rpcData.Length)
+                {
+                    int count = rpcData[orgsOffset] | (rpcData[orgsOffset + 1] << 8);
+                    for (int i = 0; i < count && orgsOffset + 2 + i < rpcData.Length; i++)
+                    {
+                        byte orgId = rpcData[orgsOffset + 2 + i];
+                        if (orgId != SocialGroups.AnyOrgSentinel && !seeker.OrgsToWorkWith.Contains(orgId))
+                        {
+                            seeker.OrgsToWorkWith.Add(orgId);
+                        }
+                    }
+                }
+            }
+
+            Groups.AddSeeker(seeker);
             Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " is looking for a team");
         }
 
-        internal static TeamSeeker SeekerOf(WorldClient client) => new TeamSeeker
+        internal static TeamSeeker SeekerOf(WorldClient client, List<UInt32> extraDisciplines = null, List<byte> orgsToWorkWith = null) => new TeamSeeker
         {
             CharId = client.playerData.getCharID(),
             Handle = HandleOf(client),
             Level = client.playerInstance.Level.getValue()[0],
             Org = client.playerInstance.OrganizationID.getValue()[0],
             FactionId = FactionIdOf(client),
-            BestDiscipline = NumericalUtils.ByteArrayToUint32(client.playerInstance.TitleAbility.getValue(), 1)
+            BestDiscipline = NumericalUtils.ByteArrayToUint32(client.playerInstance.TitleAbility.getValue(), 1),
+            ExtraDisciplines = extraDisciplines != null ? new List<UInt32>(extraDisciplines) : new List<UInt32>(),
+            OrgsToWorkWith = orgsToWorkWith != null ? new List<byte>(orgsToWorkWith) : new List<byte>()
         };
 
         /// <summary>
         /// Client 80 92 &lt;MinLevel&gt; &lt;MaxLevel&gt; &lt;MyFactionOnly&gt; &lt;DesiredDisciplines offset&gt;
         /// &lt;OrgsToWorkWith offset&gt; (the Find Team Members window): answered with 80 93, the seekers that pass. Each
         /// array is a u16 count then its elements, u32 ability ids and u8 organisations.
+        /// Refreshes live level/org/faction/discipline, filters out offline/LA/teamed/ignored seekers, and populates
+        /// InYourFaction (+0x26, Image_Faction visibility) and ExtraDisciplines (+0x2b..+0x3e).
         /// </summary>
         public static void ProcessFindSeekers(WorldClient client, byte[] rpcData)
         {
-            if (rpcData.Length < 7)
+            if (client?.playerData == null || client.playerInstance == null || rpcData.Length < 7)
             {
                 return;
             }
@@ -2068,8 +2115,48 @@ namespace hds
                 }
             }
 
-            List<SocialPackets.Seeker> found = Groups.FindSeekers(client.playerData.getCharID(), search)
-                .Select(s => new SocialPackets.Seeker {CharId = s.CharId, Handle = s.Handle, Level = s.Level, BestDiscipline = s.BestDiscipline})
+            UInt32 searcherCharId = client.playerData.getCharID();
+            List<TeamSeeker> liveCandidates = new List<TeamSeeker>();
+            foreach (TeamSeeker candidate in Groups.SnapshotSeekers())
+            {
+                if (candidate == null || candidate.CharId == searcherCharId)
+                {
+                    continue;
+                }
+
+                if (Groups.IsOnMultiMemberTeam(candidate.CharId))
+                {
+                    Groups.RemoveSeeker(candidate.CharId);
+                    continue;
+                }
+
+                WorldClient live = FindOnlineByCharId(candidate.CharId);
+                if (live == null || live.playerData == null || !live.playerData.getOnWorld() ||
+                    live.playerData.DistrictIsLA() || live.playerInstance == null)
+                {
+                    continue;
+                }
+
+                if (IgnoreFilter.Ignores(live, client) || IgnoreFilter.Ignores(client, live))
+                {
+                    continue;
+                }
+
+                liveCandidates.Add(SeekerOf(live, candidate.ExtraDisciplines, candidate.OrgsToWorkWith));
+            }
+
+            List<SocialPackets.Seeker> found = SocialGroups.FilterSeekers(liveCandidates, searcherCharId, search)
+                .Select(s => new SocialPackets.Seeker
+                {
+                    CharId = s.CharId,
+                    Handle = s.Handle,
+                    Level = s.Level,
+                    InYourFaction = search.FactionId != 0 && s.FactionId == search.FactionId,
+                    BestDiscipline = s.BestDiscipline,
+                    ExtraDisciplines = s.ExtraDisciplines != null
+                        ? s.ExtraDisciplines.Take(SocialPackets.MaxSeekerExtraDisciplines).ToArray()
+                        : Array.Empty<UInt32>()
+                })
                 .ToList();
             Send(client, SocialPackets.SeekerResults(found));
             Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " searched for team members: " + found.Count);

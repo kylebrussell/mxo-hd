@@ -499,18 +499,25 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
-        /// <summary>One player in a team search result (80 93): 63 bytes, read by 0x620dad30.</summary>
+        /// <summary>Maximum number of extra disciplines carried per 80 93 entry (client.dll 0x620dae45..0x620dae89).</summary>
+        public const int MaxSeekerExtraDisciplines = 5;
+
+        /// <summary>One player in a team search result (80 93): 63 bytes, read by client.dll 0x620dad30.</summary>
         public struct Seeker
         {
             public UInt32 CharId;
             public string Handle;
             public byte Level;
+            /// <summary>Byte +0x26: non-zero keeps Image_Faction visible in ViewMissionTeamFind (0x620dafb6); 0 hides it.</summary>
+            public bool InYourFaction;
             public UInt32 BestDiscipline;
+            /// <summary>Up to 5 extra discipline ability IDs at +0x2b..+0x3e (parsed at 0x620dae45..0x620dae89).</summary>
+            public UInt32[] ExtraDisciplines;
         }
 
         /// <summary>80 93 04 00 &lt;count u16&gt; then per player 00 &lt;charId&gt; &lt;handle, 32 bytes&gt; &lt;level u8&gt;
-        /// &lt;flag u8&gt; &lt;best discipline ability u32&gt; &lt;5 x u32&gt;. A count of 0 shows "No matching players could be
-        /// found!". The flag and the five u32s aren't shown; they go as 0.</summary>
+        /// &lt;inYourFaction u8&gt; &lt;best discipline ability u32&gt; &lt;5 x u32 extra disciplines&gt;.
+        /// A count of 0 displays string 0xb2000019 ("No matching players could be found!").</summary>
         public static byte[] SeekerResults(IList<Seeker> seekers)
         {
             PacketContent pak = new PacketContent();
@@ -523,9 +530,14 @@ namespace hds
                 pak.AddUint32(seeker.CharId, 1);
                 pak.AddByteArray(FixedString(seeker.Handle, 32));
                 pak.AddByte(seeker.Level);
-                pak.AddByte(0x00);
+                pak.AddByte(seeker.InYourFaction ? (byte) 1 : (byte) 0);
                 pak.AddUint32(seeker.BestDiscipline, 1);
-                pak.AddByteArray(new byte[20]);
+                UInt32[] extras = seeker.ExtraDisciplines;
+                for (int i = 0; i < MaxSeekerExtraDisciplines; i++)
+                {
+                    UInt32 extra = (extras != null && i < extras.Length) ? extras[i] : 0u;
+                    pak.AddUint32(extra, 1);
+                }
             }
 
             return pak.ReturnFinalPacket();
