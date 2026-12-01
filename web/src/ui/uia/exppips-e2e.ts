@@ -2,7 +2,7 @@
  * play.html?e2e=exppips: the player window's experience pips, thin bar and tooltip follow client.dll's rule
  * (./player-experience.ts). In the world: the lit Exp_1..Exp_10, the bar's fill and the tooltips on the level label,
  * the bar and the pips must match expDisplay() of the character's total, with at least one pip lit (the first pip is
- * lit from a level's first point). With dev commands (MXO_DEV_COMMANDS=1) it then adds four tenths of the current
+ * lit from a level's first point). With dev commands (MXO_DEV_COMMANDS=1) it then adds 4.37 tenths of the current
  * level with `?addexp` and checks again; the expected pips come from the server's new total, so the run repeats on
  * one database.
  */
@@ -51,9 +51,9 @@ export async function expPipsE2e(o: ExpPipsE2eOptions) {
     await sleep(500);
     const first = read();
     out.first = first;
-    // dev commands: four tenths more of the current level, through the server's normal experience path
+    // dev commands: 4.37 tenths more of the current level (four more pips and a part-filled bar), through the server's normal experience path
     const level = levelForExp(first.exp), step = (expTotal(level + 1) - expTotal(level)) / 10;
-    const add = Math.ceil(step * 4);
+    const add = Math.ceil(step * 4.37);
     const chat0 = st.chat.length;
     o.hud.core.send.chat(`?addexp ${add}`);
     const moved = await until(() => st.exp !== first.exp, 'the new experience total', 6000).then(() => true).catch(() => false);
