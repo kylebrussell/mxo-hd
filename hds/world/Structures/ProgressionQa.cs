@@ -14,7 +14,7 @@ namespace hds
     /// </summary>
     public static class ProgressionQa
     {
-        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] | killshare [npc level] | unsync | lock | panel | info <amount>";
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] [rank 1-3] | killshare [npc level] [rank 1-3] | unsync | lock | panel | info <amount>";
 
         /// <summary>
         /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
@@ -109,33 +109,29 @@ namespace hds
                     return true;
 
                 case "kill":
-                    int npcLevel = level;
-                    if (words.Length > 3 || (words.Length == 3 &&
-                        (!int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out npcLevel) || npcLevel < 1 || npcLevel > 255)))
+                    if (!TryKillArguments(words, level, out int npcLevel, out byte rank))
                     {
                         break;
                     }
-                    uint killGain = KillExperience.ForKill(npcLevel, level);
-                    Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " kill npc level " + npcLevel + " gain " + killGain);
+                    uint killGain = KillExperience.ForKill(npcLevel, level, KillExperience.RankMultiplier(rank));
+                    Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " kill npc level " + npcLevel + " rank " + rank + " gain " + killGain);
                     PlayerRewards.GrantExperience(client, killGain);
-                    Notice(client, "Kill XP for a level " + npcLevel + " weakling at level " + level + ": " + killGain + ".");
+                    Notice(client, "Kill XP for a level " + npcLevel + " " + RankName(rank) + " at level " + level + ": " + killGain + ".");
                     return true;
 
                 case "killshare":
                     // A kill where this player dealt all the damage, paid through the real team-share path: teammates in
                     // range of this player get their split of the group bonus, exactly as for an open-world NPC here.
-                    int shareLevel = level;
-                    if (words.Length > 3 || (words.Length == 3 &&
-                        (!int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out shareLevel) || shareLevel < 1 || shareLevel > 255)))
+                    if (!TryKillArguments(words, level, out int shareLevel, out byte shareRank))
                     {
                         break;
                     }
                     double hx = 0, hy = 0, hz = 0;
                     NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref hx, ref hy, ref hz);
                     var awards = KillShares.Pay(client, new Dictionary<uint, long> { [data.getCharID()] = 1 }, shareLevel,
-                        data.getDistrictId(), hx, hy, hz);
+                        data.getDistrictId(), hx, hy, hz, KillExperience.RankMultiplier(shareRank));
                     Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " killshare npc level " + shareLevel + " paid " + KillShares.Describe(awards));
-                    Notice(client, "Kill share for a level " + shareLevel + " weakling: " + KillShares.Describe(awards) + ".");
+                    Notice(client, "Kill share for a level " + shareLevel + " " + RankName(shareRank) + ": " + KillShares.Describe(awards) + ".");
                     return true;
 
                 case "unsync":
@@ -178,6 +174,19 @@ namespace hds
             Notice(client, "Usage: " + Usage);
             return true;
         }
+
+        /// <summary>[npc level] [rank]: the NPC level defaults to the player's, the wire NPCRank to 3 (weakling).</summary>
+        public static bool TryKillArguments(string[] words, int level, out int npcLevel, out byte rank)
+        {
+            npcLevel = level;
+            rank = 3;
+            if (words.Length > 4) return false;
+            if (words.Length > 2 && (!int.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out npcLevel) || npcLevel < 1 || npcLevel > 255))
+                return false;
+            return words.Length < 4 || byte.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out rank) && rank >= 1 && rank <= 3;
+        }
+
+        public static string RankName(byte rank) => rank == 1 ? "boss" : rank == 2 ? "tough" : "weakling";
 
         private static void Notice(WorldClient client, string text)
         {

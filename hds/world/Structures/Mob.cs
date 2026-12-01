@@ -9,6 +9,11 @@ namespace hds
     public class Mob
     {
         public byte? CapturedStealthAwareness { get; set; }
+        /// <summary>
+        /// NPCRank from the retail spawn this NPC came from (mob_parsed.csv column 17): 1 boss, 2 tough, 3 weakling
+        /// (Chopper Runner 3, Chopper Jumper 2, A.S.P. Major and Special Agent 1 in every capture). 0 when unknown.
+        /// </summary>
+        public byte CapturedRank { get; set; }
         private ulong entityID;
         private ushort mobID;       
         private ushort district;
@@ -649,7 +654,7 @@ namespace hds
             themob.Health.setValue(getHealthC());
             themob.MaxHealth.setValue(getHealthM());
             themob.Level.setValue(getLevel());
-            themob.NPCRank.setValue(1);
+            themob.NPCRank.setValue(CapturedRank != 0 ? CapturedRank : (byte)1);
             themob.RSIDescription.setValue(StringUtils.hexStringToBytes(getRsiHex()));
             themob.MoreInfoID.setValue(StringUtils.hexStringToBytes(getRsiHex())); // ToDo: Make dynamic
             themob.StopFollowActiveTracker.setValue(0x01);

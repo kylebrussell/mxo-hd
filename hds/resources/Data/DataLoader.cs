@@ -364,6 +364,8 @@ namespace hds
                         {
                             theMob.setWeapon(weaponGoid);
                         }
+                        if (data.Length > 17 && byte.TryParse(data[17], out byte rank) && rank >= 1 && rank <= 3)
+                            theMob.CapturedRank = rank; // NPCRank: experience.ComputeExperience's rank
                         if (data.Length > 21 && byte.TryParse(data[21], out byte awareness))
                             theMob.CapturedStealthAwareness = awareness;
                         theMob.CapturedEvasion = NpcEvasion.FromSpawnRow(data, theMob);

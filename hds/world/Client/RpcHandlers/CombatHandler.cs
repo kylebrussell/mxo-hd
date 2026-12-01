@@ -1118,10 +1118,11 @@ namespace hds
         private static uint RewardNpcDefeatCore(WorldClient attacker, Mob mob,WorldClient missionOwner,out NpcLootCache.Corpse dropped)
         {
             // Award experience
-            // Retail's formula (KillExperience); every NPC counts as a weakling, the rank isn't in our NPC data
+            // Retail's formula (KillExperience), by the NPC's captured NPCRank (weakling when unknown)
             UInt16 mobLevel = mob.getLevel();
             byte[] killerLevel = attacker.playerInstance.Level.getValue();
-            UInt32 expGained = KillExperience.ForKill(mobLevel, killerLevel != null && killerLevel.Length > 0 ? killerLevel[0] : 1);
+            UInt32 expGained = KillExperience.ForKill(mobLevel, killerLevel != null && killerLevel.Length > 0 ? killerLevel[0] : 1,
+                KillExperience.RankMultiplier(mob.CapturedRank));
             // Retail gave no XP or info for the tutorial's fights: its only XP is the 501 from its script
             bool inTutorial = TutorialMission.Of(attacker) != null;
             bool ownedMission=ReferenceEquals(missionOwner,attacker);

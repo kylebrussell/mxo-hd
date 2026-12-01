@@ -18,6 +18,27 @@ namespace hds
         public const int WeaklingMultiplier = 67;
         public const int ToughMultiplier = 135;
 
+        /// <summary>
+        /// BossKillMultiplier was a console variable and no captured kill of a rank 1 NPC survives. OURS: a boss pays at least
+        /// what a tough NPC does, so it takes the tough multiplier rather than an invented larger one.
+        /// </summary>
+        public const int BossMultiplier = ToughMultiplier;
+
+        /// <summary>
+        /// The multiplier for an NPC's wire NPCRank: 1 boss, 2 tough, 3 weakling. Unknown ranks (0, mission NPCs without a
+        /// captured spawn) count as weaklings, as ComputeExperience does when NPCRank is None. Captured: Chopper Runners (3)
+        /// paid 67-based kills, and a level 1 Chopper Jumper (2) at level 2 is 675, the captured 135 x 5.
+        /// </summary>
+        public static int RankMultiplier(byte npcRank)
+        {
+            switch (npcRank)
+            {
+                case 1: return BossMultiplier;
+                case 2: return ToughMultiplier;
+                default: return WeaklingMultiplier;
+            }
+        }
+
         /// <summary>consolevar.XPConstantMultiplier and XPKnob (client defaults, as in PlayerProgression).</summary>
         public const double XPConstantMultiplier = 5, XPKnob = 1;
 
