@@ -63,11 +63,17 @@ public static partial class Scenarios
         leader.SendRpc("78 01 01 00 00 00 01");
         await leader.WaitForRpcAsync($"79 01 01 00 00 00 {Le(leader.CharId)} 01");
         await leader.WaitForRpcAsync("80 e4 e7 03 00 00");
+        int next7cBefore = next.Received("7c").Count, peer7cBefore = peer.Received("7c").Count;
         leader.SendRpc("71 02");
         await next.WaitForRpcAsync(left);
         await next.WaitForRpcAsync(promoted);
-        await WaitForFactionLeaderAsync(next, next.CharId, 501);
-        await WaitForFactionLeaderAsync(peer, next.CharId, 501);
+        string factionCaptain = $"7e {Le(CaptainTransferCrew)} {Le(next.CharId)}";
+        var nextCaptainUpdate = await next.WaitForRpcAsync(factionCaptain);
+        var peerCaptainUpdate = await peer.WaitForRpcAsync(factionCaptain);
+        Check.Equal(42, nextCaptainUpdate.Bytes.Length, "Successor receives incremental 7e faction captain update");
+        Check.Equal(42, peerCaptainUpdate.Bytes.Length, "Peer faction crew receives incremental 7e faction captain update");
+        Check.Equal(next7cBefore, next.Received("7c").Count, "Successor does not receive redundant 7c mode 1/2 on crew leave");
+        Check.Equal(peer7cBefore, peer.Received("7c").Count, "Peer faction crew does not receive redundant 7c mode 1/2 on crew leave");
         await AssertMasterAsync(next, 501);
         Check.Equal(1L, await db.LongAsync($"SELECT COUNT(*) FROM characters WHERE charId={leader.CharId} AND crewId=0 AND factionId=0"),
             "The leaver becomes unaffiliated on commit");

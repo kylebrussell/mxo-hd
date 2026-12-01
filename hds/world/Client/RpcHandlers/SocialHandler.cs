@@ -1059,13 +1059,28 @@ namespace hds
                 List<WorldClient> faction = OnlineWhere(c => FactionIdOf(c) == result.FactionId);
                 if (result.Archived)
                     SendToAll(faction, SocialPackets.FactionCrewRemoved(crewId));
+                else if (result.Successor is CrewMember successor)
+                    NotifyFactionCrewCaptainChanged(crewId, successor.charId, successor.handle,
+                        FindOnlineByCharId(successor.charId) != null, faction);
                 else if (result.FactionLeaderChanged)
                     foreach (WorldClient member in faction) SendFactionInfo(member, result.FactionId);
-                else if (result.Successor is CrewMember successor)
-                    SendToAll(faction.Where(c => CrewIdOf(c) != crewId),
-                        SocialPackets.FactionCrewCaptain(crewId, successor.charId, successor.handle, FindOnlineByCharId(successor.charId) != null));
             }
             Output.WriteDebugLog($"[SOCIAL] {HandleOf(client)} left crew {crewId}");
+        }
+
+        /// <summary>
+        /// Broadcasts incremental RPC 7e (FactionCrewCaptain, client.dll 0x621ba500 -> 0x621ba470) to every online
+        /// faction member, including the affected crew itself. Stock 75 02 (CrewManager::SetLeader, 0x621a9a40) never
+        /// touches FactionManager or ViewFaction, while 7e updates the crew's captain handle/id/online flag, replaces
+        /// its single row in ViewFaction -> More (0x620b2a00 + 0x620b2bd0) without re-printing "&lt;crew&gt; has joined
+        /// the faction." or duplicating rows (unlike re-sending 7c mode 2), and calls ViewFaction::Refresh (0x620b0b30)
+        /// to update the "Leader:" label and bank/leader controls live.
+        /// </summary>
+        internal static void NotifyFactionCrewCaptainChanged(
+            uint crewId, uint captainCharId, string captainHandle, bool captainOnline, IEnumerable<WorldClient> factionMembers)
+        {
+            byte[] inFaction = SocialPackets.FactionCrewCaptain(crewId, captainCharId, captainHandle, captainOnline);
+            SendToAll(factionMembers, inFaction);
         }
 
         private static void RefuseCrewLeave(WorldClient client, uint crewId, string message)
@@ -1512,8 +1527,8 @@ namespace hds
 
                     if (factionId != 0)
                     {
-                        byte[] inFaction = SocialPackets.FactionCrewCaptain(crewId, target, next.handle, FindOnlineByCharId(target) != null);
-                        SendToAll(OnlineWhere(c => FactionIdOf(c) == factionId && CrewIdOf(c) != crewId), inFaction);
+                        NotifyFactionCrewCaptainChanged(crewId, target, next.handle,
+                            FindOnlineByCharId(target) != null, OnlineWhere(c => FactionIdOf(c) == factionId));
                     }
 
                     Output.WriteDebugLog("[SOCIAL] Crew " + crewId + " is now led by " + next.handle);

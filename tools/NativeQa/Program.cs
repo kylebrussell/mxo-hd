@@ -521,6 +521,8 @@ try
                     result = await NativeQa.Modes.FactionJoinNoticeParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.GroupBankAuthorityParityMode && action == "group-bank-authority")
                     result = await NativeQa.Modes.GroupBankAuthorityParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.FactionCaptainSyncParityMode && action == "faction-captain-sync")
+                    result = await NativeQa.Modes.FactionCaptainSyncParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
