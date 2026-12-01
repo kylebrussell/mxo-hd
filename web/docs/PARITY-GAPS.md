@@ -78,4 +78,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 3 `/pvp` flag, `/stuck` | #1440 | merged: `?e2e=pvp` |
 | 4 collectors | #1455 | merged: `?e2e=parity&steps=collector` (Azuna) |
 | 5 mail | #1459 | merged: `?e2e=parity&steps=mail` (MailBot) |
-| 6 marketplace | `opus/web-parity-8` | open: `?e2e=parity&steps=market` |
+| 6 marketplace | #1467 | merged: `?e2e=parity&steps=market` |
+| 7 moods | `opus/web-parity-10` | open: `?e2e=social&steps=peer,mood` |

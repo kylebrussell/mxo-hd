@@ -87,6 +87,10 @@ export function mountSocial(o: SocialOptions) {
 
   // ---- emotes
   const player = new EmotePlayer({ store: store(), str: (id) => data.str(id), avatars: o.avatars, selfId: o.selfId, world: o.world, log: o.log });
+  // [moods] A player already in a mood when we see them: the Object12 Demeanor creation attribute.
+  const onCreation = (e: { view: number; attrs: Record<string, string> }) => { const d = hexAttrUint(e.attrs.Demeanor); if (d !== undefined) player.onDemeanor(e.view, d); };
+  for (const c of client.creations) if (c.src === 'self') onCreation(c);
+  offs.push(client.on((e) => { if (e.t === 'creation' && e.src === 'self') onCreation(e); }));
   offs.push(() => player.destroy());
   const targetEntity = () => { const t = state.target; return t != null ? state.entities.get(t) ?? null : null; };
   function emote(id: number, paired: boolean) {
@@ -106,6 +110,7 @@ export function mountSocial(o: SocialOptions) {
     selfName: () => state.self.name || 'You', position: o.position,
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, jackOut: o.jackOut, logout: o.logout,
+    level: () => state.self.level,
   };
   const onLine = (text: string) => runCommand(text, cmd);
   hud.core.commands.unshift(onLine);

@@ -8,11 +8,12 @@ import { parseAnimTable } from '../../formats/animtbl';
 import type { ViewParse } from '../../net/views';
 import type { Hud } from '../index';
 import { EMOTES, PAIRED_EMOTES, clipForEmote, commandWord, emoteClipCoverage, emoteOfAction } from './emotes';
+import { DEMEANORS, demeanorOfStance } from './moods';
 
 /** animations.tbl (resource/Characters/animations.tbl), the same rid the combat module reads. */
 export const ANIMATIONS_TBL = 0x2400002d;
 
-export interface EmoteAvatars { character(id: number): { play(name: string, o?: { fade?: number; loop?: boolean }): Promise<boolean> } | undefined }
+export interface EmoteAvatars { character(id: number): { play(name: string, o?: { fade?: number; loop?: boolean }): Promise<boolean>; setDemeanor?(name: string | null): Promise<{ idle: string; walk: string } | null> } | undefined }
 export interface ParsedSource { parsed: Set<(r: ViewParse, list: Uint8Array) => void> }
 
 export interface PlayedEmote { at: number; view: number; action: number; emoteId?: number; name?: string; clip?: string; played: boolean; kind: number }
@@ -20,6 +21,9 @@ export interface PlayedEmote { at: number; view: number; action: number; emoteId
 export class EmotePlayer {
   names = new Map<string, string>();
   readonly played: PlayedEmote[] = [];
+  /** [moods] Each view's demeanor as the server last gave it (02 00 01 01 00 <d> on yours, <view> 01 01 00 <d>), and what the avatar shows. */
+  readonly demeanors = new Map<number, number>();
+  readonly moodLog: { at: number; view: number; demeanor: number; idle?: string }[] = [];
   private offs: (() => void)[] = [];
   ready: Promise<void>;
   constructor(private o: { store?: AssetStore; str(id: number): string | undefined; avatars(): EmoteAvatars | undefined; selfId: number; world: ParsedSource; log?(s: string): void }) {
@@ -34,6 +38,26 @@ export class EmotePlayer {
   }
   destroy() { for (const f of this.offs) f(); }
 
+  /** Views whose avatar wasn't loaded when their demeanor came: tried again on each parsed list. */
+  private pendingMood = new Set<number>();
+  private applyMood(view: number, rec?: (typeof this.moodLog)[number]) {
+    const c = this.o.avatars()?.character(view === 2 ? this.o.selfId : view);
+    if (!c?.setDemeanor) { this.pendingMood.add(view); return; }
+    this.pendingMood.delete(view);
+    const d = this.demeanors.get(view) ?? 0;
+    void c.setDemeanor(DEMEANORS[d] ?? null).then((x) => { if (x && rec) rec.idle = x.idle; });
+  }
+  /** A demeanor from a view update, or a player's Demeanor creation attribute (a late joiner sees the mood). */
+  onDemeanor(view: number, d: number) {
+    if (this.demeanors.get(view) === d) return;
+    this.demeanors.set(view, d);
+    const rec: (typeof this.moodLog)[number] = { at: performance.now(), view, demeanor: d };
+    this.moodLog.push(rec);
+    if (this.moodLog.length > 100) this.moodLog.shift();
+    this.applyMood(view, rec);
+    this.o.log?.(`mood of view ${view}: ${DEMEANORS[d] ?? d}`);
+  }
+
   /** The clip an emote command plays (by its string id). */
   clipOf(emoteId: number): string | undefined {
     const s = this.o.str(emoteId);
@@ -42,7 +66,10 @@ export class EmotePlayer {
   coverage() { return emoteClipCoverage(this.o.str, this.names); }
 
   private onParsed(r: ViewParse) {
+    for (const v of [...this.pendingMood]) this.applyMood(v);
     for (const e of r.events) {
+      // [moods] The state part's flag-0x01 field carries the demeanor (not with a death pose's 0x10 block).
+      if (e.type === 'update' && e.state && e.state.stance !== undefined && !e.state.b10) this.onDemeanor(e.view, demeanorOfStance(e.state.stance));
       if (e.type !== 'update' || !e.state?.block) continue;
       const b = e.state.block;
       if (b.action !== 0x25 || b.emote === undefined) continue;
