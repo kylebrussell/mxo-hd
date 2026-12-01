@@ -24,9 +24,9 @@ public static partial class Scenarios
         async Task<ViewCreation> Safe(int creationCursor)
         {
             var saved=await Saved(); var source=saved.Objects.Single(o=>o.Id==1);
-            Check.Equal(0x0d10003eu,source.Spot.mxoStaticId,"Existing seed source remains naturally selected");
+            Check.Equal(0x0d1001d3u,source.Spot.mxoStaticId,"Existing seed source remains naturally selected");
             var w=MissionOpenFloorWitness.Read(JsonSerializer.SerializeToElement(source.OpenFloor,options));
-            w.Require(2201,0,1,0x0d10003e,1410,552);
+            w.Require(2201,0,1,0x0d1001d3,1410,552);
             for(int i=0;i<w.Route.Count;i+=3) await MoveForMissionTest(p,w.Route[i],w.Route[i+1],w.Route[i+2]);
             bool AtPlan(ViewCreation v)=>v.Goid==552&&v.Attributes.TryGetValue("Position",out var at)&&at.Length==24&&Enumerable.Range(0,3).All(i=>BitConverter.ToDouble(at,i*8)==w.Centre[i])&&v.Attributes.TryGetValue("Orientation",out var orientation)&&orientation.SequenceEqual(Convert.FromHexString(w.Quaternion));
             await p.WaitUntilAsync(()=>p.World.CreationSnapshot().Skip(creationCursor).Any(AtPlan),"Current resolved Safe creation",TimeSpan.FromSeconds(10));

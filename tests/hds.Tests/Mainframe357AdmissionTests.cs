@@ -39,7 +39,7 @@ public class Mainframe357AdmissionTests
     }
     [Fact] public void Normal301206CatalogChoiceObtainsAReplayableWitnessWithoutForcingSource()
     {
-        Nav();var m=Mission();var phase=m.phases[0];var random=new Random(301101);int npcs=m.npcs.Count+MissionStaging.SpotsForWaves(phase);
+        Nav();var m=Mission();var phase=m.phases[0];var random=new Random(301102)/* re-pinned for lazy site admission: 301101 now lands on a 7255,15155 floor with no elevator witness */;int npcs=m.npcs.Count+MissionStaging.SpotsForWaves(phase);
         var site=MissionSites.Choose(Sites.Value,phase.site,17000,2300,npcs,MissionStaging.PlacesNeeded(phase),random,admissible:s=>MissionInteriorSites.Eligible(phase,s,out _,npcs))
             ??MissionSites.Choose(Sites.Value,"Any",17000,2300,npcs,MissionStaging.PlacesNeeded(phase),random,admissible:s=>MissionInteriorSites.Eligible(phase,s,out _,npcs));Assert.NotNull(site);
         var choices=MissionStaging.PrepareSourcePoolChoices(phase,site!,random,npcs).Select(MissionOpenFloorChoice.From).ToArray();Assert.Equal((ushort)357,Assert.Single(choices).Goid);

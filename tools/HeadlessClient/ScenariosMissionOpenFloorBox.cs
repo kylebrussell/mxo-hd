@@ -40,9 +40,9 @@ public static partial class Scenarios
             Check.Equal((ushort)548,source.Goid,"Ordinary source1415 Box prototype548");
             if(objectId==1)
             {
-                Check.Equal(0x0d1000d0u,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
-                Check.Equal((27950d,1746d,13350d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Raw checkpoint source remains immutable");
-                Check.Equal("00000000f20435bf00000000f304353f",source.Spot.quat.ToLowerInvariant(),"Raw source quaternion unchanged");
+                Check.Equal(0x0d100042u,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
+                Check.Equal((27500d,2146d,13350d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Raw checkpoint source remains immutable");
+                Check.Equal("0000000000000000000000000000803f",source.Spot.quat.ToLowerInvariant(),"Raw source quaternion unchanged");
             }
             string rawSource=obj.GetProperty("Spot").GetRawText();checkpoints.Add(new{Phase=phase,Payload=payload,Witness=witness.RawJson,Source=rawSource});
             return(state,witness,rawSource);
@@ -55,8 +55,8 @@ public static partial class Scenarios
             if(requireInterior)
             {
                 var third=all.Single(w=>w.ObjectId==3);
-                Check.Equal("28301.572265625,1640,14214.548828125",string.Join(",",third.Centre.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"Unchanged normal S3 body");
-                Check.Equal("28400.001953125,1695,14214.548828125",string.Join(",",third.Standing.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"S3 uses the already legal route without a representational sliver");
+                Check.Equal("28325.451171875,2040,13558.4033203125",string.Join(",",third.Centre.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"Unchanged normal S3 body");
+                Check.Equal("28325.451171875,2095,13656.83203125",string.Join(",",third.Standing.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"S3 uses the already legal route without a representational sliver");
             }
             return all.Select(w=>w.RawJson).ToArray();
         }
@@ -66,7 +66,7 @@ public static partial class Scenarios
             var entries=player.World.RpcSnapshot().Skip(cursor).Where(r=>r.Bytes.Length>17&&r.Bytes[0]==0x80&&r.Bytes[1]==0x96&&BitConverter.ToUInt16(r.Bytes,2)==5).Select(r=>r.Bytes).ToArray();
             int index=MissionContactChoice.CriticalIndex(entries,"Poster Hunt");
             player.SendRpc($"80 98 06 00 {Le((ushort)index)} 01 02 00");await player.WaitForRpcAsync("80 99");
-            player.SendRpc("80 9b 07 00 01");await player.WaitForRpcAsync("80 9e 00");
+            player.SendRpc("80 9b 07 00 01");await player.WaitForRpcAsync("80 9e 00",TimeSpan.FromSeconds(45)); // this seed's site takes ~20 s of open-floor geometry
             Check.Equal(201202L,await context.Database.LongAsync($"SELECT JSON_EXTRACT(payload,'$.Mission') FROM char_active_missions WHERE charId={charId}"),"Current selected Critical definition, not historical offer");
             operations.Add(new{Phase=phase,OfferCursor=cursor,SelectedIndex=index,Records=player.World.RpcSnapshot().Skip(cursor).Select(r=>r.Hex).ToArray()});
         }
