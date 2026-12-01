@@ -511,6 +511,30 @@ namespace hds
                 AbortSessionLocked(session, message, client, selfReason, selfStatus);
             }
         }
+
+        /// <summary>Cancels an active player-to-player trade if <paramref name="ignorer"/> just ignored their trade partner.</summary>
+        internal static bool AbortWithPartner(WorldClient ignorer, string ignoredHandle)
+        {
+            if (ignorer == null || string.IsNullOrEmpty(ignoredHandle) || System.Threading.Volatile.Read(ref activeSessionCount) == 0)
+            {
+                return false;
+            }
+            lock (TradeLock)
+            {
+                if (!Sessions.TryGetValue(ignorer, out TradeSession session))
+                {
+                    return false;
+                }
+                WorldClient partner = session.PartnerOf(ignorer);
+                if (partner == null || !string.Equals(NameOf(partner), ignoredHandle, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                AbortSessionLocked(session, "Trade cancelled: your partner cancelled the trade.",
+                    ignorer, $"Trade cancelled: you ignored {ignoredHandle}.", TradePackets.StatusCancelled);
+                return true;
+            }
+        }
     }
 
     public static class TradeRules
