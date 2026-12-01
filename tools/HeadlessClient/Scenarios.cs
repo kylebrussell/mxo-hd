@@ -541,6 +541,7 @@ public static partial class Scenarios
         new Scenario("machines-critical-next-five", MachinesCriticalNextFive, MachinesCriticalNextFiveFixture.Environment, Timeout: TimeSpan.FromMinutes(20)),
         new Scenario("machines-critical-after-201206", MachinesAfter201206, MachinesAfter201206Fixture.Environment, Timeout: TimeSpan.FromMinutes(20)),
         new Scenario("machines-critical-opening",MachinesCriticalOpening,new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201101"}),
+        new Scenario("session-release-relog", SessionRelease, new Dictionary<string,string>(StillNpcs)),
         new Scenario("mission-computer-hacker", MissionComputerHacker, new Dictionary<string,string>(StillNpcs)
             { ["MXO_DEV_COMMANDS"] = "1", ["MXO_MISSION_SITE_QA_SEED"] = "201101" }, Timeout: TimeSpan.FromMinutes(3)),
         new Scenario("poster-hunt-count", PosterHuntCount, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),

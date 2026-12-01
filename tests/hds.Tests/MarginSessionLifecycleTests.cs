@@ -237,4 +237,53 @@ public class MarginSessionLifecycleTests
         await writer;
         Assert.Equal(0, encryptErrors);
     }
+
+    [Fact]
+    public void ACleanlyEndedWorldSessionIsWaitedForInsteadOfRefused()
+    {
+        // 80 fe 00 stopped the world client; the view thread reaps it on its next pass (here after 300 ms).
+        var reapAt = DateTime.UtcNow.AddMilliseconds(300);
+        var margin = new MarginServer();
+        margin.SetActiveWorldCharacterCheckForTesting(id => id == 7070 && DateTime.UtcNow < reapAt);
+        margin.SetReleasingWorldCharacterCheckForTesting(id => id == 7070 && DateTime.UtcNow < reapAt);
+        var relog = new MarginClient(121);
+        margin.RegisterClient(relog);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(margin.TryClaimCharacter(relog, 7070));
+        Assert.InRange(clock.ElapsedMilliseconds, 200, MarginServer.ReleaseWaitMilliseconds);
+    }
+
+    [Fact]
+    public void ASilentWorldSessionIsRefusedAtOnceAndKeepsTheReap()
+    {
+        var margin = new MarginServer();
+        margin.SetActiveWorldCharacterCheckForTesting(id => id == 8080);
+        margin.SetReleasingWorldCharacterCheckForTesting(_ => false);
+        var relog = new MarginClient(131);
+        margin.RegisterClient(relog);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(margin.TryClaimCharacter(relog, 8080));
+        Assert.True(clock.ElapsedMilliseconds < 200);
+    }
+
+    [Fact]
+    public void AStuckCleanEndStillAnswersInUseAfterTheBoundedWait()
+    {
+        var margin = new MarginServer();
+        margin.SetActiveWorldCharacterCheckForTesting(id => id == 9090);
+        margin.SetReleasingWorldCharacterCheckForTesting(id => id == 9090);
+        var relog = new MarginClient(141);
+        margin.RegisterClient(relog);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(margin.TryClaimCharacter(relog, 9090));
+        Assert.InRange(clock.ElapsedMilliseconds, MarginServer.ReleaseWaitMilliseconds - 50, MarginServer.ReleaseWaitMilliseconds + 1000);
+    }
+
+    [Fact]
+    public void NativeModeIsKnownAndNeedsNoFixtureBeyondTheStand()
+    {
+        var plan = NativeQa.NativeQaModes.RequireKnown("session-release-relog").Plan;
+        Assert.Contains((ushort)2, plan.Abilities);
+        Assert.Contains(plan.ReadyMessages, line => line.Contains("no wait"));
+    }
 }

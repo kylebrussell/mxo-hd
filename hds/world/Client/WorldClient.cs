@@ -35,6 +35,8 @@ namespace hds
         internal (uint Last,long Generation,bool Claimed) IngressSnapshot
         {get {lock(LivenessSync)return(lastUsedTime,ingressGeneration,reapClaimed);}}
         private bool Terminal => terminal;
+        /// <summary>Stopped by a clean end of session (80 fe 00 quit), not by silence.</summary>
+        internal bool EndedCleanly { get { lock (LivenessSync) return explicitlyStopped; } }
         private bool NoteIngress()
         {
             lock(LivenessSync)

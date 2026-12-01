@@ -402,7 +402,7 @@ Measured by retrying select every second (`tools/session-explore.ts`):
 | Jack-out: 80 fc 02 … 80 fd, 80 fe 00, close | 30.17 s | 31.5 s after the close |
 | Closing the socket | — | 30.8 s |
 
-A proper jack-out does not release the character any sooner. `80 fe 00` sets the character offline in the database,
+**Superseded.** These measurements were taken before the server's 6ea9f0b05. A jack-out now releases the character at once, and so does a proxy `deselect`, `logout` or closed WebSocket, which now send the quit. See [SESSION-RELEASE.md](../../docs/SESSION-RELEASE.md). What follows was true when measured: a proper jack-out did not release the character any sooner. `80 fe 00` sets the character offline in the database,
 but the margin's in-use entry goes only when the world thread reaps the UDP endpoint after 30 s of silence.
 `TeleportHandler.processGameFinish` says so: "the endpoint may linger until normal reap". The mxo-hd
 character-creation doc records the same thing. A logout therefore costs the 30 s jack-out plus a 30 s wait before
@@ -502,7 +502,7 @@ After the fix:
 
 ## Server proposal
 
-**Release the character on a proper jack-out.**
+**Release the character on a proper jack-out.** Done: the server in 6ea9f0b05, and the proxy's clean close in [SESSION-RELEASE.md](../../docs/SESSION-RELEASE.md).
 - **What:** in `TeleportHandler.processGameFinish`, after `80 fe 00`, reap the client at once: mark it not alive
   (`client.Alive = false`) so `ViewVisibleThread` runs its cleanup on the next pass, which deletes its views for others,
   calls `SetOnlineStatus(0)` and `Store.margin.RemoveClientsByCharId`. Don't wait for 30 s of UDP silence.

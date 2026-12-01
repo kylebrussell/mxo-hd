@@ -234,8 +234,8 @@ public sealed class BrowserSession : IDisposable
             }
             case "deselect":
             {
-                // Back to character select: close this character's world and margin sessions, keep the login. The server
-                // releases the character when it reaps the silent UDP endpoint (30 s), as after any disconnect.
+                // Back to character select: quit the world session cleanly (80 fe 00, see StopWorld) and close it and the
+                // margin session, keeping the login. The server releases the character at once.
                 uint was = CharId;
                 StopWorld();
                 log($"[{Id}] deselected character {was}");
@@ -247,6 +247,7 @@ public sealed class BrowserSession : IDisposable
                 long received = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 byte[] record = WireFormat.FromHex(m.GetProperty("hex").GetString()!);
                 (world ?? throw new InvalidOperationException("no world session")).SendRpcs(record);
+                if (IsQuit(record)) quitSent = true;
                 if (record.Length >= 2 && record[0] == 0x80 && record[1] == 0xb9)
                 {
                     CastTrace.Enqueue((received, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Convert.ToHexString(record, 0, Math.Min(record.Length, 8))));
@@ -285,8 +286,38 @@ public sealed class BrowserSession : IDisposable
         pump = Task.Run(() => PumpAsync(w, "self", token));
         world.SendSessionRequest(charId);
         await margin.WaitForUdpSessionAsync(cancel);
+        worldUp = true;
+        quitSent = false;
         log($"[{Id}] world session up for char {charId}");
         await SendAsync(new { t = "udp", charId });
+    }
+
+    private bool worldUp, quitSent;
+
+    /// <summary>80 fe 00: the client's quit, the last world message of every retail session (docs/SESSION-RELEASE.md).</summary>
+    internal static bool IsQuit(byte[] record) => record.Length >= 3 && record[0] == 0x80 && record[1] == 0xfe && record[2] == 0x00;
+
+    /// <summary>
+    /// A browser that leaves (deselect, logout, a closed WebSocket) ends its world session the way the native client
+    /// ends one: it sends the quit, and the server releases the character at once instead of reaping a silent
+    /// endpoint after 30 s. The server answers 80 fd; a lost datagram is resent once.
+    /// </summary>
+    private static void QuitWorld(WorldSession w, Action<string> log)
+    {
+        int before = w.RpcSnapshot().Count;
+        bool Answered() => w.RpcSnapshot().Skip(before).Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xfd);
+        w.SendRpcs(new byte[] { 0x80, 0xfe, 0x00 });
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(attempt == 0 ? 800 : 700);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (Answered()) { log("quit answered"); return; }
+                Thread.Sleep(20);
+            }
+            if (attempt == 0) w.ResendLastRpcs();
+        }
+        log("quit not answered; the server will reap the silent session");
     }
 
     private void StopWorld()
@@ -296,6 +327,13 @@ public sealed class BrowserSession : IDisposable
         worldStop?.Dispose();
         worldStop = null;
         pump = null;
+        if (world != null && worldUp && !quitSent)
+        {
+            try { QuitWorld(world, text => log($"[{Id}] {text}")); }
+            catch (Exception e) { log($"[{Id}] quit failed: {e.Message}"); }
+        }
+        worldUp = false;
+        quitSent = false;
         world?.Dispose();
         world = null;
         margin?.Dispose();
