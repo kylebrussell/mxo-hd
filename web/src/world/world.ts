@@ -136,7 +136,7 @@ interface SectorState {
   ext: LayerState; int: LayerState; slod: LayerState;
   extWant: number; intWant: string | null; slodWant: boolean;
   /**
-   * docs/PERF.md frame round 9: the distance band (planBand) and plan epoch of this sector's last full plan, and its
+   * docs/PERF.md frame round 8: the distance band (planBand) and plan epoch of this sector's last full plan, and its
    * cluster's state then (-1 none, 0 not built, 1 active, 2 built and not active); plan() skips it while all hold and it is settled.
    */
   band?: [number, number]; planEpoch?: number; planCl?: number;
@@ -160,12 +160,15 @@ export interface WorldStats {
 }
 
 /**
- * docs/PERF.md frame round 9: a layer that needs nothing from a plan wanting `want`: no job in flight, nothing staged,
+ * docs/PERF.md frame round 8: a layer that needs nothing from a plan wanting `want`: no job in flight, nothing staged,
  * and it shows `want` (or nothing, when it wants nothing). planLayer returns at once for such a layer.
  */
 export function layerSettled(L: { pending?: unknown; staged?: unknown; shown?: { variant: string } }, want: string | null): boolean {
   return !L.pending && !L.staged && (want === null ? !L.shown : L.shown?.variant === want);
 }
+
+/** Exterior tier variants ('0', '1', …) without a string per sector per plan. */
+const TIER_NAMES = ['0', '1', '2', '3', '4', '5'];
 
 const TEX_BATCH = 12;
 /** Interior streaming cell (world units) and storey height, and the vertical window around the camera. */
@@ -456,7 +459,7 @@ export class World implements Drawable {
       s.d = d;
       const cl = hl ? this.clusterOfSector.get(s.info.index) : undefined;
       const clState = !cl ? -1 : !cl.g ? 0 : cl.active ? 1 : 2;
-      // docs/PERF.md frame round 9: a settled sector whose distance hasn't crossed a break since its last full plan
+      // docs/PERF.md frame round 8: a settled sector whose distance hasn't crossed a break since its last full plan
       // would plan the same wants, which it already shows: nothing to do (planLayer would return at once). Interiors
       // follow the camera's cell, so a sector within their reach is always planned.
       if (skip && s.planEpoch === epoch && s.intWant === null && s.band && d > s.band[0] && d < s.band[1] && s.planCl === clState && this.settled(s)) { skipped++; continue; }
@@ -472,7 +475,7 @@ export class World implements Drawable {
     this.planStats.plans++; this.planStats.skipped += skipped; this.planStats.sectors += this.sectors.length;
   }
 
-  /** docs/PERF.md frame round 9: false plans every sector every time (before that round); a test switch for A/B. */
+  /** docs/PERF.md frame round 8: false plans every sector every time (before that round); a test switch for A/B. */
   planSkip = true;
   /** Plans, sectors looked at and sectors skipped as settled (cumulative). */
   readonly planStats = { plans: 0, sectors: 0, skipped: 0 };
@@ -483,7 +486,7 @@ export class World implements Drawable {
 
   /** Nothing in flight, nothing staged, and each layer shows what the last plan wanted (or nothing, if nothing). */
   private settled(s: SectorState): boolean {
-    return layerSettled(s.ext, s.extWant >= 0 ? String(s.extWant) : null) && layerSettled(s.int, s.intWant) && layerSettled(s.slod, s.slodWant ? '0' : null);
+    return layerSettled(s.ext, s.extWant >= 0 ? TIER_NAMES[s.extWant] ?? String(s.extWant) : null) && layerSettled(s.int, s.intWant) && layerSettled(s.slod, s.slodWant ? '0' : null);
   }
   private interiorCentre: [number, number, number] = [0, 0, 0];
 

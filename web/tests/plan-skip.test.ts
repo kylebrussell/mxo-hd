@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { QUALITY, desiredTier, planBand, planBreaks } from '../src/world/quality';
 import { layerSettled } from '../src/world/world';
 
-// docs/PERF.md frame round 9: World.plan skips a settled sector whose distance stays inside the band between two of
+// docs/PERF.md frame round 8: World.plan skips a settled sector whose distance stays inside the band between two of
 // planBreaks' distances since its last full plan. That is only right if every want the plan computes is the same
 // anywhere inside a band: checked here against the plan's own comparisons, for every preset and current tier.
 

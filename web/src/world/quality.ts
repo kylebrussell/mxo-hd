@@ -55,7 +55,7 @@ export function desiredTier(d: number, q: Quality, current: number): number {
 }
 
 /**
- * docs/PERF.md frame round 9: every distance at which a sector's plan can change (World.plan): the exterior tiers' edges
+ * docs/PERF.md frame round 8: every distance at which a sector's plan can change (World.plan): the exterior tiers' edges
  * and desiredTier's hysteresis margins either side, the silhouettes' radius (and its 10% hold), and the interiors'
  * reach. Sorted, without duplicates.
  */
