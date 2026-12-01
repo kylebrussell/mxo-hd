@@ -276,7 +276,7 @@ Server 1: `?e2e=social` pass, `?e2e=relog` pass (distance 0, observer delete 30.
   inventory window could feed a selection later.
 - **Faction member tree, war status, alignment and transactions** (FactionStatus/FactionMembers/FactionAlignment.uia)
   aren't bound. The server sends no war status or transaction history.
-- **Team Find / Seek** (`80 91` / `80 92`) are decoded server-side but not wired. Mini-team isn't either.
+- **Team Find / Seek** (`80 91` / `80 92` → `80 93`) are wired in the stock windows (PARITY-GAPS #11, `src/ui/parity/team-find*.ts`). Mini-team isn't.
 - **Paired emote clips** and the commands listed above have no clip.
 - ~~Free-text `/em` goes as an area line.~~ Done in follow-up 2: `28` type `0x20`.
 - **Mood** (`35`) isn't offered.
