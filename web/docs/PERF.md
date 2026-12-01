@@ -2379,3 +2379,43 @@ against 4), same method, 5 rounds, machine 56–82%. Median [min–max]:
 Neither the mean nor the long frames got better. Putting uploads off also made the world take more of them (one run
 uploaded 3,966 tiers against about 1,500), so it isn't in.
 
+
+## Frame round 10: animated props posed less often off screen or far away (2026-12-01)
+
+**Where it went.** Inside the scene encoding (`host.scene`, 5.3 / 6.9 ms on the laptop model), `WorldProps.draw`
+grew from 1.0 ms a frame standing to 2.2–2.6 ms running. Instrumented through a run (page slowed 4x), running
+cost about 2.5 ms a frame:
+
+| Part | ms |
+|---|---:|
+| Posing the animated props (`moving.update`) | 1.27 |
+| Encoding still and animated props | 1.0 |
+| Culling | 0.25 |
+
+Standing at Mara there is one animated prop. On the route, 5 to 15 come and go (vendors, fans, signs), and each was
+posed every frame, on screen or not.
+
+**What changed** (`world/props.ts`):
+
+- The culling runs first.
+- Each animated prop's `PropCharacter` gets an interval from `propAnimInterval`, the same tiers as the avatars'
+  `ANIM_LOD`:
+  - on screen within 3,000 units: every frame;
+  - farther: 30, 15 and 8 times a second;
+  - off screen: at most 10 times a second.
+- The skipped time is played on the next update, as `Avatar` does.
+- `WorldProps.animLod = false` (`&proplod=0`) is the old path, for A/B.
+
+**Measured** (`&proplod=0` against the default on one build; laptop model, high, `stand=20`; 5 rotated rounds 45 s
+apart, each after a wait of at most 3 min for a CPU sample under 40%; machine 45–86%). Median [min–max], ms per frame:
+
+| | Every frame | LOD |
+|---|---:|---:|
+| `render:WorldProps` running | 2.55 [2.53–2.92] | **1.76** [1.47–2.04] |
+| `host.scene` running | 7.25 [7.08–8.28] | **6.38** [5.58–7.81] |
+| `render:WorldProps` standing | 0.91 [0.86–1.28] | 0.99 [0.51–1.14] |
+
+- Running, `WorldProps` was lower in all 5 rounds. Standing at Mara (one animated prop) nothing changes, as expected.
+- **What a player sees:** animated props on screen within 30 m move as before. Off screen, nothing shows them. Past
+  30 m they update at the avatars' rates.
+- Tests: `tests/prop-anim-lod.test.ts`.
