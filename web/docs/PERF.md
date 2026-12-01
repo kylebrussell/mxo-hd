@@ -2047,3 +2047,41 @@ or `&worker=1`). The design, the measurements and the laptop model for a worker 
 docs/RENDER-WORKER.md "Step 2". CDP's CPU throttling (`--cpu`) doesn't reach dedicated workers, so asset-worker
 timings under `--cpu 4` are at desktop speed. The lower-mips-first texture item held above can now go ahead: in worker
 mode the textures upload from the render worker, in page mode as before.
+
+## HUD round 3: allocations per frame outside the renderer (2026-11-30)
+
+**Where it went.** A sampling heap profile at Mara standing (high, the page slowed 4x, `workers=3`) put 15–21 MiB/s
+of allocation on the main thread. The largest share outside `src/render`:
+
+| Allocated (self) | Share | What |
+|---|---:|---|
+| `WorldObjects.update` (doors and booths) | ~35% | the re-plan, 10 times a second, made a key string, a plan entry and a `Math.hypot` call for every door and booth in reach, and `setTransform` copied each one's position again |
+| `Math.hypot` from the bone math | ~10% | quaternion normalisation per bone per character per frame (`Animator.evaluate`, `slerp`): `Math.hypot` with four arguments allocates |
+| `subarray` from `Rig.globals` | ~13% (of the rest) | two typed-array views per bone per frame, and a scratch matrix per call |
+| `drawEntities`, the plate map | ~0.5% | a Map, a Plate and a position array per entity per frame |
+
+**What changed:**
+
+| Change | Where |
+|---|---|
+| The doors' and booths' plan: the statics it draws, with their keys and plan entries, are made once per set of statics (`drawableStatics`); each plan fills a reused map (`pickStatics`, same picks: reach, live views, the first of a spot's repeats); reach is a squared distance; a shown object's transform is set only when it moved | world/objects.ts |
+| Quaternion lengths with `Math.sqrt` of the sum of squares; `fromRotTrans` reads at offsets, so `Rig.globals` makes no views and reuses one scratch matrix | character/math.ts, character/animation.ts, character/rig.ts |
+| `drawEntities` reuses its plate map and each id's Plate (`PlatePool`) | game/plate-pool.ts, play.ts |
+| The missions module's per-frame markers return at once without a mission or a marker | ui/uia/missions.ts |
+
+**Measured** (master against this, alternating page loads, 3 pairs; page slowed 4x, `workers=3`, Mara standing,
+high; machine 47–97% loaded):
+
+| | Master | This |
+|---|---:|---:|
+| Main-thread allocation (sampling heap profile, 10 s) | 20.3 MiB/s (16.1–20.8) | **7.4 MiB/s** (5.6–8.6) |
+| GC on the main thread, per frame (trace, 2 × 8 s) | 0.28 ms (0.25–0.32) | 0.19 ms (0.18–0.24) |
+| `objects` part per frame (perf e2e, 20 s standing; 6 pairs) | 2.00 ms (1.46–2.77) | **1.18 ms** (0.55–1.57) |
+
+- The GC time on the main thread was small to begin with (the trace's minor and major GC events, ~0.3 ms a frame);
+  most of the gain is the work that made the garbage: the doors' plan's part of the frame fell by ~40%.
+- Left in `src/render` (render worker's lane): typed-array views per frame (`subarray`, ~2.5 MiB/s from the frame
+  globals), `World.draw` / `planLayer` / `sceneBundle`'s per-frame arrays.
+- Tests: the new plan picks the same statics as the old one on 600 synthetic statics with repeats and live views
+  (`tests/objects-plan.test.ts`), the bone matrix reads the same at offsets, the plate pool reuses and drops plates
+  (`tests/plate-pool.test.ts`).

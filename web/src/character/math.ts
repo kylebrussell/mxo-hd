@@ -37,13 +37,13 @@ export function invertAffine(m: ArrayLike<number>): Mat4 {
 }
 
 /** Rotation + translation matrix from a unit quaternion (column vectors: v' = R v + t). */
-export function fromRotTrans(q: ArrayLike<number>, t: ArrayLike<number>, out: Mat4 = new Float32Array(16), o = 0): Mat4 {
-  const x = q[0], y = q[1], z = q[2], w = q[3];
+export function fromRotTrans(q: ArrayLike<number>, t: ArrayLike<number>, out: Mat4 = new Float32Array(16), o = 0, qo = 0, to = 0): Mat4 {
+  const x = q[qo], y = q[qo + 1], z = q[qo + 2], w = q[qo + 3];
   const xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
   out[o] = 1 - 2 * (yy + zz); out[o + 1] = 2 * (xy + wz); out[o + 2] = 2 * (xz - wy); out[o + 3] = 0;
   out[o + 4] = 2 * (xy - wz); out[o + 5] = 1 - 2 * (xx + zz); out[o + 6] = 2 * (yz + wx); out[o + 7] = 0;
   out[o + 8] = 2 * (xz + wy); out[o + 9] = 2 * (yz - wx); out[o + 10] = 1 - 2 * (xx + yy); out[o + 11] = 0;
-  out[o + 12] = t[0]; out[o + 13] = t[1]; out[o + 14] = t[2]; out[o + 15] = 1;
+  out[o + 12] = t[to]; out[o + 13] = t[to + 1]; out[o + 14] = t[to + 2]; out[o + 15] = 1;
   return out;
 }
 
@@ -82,7 +82,8 @@ export function slerp(a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo
   if (d > 0.9995) { s0 = 1 - t; s1 = t; }
   else { const th = Math.acos(d), sn = Math.sin(th); s0 = Math.sin((1 - t) * th) / sn; s1 = Math.sin(t * th) / sn; }
   let x = s0 * a[ao] + s1 * bx, y = s0 * a[ao + 1] + s1 * by, z = s0 * a[ao + 2] + s1 * bz, w = s0 * a[ao + 3] + s1 * bw;
-  const l = Math.hypot(x, y, z, w) || 1;
+  // docs/PERF.md "HUD round 3": not Math.hypot (slower, and it allocated per call: per bone per character per frame)
+  const l = Math.sqrt(x * x + y * y + z * z + w * w) || 1;
   out[o] = x / l; out[o + 1] = y / l; out[o + 2] = z / l; out[o + 3] = w / l;
 }
 
