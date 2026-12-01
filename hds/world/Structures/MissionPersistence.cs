@@ -160,6 +160,7 @@ namespace hds
         /// restored spawn delay or time limit can run up to this much longer.
         /// </summary>
         internal const long DriftSaveIntervalMs = 5000;
+        internal static Func<long> ClockMs = () => Environment.TickCount64;
         /// <summary>The checkpoint with its drift blanked: living enemies' positions, rotation and health, and every running
         /// clock's elapsed time (the clocks themselves are kept). Changes <paramref name="state"/>.</summary>
         internal static string DriftKey(MissionProgress.SavedState state)
@@ -197,9 +198,9 @@ namespace hds
                 if(next==data.missionCheckpoint)return;
                 string drift=captured==null?null:DriftKey(captured);
                 if(driftMayWait&&drift!=null&&ReferenceEquals(data.missionCheckpointDriftOf,data.missionCheckpoint)&&drift==data.missionCheckpointDriftKey&&
-                    Environment.TickCount64-data.missionCheckpointCommittedAt<DriftSaveIntervalMs)return;
+                    ClockMs()-data.missionCheckpointCommittedAt<DriftSaveIntervalMs)return;
                 var account=Store.dbManager.WorldDbHandler.CommitActiveMission(data.getCharID(),data.missionCheckpoint,next);
-                data.missionCheckpoint=next;data.missionCheckpointDriftKey=drift;data.missionCheckpointDriftOf=next;data.missionCheckpointCommittedAt=Environment.TickCount64;
+                data.missionCheckpoint=next;data.missionCheckpointDriftKey=drift;data.missionCheckpointDriftOf=next;data.missionCheckpointCommittedAt=ClockMs();
                 if(account!=null)
                 {
                     data.setExperience(account.ExperienceTotal);data.setInfo(account.InfoTotal);
