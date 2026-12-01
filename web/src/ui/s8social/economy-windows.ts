@@ -15,6 +15,7 @@ import type { Recipe } from '../../formats/cookbook';
 import type { SocialModel } from './model';
 import { Win, colorOf, fmtInfo, listIn, row, writeText, type WinHost } from './win';
 import { promptText } from './dialogs';
+import { compileAnnounce, tradeOtherAccept } from '../uia/list-colors';
 
 export interface EconCtx {
   host: WinHost;
@@ -144,7 +145,9 @@ export class TradeWindow {
     w.view.textParams('Trading_Label_Trading_Partner', t.partner);
     w.view.textParams('Trading_Info_Other', fmtInfo(t.theirs.info));
     w.view.textParams('Trading_Info_Self', fmtInfo(t.mine.info));
-    w.view.text('Trading_Label_Other_Accept', t.theirs.accepted ? 'Accepted' : 'Considering', t.theirs.accepted ? colorOf(hud, 'Text_Chat_Team', '#8f8') : undefined);
+    // Stock: Accepted in Text_Normal, Considering in Text_Disabled (client.dll 0x621079c0, ../uia/list-colors.ts).
+    const acc = tradeOtherAccept(t.theirs.accepted);
+    w.view.text('Trading_Label_Other_Accept', hud.data.str(acc.stringId) ?? acc.text, colorOf(hud, acc.color, t.theirs.accepted ? '#fff' : '#909090'));
     w.view.checked('Trading_Check_Self_Accept', t.mine.accepted);
     const other = listIn(w, 'Trading_List_Other', 'Trading_Slider_Other');
     other.replaceChildren(...t.theirs.items.map((i) => row(hud, `${itemName(this.c, i)}${i.quantity > 1 ? ' ×' + i.quantity : ''}`, { icon: this.c.named(i.goid).icon })));
@@ -251,7 +254,9 @@ export class CompileWindow {
     const last = model.compileResults[model.compileResults.length - 1];
     w.view.show('WC_ResultWindow', !!last);
     if (last) {
-      w.view.text('WC_Result_Announce', last.result === 1 ? 'Compiled' : 'Not compiled', last.result === 1 ? colorOf(hud, 'Text_Chat_Team', '#8f8') : '#f88');
+      // Stock: SUCCESS or FAILED in the label's own layout colour (client.dll 0x62082bb0, ../uia/list-colors.ts).
+      const ann = compileAnnounce(last.result === 1);
+      w.view.text('WC_Result_Announce', hud.data.str(ann.stringId) ?? ann.text);
       const msg = [...hud.state.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= last.at - 50 && e.at <= last.at + 2000);
       w.view.text('WC_Result_Text', `${this.c.named(last.item).name}${last.result === 1 ? ` into slot ${last.slot}` : ''}${msg ? '\n' + msg.line.text : ''}`);
     }

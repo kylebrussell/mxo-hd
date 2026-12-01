@@ -15,6 +15,7 @@ import type { Hud } from '../index';
 import type { SocialModel } from './model';
 import { Win, colorOf, fmtInfo, listIn, row, type WinHost } from './win';
 import { confirmBox, promptText } from './dialogs';
+import { teamMemberColor } from '../uia/list-colors';
 
 export interface GroupCtx { host: WinHost; hud: Hud; model: SocialModel; rpc(b: Uint8Array): void }
 
@@ -235,7 +236,7 @@ export class TeamWindow {
     const leader = model.teamLeader ?? t?.leader ?? null;
     w.view.text('MissionBase_Text', t ? `${t.name}\n${t.members.size} member(s)` : 'You are not on a team. Invite a player to form one.');
     const list = listIn(w, 'MissionTeam_List_Members', 'MissionTeam_Slider_Members');
-    list.replaceChildren(...[...(t?.members ?? new Map<number, string>())].map(([id, h]) => row(hud, h, { right: id === leader ? 'Leader' : '', selected: this.sel === id, color: colorOf(hud, 'Text_Chat_Team', '#8cf'), onclick: () => { this.sel = id; this.render(); } })));
+    list.replaceChildren(...[...(t?.members ?? new Map<number, string>())].map(([id, h]) => row(hud, h, { right: id === leader ? 'Leader' : '', selected: this.sel === id, color: colorOf(hud, teamMemberColor(), '#fff'), onclick: () => { this.sel = id; this.render(); } })));
     const lead = !!t && leader === me;
     for (const n of ['MissionTeam_Button_Boot', 'MissionTeam_Button_MakeLeader']) w.view.disabled(n, !lead || this.sel === null || this.sel === me);
     w.view.disabled('MissionTeam_Button_Disband', !lead);
