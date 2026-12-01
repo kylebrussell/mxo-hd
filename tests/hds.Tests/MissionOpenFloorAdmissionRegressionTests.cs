@@ -14,8 +14,8 @@ public class MissionOpenFloorAdmissionRegressionTests
 {
     private static readonly JsonSerializerOptions Fields=new(){IncludeFields=true};
     private static string Repo {get {string p=AppContext.BaseDirectory;while(!File.Exists(Path.Combine(p,"hds","Hardline Dreams MxO server.csproj")))p=Path.GetDirectoryName(p)!;return p;}}
-    private static void LoadNav(){SectorProperties.Load(Path.Combine(Repo,"data","sector_properties.csv"));NavMesh.UseDirectory(Path.Combine(Repo,"data","navmesh"));}
-    private static Mission Definition(bool boxes=true)
+    internal static void LoadNav(){SectorProperties.Load(Path.Combine(Repo,"data","sector_properties.csv"));NavMesh.UseDirectory(Path.Combine(Repo,"data","navmesh"));}
+    internal static Mission Definition(bool boxes=true)
     {
         var xml=new XmlDocument();xml.LoadXml("<mission id='901' title='Legacy Box snapshot boundary' description='D' plot='1' exp='50' info='60'>"+
             (boxes?"<phase site='Normal'><object id='1' kind='Box'/><objective goal='1' type='Use' object='1' text='Box'/></phase><phase site='Normal'><object id='1' kind='Box'/><objective goal='1' type='Use' object='1' text='Box'/></phase><phase><objective goal='2' type='Survive' seconds='20' text='Wait'/></phase>":
@@ -61,7 +61,7 @@ public class MissionOpenFloorAdmissionRegressionTests
         var source=Assert.Single(site.objectSpots.Concat(site.containers).Concat(site.realObjects).Where(o=>o.mxoStaticId==0x0d1003dc));
         return JsonSerializer.Serialize(new{Site=site,Object=new{Spot=source}},Fields);
     });
-    private static (MissionSite Site,StaticWorldObject Source) QualifiedScene()
+    internal static (MissionSite Site,StaticWorldObject Source) QualifiedScene()
     {
         using var doc=JsonDocument.Parse(QualifiedCase.Value);return ReadScene(doc.RootElement);
     }
@@ -208,7 +208,7 @@ public class MissionOpenFloorAdmissionRegressionTests
     }
     private static MissionOpenFloorChoice Choice(Mission m,StaticWorldObject source,int phase=0) =>
         new(1,548,JsonSerializer.Serialize(source,Fields));
-    private static WorldClient Client()
+    internal static WorldClient Client()
     {
         var c=(WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));c.playerData=new ClientData();c.playerData.setCharID(110);
         c.playerData.setDistrictId(1);c.playerData.setOnWorld(true);c.playerInstance=new PlayerCharacter();c.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(17000,495,2300));

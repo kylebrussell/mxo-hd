@@ -42,11 +42,12 @@ namespace hds
 
         [ThreadStatic] private static int noWait;
         [ThreadStatic] private static Task lastPending;
+        [ThreadStatic] private static string lastPendingWork;
 
         /// <summary>While open, a geometry key whose job hasn't finished refuses as Pending instead of blocking.</summary>
         internal readonly struct NoWaitScope : IDisposable
         {
-            internal NoWaitScope(bool enabled) { if (enabled) noWait++; Enabled = enabled; lastPending = null; }
+            internal NoWaitScope(bool enabled) { if (enabled) noWait++; Enabled = enabled; lastPending = null; lastPendingWork = null; }
             private readonly bool Enabled;
             public void Dispose() { if (Enabled) noWait--; }
         }
@@ -54,6 +55,17 @@ namespace hds
 
         /// <summary>The job the last Pending refusal on this thread is waiting for.</summary>
         internal static Task LastPending => lastPending;
+        /// <summary>What that job is doing ("layout", or "site choice" for MissionOpenFloorSiteChoices), for the log.</summary>
+        internal static string LastPendingWork => lastPendingWork ?? "layout";
+        /// <summary>Whether this thread is in a no-wait scope.</summary>
+        internal static bool Waiting => noWait > 0;
+        /// <summary>Another off-thread job a no-wait caller refuses as Pending for (the next area's site choice).</summary>
+        internal static string Defer(Task job, string work)
+        {
+            lastPending = job;
+            lastPendingWork = work;
+            return Pending;
+        }
 
         /// <summary>The layout for these inputs; false with <see cref="Pending"/> while it runs in a no-wait scope.</summary>
         internal static bool TryPlan(string key, IReadOnlyList<MissionOpenFloorPhasePlanner.Input> inputs,
@@ -75,6 +87,7 @@ namespace hds
             if (!job.IsCompleted && noWait > 0)
             {
                 lastPending = job;
+                lastPendingWork = "layout";
                 plan = null;
                 refusal = Pending;
                 return false;

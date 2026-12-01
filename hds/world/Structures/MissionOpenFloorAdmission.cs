@@ -93,6 +93,40 @@ namespace hds
         /// <summary>Refusals that say only "this site cannot be laid out", so another eligible site may be tried.</summary>
         internal static bool SiteGeometryRefusal(string refusal)=>refusal=="NoGeometricBodyCandidates"||refusal?.StartsWith("SearchExhausted:",StringComparison.Ordinal)==true;
 
+        /// <summary>
+        /// A fresh area's site, object sources and elevator witness: the preview if it still qualifies, else MissionSites.Choose
+        /// for the phase's style, then any style. Runs on a MissionOpenFloorSiteChoices job, so it reads only its arguments and
+        /// shared read-only data. It then reads the chosen site's interior checks the way TryGeometry will (warmOnly), so the
+        /// admission that commits it on the caller's thread finds them cached.
+        /// </summary>
+        internal static MissionOpenFloorSiteChoices.Fresh ChooseFresh(Mission mission,int phaseIndex,IReadOnlyList<MissionSite> sites,MissionSite preview,
+            double x,double z,int seed,ICollection<MissionSite> exclude,Func<MissionSite,bool> eligible,int requiredNpcs,MissionProgress progress=null)
+        {
+            var phase=mission.phases[phaseIndex];int at=phaseIndex+1;
+            Random rng=MissionStaging.LayoutRandom(mission.id,phaseIndex,seed);
+            var site=preview;
+            if(site!=null&&!eligible(site))site=null;
+            var hoods=phase.neighbourhoods.Count>0?phase.neighbourhoods:mission.neighbourhoods;
+            int npcs=mission.npcs.Count(n=>n.at==at)+MissionStaging.SpotsForWaves(phase),objects=MissionStaging.PlacesNeeded(phase),furniture=MissionStaging.FurnitureNeeded(phase);
+            site=site??MissionSites.Choose(sites,phase.site,x,z,npcs,objects,rng,exclude,hoods,requiredFurniture:furniture,admissible:eligible)
+                ??MissionSites.Choose(sites,"Any",x,z,npcs,objects,rng,exclude,hoods,requiredFurniture:furniture,admissible:eligible);
+            var fresh=new MissionOpenFloorSiteChoices.Fresh{Site=site};
+            if(site==null)return fresh;
+            if(!MissionStaging.TrySourcePools(phase,site,requiredNpcs,out var pools,out string poolRefusal)){fresh.PoolRefused=true;fresh.PoolRefusal=poolRefusal;return fresh;}
+            fresh.Choices=MissionStaging.SelectObjectsFromPools(phase,site,rng,pools).Select(MissionOpenFloorChoice.From).ToArray();
+            if(fresh.Choices.Any(c=>Target(c.Goid,c.ReadSpot())))MissionElevatorPoses.TryCreate(site,fresh.Choices,out fresh.Elevator,out fresh.ElevatorRefusal);
+            try
+            {
+                // A throwaway pending admission: nothing it notes is kept
+                var warm=new MissionOpenFloorPendingAdmission(1,mission.id,null,phaseIndex,0,MissionOpenFloorSite.From(site),fresh.Choices,fresh.ElevatorRefusal,fresh.Elevator);
+                TryGeometry(mission,phaseIndex,site,fresh.Choices,out _,out _,warm,warmOnly:true);
+                // Its street preparation too (reads only the progress's fixed mission, identity, start and policy)
+                if(progress!=null)MissionStreetCoverage.TryPrepare(progress,phaseIndex,site,out _,out _);
+            }
+            catch(Exception ex){Output.WriteDebugLog("[MISSION] Next-area interior checks could not be read ahead: "+ex.Message);}
+            return fresh;
+        }
+
         private static bool PrepareCandidate(WorldClient client,MissionProgress progress,int phaseIndex,MissionProgress before,
             out Plan plan,out MissionOpenFloorPendingAdmission selected,out string refusal,IReadOnlyList<MissionSite> siteCatalog,
             HashSet<MissionSite> rejected=null)
@@ -107,7 +141,6 @@ namespace hds
             MissionPhase phase=mission.phases[phaseIndex];MissionSite site=null;MissionOpenFloorChoice[] choices=null;
             int requiredNpcs=mission.npcs.Count(n=>n.at==phaseIndex+1)+MissionStaging.SpotsForWaves(phase);
             var street=progress.streetPolicy?MissionStreetCoverage.Filter(mission,phaseIndex):null;bool fresh=progress.pendingOpenFloor==null;
-            bool Eligible(MissionSite s)=>(rejected==null||!rejected.Contains(s))&&(street==null||street(s))&&MissionInteriorSites.Eligible(phase,s,out _,requiredNpcs);
             if(progress.pendingOpenFloor!=null)
             {
                 selected=progress.pendingOpenFloor;
@@ -119,22 +152,19 @@ namespace hds
             }
             if(selected==null)
             {
+                // The choice runs once per area, off this thread (MissionOpenFloorSiteChoices); it reads only these copies.
                 double x=0,y=0,z=0;NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(),ref x,ref y,ref z);
-                int at=phaseIndex+1;Random rng=MissionStaging.LayoutRandom(mission.id,phaseIndex,
-                    unchecked((int)data.getCharID()*7919+mission.id*31+at+(int)progress.startedAt));
-                var sites=siteCatalog??MissionSites.For(mission.district);site=phaseIndex==0&&data.missionPreviewFor==mission?data.missionPreview:null;
-                if(site!=null&&!Eligible(site))site=null;
-                var hoods=phase.neighbourhoods.Count>0?phase.neighbourhoods:mission.neighbourhoods;
-                int npcs=mission.npcs.Count(n=>n.at==at)+MissionStaging.SpotsForWaves(phase),objects=MissionStaging.PlacesNeeded(phase),furniture=MissionStaging.FurnitureNeeded(phase);
-                site=site??MissionSites.Choose(sites,phase.site,x,z,npcs,objects,rng,progress.sites,hoods,requiredFurniture:furniture,admissible:Eligible)
-                    ??MissionSites.Choose(sites,"Any",x,z,npcs,objects,rng,progress.sites,hoods,requiredFurniture:furniture,admissible:Eligible);
-
-                MissionStaging.SourcePools pools=null;
-                if(site!=null&&!MissionStaging.TrySourcePools(phase,site,requiredNpcs,out pools,out refusal))return false;
-                choices=site==null?Array.Empty<MissionOpenFloorChoice>():MissionStaging.SelectObjectsFromPools(phase,site,rng,pools).Select(MissionOpenFloorChoice.From).ToArray();
-                MissionElevatorWitness elevator=null;string elevatorRefusal=null;
-                if(choices.Any(c=>Target(c.Goid,c.ReadSpot())))MissionElevatorPoses.TryCreate(site,choices,out elevator,out elevatorRefusal);
-                selected=new MissionOpenFloorPendingAdmission(1,mission.id,progress.persistenceId,phaseIndex,progress.startedAt,site==null?null:MissionOpenFloorSite.From(site),choices,site==null?"NoSite":elevatorRefusal,elevator);
+                int seed=unchecked((int)data.getCharID()*7919+mission.id*31+(phaseIndex+1)+(int)progress.startedAt);
+                var sites=siteCatalog??MissionSites.For(mission.district);var preview=phaseIndex==0&&data.missionPreviewFor==mission?data.missionPreview:null;
+                var exclude=new HashSet<MissionSite>(progress.sites);var rejectedNow=rejected==null?null:new HashSet<MissionSite>(rejected);
+                bool EligibleNow(MissionSite s)=>(rejectedNow==null||!rejectedNow.Contains(s))&&(street==null||street(s))&&MissionInteriorSites.Eligible(phase,s,out _,requiredNpcs);
+                var key=new MissionOpenFloorSiteChoices.Key(phaseIndex,progress.startedAt,data.getCharID(),sites,preview,rejectedNow);
+                if(!MissionOpenFloorSiteChoices.TryGet(progress,key,()=>ChooseFresh(mission,phaseIndex,sites,preview,x,z,seed,exclude,EligibleNow,requiredNpcs,progress),out var chosen))
+                {refusal=MissionOpenFloorGeometryJobs.Pending;return false;}
+                site=chosen.Site;
+                if(chosen.PoolRefused){refusal=chosen.PoolRefusal;return false;}
+                choices=chosen.Choices;
+                selected=new MissionOpenFloorPendingAdmission(1,mission.id,progress.persistenceId,phaseIndex,progress.startedAt,site==null?null:MissionOpenFloorSite.From(site),choices,site==null?"NoSite":chosen.ElevatorRefusal,chosen.Elevator);
             }
             if(!Current()) {selected=null;refusal="StaleWorld";return false;}
             plan=new Plan(client,progress,phaseIndex,site,selected,new Dictionary<ushort,MissionOpenFloorPlacement>(),before,beforePhase,data,world,life,transport,character);
@@ -168,8 +198,9 @@ namespace hds
             }
             plan=new Plan(client,progress,phaseIndex,site,selected,poses,before,beforePhase,data,world,life,transport,character);return true;
         }
+        /// <param name="warmOnly">Stop before the layout: only read (and so cache) the site's interior checks and requests.</param>
         internal static bool TryGeometry(Mission mission,int phaseIndex,MissionSite site,IReadOnlyList<MissionOpenFloorChoice> choices,
-            out Dictionary<ushort,MissionOpenFloorPlacement> poses,out string refusal,MissionOpenFloorPendingAdmission pending=null)
+            out Dictionary<ushort,MissionOpenFloorPlacement> poses,out string refusal,MissionOpenFloorPendingAdmission pending=null,bool warmOnly=false)
         {
             poses=new Dictionary<ushort,MissionOpenFloorPlacement>();refusal=null;
             if(mission==null||phaseIndex<0||phaseIndex>=mission.phases.Count||choices==null||choices.Any(c=>c==null)){refusal="InvalidPhaseChoices";return false;}
@@ -190,14 +221,8 @@ namespace hds
             if(elevator!=null&&!MissionInteriorSites.TryAllocate(site,mission.npcs.Count(n=>n.at==phaseIndex+1)+MissionStaging.SpotsForWaves(mission.phases[phaseIndex]),out _,out refusal,elevator))return false;
             if(!MissionInteriorSites.SelectedSiteEligible(mission.phases[phaseIndex],site,out refusal,
                 mission.npcs.Count(n=>n.at==phaseIndex+1)+MissionStaging.SpotsForWaves(mission.phases[phaseIndex]),elevator))return false;
-            var inputs=new List<MissionOpenFloorPhasePlanner.Input>();
-            foreach(var choice in choices.Where(c=>Target(c.Goid,c.ReadSpot())))
-            {
-                var raw=choice.ReadSpot();
-                if(!MissionOpenFloorRequests.TryCreate(raw,choice.Goid,site,mission.district,out var request,out refusal,mission.phases[phaseIndex],choice.ObjectId,elevator))return false;
-                inputs.Add(new MissionOpenFloorPhasePlanner.Input(choice.ObjectId,request));
-            }
-            string geometryKey=MissionOpenFloorSite.Hash(MissionOpenFloorPhasePlanner.SearchPolicyVersion+":standing-interior:"+MissionOpenFloorResolver.StandingSelectionVersion+":"+string.Join(";",inputs.OrderBy(i=>i.ObjectId).Select(i=>i.ObjectId+":"+i.Request.Fingerprint)));
+            if(!TryLayoutInputs(mission,phaseIndex,site,choices,elevator,out var inputs,out string geometryKey,out refusal))return false;
+            if(warmOnly){refusal="WarmOnly";return false;}
             if(pending?.TryFailedGeometry(geometryKey,out refusal)==true)return false;
             if(!MissionOpenFloorGeometryJobs.TryPlan(geometryKey,inputs,out var planned,out refusal)){if(refusal!=MissionOpenFloorGeometryJobs.Pending)pending?.RememberFailedGeometry(geometryKey,refusal);return false;}
             if(pending!=null&&elevator==null)
@@ -208,6 +233,40 @@ namespace hds
             foreach(var choice in choices.Where(c=>Target(c.Goid,c.ReadSpot())))
                 poses.Add(choice.ObjectId,MissionOpenFloorPlacement.From(mission.id,phaseIndex,choice.ObjectId,choice.ReadSpot(),planned.Results[choice.ObjectId]));
             Output.WriteDebugLog("[MISSION] Open-floor phase "+mission.id+"/"+phaseIndex+" order="+string.Join(",",planned.Order)+" attempts="+planned.Attempts+" bodyNodes="+planned.BodyNodes+" routeGraphs="+planned.RouteGraphs+" staticRootGraphs="+planned.StaticRootGraphs+" directSingle="+planned.DirectSingle+" geometryMs="+planned.Milliseconds);
+            return true;
+        }
+        /// <summary>One site's last layout inputs and geometry key, for the exact choices and elevator witness object.</summary>
+        private sealed class LayoutInputs
+        {
+            internal string Signature;internal MissionElevatorWitness Elevator;
+            internal List<MissionOpenFloorPhasePlanner.Input> Inputs;internal string Key;
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MissionSite,LayoutInputs> layoutInputs=new System.Runtime.CompilerServices.ConditionalWeakTable<MissionSite,LayoutInputs>();
+        /// <summary>
+        /// The layout requests and their geometry key. Hashing the requests (their surfaces) costs 100-250 ms and an area's
+        /// admission is asked several times while its choice and layout run off the mission tick, so a site keeps its last
+        /// successful answer for the same mission phase, choices, elevator witness object, NAV snapshot and data path (the
+        /// inputs MissionInteriorSites.TryRegion keys on). Requests are immutable once built.
+        /// </summary>
+        /// <summary>Tests: the site's kept layout inputs, or null.</summary>
+        internal static IReadOnlyList<MissionOpenFloorPhasePlanner.Input> KeptLayoutInputs(MissionSite site)=>layoutInputs.TryGetValue(site,out var last)?last.Inputs:null;
+        private static bool TryLayoutInputs(Mission mission,int phaseIndex,MissionSite site,IReadOnlyList<MissionOpenFloorChoice> choices,MissionElevatorWitness elevator,
+            out List<MissionOpenFloorPhasePlanner.Input> inputs,out string geometryKey,out string refusal)
+        {
+            refusal=null;geometryKey=null;
+            string signature=NavMesh.SnapshotRevision+"|"+DataLoader.DataPath("mission_open_floor")+"|"+mission.id+"|"+mission.district+"|"+phaseIndex+"|"+
+                string.Join(";",choices.Select(c=>c.ObjectId+":"+c.Goid+":"+c.RawSpotJson));
+            if(layoutInputs.TryGetValue(site,out var last)&&last.Signature==signature&&ReferenceEquals(last.Elevator,elevator))
+            {inputs=last.Inputs;geometryKey=last.Key;return true;}
+            inputs=new List<MissionOpenFloorPhasePlanner.Input>();
+            foreach(var choice in choices.Where(c=>Target(c.Goid,c.ReadSpot())))
+            {
+                var raw=choice.ReadSpot();
+                if(!MissionOpenFloorRequests.TryCreate(raw,choice.Goid,site,mission.district,out var request,out refusal,mission.phases[phaseIndex],choice.ObjectId,elevator))return false;
+                inputs.Add(new MissionOpenFloorPhasePlanner.Input(choice.ObjectId,request));
+            }
+            geometryKey=MissionOpenFloorSite.Hash(MissionOpenFloorPhasePlanner.SearchPolicyVersion+":standing-interior:"+MissionOpenFloorResolver.StandingSelectionVersion+":"+string.Join(";",inputs.OrderBy(i=>i.ObjectId).Select(i=>i.ObjectId+":"+i.Request.Fingerprint)));
+            layoutInputs.AddOrUpdate(site,new LayoutInputs{Signature=signature,Elevator=elevator,Inputs=inputs,Key=geometryKey});
             return true;
         }
         private static bool FixedSetClear(MissionProgress progress,out string refusal)

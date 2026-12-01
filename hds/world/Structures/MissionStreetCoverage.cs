@@ -55,16 +55,32 @@ namespace hds
             if(!state.Contexts.TryGet(site,false,out context,out refusal))return false;
             return MissionStreetContexts.ValidateSelected(context,site,MissionPublicDoors.CurrentDataset(),key=>DataLoader.getInstance().WorldObjectsById.Find(key,site.metrId),out refusal);
         }
+        /// <summary>One site's last street preparation: a pure function of these inputs and the loaded contexts and doors.</summary>
+        private sealed class PreparedStreet
+        {
+            internal State State;internal MissionPublicDoors.Dataset Doors;internal string Kind,Identity,Refusal;internal int Mission,Phase;internal ushort District;internal long Started;
+            internal bool Accepted;internal JsonElement Json;
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MissionSite,PreparedStreet> prepared=new System.Runtime.CompilerServices.ConditionalWeakTable<MissionSite,PreparedStreet>();
         internal static bool TryPrepare(MissionProgress p,int phase,MissionSite site,out JsonElement json,out string refusal)
         {
             json=default;refusal=null;string kind=MissionStreetCheckpoint.KindFor(p.mission,phase);State state=Volatile.Read(ref current);
             if(kind==null||state==null||!p.streetPolicy)return true;
+            // 80-270 ms per ask (headless poster-hunt-count), and an area's admission is asked several times while its
+            // site choice and layout run off the mission tick: the same inputs give the same answer, so keep the last one.
+            var doors=MissionPublicDoors.CurrentDataset();
+            if(site!=null&&prepared.TryGetValue(site,out var last)&&ReferenceEquals(last.State,state)&&ReferenceEquals(last.Doors,doors)&&last.Kind==kind&&
+                last.Mission==p.mission.id&&last.District==p.mission.district&&last.Identity==p.persistenceId&&last.Started==p.startedAt&&last.Phase==phase)
+            {json=last.Json;refusal=last.Refusal;return last.Accepted;}
             MissionStreetContexts.Context context=null;
             bool accepted=state.Contexts!=null&&state.Contexts.TryGet(site,kind=="Npc",out context,out refusal);
             if(state.Contexts==null)refusal=state.Refusal;
-            if(accepted)accepted=MissionStreetContexts.ValidateSelected(context,site,MissionPublicDoors.CurrentDataset(),key=>DataLoader.getInstance().getObjectValues(key,p.mission.district),out refusal);
+            if(accepted)accepted=MissionStreetContexts.ValidateSelected(context,site,doors,key=>DataLoader.getInstance().getObjectValues(key,p.mission.district),out refusal);
             var selected=new MissionStreetSelection(1,p.mission.id,p.persistenceId,p.startedAt,phase,MissionOpenFloorSite.From(site),kind,context,accepted?null:refusal??"NoCertifiedStreetContext");
-            json=JsonSerializer.SerializeToElement(selected,MissionProgress.SaveJson);return accepted;
+            json=JsonSerializer.SerializeToElement(selected,MissionProgress.SaveJson);
+            if(site!=null)prepared.AddOrUpdate(site,new PreparedStreet{State=state,Doors=doors,Kind=kind,Mission=p.mission.id,District=p.mission.district,
+                Identity=p.persistenceId,Started=p.startedAt,Phase=phase,Accepted=accepted,Json=json,Refusal=refusal});
+            return accepted;
         }
         internal static bool Replay(MissionProgress p,JsonElement json,out string refusal)
         {
