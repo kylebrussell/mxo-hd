@@ -11,7 +11,6 @@ static string Consumer(ushort stat) => stat switch
     519 or 520 or 1048 when typeof(AbilityCatalog).Assembly.GetType("hds.CombatInsightEngagement") != null => "OURS deterministic new PvP interlock entry scores, only against current217;1048 force percent,519/520 direct roles; no retail contest/shield HP",
     1049 => "OURS percent of base evasion in the current Evade Combat entry rule",
     1052 => "Caster's Sweep Bonus points added once to ordinary Negative Condition Sweep and Sweep Party casts; server policy based on the shipped roll callback",
-    212 when typeof(AbilityCatalog).Assembly.GetType("hds.PunishingBlows") != null => "OURS current Daze/Stun/OffBalance damage percent (PunishingBlows consumer present)",
     204 => "stealth detection",
     209 => "stealth level",
     106 or 109 or 1056 or 1057 => "maximum vital",

@@ -207,6 +207,7 @@ PETS = {
 PET_REPAIRS = {30, 31, 587, 596, 615}
 
 PASSIVE_LIMITS = {
+    16: 'stock consumer only: Damage Against Vulnerability 212 is read only by interlock calcDamageForLoser, which adds 15% + 212 only after an exploited vulnerability; generateVulnerabilities/generateExploitsForPlayers have no shipped caller and are gated by consolevar.CombatTacticVulner, so no 7.6005 hit changes; retired (full-price buyback, requires retired 15/7); [evidence](ABILITY-PUNISHING-BLOWS.md)',
     18: 'metadata only: Coder tree container for24/27/30/36/37/970/1008; no modifier, grant or callback; loading publishes no stat; shipped CoderApplication has no caller in any script, GOB string or client string, so its seven crafting records are unreachable; [evidence](ABILITY-COSMETIC-ROWS.md)',
     35: 'BLOCKED: shipped toggle pulses ApplyAuraEffect697 every5s (no IS drain) to friendly simulacra; no server Code Shaper aura executor, and no incoming viral attack reaches a player pet to consume Viral Defense; [evidence](ABILITY-COSMETIC-ROWS.md)',
     75: 'record only: GOB177 links1055 with its own zero-filled owner coefficient, so1055 leaves every UDB0 radius unchanged (stock356 witness); [evidence](ABILITY-COSMETIC-ROWS.md)',
@@ -237,7 +238,7 @@ RETIRED_ACCESS = {
 
 # Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
 # shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
-METADATA_ONLY = {18, 75, 161, 297, 397, 512, 537, 1199}
+METADATA_ONLY = {16, 18, 75, 161, 297, 397, 512, 537, 1199}
 
 # Rows whose executor exists only in the unshipped retail server; no shipped source can close them.
 BLOCKED = {

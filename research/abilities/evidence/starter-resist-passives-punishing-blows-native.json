@@ -12,14 +12,19 @@
     "16": {
       "checks": {
         "stats": {
-          "source": "Shipped 16 applies +15 Damage Against Vulnerability while enabled.",
-          "runtime": "AbilityBuffs presents stat 212, and PunishingBlows consumes it on each hit against the currently vulnerable recipient.",
-          "test": "Real16ToggleDrainShortfallAndRemovalControlTheExistingStatConsumer covers the amount, drain and removal. PR646 shows the +15 record, 15 unchanged with root alone, 15 to 17 and 24 to 27 with Off Balance, and return to baseline after expiry. https://github.com/kylebrussell/mxo-hd/pull/646#issuecomment-7061753458"
+          "source": "Shipped 16 applies +15 Damage Against Vulnerability 212 while enabled, with ISDrainWithAbilityDeactivation. The only shipped reader of 212 is interlock/combat_resolution.calcDamageForLoser, which adds 0.15 + 212/100 only when the loser has an exploited vulnerability; generateExploits alone sets that, and neither generateExploitsForPlayers nor generateVulnerabilities has a shipped caller (both gated by consolevar.CombatTacticVulner).",
+          "runtime": "AbilityBuffs presents stat 212, charges one IS per second and removes a depleted or toggled-off buff. PunishingBlows ports the stock multiplier and logs stat 212 at every damage path; no exploited vulnerability is ever counted, so damage is unchanged.",
+          "test": "PunishingBlowsTests.Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState, StockMultiplierNeedsAnExploitedVulnerability and NoShippedCallerCreatesAnExploitedVulnerability. PR646 shows the stock +15 record and drain (its Off Balance damage increase was the retired OURS policy). https://github.com/kylebrussell/mxo-hd/pull/646#issuecomment-7061753458"
+        },
+        "consumer": {
+          "source": "Shipped 16 applies +15 Damage Against Vulnerability 212 while enabled, with ISDrainWithAbilityDeactivation. The only shipped reader of 212 is interlock/combat_resolution.calcDamageForLoser, which adds 0.15 + 212/100 only when the loser has an exploited vulnerability; generateExploits alone sets that, and neither generateExploitsForPlayers nor generateVulnerabilities has a shipped caller (both gated by consolevar.CombatTacticVulner).",
+          "runtime": "AbilityBuffs presents stat 212, charges one IS per second and removes a depleted or toggled-off buff. PunishingBlows ports the stock multiplier and logs stat 212 at every damage path; no exploited vulnerability is ever counted, so damage is unchanged.",
+          "test": "PunishingBlowsTests.Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState, StockMultiplierNeedsAnExploitedVulnerability and NoShippedCallerCreatesAnExploitedVulnerability. PR646 shows the stock +15 record and drain (its Off Balance damage increase was the retired OURS policy). https://github.com/kylebrussell/mxo-hd/pull/646#issuecomment-7061753458"
         },
         "behavior-tests": {
-          "source": "Shipped 16 declares stat 212 and the ISDrainWithAbilityDeactivation callback.",
-          "runtime": "AbilityBuffs charges one IS per second and removes a depleted or toggled-off buff. PunishingBlows resolves the modeled vulnerability condition per hit. Retail exploited-counter lifetime remains under source-parity.",
-          "test": "PunishingBlowsTests checks qualifying states, expiry, integer damage and drain shortfall. PR646 verifies the live state transitions, damage and end of drain after toggling off. https://github.com/kylebrussell/mxo-hd/pull/646#issuecomment-7061753458"
+          "source": "Shipped 16 applies +15 Damage Against Vulnerability 212 while enabled, with ISDrainWithAbilityDeactivation. The only shipped reader of 212 is interlock/combat_resolution.calcDamageForLoser, which adds 0.15 + 212/100 only when the loser has an exploited vulnerability; generateExploits alone sets that, and neither generateExploitsForPlayers nor generateVulnerabilities has a shipped caller (both gated by consolevar.CombatTacticVulner).",
+          "runtime": "AbilityBuffs presents stat 212, charges one IS per second and removes a depleted or toggled-off buff. PunishingBlows ports the stock multiplier and logs stat 212 at every damage path; no exploited vulnerability is ever counted, so damage is unchanged.",
+          "test": "PunishingBlowsTests.Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState, StockMultiplierNeedsAnExploitedVulnerability and NoShippedCallerCreatesAnExploitedVulnerability. PR646 shows the stock +15 record and drain (its Off Balance damage increase was the retired OURS policy). https://github.com/kylebrussell/mxo-hd/pull/646#issuecomment-7061753458"
         }
       }
     },

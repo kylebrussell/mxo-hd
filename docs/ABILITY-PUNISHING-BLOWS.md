@@ -1,4 +1,31 @@
-# Punishing Blows16 — OURS approximation
+# Punishing Blows 16: the stock rule
+
+Punishing Blows publishes Damage Against Vulnerability 212 +15 while it is enabled, and drains 1 IS per second. Running out of IS switches it off. In 7.6005 it never changes damage. The server used to add 212 as a percentage against targets that were Dazed, Stunned or Off Balance. That was an OURS approximation and has been removed.
+
+## Source
+
+The only shipped reader of stat 212 is `calcDamageForLoser` in [interlock/combat_resolution.py](../research/client-scripts/interlock/combat_resolution.py#L89). It adds 0.15 plus `damageAgainstVulnerability/100` to the damage multiplier, but only when `loser.vuln_exploited_count > 0`.
+
+Only `generateExploits` sets the exploited flags. Neither `generateExploitsForPlayers` nor `generateVulnerabilities` is called from `combat.ResolveCombat` or from any other shipped script. Both are also gated by `consolevar.CombatTacticVulner`. No stock exchange therefore creates an exploited vulnerability, and so no stock hit is changed. These are the old Speed/Power/Defense tactic vulnerabilities.
+
+Ability 16 is also retired. It is on the shipped full-price buyback list, and it requires Precise Blow 15 and Detect Vulnerability 7, which are retired too ([ABILITY-RETIRED-ACCESS.md](ABILITY-RETIRED-ACCESS.md)).
+
+## Server
+
+`PunishingBlows` ports the stock multiplier and counts no exploited vulnerability, so `Player`/`Npc` return the damage unchanged at every existing damage path. Those paths are ordinary NPC/PvP gunfire and interlock, typed ability damage, DOT ticks, aura pulses and health-callback damage.
+
+When 212 is active, or `MXO_PUNISHING_BLOWS_QA=1` is set, each hit logs `[PUNISHING-BLOWS STOCK] <source> -> <target> raw<n> stat<212> exploited0 final<n>`. Activation, ownership and load checks, cost, cooldown, the toggle and the 1 IS/s drain are unchanged.
+
+The unit tests are in `PunishingBlowsTests`:
+
+- `StockMultiplierNeedsAnExploitedVulnerability` pins the formula.
+- `NoShippedCallerCreatesAnExploitedVulnerability` scans the shipped scripts for callers.
+- `Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState` covers Daze/Off Balance flags, the Stun and Off Balance states, the drain shortfall and the removal of 212.
+
+The text below records the earlier OURS run for history. Its expected damage increases no longer apply.
+
+## History: the retired OURS approximation
+
 
 The existing active `DamageAgainstVulnerability` stat212 is a percent bonus against a living target currently Dazed, Stunned or Off Balance. Daze/Off Balance combat flags also qualify. Roots, Staggered, ordinary healthy targets and dead targets do not. Each hit uses the current state; there is no cached vulnerability flag. Damage is `floor(raw * (100 + max(0, active212)) / 100)`, saturated to the packet range. Ability16 already supplies15; this consumer adds no extra base15.
 
