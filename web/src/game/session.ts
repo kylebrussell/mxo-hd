@@ -168,6 +168,12 @@ export class GameSession {
       });
       return;
     }
+    if (this.phase === 'jackingOut' && S.isJackoutCancelled(rec)) {
+      this.note('<- 2e 07 jack-out cancelled');
+      this.jackout = null;
+      this.set('world');
+      return;
+    }
     const fin = S.parseExitFinish(rec);
     if (fin) {
       this.note(`<- 80 fd ${fin}`);
