@@ -71,6 +71,18 @@ export async function conditionsE2e(o: ConditionsE2eOptions) {
     return { pass: true, title: shown.title, sitEffect: { records, entries } };
   });
 
+  // The loaded passives' records (kinds 0x45 / 0x55, and their grants: locator type 3) are in the bar's input since the
+  // stock rule replaced the kind filter (src/ui/combat.ts listedInBuffBar); none may show (no status category).
+  await step('passives', async () => {
+    if (!o.combat) throw new Error('no combat HUD');
+    const passive = (b: { kind: number }) => (b.kind & 0xff) === 0x45 || (b.kind & 0xff) === 0x55 || b.kind >>> 8 === 3;
+    const records = o.combat.activeBuffs().filter(passive);
+    await sleep(1500);
+    const abilities = [...new Set(records.map((b) => b.ability))];
+    const shown = abilities.filter((a) => buffBarEntries(a) > 0);
+    return { pass: shown.length === 0, records: records.length, abilities: abilities.length, shown, ...(records.length ? {} : { vacuous: 'no passive or grant records on this character' }) };
+  });
+
   // A buff the stock bar does show: one entry, with its art, for the pill's ability (several records or one).
   await step('buffBar', async () => {
     if (!o.combat) throw new Error('no combat HUD');

@@ -14,13 +14,13 @@ import { GOB_START, abilityKey, type Gob } from './gob';
 
 /**
  * The ability fields the inventory/ability windows and the buff bar use (names as in the GOB and the server's
- * catalog). The buff bar reads AbilityClass and HideFromBuffedUI (src/ui/combat.ts hiddenFromBuffBar).
+ * catalog). The buff bar reads AbilityClass, HideFromBuffedUI and StatusCategory (src/ui/combat.ts buffBarAbility).
  */
 export const ABILITY_FIELDS = [
   'Ability/InventoryMemCost', 'Ability/AbilityLevelCap', 'Ability/LevelingCost', 'Ability/UpgradeCostMultiplier',
   'Ability/AbilityInnerStrengthCost', 'Ability/RecastTime', 'Ability/AbilityClass', 'Ability/MasteryAbility',
   'Ability/MasteryBaseAbility', 'Ability/DisciplineBelongsTo', 'Ability/AbilityRank', 'Ability/CastWhatHow',
-  'Ability/CastValidTarget', 'Ability/HideFromBuffedUI',
+  'Ability/CastValidTarget', 'Ability/HideFromBuffedUI', 'Ability/StatusCategory',
 ] as const;
 /**
  * Prerequisite fields live in components of type 39 under many names (AbilityPrerequisite, AblReq_Awakened,

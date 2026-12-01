@@ -294,6 +294,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     name, self: o.selfId,
     ability: hud ? (id) => hud.data.ability(id) : undefined,
     abilityFields: hud ? (id) => hud.data.abilityFields(id) : undefined,
+    item: hud ? (goid) => hud.data.item(goid) : undefined,
     anchor: (e) => { const p = posOf(e); if (!p) return undefined; const top = avatars.headTop(e); return [p[0], (top ?? p[1] + 85) + 20, p[2]]; },
     actions: { engage: () => { act.engage(); }, tactic: (t) => act.tactic(t), withdraw: () => act.withdraw(), fire: () => { act.fire(); }, standDown: () => act.standDown() },
   });

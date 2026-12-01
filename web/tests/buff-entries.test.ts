@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { W } from './synth';
-import { buffEntries, hiddenFromBuffBar, type BuffRecord } from '../src/ui/combat';
+import { buffBarAbility, buffEntries, listedInBuffBar, STATUS_BUFF, STATUS_DEBUFF, stockBypass, type BuffRecord } from '../src/ui/combat';
 import { ABILITY_FIELDS, parseFieldTables, readRecordFields } from '../src/ui/install/gob-fields';
 
 const rec = (record: number, ability: number, stat: number, value: number, until: number | null = null): BuffRecord =>
@@ -36,37 +36,61 @@ describe('buff bar entries (client.dll BuffsHud: one per ability)', () => {
   });
 });
 
-describe('abilities the stock buff bar leaves out (BuffsHud add-entry: HideFromBuffedUI, AbilityClass 4)', () => {
-  /** A synthetic GOB: one attribute table (u8 AbilityClass at 0, u8 HideFromBuffedUI at 1) and a record using it. */
-  function fieldsOf(abilityClass: number, hide: number) {
+describe('the stock buff bar rule (BuffsHud add-entry 0x6205e6a0 and row builder 0x6205e4d0)', () => {
+  const UBF0 = STATUS_BUFF, UDB0 = STATUS_DEBUFF;
+  /**
+   * A synthetic GOB: one attribute table (u8 AbilityClass at 0, u8 HideFromBuffedUI at 1, u32 StatusCategory at 4) and
+   * a record using it.
+   */
+  function fieldsOf(abilityClass: number, hide: number, category = 0) {
     const row = (w: W, name: string, type: number, off: number) => w.u32(name.length).str(name).u32(type).u32(off).u32(0);
-    const t = new W().u32(1).u16(3);
+    const t = new W().u32(1).u16(5);
     row(t, 'Ability/AbilityClass', 3, 0); row(t, 'Ability/HideFromBuffedUI', 3, 1); row(t, 'Ability/Pad', 3, 2);
-    const storage = new W().u8(abilityClass).u8(hide).u8(0).u8(0).bytes();
+    row(t, 'Ability/StatusCategory', 30, 4); row(t, 'Ability/Pad2', 30, 8);
+    const storage = new W().u8(abilityClass).u8(hide).u8(0).u8(0).u32(category).u32(0).bytes();
     const rec = new W().u32(4).str('Test').u32(0).u32(0).u32(0).u32(0).u32(storage.length).u16(0).u16(0).u16(0).u16(0).u32(storage.length).raw(storage).bytes();
     return readRecordFields(rec, parseFieldTables(t.bytes(), ABILITY_FIELDS));
   }
+  /** A record as the dispatcher sees it: kind = flags byte | locator type << 8. */
+  const r = (kind: number, ability: number, until: number | null = null): BuffRecord => ({ record: 1, ability, kind, stat: 0, value: 1, until });
 
-  it('reads both fields from the GOB', () => {
-    expect(fieldsOf(4, 1)).toMatchObject({ 'Ability/AbilityClass': 4, 'Ability/HideFromBuffedUI': 1 });
+  it('reads the three fields from the GOB', () => {
+    expect(fieldsOf(4, 1, UDB0)).toMatchObject({ 'Ability/AbilityClass': 4, 'Ability/HideFromBuffedUI': 1, 'Ability/StatusCategory': UDB0 });
   });
 
-  it('hides condition-state abilities (class 4: sitting 671) and HideFromBuffedUI ones (the tactics), keeps the rest', () => {
-    expect(hiddenFromBuffBar(671, fieldsOf(4, 0))).toBe(true);
-    expect(hiddenFromBuffBar(203, fieldsOf(0, 1))).toBe(true);
-    expect(hiddenFromBuffBar(49, fieldsOf(0, 0))).toBe(false);
-    expect(hiddenFromBuffBar(49, fieldsOf(2, 0))).toBe(false);
-    expect(hiddenFromBuffBar(49, {})).toBe(false);
+  it('takes the add-entry flag from the flags byte: (byte & 6) == 6 for modifiers, byte & 2 for grants', () => {
+    // retail: 0x56 equipment modifiers and 0x46 equipment grants carry it; 0x15 / 0x45 / 0x55 / 0x1d / 0x09 don't
+    expect(stockBypass(0x0056)).toBe(true);
+    expect(stockBypass(0x0346)).toBe(true);
+    for (const k of [0x0015, 0x0045, 0x0055, 0x001d, 0x0009, 0x0011, 0x0001, 0x0345]) expect(stockBypass(k)).toBe(false);
+    expect(stockBypass(0x0346 & 0xff | 0x100)).toBe(false); // other locator types: the dispatcher drops them
   });
 
-  it('only for ids the client looks up (up to 0x1000)', () => {
-    expect(hiddenFromBuffBar(0x1001, fieldsOf(4, 1))).toBe(false);
-    expect(hiddenFromBuffBar(0x1000, fieldsOf(4, 0))).toBe(true);
+  it('lists a flagged record only while it is timed, whatever its source', () => {
+    expect(listedInBuffBar(r(0x56, 45860), {})).toBe(false); // equipment stat bonus: untimed
+    expect(listedInBuffBar(r(0x56, 45860, 9000), {})).toBe(true);
+    expect(listedInBuffBar(r(0x56, 671, 9000), fieldsOf(4, 1, UDB0))).toBe(true); // no ability tests with the flag
   });
 
-  it('leaves hidden abilities out of the entries', () => {
+  it('lists an unflagged record by its ability: a buff or debuff category, not hidden, not class 4', () => {
+    expect(listedInBuffBar(r(0x15, 187), fieldsOf(0, 0, UBF0))).toBe(true); // Health Bolster
+    expect(listedInBuffBar(r(0x09, 202, 5000), fieldsOf(2, 0, UDB0))).toBe(true); // Death Effect (kind 0x09 in retail)
+    expect(listedInBuffBar(r(0x15, 671), fieldsOf(4, 0, UDB0))).toBe(false); // sitting: class 4
+    expect(listedInBuffBar(r(0x01, 203, 5000), fieldsOf(0, 1, UBF0))).toBe(false); // a tactic: HideFromBuffedUI
+    expect(listedInBuffBar(r(0x45, 45), fieldsOf(0, 0))).toBe(false); // a loaded passive: no status category
+    expect(listedInBuffBar(r(0x0345, 356), fieldsOf(0, 0))).toBe(false); // a passive's grant
+    expect(listedInBuffBar(r(0x19, 217), fieldsOf(0, 0))).toBe(false); // EvadeCombat: no status category
+  });
+
+  it('only looks abilities up to 0x1000 (larger ids are never listed without the flag)', () => {
+    expect(buffBarAbility(0x1001, fieldsOf(0, 0, UBF0))).toBe(false);
+    expect(buffBarAbility(0x1000, fieldsOf(0, 0, UBF0))).toBe(true);
+    expect(buffBarAbility(0x1000, fieldsOf(4, 0, UBF0))).toBe(false);
+  });
+
+  it('filters records before grouping them by ability', () => {
     const recs = [rec(1, 671, 114, 200), rec(2, 49, 520, 25, 5000), rec(3, 671, 112, 300), rec(4, 203, 1, 1)];
     const hidden = new Set([671, 203]);
-    expect(buffEntries(recs, (a) => hidden.has(a)).map((e) => e.ability)).toEqual([49]);
+    expect(buffEntries(recs, (x) => !hidden.has(x.ability)).map((e) => e.ability)).toEqual([49]);
   });
 });
