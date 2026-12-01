@@ -122,14 +122,12 @@ public static partial class Scenarios
     {
         await TalkToMissionNpc(player, "Ookami");
         await player.WaitForTextAsync("Leave the area with Ookami");
-        await LeaveMissionArea(player);
-        await player.WaitForTextAsync("She what?!");
+        await LeaveMissionAreaByFloorDoor(context, player, "She what?!");
         await player.WaitForRpcAsync("80 9e 00");
         await EnterMissionArea(context, player);
         await TalkToMissionNpc(player, "Tesarova");
         await player.WaitForTextAsync("little floating man");
-        await LeaveMissionArea(player);
-        await player.WaitForTextAsync("It's nice to know");
+        await LeaveMissionAreaByFloorDoor(context, player, "It's nice to know");
         await player.WaitForRpcAsync("80 9e 00");
         await EnterMissionArea(context, player);
         foreach (string name in new[] { "Machine Vector", "Machine Despoiler", "Machine Karate Master" })
@@ -287,6 +285,34 @@ public static partial class Scenarios
     {
         player.SendChat(FormattableString.Invariant($"?tp {x} {y} {z} 0 0 0"));
         await player.WaitForTextAsync("Teleported to 0/0",TimeSpan.FromSeconds(60));
+    }
+
+    /// <summary>
+    /// Leaves a generated floor by its own elevator door, the way a player with followers does: the ride down carries an
+    /// escort (ExitEscortRide). The last 80 9e can't be used here. Since 0c24995f0 it points at the lobby car while the player
+    /// is in the lobby, so using it from the floor rides back up and leaves the escort behind.
+    /// </summary>
+    private static async Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, string nextBriefing)
+    {
+        Match site = Regex.Matches(context.Server.DebugLog(),
+            @"\[MISSION\] Phase \d+ at a .* floor in .* \([-\d.]+,[-\d.]+,[-\d.]+\), elevator ([0-9a-f]+) at ([-\d.]+),([-\d.]+),([-\d.]+), ").Last();
+        double Coordinate(int group) => double.Parse(site.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
+        await MoveForMissionTest(player, Coordinate(2), Coordinate(3), Coordinate(4));
+        // The ride waits for the escort: a follower walks to the player and must be within reach of the door, so press
+        // again until the next phase's briefing arrives.
+        string door = WireFormat.ToHex(Convert.FromHexString(site.Groups[1].Value));
+        for (int attempt = 0; ; attempt++)
+        {
+            player.SendRpc($"80 c8 {door} 03 00");
+            try
+            {
+                await player.WaitForTextAsync(nextBriefing, TimeSpan.FromSeconds(3));
+                return;
+            }
+            catch (TimeoutException) when (attempt < 10)
+            {
+            }
+        }
     }
 
     private static Task LeaveMissionArea(HeadlessPlayer player)
