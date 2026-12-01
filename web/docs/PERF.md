@@ -2145,3 +2145,21 @@ and handing the canvas over costs about as much again (commit +2–3 ms, the fra
 so the main thread isn't less busy. Unlike nameplates and markers, which stand still or move together, every number
 changes size and opacity every frame of its 1.4 s. Kept as DOM numbers (composited transforms and opacity); the
 canvas version is on branch `opus/web-hud-5-canvas-tried` if a GPU-drawn version (the renderer's own quads) is wanted later.
+
+## HUD round 6: the flip-books' canvas draws (2026-11-30)
+
+**Where it went.** After HUD round 2, the largest timer left on the main thread is the flip-books' 50 ms tick: the
+toolbar's 22 empty-slot icons change frame every 62–68 ms, so most ticks redraw most of them; ~1.3–1.7 ms a tick and
+~1.4–1.8 ms a frame with the page slowed 4x.
+
+**What changed** (`ui/uia/render.ts`): each flip-book keeps its canvas's 2D context (it was fetched on every draw) and
+draws in `copy` mode, so a frame replaces the last without a `clearRect` first.
+
+**Measured** (page slowed 4x, Mara standing, high, `workers=3`):
+
+- **The draw itself** (in page, the toolbar's 22 canvases, 6 interleaved rounds of 20 draws each): 0.050 ms a draw
+  (0.021–0.112) with context fetch, clear and draw, **0.019 ms** (0.003–0.046) with the kept context in `copy` mode,
+  lower in every round.
+- **The tick** (master against this, alternating page loads, 3 pairs, two traced 10 s blocks each; machine 74–100%,
+  master's runs more often at 100%): 1.50 ms a call (1.20–1.97) → **1.27 ms** (0.90–1.52); lower in each pair.
+- **What a player sees:** the same animation (the same frames at the same times).

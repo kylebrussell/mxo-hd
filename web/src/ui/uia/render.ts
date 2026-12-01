@@ -484,12 +484,11 @@ export class UiaView {
       if (!tex) continue;
       a.shown = k;
       if (a.cv) {
-        const g = a.cv.getContext('2d');
+        const g = a.g;
         if (!g) continue;
         const src = a.rgb === 0xffffff ? tex.canvas : this.ctx.art.tintedCanvas(tex, a.rgb);
         // cells past the texture's edge wrap, as the background's repeat (the client's texture addressing) did
         const sx = ((k.sx % tex.width) + tex.width) % tex.width, sy = ((k.sy % tex.height) + tex.height) % tex.height;
-        g.clearRect(0, 0, a.cv.width, a.cv.height);
         g.drawImage(src, sx, sy, a.cv.width, a.cv.height, 0, 0, a.cv.width, a.cv.height);
         continue;
       }
@@ -544,6 +543,8 @@ interface FlipBook {
   /** The element's own background (the sheet) and its size, as paint() set them; the sheet's tint (white: none). */
   url: string; size: string; tex: UiTexture; rgb: number;
   cv?: HTMLCanvasElement;
+  /** The canvas's context, drawing in 'copy' mode (each frame replaces the last: no clear). */
+  g?: CanvasRenderingContext2D | null;
 }
 
 /** Live views with flip-books, for setFlipBooksInCanvas. */
@@ -577,11 +578,13 @@ function toCanvas(a: FlipBook) {
   cv.width = Math.max(1, a.img.src.w); cv.height = Math.max(1, a.img.src.h);
   a.el.prepend(cv);
   a.el.style.backgroundImage = 'none';
+  a.g = cv.getContext('2d');
+  if (a.g) a.g.globalCompositeOperation = 'copy';
   a.cv = cv; a.shown = undefined;
 }
 function fromCanvas(a: FlipBook) {
   if (!a.cv) return;
-  a.cv.remove(); a.cv = undefined;
+  a.cv.remove(); a.cv = undefined; a.g = undefined;
   a.el.style.backgroundImage = a.url;
   a.el.style.backgroundSize = a.size;
   a.shown = undefined;
