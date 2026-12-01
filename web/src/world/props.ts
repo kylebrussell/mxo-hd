@@ -139,8 +139,28 @@ export const tilted = (q: readonly number[]) => Math.hypot(q[0], q[2]) > 0.02;
  * A prop placed with its record's full orientation (Character draws by yaw only; 291 of 6,042 statics around the
  * Slums spawn are tilted, all of them wall-mounted). The same matrix as Character's for a pure yaw.
  */
+/**
+ * docs/PERF.md frame round 10: seconds between an animated prop's pose updates. On screen within 3,000 units, every
+ * frame; then 30 and 15 times a second, 8 beyond 10,000; off screen at most 10 times a second (the avatars' ANIM_LOD).
+ */
+export function propAnimInterval(distance: number, onScreen: boolean): number {
+  const near = distance < 3000 ? 0 : distance < 6000 ? 1 / 30 : distance < 10000 ? 1 / 15 : 1 / 8;
+  return onScreen ? near : Math.max(1 / 10, near);
+}
+
 export class PropCharacter extends Character {
   constructor(model: CharacterModel, pos: V3, readonly quat: readonly number[]) { super(model, { position: pos }); }
+  /** docs/PERF.md frame round 10: seconds between pose updates (propAnimInterval), and the time not yet played. */
+  interval = 0;
+  private pending = 0;
+  poseUpdates = 0;
+  override update(dt: number): void {
+    this.pending += dt;
+    if (this.pending < this.interval) return;
+    super.update(Math.min(this.pending, 1));
+    this.pending = 0;
+    this.poseUpdates++;
+  }
   override matrix(out: Mat4 = new Float32Array(16)): Mat4 {
     const y = this.standOnGround ? this.model.groundOffset * this.scale : 0;
     return fromRotTrans(this.quat, [this.position[0], this.position[1] + y, this.position[2]], out);
@@ -418,22 +438,31 @@ export class WorldProps implements Drawable, PropsApi {
 
   drawMotion(ctx: MotionContext): void { if (this.enabled) this.moving.drawMotion(ctx); }
 
+  /** docs/PERF.md frame round 10: false poses every animated prop every frame, as before (a test switch for A/B). */
+  animLod = true;
+  private boxLo = [0, 0, 0];
+  private boxHi = [0, 0, 0];
+
   draw(f: FrameContext): void {
     this.eye = [...f.eye];
     if (!this.enabled) { this.lastDraw = { drawCalls: 0, triangles: 0, culled: 0 }; return; }
     const now = performance.now();
     const dt = this.lastTime ? Math.min(0.1, (now - this.lastTime) / 1000) : 0;
     this.lastTime = now;
-    this.moving.update(dt);
     // Frustum culling for this pass only (shadows and motion see every drawn prop).
     let culled = 0;
+    const lo = this.boxLo, hi = this.boxHi, eye = f.eye, lod = this.animLod;
     for (const s of this.shown.values()) {
       const c = s.character, m = s.loaded;
       if (!c || !m) continue;
       const p = c.position, r = m.radius, y = p[1] + (c.standOnGround ? m.model.groundOffset : 0);
-      c.visible = aabbVisible(f.planes, [p[0] - r, y - r, p[2] - r], [p[0] + r, y + r, p[2] + r]);
+      lo[0] = p[0] - r; lo[1] = y - r; lo[2] = p[2] - r; hi[0] = p[0] + r; hi[1] = y + r; hi[2] = p[2] + r;
+      c.visible = aabbVisible(f.planes, lo, hi);
       if (!c.visible) culled++;
+      // docs/PERF.md frame round 10: animated props off screen or far away are posed less often (as avatars are)
+      if (s.renderer === this.moving && c instanceof PropCharacter) c.interval = lod ? propAnimInterval(Math.hypot(p[0] - eye[0], p[2] - eye[2]), c.visible) : 0;
     }
+    this.moving.update(dt);
     const a = this.still.draw(f.pass, f.viewProj, f.eye), b = this.moving.draw(f.pass, f.viewProj, f.eye);
     for (const s of this.shown.values()) if (s.character) s.character.visible = true;
     this.lastDraw = { drawCalls: a.drawCalls + b.drawCalls, triangles: a.triangles + b.triangles, culled };
