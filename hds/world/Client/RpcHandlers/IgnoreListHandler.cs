@@ -290,9 +290,10 @@ namespace hds
             SocialHandler.Send(client, IgnoreListPackets.BuildRemoved(replyName, removed ? IgnoreListPackets.Success : IgnoreListPackets.NotIgnored));
         }
 
-        /// <summary>At world entry, after the friend list: the stored ignores, so the client filters them again.</summary>
+        /// <summary>At initial world entry, after the friend list: the stored ignores, so the client filters them again.</summary>
         public static void SendList(WorldClient client)
         {
+            if (client?.playerData == null || client.playerData.ignoreListSent) return;
             UInt32 charId = client.playerData.getCharID();
             try
             {
@@ -302,6 +303,7 @@ namespace hds
                 {
                     client.messageQueue.addRpcMessage(IgnoreListPackets.BuildAdded(Prefix + handle, IgnoreListPackets.Listed));
                 }
+                client.playerData.ignoreListSent = true;
             }
             catch (Exception e)
             {

@@ -136,6 +136,11 @@ namespace hds
 		public bool isDead = false;
         public int worldGeneration, lifeGeneration;
         internal bool groupPresenceAnnounced;
+        internal bool buddyListSent;
+        internal bool ignoreListSent;
+        internal bool buddyPresenceAnnounced;
+        internal readonly object buddyPresenceSync = new object();
+        internal List<byte[]> deferredBuddyPresence;
         public readonly object lifeSync = new object();
 
 		// PvP (docs/PVP.md): the flag is ConditionStateFlags bit 0x01000000; conditionStateFlags holds the other bits

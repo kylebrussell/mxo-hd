@@ -662,13 +662,12 @@ namespace hds
                 for (int i = 0; i < recipients.Count; i++)
                 {
                     WorldClient client = recipients[i];
-                    if (client == null || client.IsBot || client.playerData == null || client.playerInstance == null || !client.playerData.getOnWorld()) continue;
+                    if (client == null || client.IsBot || client.playerData == null || client.playerInstance == null) continue;
                     string handleRecipient =
                         StringUtils.charBytesToString_NZ(client.playerInstance.CharacterName.getValue());
                     if (handles.Contains(handleRecipient))
                     {
-                        client.messageQueue.addRpcMessage(data);
-                        client.FlushQueue();
+                        BuddylistHandler.DeliverOrDeferPresence(client, data);
                     }
                 }
             }
