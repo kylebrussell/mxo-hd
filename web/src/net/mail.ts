@@ -185,7 +185,9 @@ export function sendRecords(m: Outgoing): Uint8Array[] {
   const chunked = fields.map((f, index) => {
     const bytes = enc.encode(f);
     if (bytes.length <= CHUNK) return false;
-    out.push(new Rec(0xab).u32(bytes.length).u32(CHUNK).u8(0).u8(0).u8(index).done());
+    // IsWide / IsMulti set, as the stock mail sender's: a 00 00 00 header is a background upload to the server
+    // (RpcManager: BackgroundChunkUpload.Start takes it), which a long To field (index 0) would otherwise look like.
+    out.push(new Rec(0xab).u32(bytes.length).u32(CHUNK).u8(1).u8(1).u8(index).done());
     for (let start = 0; start < bytes.length;) {
       let end = Math.min(start + CHUNK, bytes.length);
       while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
