@@ -14,7 +14,7 @@ namespace hds
     /// </summary>
     public static class ProgressionQa
     {
-        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] [rank 1-3] | killshare [npc level] [rank 1-3] | unsync | lock | panel | info <amount>";
+        public const string Usage = "?progression status | nearlevel <2-50> | kill [npc level] [rank 1-3] | killshare [npc level] [rank 1-3] | unsync | lock | panel | nearcap | info <amount>";
 
         /// <summary>
         /// The gain that leaves the character one XP short of <paramref name="target"/>: the next ordinary gain of at least 1
@@ -159,6 +159,19 @@ namespace hds
                     ObjectStates.DevCommand(client, verb == "lock" ? new[] { "?objstate", "1416", "836" } : new[] { "?objstate", "466" });
                     Notice(client, (verb == "lock" ? "Pick Lock (Open Locks loaded, a lockpick carried)" : "Disable (Disable Security Devices loaded, a disable tool carried)") +
                         " pays " + UtilityAbilities.DeviceExperience(level) + " XP at level " + level + ". It is at your feet: step back a couple of metres to see it.");
+                    return true;
+
+                case "nearcap":
+                    // Raises XP to one short of the largest saved total, so the next gain shows the cap.
+                    if (words.Length != 2) break;
+                    long room = PlayerRewards.MaxExperienceTotal - 1 - data.getExperience();
+                    if (room <= 0)
+                    {
+                        Notice(client, "XP is already " + data.getExperience() + ".");
+                        return true;
+                    }
+                    PlayerRewards.GrantExperience(client, (uint)room);
+                    Notice(client, "XP set one short of the " + PlayerRewards.MaxExperienceTotal + " cap: " + data.getExperience() + ".");
                     return true;
 
                 case "info":

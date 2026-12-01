@@ -1979,14 +1979,28 @@ namespace hds
     /// <summary>Experience and info rewards for a specific client (safe off the client's own thread).</summary>
     public static class PlayerRewards
     {
+        /// <summary>
+        /// The largest total characters.exp holds: a signed int(11). XP keeps accruing at level 50, so a long grind would
+        /// otherwise overflow the column (OURS bound; retail's cap total is unrecovered).
+        /// </summary>
+        public const long MaxExperienceTotal = int.MaxValue;
+
+        /// <summary>The new total and the part of the gain that fits under <see cref="MaxExperienceTotal"/>.</summary>
+        public static long CappedTotal(long current, UInt32 amount, out UInt32 credited)
+        {
+            long total = Math.Min(Math.Max(0, current) + (long)amount, Math.Max(current, MaxExperienceTotal));
+            credited = (UInt32)Math.Max(0, total - current);
+            return total;
+        }
+
         public static void GrantExperience(WorldClient client, UInt32 amount, byte gainType = ServerPackets.ExpGainFighting)
         {
+            long exp = CappedTotal(client.playerData.getExperience(), amount, out amount);
             if (amount == 0)
             {
                 return;
             }
 
-            long exp = client.playerData.getExperience() + amount;
             client.playerData.setExperience(exp);
             Store.dbManager.WorldDbHandler.SaveExperience(client, exp);
             new ServerPackets().SendEXPGain(client, amount, gainType);
