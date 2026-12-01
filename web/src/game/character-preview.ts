@@ -22,6 +22,27 @@ import { mul4, perspectiveReversedLH, viewLH, type Camera } from '../render/math
 /** The layout widgets the original draws the character in. */
 export const PREVIEW_WIDGETS = ['StatusBase_CharacterRenderPlaceholder', 'Inventory_PaperDoll_Background'] as const;
 
+/**
+ * The player window's portrait (Player.uia `Player_Image_Portrait`, 37 x 36, no image of its own). client.dll draws
+ * your own character's face there, live: the player view (constructor 0x620ea340, portrait member +0xc0) loads the
+ * character library (0x3a00020e, resource/characters/RSI/library.rsia) and the "base" animation, turns the character
+ * to face the camera (yaw pi, 0x620e8ef4 `0x40490fdb`), and each frame 0x620e8f60 renders it into the widget's rect
+ * (0x62008ca0, a 20 degree field of view, `push 0x41a00000`). The camera stands at the console variables
+ * PlayerFaceCamY = 72 and PlayerFaceCamZ = -80 (static initialisers 0x627c903e / 0x627c906e) from the character's
+ * origin, which is the server position: 95 above the floor (./avatars.ts POSITION_ABOVE_FLOOR). Here the character
+ * stands on y = 0, so the camera is at (0, 95 + 72, -80), level, looking at the face: a 20 degree view 80 away is
+ * 28 units tall, about a head.
+ */
+export const PORTRAIT_WIDGET = 'Player_Image_Portrait';
+export const PORTRAIT = { camY: 72, camZ: -80, fovDeg: 20, originAboveFeet: 95 } as const;
+/** The portrait camera, in the preview's frame (feet on y = 0, facing the camera). Pure, for tests. */
+export function portraitCamera(): Camera {
+  return { pos: [0, PORTRAIT.originAboveFeet + PORTRAIT.camY, PORTRAIT.camZ], yaw: 0, pitch: 0 };
+}
+const PORTRAIT_FOV = (PORTRAIT.fovDeg * Math.PI) / 180;
+/** Frames a second while only the portrait shows (it is always on screen; the windows' preview keeps `fps`). */
+export const PORTRAIT_FPS = 10;
+
 export interface PreviewOptions {
   /** Your avatar's current model (undefined while it loads). */
   model(): CharacterModel | undefined;
@@ -77,7 +98,7 @@ export class CharacterPreview {
   private visibleWidgets(): HTMLElement[] {
     const root = this.o.root ?? document;
     const out: HTMLElement[] = [];
-    for (const name of PREVIEW_WIDGETS) {
+    for (const name of [...PREVIEW_WIDGETS, PORTRAIT_WIDGET]) {
       for (const el of root.querySelectorAll<HTMLElement>(`[data-name="${name}"]`)) {
         if (!el.isConnected || !el.getClientRects().length) continue;
         const r = el.getBoundingClientRect();
@@ -104,7 +125,7 @@ export class CharacterPreview {
       return;
     }
     this.hiddenSince = 0;
-    const fps = this.o.fps ?? 30;
+    const fps = widgets.every((w) => w.dataset.name === PORTRAIT_WIDGET) ? Math.min(PORTRAIT_FPS, this.o.fps ?? 30) : this.o.fps ?? 30;
     if (now - this.last < 1000 / fps - 2) { this.schedule(0); return; }
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
@@ -167,8 +188,9 @@ export class CharacterPreview {
         depthStencilAttachment: { view: t.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
       });
       if (this.model && this.character) {
-        const cam = frameModel(this.model.min, this.model.max, cw / ch);
-        this.renderer.draw(pass, mul4(perspectiveReversedLH(0.5, cw / ch, 5), viewLH(cam)), cam.pos);
+        const portrait = w.dataset.name === PORTRAIT_WIDGET;
+        const cam = portrait ? portraitCamera() : frameModel(this.model.min, this.model.max, cw / ch);
+        this.renderer.draw(pass, mul4(perspectiveReversedLH(portrait ? PORTRAIT_FOV : 0.5, cw / ch, 5), viewLH(cam)), cam.pos);
       }
       pass.end();
       t.frames++;
@@ -180,7 +202,7 @@ export class CharacterPreview {
 
   /** For checks: each canvas and what it shows. */
   info() {
-    return { ...this.stats, targets: [...this.targets.values()].map((t) => ({ widget: t.widget.dataset.name, width: t.canvas.width, height: t.canvas.height, frames: t.frames })) };
+    return { ...this.stats, targets: [...this.targets.values()].map((t) => ({ widget: t.widget.dataset.name, width: t.canvas.width, height: t.canvas.height, frames: t.frames, camera: t.widget.dataset.name === PORTRAIT_WIDGET ? 'portrait' : 'body' })) };
   }
 
   dispose() {
