@@ -727,6 +727,7 @@ async function loadInto(w: LoadWorld) {
   streaming.useRing = params.get('ring') !== '0'; // &ring=0: no near-ring cache file (A/B)
   streaming.occlusion = params.get('occlusion') !== '0'; // [lod] &occlusion=0: GPU culling by frustum only
   streaming.reuseInteriors = params.get('intreuse') !== '0'; // docs/PERF.md frame round 12: &intreuse=0 uploads every interior bundle that arrives (A/B)
+  streaming.reuseDraw = params.get('drawmemo') !== '0'; // docs/PERF.md frame round 13: &drawmemo=0 walks the sectors every frame (A/B)
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)
