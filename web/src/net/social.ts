@@ -97,8 +97,11 @@ export const whoRecord = (filter = '') => cat([0x81, 0x52], u16(4), sized(filter
 export const afkRecord = (on: boolean) => new Uint8Array([0x2a, on ? 1 : 0]);
 /** Client 50 duel challenge (DuelHandler 110-177): `50 <target handle u32>`; 0 = /duel stop. */
 export const duelRecord = (target: number) => cat([0x50], u32(target));
-/** Client 52 duel answer: `52 <challenger handle u32> <accept u8> <reason u8>`. */
-export const duelAnswerRecord = (challenger: number, accept: boolean) => cat([0x52], u32(challenger), [accept ? 1 : 0, 0]);
+/**
+ * Client 52 duel answer: `52 <challenger handle u32> <accept u8> <reason u8>`. Yes is 1, 0; No or the dialog's 15 s
+ * running out is 0, 0; a challenger the client has no view of is 0, 2 (docs/PVP.md).
+ */
+export const duelAnswerRecord = (challenger: number, accept: boolean, reason = 0) => cat([0x52], u32(challenger), [accept ? 1 : 0, accept ? 0 : reason & 0xff]);
 
 // ---------------------------------------------------------------- chat rooms (ChatRoomHandler 19-34, 100-290)
 
