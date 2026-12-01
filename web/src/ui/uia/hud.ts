@@ -44,6 +44,7 @@ import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
+import { targetWindowShown } from './target-clear';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -566,6 +567,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     renderNearby();
   }
   function renderTargetWindow(en: ReturnType<typeof state.entities.get>, stat: typeof state.staticTarget, opponentName: string | undefined, metres: string) {
+    // with nothing targeted the stock window is hidden (TargetDontShowWhenClear, ./target-clear.ts); the web's nearby
+    // list under it stays, so a target can still be picked
+    target.node('Target_Window')!.el.classList.toggle('uia-target-clear', !targetWindowShown(!!(en || stat)));
     opposingEl.hidden = !opponentName;
     if (opponentName && opposingEl.textContent !== 'Targeting ' + opponentName) opposingEl.textContent = 'Targeting ' + opponentName;
     target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
@@ -1472,6 +1476,8 @@ const HUD_UIA_CSS = `
 .uia-row:hover { background: rgba(64, 255, 64, .12); }
 .uia-row.sel { background: rgba(64, 255, 64, .25); }
 .uia-x { color: #f87; padding: 0 3px; cursor: pointer; }
+.uia-target-clear { background: none !important; pointer-events: none !important; }
+.uia-target-clear > :not(.uia-nearby) { display: none !important; }
 .uia-nearby { position: absolute; left: 4px; top: 80px; width: 160px; max-height: 170px; overflow: hidden auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }
 .uia-grid { display: grid; grid-template-columns: repeat(4, 34px); gap: 2px; padding: 2px; overflow: hidden !important; }
 .uia-cell { position: relative; width: 34px; height: 34px; border: 1px solid rgba(64, 255, 64, .22); background: rgba(0, 0, 0, .35) center / 32px 32px no-repeat; cursor: pointer; }

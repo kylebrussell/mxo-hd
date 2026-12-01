@@ -90,6 +90,7 @@ import { targetE2e } from './ui/uia/target-e2e';
 import { listColorsE2e } from './ui/uia/listcolors-e2e';
 import { skipTutorialE2e } from './ui/uia/skiptutorial-e2e';
 import { portraitE2e } from './ui/uia/portrait-e2e';
+import { targetClearE2e } from './ui/uia/targetclear-e2e';
 import { barTextE2e } from './ui/uia/bartext-e2e';
 import { emptySlotsE2e } from './ui/uia/emptyslots-e2e';
 import { slotNumbersE2e } from './ui/uia/slotnumbers-e2e';
@@ -2030,6 +2031,7 @@ async function e2e() {
     if (params.get('e2e') === 'bartext') { out.bartext = await barTextE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.bartext as any).pass; } // the player window's bar numbers (PlayerProgressBarText)
     if (params.get('e2e') === 'emptyslots') { out.emptyslots = await emptySlotsE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.emptyslots as any).pass; } // the ability bar's empty slots
     if (params.get('e2e') === 'slotnumbers') { out.slotnumbers = await slotNumbersE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.slotnumbers as any).pass; } // the ability bar's slot numbers
+    if (params.get('e2e') === 'targetclear') { out.targetclear = await targetClearE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.targetclear as any).pass; } // the target window with nothing targeted
     if (params.get('e2e') === 'target') { out.target = await targetE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.target as any).pass; } // the target window's rank chevrons
     if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log, combat: combat?.ui }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons
     if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
