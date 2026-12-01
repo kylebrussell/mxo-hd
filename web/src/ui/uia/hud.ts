@@ -29,7 +29,7 @@ import { activeChatTab, chatStream, chatTimestamp, readabilityPrefs } from '../r
 import { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import type { LayoutFrame } from '../layout-editor';
 export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
-import { levelProgress, MAX_LEVEL } from '../social';
+import { expDisplay, expTooltip } from './player-experience';
 import { vitalsText } from './player-vitals';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
@@ -474,7 +474,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   player.show('Player_PVP_Flag', false);
   // The numbers over the bars follow the client's PlayerProgressBarText option, off by default (./player-vitals.ts);
   // the bars' backgrounds carry the client's tooltips.
-  for (const n of ['Player_Image_Health_BG', 'Player_Image_InnerStrength_BG']) player.node(n)?.el.classList.add('uia-tip');
+  for (const n of ['Player_Image_Health_BG', 'Player_Image_InnerStrength_BG', 'Player_Progress_Experience', 'Player_Label_Level', ...Array.from({ length: 10 }, (_, i) => 'Exp_' + (i + 1))]) player.node(n)?.el.classList.add('uia-tip');
   cleanups.push(reading.subscribe(() => renderVitals()));
   const respawn = artButton('Respawn', () => send.respawn());
   respawn.classList.add('uia-respawn');
@@ -533,13 +533,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     player.node('Player_Label_InnerStrength')?.el.classList.toggle('uia-notext', vt.innerStrengthLabel === null);
     tip('Player_Image_Health_BG', vt.healthTip);
     tip('Player_Image_InnerStrength_BG', vt.innerStrengthTip);
-    // Experience: the ten pips count tenths of the level (PlayerProgression.cs thresholds), the thin bar fills within one.
-    const frac = s.level ? levelProgress(state.exp, s.level) : 0;
-    const pips = s.level >= MAX_LEVEL ? 10 : Math.floor(frac * 10);
-    for (let i = 1; i <= 10; i++) player.show('Exp_' + i, i <= pips);
-    player.progress('Player_Progress_Experience', s.level >= MAX_LEVEL ? 1 : frac * 10 - pips);
-    const hp = player.node('Player_Window')!.el;
-    hp.title = `Info ${state.info.toLocaleString()} · Exp ${state.exp.toLocaleString()} (${Math.round(frac * 100)}% of level ${s.level || '?'})`;
+    // Experience: the pips and the thin bar as client.dll computes them from the total (./player-experience.ts): the
+    // first pip from a level's first point, all ten only at the experience cap; the same tooltip on the level, the bar
+    // and the pips.
+    const xp = expDisplay(state.exp), xpTip = expTooltip(str, state.exp, xp);
+    for (let i = 1; i <= 10; i++) { player.show('Exp_' + i, i <= xp.pips); tip('Exp_' + i, xpTip); }
+    player.progress('Player_Progress_Experience', xp.bar / 100);
+    tip('Player_Progress_Experience', xpTip);
+    tip('Player_Label_Level', xpTip);
     respawn.classList.toggle('uia-hidden', state.stockRelease || !(s.isDead || (s.maxHealth > 0 && !s.health)));
   }
 
