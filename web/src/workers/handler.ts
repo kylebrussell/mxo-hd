@@ -87,7 +87,8 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'ext', job.tier, job.params),
             async () => buildExterior(await open(), job.sector, job.tier, job.params)));
         case 'int':
-          return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-${job.cell}-${job.radius}-${job.vradius}`,
+          // docs/PERF.md frame round 12: `-p`: entries made since bundles carry their picks (stats.picks)
+          return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-${job.cell}-${job.radius}-${job.vradius}-p`,
             async () => buildInterior(await open(), job.sector, { lightmaps: job.lightmaps, props: true, centre: job.centre, radius: job.radius, vradius: job.vradius })));
         case 'slod':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'slod', 0),

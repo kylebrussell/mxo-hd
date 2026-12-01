@@ -1487,6 +1487,8 @@ async function loadLoadingArea(w: LoadWorld) {
   const centre: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   streaming?.dispose();
   streaming = await openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(gfx.settings.settings), log });
+  // docs/PERF.md frame round 12: `&intreuse=0` uploads every interior bundle a new camera cell brings, as before (A/B)
+  if (params.get('intreuse') === '0') streaming.reuseInteriors = false;
   await streaming.ready(centre);
   Object.assign(cam, { pos: [centre[0], centre[1] + 200, hi[2] + 600], yaw: Math.PI, pitch: -0.15 });
   for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);

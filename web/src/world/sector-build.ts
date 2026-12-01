@@ -343,14 +343,16 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: Inte
   const t0 = performance.now();
   const bytes0 = ctx.store.bytesRead;
   const groups = new Groups();
-  let interiors = 0, props = 0, missing = 0;
+  let interiors = 0, props = 0, missing = 0, picks = interiorPicks([], opts);
   if (s.sidi && ctx.store.has(s.sidi)) {
     const insts = parseInteriorInstances(await ctx.store.read(s.sidi));
     // docs/PERF.md: the selected interiors and their props read in parallel first (then found cached below)
-    const pick = insts.filter((ii) => !opts.centre || interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity));
-    await Promise.all(pick.flatMap((ii) => [iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]));
-    for (const ii of insts) {
-      if (opts.centre && !interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity)) continue;
+    const near = insts.map((ii) => !opts.centre || interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity));
+    picks = interiorPicks(near, opts);
+    await Promise.all(insts.filter((_, i) => near[i]).flatMap((ii) => [iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]));
+    for (let i = 0; i < insts.length; i++) {
+      const ii = insts[i];
+      if (!near[i]) continue;
       const ip = await iprf(ctx, ii.rid);
       if (!ip) { missing++; continue; }
       interiors++;
@@ -366,7 +368,19 @@ export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: Inte
     }
   }
   const a = assemble(s.index, 'int', 0, groups, ctx.wasm);
-  return finish(a, { prefabs: 0, props, interiors, missing }, t0, ctx.store.bytesRead - bytes0);
+  const b = finish(a, { prefabs: 0, props, interiors, missing }, t0, ctx.store.bytesRead - bytes0);
+  b.stats.picks = picks;
+  return b;
+}
+
+/**
+ * docs/PERF.md frame round 12: what an interior bundle holds, as a string: the build options that change its geometry and
+ * the indices of the sector's placements it took (`near[i]`). Equal picks, equal bundles.
+ */
+export function interiorPicks(near: readonly boolean[], opts: Pick<InteriorParams, 'lightmaps' | 'props'>): string {
+  let out = `${opts.lightmaps ? 1 : 0}${opts.props ? 1 : 0}:`;
+  for (let i = 0; i < near.length; i++) if (near[i]) out += i + ',';
+  return out;
 }
 
 /** Is an interior placement's (sector-local) box within r (XZ) and vr (Y) of a world point? */
