@@ -105,7 +105,7 @@ export class EmoteWindow {
       const c = document.createElement('span');
       c.className = 's8-chip';
       c.title = paired ? `${s} (with your target)` : s;
-      if (this.hud.skin?.text) this.hud.skin.text(c, '/' + w, { color: paired ? this.hud.skin.color('Text_Chat_Team', '#8cf') : undefined }); else c.textContent = '/' + w;
+      if (this.hud.skin?.text) this.hud.skin.text(c, '/' + w, { color: paired ? this.hud.skin.color('Text_Highlighted', '#ff0') : undefined }); else c.textContent = '/' + w;
       c.addEventListener('click', () => this.emote(id, paired));
       chips.push(c);
     };

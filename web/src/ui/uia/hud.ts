@@ -37,6 +37,7 @@ import { conditionsOf } from './conditions';
 import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
 import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabel } from './map-labels';
 import { CHAT_CHANNEL_COLORS } from './chat-colors';
+import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -238,6 +239,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     color: (name) => { const c = L.colors.get(name.toLowerCase()); return c ? cssColor(c.argb) : undefined; },
   };
   const color = (name: string, fallback = '#fff') => ctx.color(name) ?? fallback;
+  /** A stock colour (./list-colors.ts): a colormap entry, or the literal the client sets. */
+  const stockColor = (c: StockColor) => ('argb' in c ? cssColor(c.argb) : color(c.name));
   /** RRGGBB of a CSS colour (for {c:…} markup). */
   const hex6 = (c: string) => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c); return m ? [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, '0')).join('') : c.replace('#', '').slice(0, 6); };
   const placed = new Map<string, Placed>();
@@ -566,7 +569,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       }
       const cls = 'uia-row' + (e.view === state.target ? ' sel' : '');
       if (r.row.className !== cls) r.row.className = cls;
-      r.name.set(e.name, e.kind === 'npc' ? color('Text_Chat_System_Combat_Dmg_Other', '#f97') : e.kind === 'player' ? color('Text_Chat_Team', '#8cf') : color('Text_Disabled'));
+      r.name.set(e.name, e.kind === 'npc' ? color('Text_Chat_System_Combat_Dmg_Other', '#f97') : e.kind === 'player' ? color('Text_Normal', '#fff') : color('Text_Disabled'));
       r.dist.set(Number.isFinite(e.d) ? e.d.toFixed(0) + ' m' : '');
       return r.row;
     });
@@ -797,6 +800,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   if (buddy) buddy.onClick('Chat_Button_BuddyListMinimize', () => toggleBuddy(false));
   function toggleBuddy(open?: boolean) { if (!buddy) return; setVisible('buddy', open ?? !isVisible('buddy')); renderBuddy(); }
   let buddyKey = '';
+  const ignoredHandle = (handle: string) => state.ignored.has(handle.toLowerCase());
   function renderBuddy() {
     if (!buddy || !isVisible('buddy')) return;
     const list = buddy.content('Chat_Tree_BuddyList', 'uia-list')!;
@@ -807,15 +811,21 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (key === buddyKey && rows.childElementCount) return;
     buddyKey = key;
     const all = [...state.buddies].sort((a, b) => Number(b[1].online) - Number(a[1].online) || a[0].localeCompare(b[0]));
-    rows.replaceChildren(...(all.length ? all.map(([handle, b]) => h('div', { class: 'uia-row', title: b.online ? 'online · double-click: tell' : 'offline', ondblclick: () => { minimize(false); input.value = `/t ${handle} `; input.focus(); } },
-      txt(handle, b.online ? color('Text_Chat_Team', '#8cf') : color('Text_Disabled', '#888')),
-      h('span', { class: 'uia-x', title: 'remove', onclick: (e: MouseEvent) => { e.stopPropagation(); send.removeBuddy(handle); } }, '×'))) : [line('No buddies yet.', '', { color: color('Text_Disabled') })]));
+    // Each name in its stock colour (./list-colors.ts: client.dll 0x6205f970); data-color says which, for ?e2e=listcolors.
+    const buddyRow = (handle: string, b: { online: boolean }) => {
+      const col = stockColor(buddyColor(b.online, ignoredHandle(handle)));
+      return h('div', { class: 'uia-row', title: b.online ? 'online · double-click: tell' : 'offline', 'data-buddy': handle, 'data-color': col, ondblclick: () => { minimize(false); input.value = `/t ${handle} `; input.focus(); } },
+        txt(handle, col),
+        h('span', { class: 'uia-x', title: 'remove', onclick: (e: MouseEvent) => { e.stopPropagation(); send.removeBuddy(handle); } }, '×'));
+    };
+    rows.replaceChildren(...(all.length ? all.map(([handle, b]) => buddyRow(handle, b)) : [line('No buddies yet.', '', { color: color('Text_Disabled') })]));
     // [s8social] The tree's Ignore group, each row with the stock Un-Ignore (80 e2): the client's only way to un-ignore.
     if (state.ignored.size) {
       rows.append(line(data.str(0x01000052) ?? 'Ignore', '', { color: color('Status_Headers', '#9cf') }));
       for (const handle of [...state.ignored.values()].sort((a, b) => a.localeCompare(b))) {
-        rows.append(h('div', { class: 'uia-row uia-ignored', title: 'ignored', 'data-ignored': handle },
-          txt(handle, color('Text_Disabled', '#888')),
+        const col = stockColor(buddyColor(false, true));
+        rows.append(h('div', { class: 'uia-row uia-ignored', title: 'ignored', 'data-ignored': handle, 'data-color': col },
+          txt(handle, col),
           h('span', { class: 'uia-x uia-unignore', title: data.str(0xaa00005c) ?? 'Un-Ignore', onclick: (e: MouseEvent) => { e.stopPropagation(); send.unignore(handle); } }, data.str(0xaa00005c) ?? 'Un-Ignore')));
       }
     }
@@ -933,7 +943,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       let rows = list.querySelector(':scope > .uia-rows') as HTMLElement | null;
       if (!rows) { rows = h('div', { class: 'uia-rows' }); list.append(rows, inviteInput); }
       const out: HTMLElement[] = [];
-      if (state.team) for (const [id, handle] of state.team.members) out.push(line(`${id === state.team.leader ? '* ' : ''}${handle}`, '', { color: color('Text_Chat_Team', '#8cf') }));
+      if (state.team) for (const [id, handle] of state.team.members) out.push(line(`${id === state.team.leader ? '* ' : ''}${handle}`, '', { color: color(teamMemberColor(), '#fff') }));
       else out.push(line('Not in a team.', '', { color: color('Text_Disabled') }));
       for (const i of state.invites) {
         const r = h('div', { class: 'uia-line' }, txt(`${i.inviter} invites you `));
