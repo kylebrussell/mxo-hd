@@ -81,11 +81,14 @@ public static partial class Scenarios
             "Neither the failure nor replay publishes an accepted roster");
 
         member.SkipReceived();
+        int leader7cBefore = leader.Received($"7c {Le(leader.CharId)} {Le(InvitingFaction)} 02").Count;
         await OfferFactionInvite(captain, leader);
         captain.SendRpc(accept);
         await captain.WaitForRpcAsync(roster);
         await member.WaitForRpcAsync($"7c {Le(member.CharId)} {Le(InvitingFaction)} 02");
-        await leader.WaitForRpcAsync($"7c {Le(leader.CharId)} {Le(InvitingFaction)} 02");
+        await leader.WaitForRpcAsync($"7d {Le(AdmissionCrew)}");
+        Check.Equal(leader7cBefore, leader.Received($"7c {Le(leader.CharId)} {Le(InvitingFaction)} 02").Count,
+            "Existing faction leader receives incremental 7d instead of re-sending 7c mode 2");
         Check.Equal(1L, await db.LongAsync($"SELECT COUNT(*) FROM crews WHERE id={AdmissionCrew} AND faction_id={InvitingFaction} AND faction_rank=5"),
             "The fresh invitation adds the crew to the intended faction at rank 5");
         Check.Equal(2L, await db.LongAsync($"SELECT COUNT(*) FROM characters WHERE crewId={AdmissionCrew} AND factionId={InvitingFaction}"),

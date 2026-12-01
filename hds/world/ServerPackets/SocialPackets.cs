@@ -424,6 +424,23 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
+        /// <summary>7d &lt;crewId&gt; &lt;crew name, 39 bytes&gt; &lt;captain charId&gt; &lt;captain handle, 32 bytes&gt;
+        /// &lt;online u8&gt; &lt;rank u8&gt; (82 bytes): a crew joined the faction (client.dll 0x62179079 -> parser 0x62136f20
+        /// -> FactionManager::OnCrewAdded 0x621b9480 -> FactionManager::AddMember 0x621bdc20, "%s has joined the faction.").</summary>
+        public static byte[] FactionCrewAdded(UInt32 crewId, string crewName, UInt32 captainCharId,
+            string captainHandle, bool online, byte rank)
+        {
+            PacketContent pak = new PacketContent();
+            pak.AddByte(0x7d);
+            pak.AddUint32(crewId, 1);
+            pak.AddByteArray(FixedString(crewName, 39));
+            pak.AddUint32(captainCharId, 1);
+            pak.AddByteArray(FixedString(captainHandle, 32));
+            pak.AddByte((byte)(online ? 1 : 0));
+            pak.AddByte(rank);
+            return pak.ReturnFinalPacket();
+        }
+
         /// <summary>7e &lt;crewId&gt; &lt;captain charId&gt; &lt;captain handle, 32 bytes&gt; &lt;online u8&gt; (42 bytes): a
         /// crew of the faction has a new captain (0x621ba500).</summary>
         public static byte[] FactionCrewCaptain(UInt32 crewId, UInt32 captainCharId, string captainHandle, bool online)

@@ -846,16 +846,55 @@ namespace hds
             }
 
             Output.WriteDebugLog($"[SOCIAL] Crew {crewId} joined faction {factionId} at rank {SocialPackets.BottomFactionRank}");
-            // ProxyM2_m2_packets 18:55:42: after "6f 01 ... 00 00 00 00" the invitee got 7c mode 1 and mode 2.
-            foreach (WorldClient member in OnlineWhere(c => CrewIdOf(c) == crewId))
+            Crew joinedCrew = Store.dbManager.WorldDbHandler.GetCrewData(crewId);
+            NotifyFactionCrewJoined(
+                captain,
+                factionId,
+                crewId,
+                joinedCrew,
+                OnlineWhere(c => CrewIdOf(c) == crewId),
+                OnlineWhere(c => FactionIdOf(c) == factionId && CrewIdOf(c) != crewId));
+        }
+
+        /// <summary>
+        /// Publishes a committed faction join without re-sending 7c mode 2 to existing faction members.
+        /// Newcomer crew members get FactionID + full 7c mode 1/2 (ProxyM2_m2_packets 18:55:42). Existing faction
+        /// members get incremental RPC 7d (client.dll 0x621b9480 -> 0x621bdc20) for the joining crew only; re-sending
+        /// 7c mode 2 to existing members causes client.dll (0x621bf569 -> 0x621bdc20) to re-print
+        /// "&lt;crew&gt; has joined the faction." for every crew already in the faction and duplicates rows in ViewFaction.
+        /// </summary>
+        internal static void NotifyFactionCrewJoined(
+            WorldClient captain,
+            uint factionId,
+            uint joinedCrewId,
+            Crew joinedCrew,
+            IEnumerable<WorldClient> joiningCrewMembers,
+            IEnumerable<WorldClient> existingFactionMembers,
+            Action<WorldClient, uint> sendFullFactionInfo = null)
+        {
+            Action<WorldClient, uint> sendFull = sendFullFactionInfo ?? SendFactionInfo;
+            foreach (WorldClient member in joiningCrewMembers)
             {
                 SetOwnGroupIds(member, factionId, null, null);
+                sendFull(member, factionId);
             }
 
-            foreach (WorldClient member in OnlineWhere(c => FactionIdOf(c) == factionId))
+            if (joinedCrew == null)
             {
-                SendFactionInfo(member, factionId);
+                foreach (WorldClient member in existingFactionMembers)
+                {
+                    sendFull(member, factionId);
+                }
+                return;
             }
+
+            uint captainCharId = captain != null ? captain.playerData.getCharID() : joinedCrew.masterPlayerCharId;
+            string captainHandle = captain != null ? HandleOf(captain) : joinedCrew.characterMasterName;
+            byte rank = joinedCrew.factionRank > 0 ? (byte)joinedCrew.factionRank : (byte)SocialPackets.BottomFactionRank;
+            byte[] crewAdded = SocialPackets.FactionCrewAdded(
+                joinedCrewId, joinedCrew.crewName, captainCharId, captainHandle,
+                online: captain != null || FindOnlineByCharId(captainCharId) != null, rank: rank);
+            SendToAll(existingFactionMembers, crewAdded);
         }
 
         private static void RefuseFactionAdmission(WorldClient captain, WorldClient inviter, string text)
