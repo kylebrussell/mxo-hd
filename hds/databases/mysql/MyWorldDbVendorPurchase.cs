@@ -7,6 +7,20 @@ namespace hds.databases
 {
     public partial class MyWorldDbAccess
     {
+        /// <summary>True when <paramref name="goid"/> is a Singleton and the character (@char) already holds one anywhere.
+        /// The command keeps its transaction; @goidOwned is its own parameter.</summary>
+        internal static bool OwnsSingleton(MySqlCommand command, uint goid)
+        {
+            if (!ItemRules.IsSingleton(goid)) return false;
+            string previous = command.CommandText;
+            if (command.Parameters.Contains("@goidOwned")) command.Parameters["@goidOwned"].Value = goid;
+            else command.Parameters.AddWithValue("@goidOwned", goid);
+            command.CommandText = "SELECT COUNT(*) FROM inventory WHERE charId=@char AND goid=@goidOwned";
+            bool owned = Convert.ToInt64(command.ExecuteScalar()) > 0;
+            command.CommandText = previous;
+            return owned;
+        }
+
         public (ushort Slot, int Count, uint Cash, uint Price) PurchaseVendorItem(uint character, uint goid)
         {
             using var connection = new MySqlConnection(connectionString);
@@ -28,6 +42,8 @@ namespace hds.databases
                     bag.Add(new AbilityAcquisition.BagRow(rows.GetUInt32(0), rows.GetInt32(1), rows.GetInt64(2), rows.GetInt32(3)));
             if (bag.GroupBy(item => item.Slot).Any(group => group.Count() > 1))
                 throw new AbilityAcquisition.Refusal("Your bag has ambiguous slots. The purchase was refused.");
+            if (OwnsSingleton(command, goid))
+                throw new AbilityAcquisition.Refusal(ItemRules.AlreadyHaveSingleton);
             var stack = ItemStacks.IsStackable(goid) ? bag.FirstOrDefault(item => item.Goid == goid && item.Count >= 0 &&
                 ItemStacks.CountFromDb(item.Count) < ItemStacks.MaxStack) : null;
             ushort slot = stack != null ? (ushort)stack.Slot : AbilityAcquisition.FreeBag(bag);

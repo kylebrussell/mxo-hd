@@ -96,6 +96,10 @@ namespace hds.databases
                 }
             }
 
+            // Client string 0x80000087: the receiver already holds a Singleton offered to them.
+            if (HoldsOfferedSingleton(first, targetOffer) || second.Character != 0 && HoldsOfferedSingleton(second, requesterOffer))
+                return TradeSettlement.Denied(ItemRules.PartnerHasSingleton);
+
             foreach (var player in players) RemoveTradeOffer(tx, player);
             if (!ReceiveTradeOffer(tx, first, targetOffer) ||
                 (second.Character != 0 && !ReceiveTradeOffer(tx, second, requesterOffer)))
@@ -143,6 +147,10 @@ namespace hds.databases
                 }
             }
         }
+
+        private static bool HoldsOfferedSingleton(TradeAccount receiver, TradeOffer offered) =>
+            offered.Items.Values.Any(item => ItemRules.IsSingleton(item.Goid) &&
+                receiver.Bag.Values.Any(owned => owned.Goid == item.Goid && !receiver.Offer.Items.ContainsKey(owned.Slot)));
 
         private static bool ReceiveTradeOffer(MySqlTransaction tx, TradeAccount player, TradeOffer offer)
         {

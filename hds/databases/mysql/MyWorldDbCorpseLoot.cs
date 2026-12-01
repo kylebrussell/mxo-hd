@@ -36,6 +36,11 @@ namespace hds.databases
             {
                 uint goid = items[i];
                 byte instance = instances != null && i < instances.Count ? instances[i] : (byte)0;
+                using (var owned = new MySqlCommand(null, connection, tx))
+                {
+                    owned.Parameters.AddWithValue("@char", character);
+                    if (OwnsSingleton(owned, goid) || ItemRules.IsSingleton(goid) && granted.Any(g => items[g.Index] == goid)) continue;
+                }
                 // An item with its own purity/stability never joins a plain stack.
                 ushort stackSlot = instance == 0 && ItemStacks.IsStackable(goid) ? bag
                     .Where(row => row.Key > 0 && row.Value.Item.Goid == goid && row.Value.Item.Count < ItemStacks.MaxStack)

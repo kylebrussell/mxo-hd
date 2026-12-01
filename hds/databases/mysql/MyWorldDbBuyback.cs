@@ -82,6 +82,7 @@ ON DUPLICATE KEY UPDATE session_token=@session,vendor_id=@vendor,original_id=@id
                 item=new VendorBuyback.Item(r.GetUInt32(2),r.GetInt64(3),r.GetInt32(4),r.GetInt32(5),r.GetUInt16(6),r.GetString(8),r.GetString(9));paid=r.GetUInt32(7);
             }
             if(!VendorBuyback.TryDescriptor(item,out _,out _))return VendorBuyback.Result.Denied("That receipt has unsupported item properties.");
+            if(item.RawGoid>=0&&item.RawGoid<=uint.MaxValue&&OwnsSingleton(c,(uint)item.RawGoid))return VendorBuyback.Result.Denied(ItemRules.AlreadyHaveSingleton);
             if(before.Value<paid||before.Value<0||before.Value>int.MaxValue)return VendorBuyback.Result.Denied("You do not have enough information to buy back this item.");
             var occupied=rows.Select(r=>(int)r.Slot).ToHashSet();int slot=Enumerable.Range(1,96).FirstOrDefault(s=>!occupied.Contains(s));
             if(slot==0)return VendorBuyback.Result.Denied("Your inventory is full. The last-sale receipt was kept.");

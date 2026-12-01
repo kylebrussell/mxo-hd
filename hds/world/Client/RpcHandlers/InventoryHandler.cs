@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Collections;
@@ -166,6 +167,14 @@ namespace hds
         {
             UInt32 charId = client.playerData.getCharID();
             ServerPackets pak = new ServerPackets();
+
+            if (ItemRules.IsSingleton(itemID) &&
+                Store.dbManager.WorldDbHandler.GetInventoryItems(charId).Any(item => item.Goid == itemID))
+            {
+                pak.sendSystemChatMessage(client, ItemRules.AlreadyHaveSingleton, "BROADCAST");
+                Output.WriteDebugLog("[INVENTORY] Singleton " + itemID + " refused: already owned");
+                return 0;
+            }
 
             if (purity == 0 && ItemStacks.IsStackable(itemID))
             {
