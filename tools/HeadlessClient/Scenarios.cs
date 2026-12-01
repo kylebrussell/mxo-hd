@@ -427,8 +427,8 @@ public static partial class Scenarios
         new Scenario("organization-reputation", OrganizationReputation),
         new Scenario("ordered-rpc-burst", OrderedRpcBurst, StillNpcs),
         new Scenario("many-logins-at-once", ManyLoginsAtOnce),
-        new Scenario("ability-acquisition", AbilityAcquisitionCase, StillNpcs),
-        new Scenario("vendor-ability-buy-refusal", VendorAbilityBuyRefusal, StillNpcs),
+        new Scenario("ability-acquisition", AbilityAcquisitionCase, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
+        new Scenario("vendor-ability-buy-refusal", VendorAbilityBuyRefusal, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("vendor-sell-recycle-economy", VendorSellRecycleEconomy, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("vendor-buyback", VendorBuybackAuthority, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("vendor-purchase-full-bag", VendorPurchaseFullBag, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
@@ -903,7 +903,10 @@ VALUES (9000,1001,1,0,NOW()),(9000,999999,0,0,NOW());");
         RpcRecord listed = await player.WaitForTextAsync("Welcome to the Matrix");
         Check.Equal((byte)1, listed.Bytes[14], "Plot flag on the listed mission");
         await player.WaitForRpcAsync("80 97 05 00");
-        Check.Equal(1, player.Received("80 96").Count, "Missions offered");
+        // Tyndall also offers the stored Courier standard after the story mission (6755a265c); only one story mission is offered.
+        List<RpcRecord> offered = player.Received("80 96");
+        Check.Equal(1, offered.Count(r => r.Bytes[14] == 1), "Story missions offered");
+        Check.Equal((byte)1, offered[0].Bytes[14], "The story mission is listed first, at index 0");
 
         player.SendRpc("80 98 06 00 00 00 01 02 00");
         await player.WaitForTextAsync("Your introduction assignment inside the Matrix.");

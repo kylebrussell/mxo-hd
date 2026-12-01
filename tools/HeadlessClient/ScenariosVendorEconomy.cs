@@ -4,7 +4,8 @@ public static partial class Scenarios
 {
     private static async Task VendorSellRecycleEconomy(ScenarioContext context)
     {
-        var p=(await context.AddPlayersInWorldAsync(new CharacterSeed("Economy") {X=17000,Y=495,Z=2300,Info=1000,
+        // Stand beside the data-loaded vendor 0100f004 (-40300,550,21400): its 80 c8 open is proximity-checked since #1383.
+        var p=(await context.AddPlayersInWorldAsync(new CharacterSeed("Economy") {X=-40200,Y=550,Z=21400,Info=1000,
             Items=new[]{(11,11666u,1),(12,7332u,8),(13,0x80001c03u,1),(14,42709u,1),(15,11666u,1)}}))[0];
         Task<long> Cash()=>context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={p.CharId}");
         Task<long> Items(int slot)=>context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={p.CharId} AND slot={slot}");

@@ -45,7 +45,7 @@ public static partial class Scenarios
             step="failure-trigger-preflight";
             await context.Database.InstallAcquisitionRollbackTriggerAsync(p.CharId,unchecked((int)code));
             await context.Database.RemoveAcquisitionRollbackTriggerAsync();
-            p.SendRpc("80 c8 "+Le(vendor)+" 02 00");await p.WaitForRpcAsync("81 0d");
+            p.SendChat($"?clientactions vendor {vendor}");await p.WaitForRpcAsync("81 0d");
             step="buy-second-write-rollback";
             await context.Database.ExecuteAsync($"ALTER TABLE characters ADD CONSTRAINT acquisition_wallet_failure CHECK(handle<>'Acquire' OR cash<>160000)");
             await Buy(code,false);Check.Equal(200000L,await Cash(),"Cash rolled back");Check.Equal(0L,await Count(code),"Inserted bag item rolled back with wallet");
@@ -81,7 +81,7 @@ public static partial class Scenarios
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={p.CharId} AND ability_id={unchecked((int)legacyCode)} AND level=1 AND is_loaded=0"),"Legacy code becomes one known unloaded entry");
             operations.Add(new{Step=step,Cursor=legacyCursor,RawSourceCount=0,Records=p.World.RpcSnapshot().Skip(legacyCursor).Select(r=>r.Hex).ToArray()});
             step="la-learning-same-transaction";
-            p.SendRpc("80 c8 "+Le(vendor)+" 02 00");await p.WaitForRpcAsync("81 0d");await Buy(other,true);
+            p.SendChat($"?clientactions vendor {vendor}");await p.WaitForRpcAsync("81 0d");await Buy(other,true);
             ushort bag=checked((ushort)await context.Database.LongAsync($"SELECT slot FROM inventory WHERE charId={p.CharId} AND goid={other}"));
             await GoToLoadingAreaAsync(p);p.SkipReceived();int laCursor=p.World.RpcSnapshot().Count;p.SendRpc("62 "+Le(bag)+" 6b 00 01");await p.WaitForRpcAsync("81 18 01 01 00 00 00 00");
             operations.Add(new{Step=step,Cursor=laCursor,Records=p.World.RpcSnapshot().Skip(laCursor).Select(r=>r.Hex).ToArray()});Check.Equal(0L,await Count(other),"LA upload consumes code");
