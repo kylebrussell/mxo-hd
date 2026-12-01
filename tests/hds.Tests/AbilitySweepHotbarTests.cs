@@ -152,7 +152,7 @@ public class AbilitySweepHotbarTests
         var aggro = AbilitySweepHotbar.ManualSetupMessages(new NativeQa.Modes.MultiNpcAggroMode().Plan, "C:\\missing\\cui.cfg");
         Assert.Contains(aggro, m => m.Contains("C:\\missing\\cui.cfg") && m.Contains("type 0c"));
         Assert.Contains(aggro, m => m.Contains("slot 1 = ability 17"));
-        Assert.Contains(aggro, m => m.Contains("--capture-cui-template"));
+        Assert.Contains(aggro, m => m.Contains("--capture-cui-template") && m.Contains(AbilitySweepHotbar.ClientProfileTemplatePath()));
 
         var withdraw = AbilitySweepHotbar.ManualSetupMessages(new NativeQa.Modes.StarterStyleWithdrawalMode().Plan);
         Assert.Contains(withdraw, m => m.Contains("slot 4 = Withdraw"));
@@ -199,6 +199,35 @@ public class AbilitySweepHotbarTests
         }
         finally
         {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheStockClientProfileLivesUnderAppDataAndFeedsAMissingTemplate()
+    {
+        // 7.6005 writes %APPDATA%\The Matrix Online\Profiles\<account>\<handle>_<charId hex>\cui.cfg, not under MxO.
+        string profile = AbilitySweepHotbar.ClientProfileTemplatePath("Codex_SecondQA");
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "The Matrix Online",
+            "Profiles", "Codex_SecondQA", "CSR_Tester_6E", "cui.cfg"), profile);
+
+        string work = Path.Combine(Path.GetTempPath(), "mxo-cui-profile-test-" + Guid.NewGuid().ToString("N")[..8]);
+        string? previous = Environment.GetEnvironmentVariable(AbilitySweepHotbar.TemplateVariable);
+        Directory.CreateDirectory(work);
+        try
+        {
+            // An explicit template path still wins; the profile only feeds a missing one.
+            string stock = Path.Combine(work, "cui.cfg");
+            File.WriteAllBytes(stock, Template(new byte[48], new byte[] { 1, 0, 0, 0, 0, 0, 17, 0, 0, 0 }));
+            Environment.SetEnvironmentVariable(AbilitySweepHotbar.TemplateVariable, stock);
+            byte[]? seeded = AbilitySweepHotbar.FromEnvironment(new ushort[] { 2, 17 }, required: true,
+                clientProfileTemplate: Path.Combine(work, "absent.cfg"));
+            Assert.NotNull(seeded);
+            Assert.Equal(2u, AbilitySweepHotbar.ValidateTemplate(seeded!));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AbilitySweepHotbar.TemplateVariable, previous);
             Directory.Delete(work, recursive: true);
         }
     }

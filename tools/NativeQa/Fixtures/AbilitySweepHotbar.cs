@@ -13,11 +13,21 @@ public static class AbilitySweepHotbar
     private const int SelectionLength = 32;
     internal const uint SingleItemDescriptor = 0x0c000000; // Margin 05 descriptor for one ordinary bag item.
     public static string DefaultTemplatePath => Path.Combine(Path.GetTempPath(), "mxo-qa", DisposableTemplate);
+    private const string QaCharacterFolder = "CSR_Tester_6E"; // handle + "_" + charId 110 in hex, as the client names it
+
+    /// <summary>
+    /// Where the 7.6005 client itself keeps a character's UI: %APPDATA%\The Matrix Online\Profiles\&lt;account&gt;\
+    /// &lt;handle&gt;_&lt;charId hex&gt;\cui.cfg (with ctclr.cfg, pblip.cfg and signpost.cfg). It is not under the install folder.
+    /// </summary>
+    public static string ClientProfileTemplatePath(string account = "CSR_AbilityQA") =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "The Matrix Online", "Profiles",
+            account, QaCharacterFolder, "cui.cfg");
 
     public sealed record InventoryShortcut(byte BagSlot, uint Goid, string Label);
 
     public static byte[]? FromEnvironment(IReadOnlyList<ushort> loadout, bool required, bool includeWithdraw = false,
-        IReadOnlyList<ushort>? pageThree = null, IReadOnlyList<InventoryShortcut>? inventory = null)
+        IReadOnlyList<ushort>? pageThree = null, IReadOnlyList<InventoryShortcut>? inventory = null, string account = "CSR_AbilityQA",
+        string? clientProfileTemplate = null)
     {
         string? path = Environment.GetEnvironmentVariable(TemplateVariable);
         if (string.IsNullOrWhiteSpace(path))
@@ -25,9 +35,19 @@ public static class AbilitySweepHotbar
             path = DefaultTemplatePath;
             if (!File.Exists(path))
             {
-                if (required)
-                    throw new InvalidOperationException($"Set {TemplateVariable} to a copy of the disposable stock client's cui.cfg.");
-                return null;
+                // No disposable copy yet: take the one the stock client already wrote for this QA character.
+                string profile = clientProfileTemplate ?? ClientProfileTemplatePath(account);
+                if (File.Exists(profile))
+                {
+                    try { path = CaptureTemplate(profile).DestinationPath; }
+                    catch (InvalidDataException) when (!required) { return null; }
+                }
+                else
+                {
+                    if (required)
+                        throw new InvalidOperationException($"Set {TemplateVariable} to a copy of the disposable stock client's cui.cfg.");
+                    return null;
+                }
             }
         }
 
@@ -51,7 +71,9 @@ public static class AbilitySweepHotbar
         string resolvedSource = Path.GetFullPath(sourcePath);
         if (Directory.Exists(resolvedSource))
         {
-            resolvedSource = Path.Combine(resolvedSource, "Profiles", "CSR_AbilityQA", "CSR_Tester_6E", "cui.cfg");
+            string underDirectory = Path.Combine(resolvedSource, "Profiles", "CSR_AbilityQA", QaCharacterFolder, "cui.cfg");
+            // The install folder has no Profiles; the client writes them under %APPDATA%.
+            resolvedSource = File.Exists(underDirectory) ? underDirectory : ClientProfileTemplatePath();
         }
         if (!File.Exists(resolvedSource))
             throw new FileNotFoundException("Stock client cui.cfg not found.", resolvedSource);
@@ -134,7 +156,7 @@ public static class AbilitySweepHotbar
             lines.Add("Manual hotbar page 3: " + string.Join("; ", page3) + ".");
         }
 
-        lines.Add("To restore pre-seeded hotbars after a stock client run: dotnet tools/NativeQa/bin/Release/net8.0/NativeQa.dll --capture-cui-template \"$env:USERPROFILE\\Developer\\mxo-client\\MxO\"");
+        lines.Add($"No stock client profile at {ClientProfileTemplatePath()} either: log CSR_Tester into the stock client once and exit, then rerun (or --capture-cui-template <cui.cfg>).");
         return lines;
     }
 
