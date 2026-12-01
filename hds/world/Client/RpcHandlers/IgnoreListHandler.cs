@@ -155,11 +155,32 @@ namespace hds
     /// </summary>
     public static class IgnoreFilter
     {
-        private static readonly ConcurrentDictionary<UInt32, HashSet<string>> lists = new ConcurrentDictionary<UInt32, HashSet<string>>();
+        private sealed class Entry
+        {
+            public WorldClient Owner;
+            public bool Evicted;
+            public readonly HashSet<string> Handles;
+
+            public Entry(WorldClient owner, HashSet<string> handles)
+            {
+                Owner = owner;
+                Handles = handles;
+            }
+        }
+
+        private static readonly ConcurrentDictionary<UInt32, Entry> lists = new ConcurrentDictionary<UInt32, Entry>();
 
         internal static int TrackedCharacterCount => lists.Count;
 
-        internal static void Load(UInt32 charId, IEnumerable<string> handles)
+        internal static void Load(UInt32 charId, IEnumerable<string> handles) => Load(charId, null, handles);
+
+        internal static void Load(WorldClient client, IEnumerable<string> handles)
+        {
+            if (client?.playerData == null) return;
+            Load(client.playerData.getCharID(), client, handles);
+        }
+
+        private static void Load(UInt32 charId, WorldClient owner, IEnumerable<string> handles)
         {
             if (handles == null)
             {
@@ -172,29 +193,64 @@ namespace hds
                 lists.TryRemove(charId, out _);
                 return;
             }
-            lists[charId] = set;
+            lists[charId] = new Entry(owner, set);
         }
 
         internal static void RemovePlayer(UInt32 charId) => lists.TryRemove(charId, out _);
 
-        internal static void Add(UInt32 charId, string handle)
+        /// <summary>
+        /// Evicts a leaving session's ignore list only when no newer WorldClient has already taken ownership of the
+        /// same character (prevents late reaping of a prior session from wiping a fast-relogged player's ignores).
+        /// </summary>
+        internal static void RemovePlayer(WorldClient leaving)
         {
-            var list = lists.GetOrAdd(charId, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-            lock (list) list.Add(handle);
+            if (leaving?.playerData == null) return;
+            UInt32 charId = leaving.playerData.getCharID();
+            if (charId == 0) return;
+            if (!lists.TryGetValue(charId, out var entry)) return;
+            lock (entry)
+            {
+                if (entry.Owner != null && !ReferenceEquals(entry.Owner, leaving)) return;
+                entry.Evicted = true;
+                ((ICollection<KeyValuePair<UInt32, Entry>>)lists).Remove(new KeyValuePair<UInt32, Entry>(charId, entry));
+            }
+        }
+
+        internal static void Add(UInt32 charId, string handle) => Add(charId, null, handle);
+
+        internal static void Add(WorldClient client, string handle)
+        {
+            if (client?.playerData == null) return;
+            Add(client.playerData.getCharID(), client, handle);
+        }
+
+        private static void Add(UInt32 charId, WorldClient owner, string handle)
+        {
+            while (true)
+            {
+                var entry = lists.GetOrAdd(charId, _ => new Entry(owner, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+                lock (entry)
+                {
+                    if (entry.Evicted) continue;
+                    if (owner != null) entry.Owner = owner;
+                    entry.Handles.Add(handle);
+                    return;
+                }
+            }
         }
 
         internal static void Remove(UInt32 charId, string handle)
         {
-            if (!lists.TryGetValue(charId, out var list)) return;
-            lock (list) list.Remove(handle);
+            if (!lists.TryGetValue(charId, out var entry)) return;
+            lock (entry) entry.Handles.Remove(handle);
         }
 
         internal static string FindStored(UInt32 charId, string handle)
         {
-            if (string.IsNullOrEmpty(handle) || !lists.TryGetValue(charId, out var list)) return null;
-            lock (list)
+            if (string.IsNullOrEmpty(handle) || !lists.TryGetValue(charId, out var entry)) return null;
+            lock (entry)
             {
-                return list.TryGetValue(handle, out string stored) ? stored : null;
+                return entry.Handles.TryGetValue(handle, out string stored) ? stored : null;
             }
         }
 
@@ -202,8 +258,8 @@ namespace hds
         public static bool Ignores(WorldClient receiver, string senderHandle)
         {
             if (receiver?.playerData == null || string.IsNullOrEmpty(senderHandle) ||
-                !lists.TryGetValue(receiver.playerData.getCharID(), out var list)) return false;
-            lock (list) return list.Contains(senderHandle);
+                !lists.TryGetValue(receiver.playerData.getCharID(), out var entry)) return false;
+            lock (entry) return entry.Handles.Contains(senderHandle);
         }
 
         public static bool Ignores(WorldClient receiver, WorldClient sender) =>
@@ -255,7 +311,7 @@ namespace hds
                 SocialHandler.Send(client, IgnoreListPackets.BuildAdded(name, IgnoreListPackets.NoSuchPlayer));
                 return;
             }
-            IgnoreFilter.Add(character, known);
+            IgnoreFilter.Add(client, known);
             SocialHandler.Send(client, IgnoreListPackets.BuildAdded(Prefix + known, IgnoreListPackets.Success));
             TradeHandler.AbortWithPartner(client, known);
             DuelHandler.DeclinePendingFrom(client, known);
@@ -286,11 +342,17 @@ namespace hds
                 return;
             }
             IgnoreFilter.Remove(character, handle);
-            string replyName = removed && !string.IsNullOrEmpty(stored) ? Prefix + stored : name;
+            string canonical = stored;
+            if (removed && string.IsNullOrEmpty(canonical) && handle.Length > 0)
+            {
+                try { canonical = CanonicalHandle(handle) ?? handle; }
+                catch { canonical = handle; }
+            }
+            string replyName = removed && !string.IsNullOrEmpty(canonical) ? Prefix + canonical : name;
             SocialHandler.Send(client, IgnoreListPackets.BuildRemoved(replyName, removed ? IgnoreListPackets.Success : IgnoreListPackets.NotIgnored));
         }
 
-        /// <summary>At initial world entry, after the friend list: the stored ignores, so the client filters them again.</summary>
+        /// <summary>At initial world entry, before the friend list: the stored ignores, so client.dll's ignoreMap is populated before 80 d7/80 de.</summary>
         public static void SendList(WorldClient client)
         {
             if (client?.playerData == null || client.playerData.ignoreListSent) return;
@@ -298,7 +360,7 @@ namespace hds
             try
             {
                 List<string> handles = Db.List(charId);
-                IgnoreFilter.Load(charId, handles);
+                IgnoreFilter.Load(client, handles);
                 foreach (string handle in handles)
                 {
                     client.messageQueue.addRpcMessage(IgnoreListPackets.BuildAdded(Prefix + handle, IgnoreListPackets.Listed));
@@ -307,7 +369,7 @@ namespace hds
             }
             catch (Exception e)
             {
-                IgnoreFilter.Load(charId, null);
+                IgnoreFilter.Load(client, null);
                 Output.WriteDebugLog("[IGNORE] Could not load the ignore list: " + e.Message);
             }
         }

@@ -1469,7 +1469,7 @@ namespace hds
             UInt32 leftCharId = client.playerData.getCharID();
             Groups.ClearInvitesFor(client.playerInstance != null ? HandleOf(client) : null, leftCharId);
             Groups.RemoveSeeker(leftCharId);
-            IgnoreFilter.RemovePlayer(leftCharId);
+            IgnoreFilter.RemovePlayer(client);
             CoderPets.ClearSimulacraCounter(leftCharId);
             EmoteHandler.PlayerLeftWorld(client);
             try
