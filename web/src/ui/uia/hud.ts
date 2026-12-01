@@ -33,6 +33,7 @@ import { levelProgress, MAX_LEVEL } from '../social';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
+import { conditionsOf } from './conditions';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -467,8 +468,31 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (ft) { const st = spriteStyle(ft, { ...fi.src, w: fw || 1 }, fw || 1, f.w.h); f.el.style.backgroundSize = st.size; f.el.style.backgroundPosition = st.position; }
     if (et) { const st = spriteStyle(et, { ...ei.src, x: ei.src.x + ei.src.w - (total - fw), w: total - fw || 1 }, total - fw || 1, e.w.h); e.el.style.backgroundSize = st.size; e.el.style.backgroundPosition = st.position; }
   }
+  /**
+   * A window's condition icons (BuffHud_CondFlag_List under the player window, Target_CondFlag_List under the target
+   * window): one per ConditionStateFlags bit with a state icon (./conditions.ts), named by its tooltip.
+   */
+  const condIcons = new Map<number, string | null>();
+  let condIconsVersion = 0;
+  function renderConditions(view: UiaView, list: string, flags: number | null | undefined) {
+    const conds = conditionsOf(flags);
+    if (!inputs.changed('cond:' + list, flags ?? 0, condIconsVersion)) return;
+    const box = view.content(list, 'uia-conds');
+    if (!box) return;
+    box.replaceChildren(...conds.map((c) => {
+      const el = h('div', { class: 'uia-cond', title: c.label, 'data-cond': c.key });
+      const url = condIcons.get(c.rid);
+      if (url) el.style.backgroundImage = `url("${url}")`;
+      else if (url === undefined) {
+        condIcons.set(c.rid, null);
+        data.icon(c.rid).then((u) => { condIcons.set(c.rid, u ?? null); if (u) { condIconsVersion++; renderVitals(); renderTarget(); } });
+      }
+      return el;
+    }));
+  }
   function renderVitals() {
     const s = state.self;
+    renderConditions(player, 'BuffHud_CondFlag_List', s.conditions);
     // every value this render reads must be an input (a value left out stops updating: the PvP flag did)
     if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info)) return;
     player.text('Player_Label_Name', s.name || '—');
@@ -509,6 +533,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
     const metres = f && en?.pos ? (Math.hypot(en.pos[0] - f[0], en.pos[2] - f[2]) / 100).toFixed(1) : '';
     if (inputs.changed('target', en, en?.name, en?.kind, en?.level, en?.health, en?.maxHealth, en?.attrs, stat, stat?.name, opponentName, metres)) renderTargetWindow(en, stat, opponentName, metres);
+    renderConditions(target, 'Target_CondFlag_List', en ? game.conditions?.(en.view) ?? en.conditions : undefined);
     renderNearby();
   }
   function renderTargetWindow(en: ReturnType<typeof state.entities.get>, stat: typeof state.staticTarget, opponentName: string | undefined, metres: string) {
@@ -1235,7 +1260,7 @@ const HUD_UIA_CSS = `
 .uia-row:hover { background: rgba(64, 255, 64, .12); }
 .uia-row.sel { background: rgba(64, 255, 64, .25); }
 .uia-x { color: #f87; padding: 0 3px; cursor: pointer; }
-.uia-nearby { position: absolute; left: 4px; top: 56px; width: 160px; max-height: 170px; overflow: hidden auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }
+.uia-nearby { position: absolute; left: 4px; top: 80px; width: 160px; max-height: 170px; overflow: hidden auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }
 .uia-grid { display: grid; grid-template-columns: repeat(4, 34px); gap: 2px; padding: 2px; overflow: hidden !important; }
 .uia-cell { position: relative; width: 34px; height: 34px; border: 1px solid rgba(64, 255, 64, .22); background: rgba(0, 0, 0, .35) center / 32px 32px no-repeat; cursor: pointer; }
 .uia-cell:hover { border-color: rgba(64, 255, 64, .7); }
@@ -1250,6 +1275,8 @@ const HUD_UIA_CSS = `
 .uia-respawn { position: absolute !important; left: 40px; top: 66px; }
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
 .uia-cooldown { filter: brightness(.55); }
+.uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
+.uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
 .uia-artbtn .uia-text { position: absolute; justify-content: center; align-items: center; }
 .uia-hovernums [data-name="Player_Label_Health"] > .uia-text, .uia-hovernums [data-name="Player_Label_InnerStrength"] > .uia-text { opacity: 0; transition: opacity .15s; }
