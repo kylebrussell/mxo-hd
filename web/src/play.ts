@@ -1840,6 +1840,8 @@ async function e2e() {
     const samples = await navSamples();
     out.nav = { checks: navChecks, samples, pass: navChecks.every((c: any) => c.match) && samples.pass, blockedMoves: net.blockedMoves };
     out.final = net.feet; out.movesSent = net.movesSent;
+    // the observer's view of our last move can lag the walk under load: give it up to 3 s to arrive before comparing
+    if (client!.hello!.observer) await client!.waitFor(() => (net.relayed.last && net.feet && dist(net.relayed.last, net.feet) < 1 ? true : undefined), 'the observer to relay our last position', 3000).catch(() => null);
     out.observerRelayed = {
       updates: net.relayed.count, matchedSent: net.relayed.matched, unmatched: net.relayed.unmatched,
       last: net.relayed.last, distanceFromClient: net.relayed.last ? +dist(net.relayed.last, net.feet!).toFixed(3) : null,
