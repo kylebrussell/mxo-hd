@@ -69,11 +69,14 @@ namespace hds
                     (replacingNpc == 0 || m.missionNpcId != replacingNpc))
                     .Select(m => new[] { m.getXPos(), m.getYPos(), m.getZPos() }).ToList();
             if (reserved != null) occupied.AddRange(reserved.Select(p => p.Position));
+            // The same interior the site was admitted and its spots allocated in: a corrected car's measured entry (#244, #278)
+            // can root another reachable region than the raw door, and that region is already built and cached.
+            MissionElevatorWitness elevator = site == null ? null : progress.ElevatorFor(site);
             bool placed = Resolve(district, new[] { x, y, z }, player,
                 site?.npcSpots ?? Enumerable.Empty<double[]>(), besidePlayer, out point, out bool fallback, occupied,
                 besidePlayer ? null : site,
-                !besidePlayer&&site!=null&&MissionOpenFloorAdmission.Requires(progress.Phase)?new Func<NavPoint,bool>(at=>MissionInteriorSites.Contains(site,at)):null,
-                !besidePlayer&&site!=null&&MissionOpenFloorAdmission.Requires(progress.Phase)?new Func<double[],double,NavPoint?>((target,radius)=>MissionInteriorSites.Project(site,target,radius)):null);
+                !besidePlayer&&site!=null&&MissionOpenFloorAdmission.Requires(progress.Phase)?new Func<NavPoint,bool>(at=>MissionInteriorSites.Contains(site,at,elevator)):null,
+                !besidePlayer&&site!=null&&MissionOpenFloorAdmission.Requires(progress.Phase)?new Func<double[],double,NavPoint?>((target,radius)=>MissionInteriorSites.Project(site,target,radius,elevator)):null);
             if (fallback) Output.WriteDebugLog("[MISSION] Arrival uses a walkable site NPC spot");
             if (!placed) Output.WriteDebugLog("[MISSION] No walkable arrival position at " + x + "," + y + "," + z);
             return placed;

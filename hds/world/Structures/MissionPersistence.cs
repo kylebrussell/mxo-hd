@@ -55,6 +55,9 @@ namespace hds
                 return true;
             });
         }
+        [ThreadStatic] private static WorldClient saving;
+        /// <summary>Whether this thread is inside a Mutate action for this client: its checkpoint is saved once, after the action.</summary>
+        internal static bool SavesAfterAction(WorldClient client)=>client!=null&&ReferenceEquals(saving,client);
         internal static T Mutate<T>(WorldClient client,Func<T> action,bool beginMission=false,bool abortBlocked=false)
         {
             lock(client.playerData.missionSync)
@@ -67,7 +70,10 @@ namespace hds
                 {
                     try
                     {
-                        T result=action();Save(client);
+                        var outer=saving;saving=client;T result;
+                        try {result=action();}
+                        finally {saving=outer;}
+                        Save(client);
                         output.Commit();client.FlushQueue();
                         MissionTeamHud.AfterCommit(client);
                         return result;
