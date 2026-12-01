@@ -58,6 +58,8 @@ public class MissionTests
     public void MissionExperienceUsesTheMissionGainType()
     {
         Assert.Equal("80e6" + "f4010000" + "02000000", Hex(ServerPackets.BuildEXPGain(500, ServerPackets.ExpGainMission)));
+        // serverrules.ComputerHack credits RST.HACKCOMPUTER: client reason 30 prints "from hacking a computer" (0xdc000077).
+        Assert.Equal("80e6" + "8e170000" + "1e000000", Hex(ServerPackets.BuildEXPGain(6030, ServerPackets.ExpGainHackComputer)));
     }
 
     [Fact]
@@ -106,5 +108,44 @@ public class MissionTests
     public void MissionKeyUpdateMatchesRetail()
     {
         Assert.Equal("02000280400" + "02f0002", Hex(ServerPackets.BuildMissionKeyUpdate(0x2f)));
+    }
+
+    [Theory]
+    // Kill experience is credited first; a capped credit trims the hack part.
+    [InlineData(6030u, 6030L, 6030L, 6030u)]
+    [InlineData(7030u, 7030L, 6030L, 6030u)]
+    [InlineData(1500u, 7030L, 6030L, 500u)]
+    [InlineData(800u, 7030L, 6030L, 0u)]
+    [InlineData(500u, 500L, 0L, 0u)]
+    public void ComputerHackExperienceGetsItsOwnReasonLine(uint credited, long requested, long hack, uint expectedHack)
+    {
+        Assert.Equal(expectedHack, MissionPersistence.HackShare(credited, requested, hack));
+        var (fighting, hacking) = MissionPersistence.ExperienceLines(new MissionAccountUpdate
+            { ExperienceCredited = credited, ComputerHackExperienceCredited = expectedHack });
+        Assert.Equal(credited, fighting + hacking);
+        Assert.Equal(expectedHack, hacking);
+    }
+
+    [Fact]
+    public void ComputerHackCountsOnlyANewlyDoneHackGoalOfTheSameMissionInstance()
+    {
+        // Scheduled for Deletion 201103, phase 0: goal 1 is the optional computerHack Use; goal 2 is the Talk.
+        static MissionProgress.SavedState State(string identity, int mission, params int[] everDone) =>
+            new() { Identity = identity, Mission = mission, Phase = 0, EverDone = everDone };
+        // Built in memory: loading the full mission data would change the shared world state other tests read.
+        var phase = new MissionPhase();
+        phase.missionObjectives.Add(new MissionObjective { goal = 1, computerHack = true });
+        phase.missionObjectives.Add(new MissionObjective { goal = 2 });
+        var mission = new Mission { id = 201103 };
+        mission.phases.Add(phase);
+        Mission Find(int id) => id == 201103 ? mission : null;
+        int Count(MissionProgress.SavedState a, MissionProgress.SavedState b) => MissionPersistence.NewComputerHacks(a, b, Find);
+        var before = State("a", 201103);
+        Assert.Equal(1, Count(before, State("a", 201103, 1)));
+        Assert.Equal(0, Count(before, State("a", 201103, 2)));
+        Assert.Equal(0, Count(State("a", 201103, 1), State("a", 201103, 1)));
+        Assert.Equal(0, Count(State("a", 201103, 1), State("a", 201103, 1, 2)));
+        Assert.Equal(0, Count(before, State("b", 201103, 1)));
+        Assert.Equal(0, Count(null, State("a", 201103, 1)));
     }
 }

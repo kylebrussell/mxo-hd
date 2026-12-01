@@ -110,13 +110,15 @@ namespace hds.databases
                 {
                     c.CommandText="SELECT exp,cash FROM characters WHERE charId=@char FOR UPDATE";
                     long oldXp,oldInfo;using(var r=c.ExecuteReader()){if(!r.Read())throw new MissionCheckpointException("Mission owner missing");oldXp=Convert.ToInt64(r[0]);oldInfo=Convert.ToInt64(r[1]);}
-                    xp += (long)computerHacks * MissionPersistence.ComputerHackExperience(PlayerProgression.LevelForExperience(1, oldXp));
+                    long hackXp = (long)computerHacks * MissionPersistence.ComputerHackExperience(PlayerProgression.LevelForExperience(1, oldXp));
+                    xp += hackXp;
                     Param("@xp",xp);Param("@info",info);
                     c.CommandText="UPDATE characters SET exp=LEAST(CAST(exp AS SIGNED)+@xp,2147483647),cash=LEAST(CAST(cash AS SIGNED)+@info,2147483647) WHERE charId=@char";c.ExecuteNonQuery();
                     account=new MissionAccountUpdate();
                     c.CommandText="SELECT exp,cash FROM characters WHERE charId=@char";
                     using(var r=c.ExecuteReader()){r.Read();account.ExperienceTotal=Convert.ToInt64(r[0]);account.InfoTotal=Convert.ToInt64(r[1]);}
                     account.ExperienceCredited=(uint)Math.Max(0,account.ExperienceTotal-oldXp);account.InfoCredited=(uint)Math.Max(0,account.InfoTotal-oldInfo);
+                    account.ComputerHackExperienceCredited=MissionPersistence.HackShare(account.ExperienceCredited,xp,hackXp);
                     PersistMissionLevel(c,account.ExperienceTotal);
                 }
                 c.CommandText="UPDATE char_active_missions SET payload=@next WHERE charId=@char";

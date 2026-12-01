@@ -1,0 +1,13 @@
+{
+  "abilities": {
+    "166": {
+      "checks": {
+        "behavior-tests": {
+          "source": "serverrules.HardlineHackConstruct (rule 10024) checks the in-progress FactionFlags bit, the loaded ability, faction membership and HackConstructInfoCost; clientrules.HardlineHackConstruct adds faction.isAtWarWithAnyone(); rshooks/trgs ComputeHackConstructOutcome and rs.claimConstruct are server-native; client 80 f7 decodes only the result lines (docs/UTILITY-ABILITIES.md).",
+          "runtime": "UtilityAbilities.HackConstruct serves booth use 7 (TeleportHandler) and 80 f6 (RpcManager) with the ability and faction refusals and no resource charge; the generic cast path covers the stored 75 IS, 2 s cast and 10 s reuse.",
+          "test": "UtilityAbilityTests.HackSelectionUsesServerAbilityAndFactionWithoutSpendingResources and HackSelectionIgnoresBadSizesAndRequestsOutsideTheWorld; the in-progress bit, Info cost and outcome have no shipped source to test against."
+        }
+      }
+    }
+  }
+}

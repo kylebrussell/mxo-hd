@@ -251,9 +251,12 @@ namespace hds
             return pak.ReturnFinalPacket();
         }
 
-        /// <summary>80 e6 gain types: 01 = "from fighting" (kills), 02 = mission rewards (retail mission completions).</summary>
+        /// <summary>80 e6 gain types: 01 = "from fighting" (kills), 02 = mission rewards (retail mission completions),
+        /// 30 = "from hacking a computer" (0xdc000077; reason u32 at +6, client 621e58f0 jump table 621e5b04; shipped
+        /// serverrules.ComputerHack awards RST.HACKCOMPUTER, between LOCKPICK 29 and DISABLEDEVICE 31).</summary>
         public const byte ExpGainFighting = 0x01;
         public const byte ExpGainMission = 0x02;
+        public const byte ExpGainHackComputer = 0x1e;
 
         public void SendEXPGain(WorldClient client, UInt32 gain, byte gainType = ExpGainFighting)
         {

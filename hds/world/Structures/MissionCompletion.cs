@@ -7,6 +7,8 @@ namespace hds
     public class MissionAccountUpdate
     {
         public uint ExperienceCredited {get;set;}
+        /// <summary>The part of <see cref="ExperienceCredited"/> awarded by ComputerHack (shipped RST.HACKCOMPUTER).</summary>
+        public uint ComputerHackExperienceCredited {get;set;}
         public uint InfoCredited {get;set;}
         public long ExperienceTotal {get;set;}
         public long InfoTotal {get;set;}

@@ -143,3 +143,20 @@ Give the character the abilities first. Load them in the client, or set `char_ab
 5. **Recall** needs two clients. On one machine, one real client and a headless player in the same team. Cast Recall Team Member on the team member: the member gets "Your team member ... is attempting to teleport you", plays the phase-out effect and appears beside the caster.
 6. **Find Data Node** without a locator: "A tool is required to activate this ability." With the handheld: "You begin searching for Data Nodes.", and on the next use "You stop searching...".
 7. **Download Mission Map** loaded, then accept a mission. The debug log shows `[UTILITY] Download Mission Map: access flags N`, and on success the player plays the ability-upgrade effect.
+
+## Hack Construct Key 166: the stock reach
+
+The server checks the ability and faction gates for both routes: booth use 7 on hardline templates 555, 592, 2400 and 2401 (rule 10024), and the `80 f6` selection. Those gate lines are all a stock session can show:
+
+- **The booth action is not offered in a stock session.** The shipped client rule (`clientrules.py`, the `HardlineHackConstruct` test) also requires `faction.isAtWarWithAnyone()`, and the server has no faction-war projection to satisfy it.
+- **The outcome is server-native.** `rshooks.ComputeHackConstructOutcome` returns 4 × the learned level. `trgs.ComputeHackConstructOutcome` succeeds when that is greater than the construct's firewall defence. `rs.claimConstruct` is native.
+- **Not shipped:** the construct registry, the defences, `HackConstructInfoCost`, the `FactionFlags` in-progress bit and any capture of `80 f6`/`80 f7`.
+- **Recoverable:** the result record that the client consumes. `80 f7` reads a u32 status at +2:
+  - a status of 0 or below prints `0x60000047` "You have successfully hacked the construct.";
+  - `0x0d000018` prints `0x60000004` "You failed to hack the construct.";
+  - any other value prints `0x60000048`.
+
+  It is documented here, not sent, because nothing can produce an outcome.
+
+Construct hacking therefore stays absent, by design.
+
