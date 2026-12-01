@@ -11,6 +11,11 @@ export interface ReadabilityPrefs {
   chat: { timestamps: boolean; size: number; tabs: ChatTab[]; active: string };
   textScale: number;
   safePalette: boolean;
+  /**
+   * The client's PlayerProgressBarText option: the numbers over the player window's bars. Off by default, as in
+   * client.dll (src/ui/uia/player-vitals.ts).
+   */
+  playerBarText: boolean;
 }
 
 const streamIds = new Set(CHAT_STREAMS.map(({ id }) => id));
@@ -39,6 +44,7 @@ export function sanitizeReadability(raw?: Partial<ReadabilityPrefs> | null): Rea
     chat: { timestamps: h?.timestamps !== false, size: limit(h?.size, 9, 22, 11),
       tabs, active: tabs.find((t) => t.name === h?.active)?.name ?? '' },
     textScale: limit(raw?.textScale, 0.75, 1.6, 1), safePalette: raw?.safePalette === true,
+    playerBarText: raw?.playerBarText === true,
   };
 }
 
