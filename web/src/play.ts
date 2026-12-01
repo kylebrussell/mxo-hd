@@ -68,6 +68,7 @@ import { adapterFacts, applyHardwarePreset, type AdapterFacts } from './render/g
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
+import { HardlineWindows } from './ui/parity/hardline-window'; // [parity] the stock hardline windows (PARITY-GAPS #10)
 import { SelectScreen, fetchDevRsi, rememberLook, selectEntries } from './game/select';
 import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
 import * as SN from './net/session';
@@ -446,7 +447,7 @@ async function login() {
   const url = $<HTMLInputElement>('url').value;
   client = await ProxyClient.connect(url);
   perfMark('connected');
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; // the HUD mounts with the character (enterWorld)
   // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
   missions?.dispose();
   missions = mountMissions({
@@ -533,6 +534,7 @@ function remountHud() {
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
+  hardlineUi?.destroy(); hardlineUi = new HardlineWindows(gameHud, () => store, log); // [parity] with the HUD, so the Loading Area has it too
 }
 
 /** Character select: the account's characters as avatars in a row, a button each, and the create form. */
@@ -1247,6 +1249,8 @@ let select: SelectScreen | undefined;
 let defaultLighting: Renderer['lighting'] | undefined;
 const panel = new SessionPanel();
 let panelRemove: (() => void) | null = null;
+/** [parity] The booth menu, the hardline selection windows and the exit prompt in the stock layouts (the panel without them). */
+let hardlineUi: HardlineWindows | undefined;
 /** The booth used last (its hardline is the source of 81 8e) and the elevator panel used last. */
 let boothAt: { logical: number; hardline: number; mxoId: number; name: string } | null = null;
 let elevatorAt: StaticObject | null = null;
@@ -1259,11 +1263,11 @@ const session = new GameSession({
   unloadWorld: (why) => teardownWorld(why),
   loadWorld: (w) => loadInto(w),
   leaveWorld: (why) => leaveToSelect(why),
-  exitPrompt: (p) => panel.prompt(p.toLoadingArea ? `Exit to the Loading Area from hardline ${p.hardline}?` : `Jack out at hardline ${p.hardline}?`,
-    () => { panel.hide(); session.confirmExit(); }, () => session.cancelExit()),
+  exitPrompt: (p) => void exitPrompt(p),
   elevatorPanel: (p) => showFloors(p),
   elevatorDing: (d) => elevatorArrive(d),
   phaseChanged: (p) => {
+    if (p === 'changing' || p === 'loading' || p === 'leaving' || p === 'jackingOut') hardlineUi?.closeAll(); // [parity] the session moved on
     if (p === 'jackingOut') panel.countdown(() => session.jackoutLeft());
     if (p === 'changing') panel.message('Hardline', 'Changing worlds…');
     if (p === 'world') panel.hide();
@@ -1321,7 +1325,7 @@ async function leaveToSelect(why: string) {
   const t = performance.now();
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; // no HUD at character select
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; // no HUD at character select
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
@@ -1346,7 +1350,7 @@ async function logout() {
   if (net.inWorld || streaming) await teardownWorld('logout');
   client?.close();
   client = undefined;
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null;
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined;
   $('chars').innerHTML = '';
   $<HTMLButtonElement>('logout').disabled = true;
   log('logged out');
@@ -1387,7 +1391,7 @@ async function pickerDistricts(): Promise<PickerDistrict[]> {
     const all = await hardlinesOf(d.logical);
     const byId = new Map(all.map((h) => [h.id, h]));
     const ids = session.hardlines.get(d.logical) ?? all.filter((h) => h.nameId).map((h) => h.id);
-    const list = ids.map((id) => ({ id, name: names.get(byId.get(id)?.nameId ?? 0) ?? '' })).sort((a, b) => a.name.localeCompare(b.name));
+    const list = ids.map((id) => ({ id, name: names.get(byId.get(id)?.nameId ?? 0) ?? '', pos: byId.get(id)?.pos })).sort((a, b) => a.name.localeCompare(b.name));
     out.push({ logical: d.logical, name: d.name, hardlines: list });
   }
   return out;
@@ -1408,13 +1412,18 @@ async function openBooth(o: StaticObject) {
   const name = (await hardlineNames()).get(hl.nameId) ?? `hardline ${hl.id}`;
   boothAt = { logical: d.logical, hardline: hl.id, mxoId: o.mxoId, name };
   log(`booth 0x${o.mxoId.toString(16)}: hardline ${hl.id} ${name}`);
-  panel.booth(name, {
+  const acts = {
     travel: () => void openTravel(),
     jackOut: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.jackOut)),
     loadingArea: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.exitToLoadingArea)),
     upload: () => client?.rpc(staticUseRecord(o.mxoId, SN.BOOTH_USE.upload)),
     marketplace: () => parity?.openMarket(), // [parity]
-  });
+  };
+  // [parity] The stock PopupMenu.uia: Marketplace, Loading Area, Hardlines, Upload, Abilities, Exit (jack out here).
+  const stock = await hardlineUi?.openBooth({ name, from: { logical: d.logical, hardline: hl.id }, act: (a) => {
+    if (a === 'hardlines') acts.travel(); else if (a === 'exit') acts.jackOut(); else if (a === 'abilities') gameHud?.toggle('abilities', true); else acts[a]();
+  } });
+  if (!stock) panel.booth(name, acts);
   return boothAt;
 }
 
@@ -1432,10 +1441,18 @@ async function openTravel() {
   if (!boothAt) return;
   const from = boothAt;
   await askHardlines();
-  panel.picker(`Travel from ${from.name}`, await pickerDistricts(), (logical, hardline) => {
-    panel.hide();
-    session.travel({ logical: from.logical, hardline: from.hardline }, { logical, hardline });
-  }, { current: from.logical });
+  const districts = await pickerDistricts();
+  const travel = (logical: number, hardline: number) => session.travel({ logical: from.logical, hardline: from.hardline }, { logical, hardline });
+  // [parity] InGame_HardlineSelection.uia: the tree, the district map, Teleport (81 8e) and Close.
+  if (await hardlineUi?.openSelection({ districts, from: { logical: from.logical, hardline: from.hardline }, fromName: from.name, teleport: (to) => travel(to.logical, to.hardline) })) return;
+  panel.picker(`Travel from ${from.name}`, districts, (logical, hardline) => { panel.hide(); travel(logical, hardline); }, { current: from.logical });
+}
+
+/** 80 fb: the server asks before jacking out or going to the Loading Area (the stock MessageBox, else the panel). */
+async function exitPrompt(p: { hardline: number; toLoadingArea: boolean }) {
+  if (await hardlineUi?.exitPrompt(p.toLoadingArea, () => session.confirmExit(), () => session.cancelExit())) return; // [parity]
+  panel.prompt(p.toLoadingArea ? `Exit to the Loading Area from hardline ${p.hardline}?` : `Jack out at hardline ${p.hardline}?`,
+    () => { panel.hide(); session.confirmExit(); }, () => session.cancelExit());
 }
 
 /**
@@ -1459,9 +1476,14 @@ async function loadLoadingArea(w: LoadWorld) {
   void (async () => {
     await askHardlines();
     if (session.phase !== 'loading' && session.phase !== 'loadingArea') return;
-    panel.picker('Loading Area: choose a hardline', await pickerDistricts(), (logical, hardline) => {
+    const districts = await pickerDistricts();
+    const leave = (logical: number, hardline: number) => session.leaveLoadingArea({ logical, hardline });
+    // [parity] LoadingArea_HardlineSelection.uia with the Loading Area's tabs and "Jack into the Matrix" (80 ff). The
+    // hardline the server last synchronized (80 fa) is selected: the one a respawn would return to.
+    if (await hardlineUi?.openLoadingArea({ districts, current: session.synced, enter: (to) => leave(to.logical, to.hardline), marketplace: () => parity?.openMarket(), abilities: () => gameHud?.toggle('abilities', true) })) return;
+    panel.picker('Loading Area: choose a hardline', districts, (logical, hardline) => {
       panel.hide();
-      session.leaveLoadingArea({ logical, hardline });
+      leave(logical, hardline);
     }, { closable: false, current: session.synced?.logical ?? 1, extra: [{ label: 'Marketplace', f: () => parity?.openMarket() }] }); // [parity] marketplace
   })();
 }
@@ -1531,6 +1553,19 @@ async function waitPhase(want: string[], ms: number) {
   return Math.round(performance.now() - t);
 }
 
+/** [parity] The hardline e2e: stand at this district's nearest hardline's spot and use its booth (E): its menu opens. */
+async function useNearestBooth() {
+  const d = SN.districtOfMetr(net.metr ?? ''), f = net.feet;
+  const src = d && f ? nearestHardline(await hardlinesOf(d.logical), f[0], f[2]) : undefined;
+  if (!src) return null;
+  net.feet = [src.spot[0], src.spot[1], src.spot[2]]; nav.current = null;
+  sendPosition(true);
+  await sleep(400);
+  const booth = objects?.usableNear(src.spot[0], src.spot[1] - POSITION_ABOVE_FLOOR, src.spot[2], 400, 300).find((u) => u.kind === 'booth');
+  const b = booth ? await openBooth(booth.o) : null;
+  return b ? { logical: b.logical, hardline: b.hardline, name: b.name } : null;
+}
+
 /** One hardline trip: to the booth of the nearest hardline, its menu, travel to `to`; then where the server put us. */
 async function hardlineTrip(to: { logical: number; hardline: number }) {
   const d = SN.districtOfMetr(net.metr)!;
@@ -1556,7 +1591,7 @@ async function hardlineTrip(to: { logical: number; hardline: number }) {
   const dest = (await hardlinesOf(to.logical)).find((h) => h.id === to.hardline)!;
   const t0 = performance.now();
   const before = memNote(`before travel to ${to.logical}/${to.hardline}`);
-  if (used) { await openTravel(); panel.hide(); }
+  if (used) { await openTravel(); panel.hide(); hardlineUi?.closeAll(); }
   else boothAt = { logical: d.logical, hardline: src.id, mxoId: 0, name: '' };
   const loads0 = session.loads.length;
   if (!session.travel({ logical: d.logical, hardline: used?.hardline ?? src.id }, to)) throw new Error(`travel refused in phase ${session.phase}`);
@@ -1634,7 +1669,7 @@ async function respawnCheck() {
   const laMs = Math.round(performance.now() - t0);
   await sleep(1500);
   if (params.has('snap')) await snap('04-loading-area-picker');
-  const la = { metr: net.metr, district: net.district, picker: panel.showing, hardlines: [...session.hardlines].map(([k, v]) => [k, v.length]), triangles: streaming?.stats().triangles ?? 0 };
+  const la = { metr: net.metr, district: net.district, picker: hardlineUi?.showing.loadingArea ? 'picker' : panel.showing, hardlines: [...session.hardlines].map(([k, v]) => [k, v.length]), triangles: streaming?.stats().triangles ?? 0 };
   // Richland.Mara (Central), next to the dev observer, so the next run starts where it can see us.
   const back = { logical: 1, hardline: 152 };
   const t1 = performance.now();
@@ -1909,7 +1944,7 @@ async function e2e() {
       out.pass = out.pass && (out.throws as any).pass;
     }
     if (params.get('e2e') === 'social') { out.social = await runSocialE2e(); out.pass = out.pass && (out.social as any).pass; } // [s8social]
-    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to) }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
+    if (params.get('e2e') === 'parity') { out.parity = await parityE2e({ parity: () => parity, hud: gameHud!, client: client!, feet: () => net.feet ?? null, log, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (logical, hardline) => hardlineTrip({ logical, hardline }), nearHardline, nearestHardlineSpot, phase: () => session.phase, leaveLoadingArea: (to) => session.leaveLoadingArea(to), hardline: { ui: () => hardlineUi, useBooth: useNearestBooth, phase: () => session.phase, district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, feet: () => (net.feet ? [...net.feet] as V3 : null) } }); out.pass = out.pass && (out.parity as any).pass; } // [parity]
     if (params.get('e2e') === 'map') { out.map = await mapE2e({ hud: gameHud!, position: () => gameHud!.core.game.position() ?? null, log }); out.pass = out.pass && (out.map as any).pass; } // the map window's location and coordinate labels
     if (params.get('e2e') === 'target') { out.target = await targetE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.target as any).pass; } // the target window's rank chevrons
     if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log, combat: combat?.ui }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons

@@ -26,7 +26,7 @@ L = several windows, long records or new install parsing.
 | 7 | **Moods** | Emotes | `/mood <name>` sends `35 <id>`; posture/expression from the own view `02 00 01 01 00 <id>`, others see it | `moodRecord` exists but is unused; no `/mood` | L | S | ready |
 | 8 | **Player Info** | Social | Radial > Info on a player: `81 92` → `81 93` (full name, crew, faction, trait, conquest) + `81 98` background in `InfoPanel_Player.uia`; own background edited in `EditBackground.uia` (`81 96`, long strings) | Nothing | L | M | ready |
 | 9 | **Death and reconstruct window** | Combat | `ReleaseTimer.uia` on death with the stock Reconstruct action (`81 4c`) | A plain "Respawn" art button on the Player window (works: `81 4c`, Loading Area, picker) | M | S | ready |
-| 10 | **Stock hardline windows** | Travel | Booth menu, `InGame_HardlineSelection.uia` (in world), `LoadingArea_HardlineSelection.uia` (Loading Area) | All flows work (travel `81 8e`, jack out `80 fc`, Loading Area `80 ff`, upload) through a custom HTML panel (`game/session-panel.ts`) | L | M | ready |
+| 10 | **Stock hardline windows** | Travel | Booth menu, `InGame_HardlineSelection.uia` (in world), `LoadingArea_HardlineSelection.uia` (Loading Area) | Done: the booth menu in `PopupMenu.uia`, both selection windows, the Loading Area's tabs and "Jack into the Matrix", the exit prompt in `MessageBox.uia` (`ui/parity/hardline-*.ts`); the HTML panel is the fallback without them | L | M | ready |
 | 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Buttons disabled in Team Management | L | M | ready |
 | 12 | **Split quantity dialog** | Inventory | Shift-drag a stack asks for a count in `Quantity.uia` (`68`) | Shift-click splits half (`68`), no count | L | S | ready |
 | 13 | **Faction members / status / alignment** | Crew & faction | `FactionMembers.uia`, `FactionStatus.uia`, `FactionAlignment.uia` | Not bound | L | M | partial: no war status, alignment or transaction history are sent |
@@ -53,7 +53,7 @@ Small text parity items, done with the nearest feature PR:
 | Trade | Secure trade (`Trading.uia`) | Complete | — |
 | Mail | Email inbox, compose, attachments, notices | None | Mail (#5) |
 | Missions | Contacts, offers, accept, objectives, waypoints, abort, rewards, team missions | Complete (`MissionSelection`/`MissionStatus`/`MissionContact`, `?e2e=mission`) | — |
-| Hardline booth | Travel, jack out, Loading Area, upload, marketplace | Travel, jack out, Loading Area, upload (custom panel) | Marketplace (#6); stock windows (#10) |
+| Hardline booth | Travel, jack out, Loading Area, upload, marketplace | All, in the stock windows (#10) | — |
 | Subway | Subway map and ride | None | Subway (#1) |
 | Abilities and Upgrade | Loadout, memory, Upgrade abilities and attributes, casting | Complete (`InGame_Abilities.uia`, `LevelUp.uia`) | — |
 | Crew and faction | Create, recruit, kick, ranks, first mate, bank | Complete (`Crew.uia`, `Faction.uia`, `DepositWithdraw.uia`) | Faction members/status/alignment (#13) |
@@ -81,4 +81,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 6 marketplace | #1467 | merged: `?e2e=parity&steps=market` |
 | 7 moods | #1485, #1489 | merged: `?e2e=social&steps=peer,mood` |
 | 8 player Info, backgrounds | #1492 (+ #1494 spacing) | merged: `?e2e=social&steps=peer,info` |
-| 9 death window (ReleaseTimer) | `opus/web-parity-14` | open: `?e2e=parity&steps=release` |
+| 9 death window (ReleaseTimer) | #1496 | merged: `?e2e=parity&steps=release` |
+| 10 stock hardline windows | `opus/web-parity-10-hardline` | open: `?e2e=parity&steps=hardline` |

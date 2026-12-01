@@ -1,9 +1,10 @@
 /**
- * The session's one small panel (docs/SESSION.md): the hardline booth menu and destination picker, the Loading Area's
- * hardline picker, a booth's exit prompt, the jack-out countdown and an elevator's floor list. Plain DOM; play.ts
+ * The session's one small panel (docs/SESSION.md): the jack-out countdown and an elevator's floor list. The hardline
+ * booth menu, the destination and Loading Area pickers and the exit prompt are the stock windows
+ * (src/ui/parity/hardline-window.ts); this panel draws them only when the install lacks those layouts. Plain DOM; play.ts
  * hands it to the HUD with hud.addPanel (it follows the css -> uia swap) or, without a HUD, pins it to the page.
  */
-export interface PickerDistrict { logical: number; name: string; hardlines: { id: number; name: string }[] }
+export interface PickerDistrict { logical: number; name: string; hardlines: { id: number; name: string; pos?: [number, number, number] }[] }
 
 const CSS = `
 .mxo-session { font: 12px/1.35 ui-sans-serif, system-ui, sans-serif; color: #cfe; background: rgba(4,12,8,.88); border: 1px solid #2a6;
