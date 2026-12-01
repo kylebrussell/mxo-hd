@@ -18,7 +18,7 @@ public static partial class Scenarios
     private static string GroupBankMembersSql(uint owner, uint member = 0) => $"""
         DELETE FROM crew_members WHERE char_id IN ({owner},{member});
         INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at)
-            SELECT {QaCrewBankId},charId,charId={owner},0,NOW() FROM characters WHERE charId IN ({owner},{member});
+            SELECT {QaCrewBankId},charId,charId={owner},charId<>{owner},NOW() FROM characters WHERE charId IN ({owner},{member});
         UPDATE characters SET crewId={QaCrewBankId}, factionId={QaFactionBankId}, cash=IF(charId={owner},1000,500)
             WHERE charId IN ({owner},{member});
         """;
