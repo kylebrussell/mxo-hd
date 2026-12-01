@@ -183,6 +183,12 @@ export function sameInterior<G extends { picks?: string }>(L: { shown?: G; stage
   return L.shown?.picks === picks ? L.shown : undefined;
 }
 
+/** docs/PERF.md frame round 13: two 4x4 matrices exactly equal (the view hasn't moved). */
+export function sameMatrix(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 /** Exterior tier variants ('0', '1', …) without a string per sector per plan. */
 const TIER_NAMES = ['0', '1', '2', '3', '4', '5'];
 
@@ -957,6 +963,7 @@ export class World implements Drawable {
   /** [lod] Records for a bundle's batches in the culler (their world boxes and draw arguments). */
   private register(g: GpuBundle) {
     const cull = this.culler!;
+    this.regVersion++;
     g.cullCount = g.batches.length;
     g.slot0 = cull.allocate(g.cullCount);
     g.batches.forEach((b, k) => cull.set(g.slot0! + k, b.indexCount, b.firstIndex, b.baseVertex, b.min, b.max));
@@ -1035,6 +1042,23 @@ export class World implements Drawable {
   /** docs/PERF.md frame round 11: draw's per-frame lists, reused. */
   private drawScratch: GpuBundle[] = [];
   private recordedScratch: GPURenderBundle[] = [];
+  /** docs/PERF.md frame round 13: false walks the sectors every frame (before that round); a test switch for A/B. */
+  reuseDraw = true;
+  /** Frames whose sectors' part of the draw came from the last frame's (cumulative). */
+  readonly drawReuse = { reused: 0, walked: 0 };
+  /**
+   * docs/PERF.md frame round 13: what the sectors' part of the last draw produced (the recordings to replay, the blended
+   * and decal batches, the counts) and what it depended on. While none of that changed, the next draw uses it as it is.
+   */
+  private memo = {
+    ok: false, vp: new Float32Array(16), version: -1, reg: -1, maxD: 0, horizon: 0, baseKey: '', cullKey: '', group: null as GPUBindGroup | null,
+    epoch: -1, texVer: -1, decals: true, recorded: [] as GPURenderBundle[], blended: [] as { b: GpuBatch; g: GpuBundle; d: number }[],
+    decal: [] as { b: GpuBatch; g: GpuBundle }[], draws: 0, tris: 0,
+  };
+  /** Bumped when a bundle gets its GPU-culling records (its scene recording's key changes). */
+  private regVersion = 0;
+  /** draw()'s running counts while it walks a list (drawList adds to them). */
+  private dc = { draws: 0, tris: 0, direct: false };
 
   draw(f: FrameContext): void {
     const pass = f.pass;
@@ -1042,10 +1066,9 @@ export class World implements Drawable {
     this.blendedList.length = 0;
     this.decalList.length = 0;
     const decals = this.r.settings?.settings.shadowDecals !== false;
-    let draws = 0, tris = 0;
-    let curPipe: GPURenderPipeline | undefined;
+    const dc = this.dc;
+    dc.draws = 0; dc.tris = 0;
     pass.setBindGroup(0, f.frameGroup);
-    const eye = f.eye;
     const recorded = this.recordedScratch;
     recorded.length = 0;
     // docs/PERF.md frame round 11: one reused list of the bundles to draw (it was an array per sector per frame), and
@@ -1055,57 +1078,61 @@ export class World implements Drawable {
     const baseKey = this.r.sceneBundleKey(), cullKey = this.culling && this.culler ? baseKey + '|c' + this.culler.generation : baseKey;
     const now = performance.now();
     const fading: { g: GpuBundle; t: number; incoming: boolean }[] = [];
-    for (const s of this.sectors) {
-      // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
-      if (s.outs?.length) {
-        s.outs = s.outs.filter((o) => {
-          const t = (now - o.start) / FADE_MS;
-          if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
-          if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
-          return true;
-        });
+    // docs/PERF.md frame round 13: standing still, the sectors' part of the draw comes out the same frame after frame.
+    // It is reused while the view (unjittered), the shown bundles, the GPU-culling records, the recordings' key and
+    // group, and the textures are unchanged, and the last walk had no fades and drew everything from recordings.
+    const m = this.memo, t = this.r.textures, vp = f.viewProjNoJitter, hz = this.horizon ? 1 : 0;
+    if (this.reuseDraw && this.useBundles && m.ok && m.version === this.extVersion && m.reg === this.regVersion && m.maxD === maxD && m.horizon === hz
+      && m.baseKey === baseKey && m.cullKey === cullKey && m.group === f.frameGroup && m.epoch === t.epoch && m.texVer === t.version && m.decals === decals
+      && sameMatrix(m.vp, vp)) {
+      for (let i = 0; i < m.recorded.length; i++) recorded.push(m.recorded[i]);
+      for (let i = 0; i < m.blended.length; i++) this.blendedList.push(m.blended[i]);
+      for (let i = 0; i < m.decal.length; i++) this.decalList.push(m.decal[i]);
+      dc.draws = m.draws; dc.tris = m.tris;
+      this.drawReuse.reused++;
+    } else {
+      let outs = false;
+      for (const s of this.sectors) {
+        // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
+        if (s.outs?.length) {
+          s.outs = s.outs.filter((o) => {
+            const t = (now - o.start) / FADE_MS;
+            if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
+            if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
+            return true;
+          });
+          if (s.outs.length) outs = true;
+        }
+        if (s.d > maxD && !this.horizon) continue;
+        const ext = s.ext.shown;
+        const vis = ext ?? s.slod.shown;
+        if (vis) {
+          const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
+          if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
+          else list.push(vis);
+        }
+        if (s.int.shown) list.push(s.int.shown);
       }
-      if (s.d > maxD && !this.horizon) continue;
-      const ext = s.ext.shown;
-      const vis = ext ?? s.slod.shown;
-      if (vis) {
-        const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
-        if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
-        else list.push(vis);
+      dc.direct = false;
+      this.drawList(f, list, decals, baseKey, cullKey);
+      this.drawReuse.walked++;
+      m.ok = !dc.direct && !outs && !fading.length;
+      if (m.ok) {
+        m.vp.set(vp); m.version = this.extVersion; m.reg = this.regVersion; m.maxD = maxD; m.horizon = hz; m.baseKey = baseKey; m.cullKey = cullKey;
+        m.group = f.frameGroup; m.epoch = t.epoch; m.texVer = t.version; m.decals = decals;
+        m.recorded.length = 0; for (let i = 0; i < recorded.length; i++) m.recorded.push(recorded[i]);
+        m.blended.length = 0; for (let i = 0; i < this.blendedList.length; i++) m.blended.push(this.blendedList[i]);
+        m.decal.length = 0; for (let i = 0; i < this.decalList.length; i++) m.decal.push(this.decalList[i]);
+        m.draws = dc.draws; m.tris = dc.tris;
       }
-      if (s.int.shown) list.push(s.int.shown);
     }
-    // [lod] the district's far clusters and the other districts' silhouettes
+    // [lod] the district's far clusters and the other districts' silhouettes (a few: walked every frame)
+    list.length = 0;
     if (this.horizon) for (const cl of this.clusters) if (cl.active && cl.g) list.push(cl.g);
     for (const g of this.scenery) if (!g.compiling) list.push(g);
-    {
-      for (const g of list) {
-        if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
-        const many = g.batches.length > 4;
-        const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f, this.culling && g.slot0 !== undefined ? cullKey : baseKey) : null;
-        if (rb) {
-          // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
-          recorded.push(rb.bundle); draws += rb.draws; tris += rb.tris;
-          for (const b of g.special!) {
-            if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
-            if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
-            this.blendedList.push({ b, g, d: dist2(eye, b.centre) });
-          }
-          continue;
-        }
-        let boundV: number = -1;
-        for (const b of g.batches) {
-          if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
-          if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
-          if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
-          if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
-          if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
-          this.bindMaterial(pass, b);
-          pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
-          draws++; tris += b.indexCount / 3;
-        }
-      }
-    }
+    if (list.length) this.drawList(f, list, decals, baseKey, cullKey);
+    let draws = dc.draws, tris = dc.tris;
+    let curPipe: GPURenderPipeline | undefined;
     // [lod] the cross-fading bundles, dithered (a fade whose pipelines are still compiling: incoming drawn plainly)
     for (const fd of fading) {
       if (this.drawFading(pass, fd.g, fd.t, fd.incoming, f)) { draws += fd.g.batches.length; continue; }
@@ -1141,6 +1168,42 @@ export class World implements Drawable {
     this.decalStats = { batches: this.decalList.length, triangles: dTris };
     this.drawn = { drawCalls: draws, triangles: tris };
     f.stats.drawCalls += draws; f.stats.triangles += tris;
+  }
+
+  /**
+   * The bundles of `list` that are in view: replayed from their scene recordings (collected into recordedScratch), their
+   * blended and decal batches collected, or drawn batch by batch while they can't be recorded (dc.direct).
+   */
+  private drawList(f: FrameContext, list: GpuBundle[], decals: boolean, baseKey: string, cullKey: string): void {
+    const pass = f.pass, eye = f.eye, recorded = this.recordedScratch, dc = this.dc;
+    let curPipe: GPURenderPipeline | undefined;
+    for (const g of list) {
+      if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
+      const many = g.batches.length > 4;
+      const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f, this.culling && g.slot0 !== undefined ? cullKey : baseKey) : null;
+      if (rb) {
+        // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
+        recorded.push(rb.bundle); dc.draws += rb.draws; dc.tris += rb.tris;
+        for (const b of g.special!) {
+          if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+          if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
+          this.blendedList.push({ b, g, d: dist2(eye, b.centre) });
+        }
+        continue;
+      }
+      dc.direct = true;
+      let boundV: number = -1;
+      for (const b of g.batches) {
+        if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
+        if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
+        if (b.blended) { this.blendedList.push({ b, g, d: dist2(eye, b.centre) }); continue; }
+        if (b.pipeline !== curPipe) { pass.setPipeline(b.pipeline!); curPipe = b.pipeline; }
+        if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+        this.bindMaterial(pass, b);
+        pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+        dc.draws++; dc.tris += b.indexCount / 3;
+      }
+    }
   }
 
   /**
