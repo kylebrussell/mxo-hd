@@ -66,7 +66,7 @@ public static class ZionAfter1212RewardLedger
         ZionAfter1212LedgerOperation? At(int index)=>ordered.SingleOrDefault(o=>o.RpcStart<=index&&index<o.RpcEnd);
         var events=new List<ZionAfter1212LedgerEvent>();
         var consumedWindows=new HashSet<int>();var consumedAcceptances=new HashSet<int>();
-        bool xpStarted=false,infoStarted=false;uint xp=0,info=0;uint? pending=null;uint pendingType=0;
+        bool xpStarted=false,infoStarted=false;uint xp=0,info=0;uint? pending=null;uint pendingType=0;long? lootDelta=null;
         int missionGains=0,missionCash=0,summaries=0;long fighting=0,missionXp=0,missionInfo=0,lootInfo=0;
         for(int i=0;i<records.Count;i++)
         {
@@ -129,7 +129,9 @@ public static class ZionAfter1212RewardLedger
                     }
                     else
                     {
-                        Require(type==0&&operation?.Kind=="Loot","nonmission cash outside current Loot operation");
+                        // Corpse Take All: 80 e4 source 0x17 ("from searching a body"), after its 80 e7 when Info was credited.
+                        Require(type==hds.ServerPackets.InfoReasonSearchBody&&operation?.Kind=="Loot","nonmission cash outside current Loot operation");
+                        Require(amount==(lootDelta??0),"80 e7 from-searching-a-body delta equals the credited corpse Info");lootDelta=null;
                         int windowIndex=Enumerable.Range(operation!.RpcStart,i-operation.RpcStart).LastOrDefault(n=>Op(records[n],0x81,0x19),-1);
                         var window=windowIndex<0?null:records[windowIndex];
                         Require(window!=null&&window.Length>=18&&window.AsSpan(2,6).SequenceEqual(new byte[]{0,0,0,0,0x10,0})&&window.AsSpan(12,4).SequenceEqual(new byte[4])&&window.Length==18+8*BitConverter.ToUInt16(window,16),"missing/malformed current NPC loot window");
@@ -146,7 +148,11 @@ public static class ZionAfter1212RewardLedger
                 }
                 info=total;
             }
-            else if(Op(b,0x80,0xe7))Require(false,"unexpected cash delta path in this profile");
+            else if(Op(b,0x80,0xe7))
+            {
+                Require(b.Length==14&&U32(b,10)==hds.ServerPackets.InfoReasonSearchBody&&operation?.Kind=="Loot"&&lootDelta==null,"only a corpse Take All's from-searching-a-body cash delta");
+                lootDelta=BitConverter.ToInt64(b,2);amount=lootDelta.Value;kind="NPC loot cash delta";
+            }
             else if(Op(b,0x80,0xa2))
             {
                 Require(b.Length==26&&b[2]==0&&summaries<missionExperience.Count,"success summary length/status/count");

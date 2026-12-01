@@ -7,7 +7,7 @@ namespace hds.databases
 {
     public partial class MyWorldDbAccess
     {
-        public (uint Cash, (int Index, ushort Slot, int Count, bool Added)[] Items) ClaimCorpseLoot(
+        public (uint Cash, uint Credited, (int Index, ushort Slot, int Count, bool Added)[] Items) ClaimCorpseLoot(
             uint character, uint information, IReadOnlyList<uint> items, IReadOnlyList<byte> instances = null)
         {
             using var connection = new MySqlConnection(connectionString);
@@ -65,7 +65,7 @@ namespace hds.databases
             }
 
             tx.Commit();
-            return (cash, granted.ToArray());
+            return (cash, (uint)(cash - before), granted.ToArray());
         }
     }
 }

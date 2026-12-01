@@ -32,14 +32,21 @@ public class MervAfterPeerRegressionTests
     {
         var window=Convert.FromHexString("811900000000100019000000000000000100000000088F1A0000");
         BitConverter.GetBytes(cash).CopyTo(window,8);
-        var records=new List<byte[]>{Total(0xe5,100,0),Total(0xe4,1000,0),window,Total(0xe4,1000+cash,0),
-            Convert.FromHexString(claimed?"81200C0000000000000000000100000000088F1A0000":"81200C0000000000000000000000"),
-            Convert.FromHexString("80A20000000000000000005B0000004400000000000000000000"),Total(0xe6,68,2),Total(0xe5,168,2),Total(0xe4,1091+cash,2),Total(0xe5,168,0),Total(0xe4,1091+cash,0)};
-        var ops=new[]{new MervLedgerOperation("claim","Loot",2,5),new MervLedgerOperation("exit","Exit",5,9),new MervLedgerOperation("relog","Relog",9,11)};
+        // Corpse Take All: 80 e7 +cash (only when credited) then 80 e4, both source 0x17 "from searching a body".
+        var records=new List<byte[]>{Total(0xe5,100,0),Total(0xe4,1000,0),window};
+        if(cash>0)records.Add(new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes((long)cash)).Concat(BitConverter.GetBytes(0x17u)).ToArray());
+        records.Add(Total(0xe4,1000+cash,0x17));
+        records.Add(Convert.FromHexString(claimed?"81200C0000000000000000000100000000088F1A0000":"81200C0000000000000000000000"));
+        int exit=records.Count;
+        records.AddRange(new[]{Convert.FromHexString("80A20000000000000000005B0000004400000000000000000000"),Total(0xe6,68,2),Total(0xe5,168,2),Total(0xe4,1091+cash,2)});
+        int relog=records.Count;
+        records.AddRange(new[]{Total(0xe5,168,0),Total(0xe4,1091+cash,0)});
+        var ops=new[]{new MervLedgerOperation("claim","Loot",2,exit),new MervLedgerOperation("exit","Exit",exit,relog),new MervLedgerOperation("relog","Relog",relog,records.Count)};
+        var restored=new HashSet<int>{relog,relog+1};
         if(!claimed)
-        {Assert.Throws<InvalidDataException>(()=>MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},new HashSet<int>{9,10}));return;}
-        var ledger=MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},new HashSet<int>{9,10});
+        {Assert.Throws<InvalidDataException>(()=>MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},restored));return;}
+        var ledger=MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},restored);
         Assert.Equal((long)cash,ledger.LootInformation);Assert.Equal(168u,ledger.Experience);Assert.Equal(1091+cash,ledger.Information);
-        records[10]=Total(0xe4,1207,0);Assert.Throws<InvalidDataException>(()=>MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},new HashSet<int>{9,10}));
+        records[relog+1]=Total(0xe4,1207,0);Assert.Throws<InvalidDataException>(()=>MervRewardLedger.Reconcile(records,ops,100,1000,new uint[]{68},new uint[]{91},restored));
     }
 }
