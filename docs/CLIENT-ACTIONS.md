@@ -1429,7 +1429,7 @@ A split starts from the item's right-click menu, not a modifier key. client.dll'
 2. Right-click the stack. Expect a pop-up menu with "Split Quantity...". If the menu has no such entry, the client doesn't think the slot holds two or more: note the count shown on the icon.
 3. Choose "Split Quantity...". Expect "Choose Amount" with the stack's total. Enter 2 and press OK. Expect 2 Code Bits on the cursor.
 4. Click an empty bag slot. Expect a new stack of 2 there and the source 2 fewer. The server log shows `[INVENTORY] Split 2 of slot ... to slot ...`. Relog: both stacks keep their counts.
-5. Split again, and this time click empty bag space instead of a slot. Expect the new stack in the first free slot.
+5. Split again, and this time click empty bag space instead of a slot. The client picks the page's first stack of the same item holding fewer than 20, else the page's first free slot (0x620a0127), and sends nothing when that is the source. With the source under 20 expect nothing; with 20 or more, the new stack in the page's first free slot.
 6. Merge: drag one of the two stacks (plain left drag) and drop it on the other stack's slot. That is the only way to get `67`: the drop handler (0x620a0504) sends it when the destination slot holds the same item. Expect one stack with the total and the other slot empty; the log shows `[INVENTORY] Merged slot ... into ...`.
 7. Drag a stack onto a different item. Expect the client's usual swap (`65`), not a merge.
 8. Note anything the client shows that the server didn't confirm, such as a count that jumps back or a stack that reappears.

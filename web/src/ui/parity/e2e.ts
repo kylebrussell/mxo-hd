@@ -21,6 +21,8 @@
  *            and 1..50 search (80 92 → 80 93), Invite SocialBot from the list (./team-find-e2e.ts).
  *   hardline — the booth menu, InGame_HardlineSelection.uia (Teleport to another city), the booth's Loading Area
  *            prompt and LoadingArea_HardlineSelection.uia back to the first hardline (./hardline-e2e.ts).
+ *   split  — the bag's right-click "Split Quantity...", "Choose Amount" (DepositWithdraw.uia) and the drop (68): a free
+ *            slot, onto the new stack, Cancel / Escape, the page's empty space; merged back after (./split-e2e.ts).
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
  *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
  *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
@@ -33,6 +35,7 @@ import { nearestUsable } from '../../world/interact';
 import { recycleRecord } from '../../net/items';
 import { hardlineE2e, type HardlineE2eHooks } from './hardline-e2e';
 import { teamFindE2e, type TeamFindE2eHooks } from './team-find-e2e';
+import { splitE2e } from './split-e2e';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
@@ -437,6 +440,9 @@ export async function parityE2e(o: ParityE2eOptions) {
     await backToMara('the timer');
     return { pass: (r.window as any).oldRespawnHidden && (r.window as any).max === 590 && (r.window as any).fraction > 0.95 && r.button === 'button' && r.auto === 'auto', ...r };
   });
+
+  // ---------------------------------------------------------------- the bag's split (PARITY-GAPS #12)
+  await step('split', () => splitE2e(hud, chat));
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
   return out;

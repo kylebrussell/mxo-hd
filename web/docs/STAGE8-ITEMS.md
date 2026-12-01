@@ -7,7 +7,7 @@
 
 | Area | What works | Where |
 |---|---|---|
-| Inventory and paper doll | Six bags of 16 (slots 1–96) and the worn slots 0x61–0x6a in `Inventory.uia`; drag or click-click moves (65), equip (63, auto slot 6b) and unequip (64), merge onto a same-item stack (67), shift-click split (68), double-click use, two-click recycle (5d) | `src/ui/items/inventory.ts` |
+| Inventory and paper doll | Six bags of 16 (slots 1–96) and the worn slots 0x61–0x6a in `Inventory.uia`; drag or click-click moves (65), equip (63, auto slot 6b) and unequip (64), merge onto a same-item stack (67), split from the right-click menu's "Split Quantity..." and "Choose Amount" (68; `src/ui/items/split.ts`), double-click use, two-click recycle (5d) | `src/ui/items/inventory.ts` |
 | Live outfit | The server's own-view RSIDescription after 63 / 64 rebuilds our avatar; other players' avatars follow their RSI updates; the observer sees the same RSI | `src/ui/items/mount.ts`, `play.ts` entity hook |
 | Pills | A known pill goes through the cast path (`80 b9` with the bag slot, `[34]=08 [35]=slot [36]=01`), anything else through `80 c6`; the buff bar shows the `80 bc` modifier with its duration and the 30 s own recast; a refusal (`80 ba`) is a chat line | `context.ts use()`, `src/net/items.ts PILLS` |
 | Corpse loot | `Container.uia` opens on `81 1a` + `81 19` after a kill: Information and items with GOB names and icons; Take All (`81 1f` → `80 e4`, `5e`/`69`, `81 20`); Close (`81 1a`); reopen a corpse (`80 c7 … 05`) | `src/ui/items/loot.ts` |

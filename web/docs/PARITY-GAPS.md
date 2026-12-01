@@ -28,7 +28,7 @@ L = several windows, long records or new install parsing.
 | 9 | **Death and reconstruct window** | Combat | `ReleaseTimer.uia` on death with the stock Reconstruct action (`81 4c`) | A plain "Respawn" art button on the Player window (works: `81 4c`, Loading Area, picker) | M | S | ready |
 | 10 | **Stock hardline windows** | Travel | Booth menu, `InGame_HardlineSelection.uia` (in world), `LoadingArea_HardlineSelection.uia` (Loading Area) | Done: the booth menu in `PopupMenu.uia`, both selection windows, the Loading Area's tabs and "Jack into the Matrix", the exit prompt in `MessageBox.uia` (`ui/parity/hardline-*.ts`); the HTML panel is the fallback without them | L | M | ready |
 | 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Done: Seek (`80 91`, the client's own lines, the button highlighted while seeking) and Find in `MissionTeamFind.uia` (own-level search on opening, rows from `MissionTeamFindListItem.uia`, Invite) and `MissionTeamAdvancedFind.uia` (`ui/parity/team-find*.ts`) | L | M | ready |
-| 12 | **Split quantity dialog** | Inventory | Shift-drag a stack asks for a count in `Quantity.uia` (`68`) | Shift-click splits half (`68`), no count | L | S | ready |
+| 12 | **Split quantity dialog** | Inventory | Right-click a stack: `PopupMenu.uia` "Split Quantity..." opens "Choose Amount" (`DepositWithdraw.uia`; `Quantity.uia` is built but never opened by client.dll), OK puts the amount on the cursor, a slot or the page's empty space sends `68` | Done: the menu, "Choose Amount" (Total, Amount from 1, Up/Down, typing) and the drop rules (`ui/items/split*.ts`); shift-click opens "Choose Amount" too | L | S | ready |
 | 13 | **Faction members / status / alignment** | Crew & faction | `FactionMembers.uia`, `FactionStatus.uia`, `FactionAlignment.uia` | Not bound | L | M | partial: no war status, alignment or transaction history are sent |
 | 14 | **Chat options and colours** | Chat | `Chat_Options.uia`, `ColorOptions.uia`, `/chatcolor` style settings | Fixed colours from `colormap.xml` | L | M | client-only |
 | 15 | **Elevator panel** | Travel | `ElevatorPanel.uia` | Custom HTML floor list (works) | L | S | ready |
@@ -48,7 +48,7 @@ Small text parity items, done with the nearest feature PR:
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump aiming by click isn't done (CTRL+Space jumps forward) | Hyper Jump click-aim (L, M) |
 | Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms | Stock "Unrecognized command." text; chat options (#14) |
 | Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes, paired emotes, stances, the emote list window | Moods (#7); 46 emote rows without a resolved clip |
-| Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll | Split count dialog (#12) |
+| Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
 | Trade | Secure trade (`Trading.uia`) | Complete | — |
 | Mail | Email inbox, compose, attachments, notices | None | Mail (#5) |
@@ -83,4 +83,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 8 player Info, backgrounds | #1492 (+ #1494 spacing) | merged: `?e2e=social&steps=peer,info` |
 | 9 death window (ReleaseTimer) | #1496 | merged: `?e2e=parity&steps=release` |
 | 10 stock hardline windows | #1504 | merged: `?e2e=parity&steps=hardline` |
-| 11 Team Find / Seek | `opus/web-parity-11-teamfind` | open: `?e2e=parity&steps=teamfind` (SocialBot) |
+| 11 Team Find / Seek | #1506 | merged: `?e2e=parity&steps=teamfind` (SocialBot) |
+| 12 split quantity | `opus/web-parity-12-quantity` | open: `?e2e=parity&steps=split` |
