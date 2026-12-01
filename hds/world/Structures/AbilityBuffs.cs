@@ -745,9 +745,10 @@ namespace hds
             AwakenedTacticalToggles.Schedule(active, drain);
             if (buff.Seconds > 0)
             {
-                // Comes off on the timed-effects server tick (TimedEffects.RunDue)
+                // Comes off on the timed-effects server tick (TimedEffects.RunDue), Seconds after the Started it
+                // records: a second clock read here would add whatever time passed in between (a GC pause, say).
                 TimedEffects.ForPlayer(client).TrackBuff(abilityId, active.Generation,
-                    TimeUtils.GetSimTimeSeconds() + buff.Seconds);
+                    active.Started + buff.Seconds);
             }
             AbilityBuffBuffer.Publish(client);
             return true;
