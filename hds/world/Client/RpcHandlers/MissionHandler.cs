@@ -136,8 +136,23 @@ namespace hds
                 }
                 else if(MissionNpcInteriorAdmission.Candidate(mission,phase))
                 {
-                    npcProgress=direct??new MissionProgress(mission);
-                    if(!MissionNpcInteriorAdmission.TryPrepare(client,npcProgress,phase,out npcPlan,out string refusal)||npcPlan!=null&&!npcPlan.BeforeCurrent(client))
+                    npcProgress=resume??direct??new MissionProgress(mission);
+                    bool prepared;string refusal;
+                    using(direct==null?MissionOpenFloorGeometryJobs.NoWait():default)
+                    {
+                        prepared=MissionNpcInteriorAdmission.TryPrepare(client,npcProgress,phase,out npcPlan,out refusal);
+                        // Its planning runs off this packet thread (MissionNpcInteriorJobs): accept again with the same progress once it's done
+                        if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending&&MissionOpenFloorGeometryJobs.LastPending!=null)
+                        {
+                            var pending=new DeferredAccept{Mission=mission,Txn=txn,Progress=npcProgress,Before=data.missionProgress,
+                                Job=MissionOpenFloorGeometryJobs.LastPending,Clock=System.Diagnostics.Stopwatch.StartNew(),Work=MissionOpenFloorGeometryJobs.LastPendingWork};
+                            deferredAccepts.AddOrUpdate(client,pending);
+                            Output.WriteDebugLog("[MISSION] Acceptance "+pending.Work+" running off the packet thread: '"+mission.title+"'");
+                            DelayedActions.AfterFor(client,0.25,()=>PollDeferredAccept(client,pending));
+                            return false;
+                        }
+                    }
+                    if(!prepared||npcPlan!=null&&!npcPlan.BeforeCurrent(client))
                     {
                         Output.WriteDebugLog("[MISSION] NPC acceptance refused before mutation: "+refusal);
                         return false; // No instance/team/owner/preview/item/output change on failed initial admission.

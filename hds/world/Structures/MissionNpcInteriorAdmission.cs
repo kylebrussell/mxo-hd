@@ -82,7 +82,15 @@ namespace hds
                 if(selected.Site==null){plan=null;refusal="NoCertifiedNpcSite";return false;}
                 if(!MissionNpcCoverage.TrySelected(p.mission,phase,selected.Site,out var domain,out var provider,out refusal))
                 {plan=Refused(c,p,phase,selected,refusal);return false;}
-                bool accepted=MissionNpcInteriorPlanning.Prepare(c,p,phase,selected.Site,provider,out _,out var pending,out refusal,domain);
+                // The planning and the street context run once per area off this thread (MissionNpcInteriorJobs)
+                var site=selected.Site;bool streetPolicy=p.streetPolicy;
+                if(!MissionNpcInteriorJobs.TryGet(p,phase,site,()=>
+                {
+                    var answer=MissionNpcInteriorPlanning.PrepareCore(p,phase,site,provider,domain);
+                    if(answer.Ok&&streetPolicy)MissionStreetCoverage.TryPrepare(p,phase,site,out _,out _);
+                    return answer;
+                },out var core)){plan=null;refusal=MissionOpenFloorGeometryJobs.Pending;return false;}
+                bool accepted=MissionNpcInteriorPlanning.Prepare(c,p,phase,selected.Site,provider,out _,out var pending,out refusal,domain,core);
                 if(!before.Current(c)){plan=null;refusal="StaleNpcBeforeAdmission";return false;}
                 if(accepted&&pending!=null)
                 {

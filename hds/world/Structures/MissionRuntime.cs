@@ -1632,7 +1632,20 @@ namespace hds
                 }
                 else if((MissionNpcInteriorAdmission.Candidate(progress.mission,progress.phaseIndex+1)||progress.npcInteriorPending!=null))
                 {
-                    bool prepared=MissionNpcInteriorAdmission.TryPrepare(client,progress,progress.phaseIndex+1,out npcPlan,out string refusal);
+                    // The planning runs off this shared tick (MissionNpcInteriorJobs); the phase keeps waiting until it's done
+                    if(progress.openFloorGeometryWait!=null&&!progress.openFloorGeometryWait.IsCompleted)return;
+                    progress.openFloorGeometryWait=null;
+                    bool prepared;string refusal;
+                    using(MissionOpenFloorGeometryJobs.NoWait())
+                    {
+                        prepared=MissionNpcInteriorAdmission.TryPrepare(client,progress,progress.phaseIndex+1,out npcPlan,out refusal);
+                        if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending)
+                        {
+                            progress.openFloorGeometryWait=MissionOpenFloorGeometryJobs.LastPending;
+                            Output.WriteDebugLog("[MISSION] Next-area "+MissionOpenFloorGeometryJobs.LastPendingWork+" running off the mission tick: phase "+(progress.phaseIndex+1));
+                            return;
+                        }
+                    }
                     // No plan: nothing to commit (no certified site at all, or a stale owner). Say so instead of waiting silently.
                     if(npcPlan==null){if(!prepared)RefuseNextArea(client,progress,"NPC",refusal);return;}
                     if(!npcPlan.BeforeCurrent(client))return;
