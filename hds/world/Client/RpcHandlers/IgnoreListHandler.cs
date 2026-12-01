@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
@@ -350,6 +351,44 @@ namespace hds
             }
             string replyName = removed && !string.IsNullOrEmpty(canonical) ? Prefix + canonical : name;
             SocialHandler.Send(client, IgnoreListPackets.BuildRemoved(replyName, removed ? IgnoreListPackets.Success : IgnoreListPackets.NotIgnored));
+            if (removed && !string.IsNullOrEmpty(canonical))
+            {
+                RestoreBuddyRowIfFriend(client, character, canonical, replyName);
+            }
+        }
+
+        /// <summary>
+        /// When an un-ignored player is also on the character's buddy list, restores them to the client's buddyMap via
+        /// silent 80 d7 (3b online / 3c offline) so Buddy List -> Online/Offline repopulates immediately even when the
+        /// player relogged while ignored (when SendPlayerFriendList omitted them to prevent duplicate client rows).
+        /// </summary>
+        private static void RestoreBuddyRowIfFriend(WorldClient client, uint charId, string canonicalHandle, string replyAddress)
+        {
+            var worldDb = Store.dbManager?.WorldDbHandler;
+            if (worldDb == null) return;
+            try
+            {
+                ArrayList friends = worldDb.FetchFriendList(charId);
+                if (friends == null) return;
+                bool isFriend = false;
+                foreach (Hashtable row in friends)
+                {
+                    string h = row?["handle"] as string;
+                    if (!string.IsNullOrEmpty(h) && string.Equals(h, canonicalHandle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        isFriend = true;
+                        break;
+                    }
+                }
+                if (!isFriend) return;
+                bool isOnline = BuddylistHandler.FindOnlineBuddyByHandle(canonicalHandle) != null;
+                SocialHandler.Send(client, SocialPackets.FriendListStatus(
+                    isOnline ? SocialPackets.FriendOnlineListed : SocialPackets.FriendListed, replyAddress));
+            }
+            catch (Exception e)
+            {
+                Output.WriteDebugLog($"[IGNORE] Could not restore buddy row for char={charId} handle={canonicalHandle}: {e.Message}");
+            }
         }
 
         /// <summary>At initial world entry, before the friend list: the stored ignores, so client.dll's ignoreMap is populated before 80 d7/80 de.</summary>

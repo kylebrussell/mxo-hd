@@ -18,6 +18,8 @@ public class IgnoreListLifecycleParityTests
 {
     private const uint OwnerId = 96201;
     private const uint FriendId = 96202;
+    private const uint OtherBuddyId = 96203;
+    private const uint OfflineBuddyId = 96204;
 
     private sealed class FakeIgnoreDb : IgnoreListDb
     {
@@ -93,7 +95,7 @@ public class IgnoreListLifecycleParityTests
     }
 
     [Fact]
-    public void SendInitialSocialLists_SendsIgnoreListBeforeBuddyListAndOnlineNotices()
+    public void SendInitialSocialLists_OmitsIgnoredBuddyFromFriendListAndOrdersIgnoreBeforeNonIgnoredBuddies()
     {
         var oldDb = IgnoreListHandler.Db;
         var oldWorld = ChatAddress.WorldName;
@@ -102,7 +104,8 @@ public class IgnoreListLifecycleParityTests
         var savedClients = new Dictionary<string, WorldClient>(WorldServer.Clients);
 
         var owner = MakeClient(OwnerId, "IgnoreOwner");
-        var friend = MakeClient(FriendId, "QAFriend");
+        var ignoredFriend = MakeClient(FriendId, "QAFriend");
+        var activeFriend = MakeClient(OtherBuddyId, "QAFar");
         try
         {
             ChatAddress.WorldName = "Test";
@@ -111,7 +114,8 @@ public class IgnoreListLifecycleParityTests
             var worldDb = DispatchProxy.Create<IWorldDBHandler, FriendListWorldDbProxy>();
             ((FriendListWorldDbProxy)(object)worldDb).Friends = new ArrayList
             {
-                new Hashtable { ["handle"] = "QAFriend", ["is_online"] = 1, ["friendId"] = FriendId }
+                new Hashtable { ["handle"] = "QAFriend", ["is_online"] = 1, ["friendId"] = FriendId },
+                new Hashtable { ["handle"] = "QAFar", ["is_online"] = 1, ["friendId"] = OtherBuddyId }
             };
             var dbManager = (DatabaseManager)RuntimeHelpers.GetUninitializedObject(typeof(DatabaseManager));
             dbManager.WorldDbHandler = worldDb;
@@ -119,33 +123,116 @@ public class IgnoreListLifecycleParityTests
 
             WorldServer.Clients.Clear();
             WorldServer.Clients["owner"] = owner;
-            WorldServer.Clients["friend"] = friend;
+            WorldServer.Clients["ignored"] = ignoredFriend;
+            WorldServer.Clients["active"] = activeFriend;
 
             PlayerHandler.SendInitialSocialLists(owner);
             List<byte[]> rpcs = DrainRpcs(owner);
 
             int idxIgnoreListed = rpcs.FindIndex(r => r.Length >= 8 && r[0] == 0x80 && r[1] == 0xe1 &&
-                BitConverter.ToUInt32(r, 4) == IgnoreListPackets.Listed);
-            int idxBuddyListed = rpcs.FindIndex(r => r.Length >= 8 && r[0] == 0x80 && r[1] == 0xd7 &&
-                BitConverter.ToUInt32(r, 4) == (0x8e000000u | SocialPackets.FriendOnlineListed));
-            int idxBuddyOnline = rpcs.FindIndex(r => r.Length >= 2 && r[0] == 0x80 && r[1] == 0xde);
+                BitConverter.ToUInt32(r, 4) == IgnoreListPackets.Listed &&
+                ReadSizedAtOffset(r, 2) == "SOE+MXO+Test+QAFriend");
+            int idxActiveBuddyListed = rpcs.FindIndex(r => r.Length >= 8 && r[0] == 0x80 && r[1] == 0xd7 &&
+                BitConverter.ToUInt32(r, 4) == (0x8e000000u | SocialPackets.FriendOnlineListed) &&
+                ReadSizedAtOffset(r, 2) == "SOE+MXO+Test+QAFar");
+            int idxActiveBuddyOnline = rpcs.FindIndex(r => r.Length >= 4 && r[0] == 0x80 && r[1] == 0xde &&
+                ReadSizedAtOffset(r, 2) == "SOE+MXO+Test+QAFar");
 
-            Assert.True(idxIgnoreListed >= 0, "Expected silent 80 e1 (0x8e00003d) on login");
-            Assert.True(idxBuddyListed >= 0, "Expected 80 d7 (FriendOnlineListed) on login");
-            Assert.True(idxBuddyOnline >= 0, "Expected 80 de (FriendOnline) on login");
-            // client.dll On80d7 (0x62255a45) and On80de (0x622565cb) check ignoreMap to keep ignored buddies
-            // out of Online/Offline rows and suppress buddy online notices.
-            Assert.True(idxIgnoreListed < idxBuddyListed, "80 e1 Listed must precede 80 d7 Buddy Listed");
-            Assert.True(idxIgnoreListed < idxBuddyOnline, "80 e1 Listed must precede 80 de FriendOnline");
+            Assert.True(idxIgnoreListed >= 0, "Expected silent 80 e1 (0x8e00003d) for ignored buddy on login");
+            Assert.True(idxActiveBuddyListed >= 0, "Expected 80 d7 (FriendOnlineListed) for non-ignored buddy on login");
+            Assert.True(idxActiveBuddyOnline >= 0, "Expected 80 de (FriendOnline) for non-ignored buddy on login");
+            Assert.True(idxIgnoreListed < idxActiveBuddyListed, "80 e1 Listed must precede 80 d7 Buddy Listed");
+            Assert.True(idxIgnoreListed < idxActiveBuddyOnline, "80 e1 Listed must precede 80 de FriendOnline");
+
+            // client.dll ViewBuddyList::PopulateBuddies (0x62060af0) adds every buddyMap entry without checking
+            // ignoreMap; omitting ignored buddies from initial 80 d7/80 de guarantees ONE row only (under Ignore).
+            Assert.DoesNotContain(rpcs, r => r.Length >= 8 && r[0] == 0x80 && r[1] == 0xd7 &&
+                ReadSizedAtOffset(r, 2) == "SOE+MXO+Test+QAFriend");
+            Assert.DoesNotContain(rpcs, r => r.Length >= 4 && r[0] == 0x80 && r[1] == 0xde &&
+                ReadSizedAtOffset(r, 2) == "SOE+MXO+Test+QAFriend");
             Assert.DoesNotContain(rpcs, r => r.Length >= 8 && r[0] == 0x80 && r[1] == 0xe1 &&
                 BitConverter.ToUInt32(r, 4) == IgnoreListPackets.Success);
-            Assert.Equal("SOE+MXO+Test+QAFriend", ReadSizedAtOffset(rpcs[idxIgnoreListed], 2));
             Assert.True(IgnoreFilter.Ignores(owner, "QAFriend"));
         }
         finally
         {
             IgnoreFilter.RemovePlayer(OwnerId);
             IgnoreListHandler.Db = oldDb;
+            ChatAddress.WorldName = oldWorld;
+            Store.dbManager = oldDbManager;
+            WorldServer.Clients.Clear();
+            foreach (var kv in savedClients) WorldServer.Clients[kv.Key] = kv.Value;
+        }
+    }
+
+    [Fact]
+    public void ProcessRemove_RestoresSilentBuddyStatusForUnignoredBuddyOnly()
+    {
+        var oldDb = IgnoreListHandler.Db;
+        var oldCanonical = IgnoreListHandler.CanonicalHandle;
+        var oldWorld = ChatAddress.WorldName;
+        var oldDbManager = Store.dbManager;
+        WorldServer.Clients ??= new Dictionary<string, WorldClient>();
+        var savedClients = new Dictionary<string, WorldClient>(WorldServer.Clients);
+
+        var owner = MakeClient(OwnerId, "IgnoreOwner");
+        var onlineFriend = MakeClient(FriendId, "QAFriend");
+        try
+        {
+            ChatAddress.WorldName = "Test";
+            IgnoreListHandler.Db = new FakeIgnoreDb { OnRemove = (_, _) => true };
+            IgnoreListHandler.CanonicalHandle = h => h;
+
+            var worldDb = DispatchProxy.Create<IWorldDBHandler, FriendListWorldDbProxy>();
+            ((FriendListWorldDbProxy)(object)worldDb).Friends = new ArrayList
+            {
+                new Hashtable { ["handle"] = "QAFriend", ["is_online"] = 1, ["friendId"] = FriendId },
+                new Hashtable { ["handle"] = "QAOfflineBuddy", ["is_online"] = 0, ["friendId"] = OfflineBuddyId }
+            };
+            var dbManager = (DatabaseManager)RuntimeHelpers.GetUninitializedObject(typeof(DatabaseManager));
+            dbManager.WorldDbHandler = worldDb;
+            Store.dbManager = dbManager;
+
+            WorldServer.Clients.Clear();
+            WorldServer.Clients["owner"] = owner;
+            WorldServer.Clients["friend"] = onlineFriend;
+
+            IgnoreFilter.Load(owner, new[] { "QAFriend", "QAOfflineBuddy", "QAOther" });
+
+            // 1. Online buddy -> 80 e3 Success followed by silent 80 d7 FriendOnlineListed (0x8e00003b).
+            IgnoreListHandler.ProcessRemove(owner, BuildIgnoreEditPayload("SOE+MXO+Test+QAFriend"));
+            var rpcsOnline = DrainRpcs(owner);
+            Assert.Equal(2, rpcsOnline.Count);
+            Assert.Equal(0x80, rpcsOnline[0][0]);
+            Assert.Equal(0xe3, rpcsOnline[0][1]);
+            Assert.Equal(IgnoreListPackets.Success, BitConverter.ToUInt32(rpcsOnline[0], 4));
+            Assert.Equal("SOE+MXO+Test+QAFriend", ReadSizedAtOffset(rpcsOnline[0], 2));
+            Assert.Equal(0x80, rpcsOnline[1][0]);
+            Assert.Equal(0xd7, rpcsOnline[1][1]);
+            Assert.Equal(0x8e000000u | SocialPackets.FriendOnlineListed, BitConverter.ToUInt32(rpcsOnline[1], 4));
+            Assert.Equal("SOE+MXO+Test+QAFriend", ReadSizedAtOffset(rpcsOnline[1], 2));
+
+            // 2. Offline buddy -> 80 e3 Success followed by silent 80 d7 FriendListed (0x8e00003c).
+            IgnoreListHandler.ProcessRemove(owner, BuildIgnoreEditPayload("SOE+MXO+Test+QAOfflineBuddy"));
+            var rpcsOffline = DrainRpcs(owner);
+            Assert.Equal(2, rpcsOffline.Count);
+            Assert.Equal(0xe3, rpcsOffline[0][1]);
+            Assert.Equal(0xd7, rpcsOffline[1][1]);
+            Assert.Equal(0x8e000000u | SocialPackets.FriendListed, BitConverter.ToUInt32(rpcsOffline[1], 4));
+            Assert.Equal("SOE+MXO+Test+QAOfflineBuddy", ReadSizedAtOffset(rpcsOffline[1], 2));
+
+            // 3. Non-buddy -> 80 e3 Success ONLY (no 80 d7).
+            IgnoreListHandler.ProcessRemove(owner, BuildIgnoreEditPayload("SOE+MXO+Test+QAOther"));
+            var rpcsNonBuddy = DrainRpcs(owner);
+            byte[] only = Assert.Single(rpcsNonBuddy);
+            Assert.Equal(0xe3, only[1]);
+            Assert.Equal("SOE+MXO+Test+QAOther", ReadSizedAtOffset(only, 2));
+        }
+        finally
+        {
+            IgnoreFilter.RemovePlayer(OwnerId);
+            IgnoreListHandler.Db = oldDb;
+            IgnoreListHandler.CanonicalHandle = oldCanonical;
             ChatAddress.WorldName = oldWorld;
             Store.dbManager = oldDbManager;
             WorldServer.Clients.Clear();
@@ -215,11 +302,13 @@ public class IgnoreListLifecycleParityTests
         var oldDb = IgnoreListHandler.Db;
         var oldCanonical = IgnoreListHandler.CanonicalHandle;
         var oldWorld = ChatAddress.WorldName;
+        var oldDbManager = Store.dbManager;
         var owner = MakeClient(OwnerId, "IgnoreOwner");
         try
         {
             IgnoreFilter.RemovePlayer(OwnerId);
             ChatAddress.WorldName = "Test";
+            Store.dbManager = null;
             IgnoreListHandler.Db = new FakeIgnoreDb { OnRemove = (_, _) => true };
             IgnoreListHandler.CanonicalHandle = handle =>
                 string.Equals(handle, "qafriend", StringComparison.OrdinalIgnoreCase) ? "QAFriend" : null;
@@ -237,6 +326,7 @@ public class IgnoreListLifecycleParityTests
             IgnoreListHandler.Db = oldDb;
             IgnoreListHandler.CanonicalHandle = oldCanonical;
             ChatAddress.WorldName = oldWorld;
+            Store.dbManager = oldDbManager;
         }
     }
 }

@@ -31,10 +31,12 @@ public static partial class Scenarios
     /// 1) Ignoring a buddy (QAFriend) and a non-buddy (QAOther, lowercase) returns canonical 80 e1 (0x8e000084).
     /// 2) While ignored, tells (29 -> 2c 0x0e000054), area say (28 10 00), shout (28 10 01), and free-text emote
     ///    (28 20 00) from ignored senders do not reach the ignorer (while non-ignoring observers still receive them).
-    /// 3) Relogging on the same live server delivers silent 80 e1 (0x8e00003d) BEFORE 80 d7/80 de, emits zero
-    ///    80 e1 0x8e000084 login spam, and preserves server-side tell + area/say blocking across fast relog.
-    /// 4) Un-ignoring both players returns canonical 80 e3 (0x8e000084), resumes tell + area/say delivery, and
-    ///    leaves the ignore list empty on subsequent relog.
+    /// 3) Relogging on the same live server delivers silent 80 e1 (0x8e00003d) for both ignored players, omits the
+    ///    ignored buddy from 80 d7/80 de (guaranteeing one row only under Ignore, never duplicated under Online),
+    ///    emits zero 80 e1 0x8e000084 login spam, and preserves server-side tell + area/say blocking across fast relog.
+    /// 4) Un-ignoring QAFriend (buddy) returns canonical 80 e3 (0x8e000084) followed by silent 80 d7 (0x8e00003b
+    ///    FriendOnlineListed) restoring the Online buddy row, while un-ignoring QAOther (non-buddy) returns 80 e3
+    ///    only; tell + area/say delivery resumes, and a final relog lists QAFriend under Online with zero 80 e1.
     /// </summary>
     public static async Task ProveIgnoreListLifecycleAsync(
         HeadlessPlayer owner,
@@ -70,20 +72,21 @@ public static partial class Scenarios
         await AssertBlockedChatAndTellAsync(owner, friend, other, db, "pre-relog-friend", 0x21);
         await AssertBlockedChatAndTellAsync(owner, other, friend, db, "pre-relog-other", 0x22);
 
-        // 3. Fast relog on the same live server: silent 80 e1 (0x8e00003d) arrives BEFORE 80 d7 and 80 de,
-        //    with ZERO 80 e1 0x8e000084 ("Ignoring %s.") spam, and server-side blocking still holds.
+        // 3. Fast relog on the same live server: silent 80 e1 (0x8e00003d) for both ignored handles, ZERO 80 d7 /
+        //    80 de for ignored buddy QAFriend (one row only under Ignore, no Online duplicate), ZERO 80 e1 Success
+        //    ("Ignoring %s.") spam, and server-side blocking still holds.
         string ownerHandle = owner.Handle;
         uint ownerCharId = owner.CharId;
         await QuitAsync(owner);
 
         using HeadlessPlayer relogged = await HeadlessPlayer.LoginAsync(serverAddress, ownerUsername, ownerHandle);
         await relogged.EnterWorldAsync();
-        await relogged.WaitForRpcAsync("80 d7");
         await relogged.WaitUntilAsync(() =>
             relogged.World.RpcSnapshot().Count(r =>
                 r.Bytes.Length >= 8 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xe1 &&
                 BitConverter.ToUInt32(r.Bytes, 4) == IgnoreListPackets.Listed) >= 2,
             "Both ignored handles listed silently on relog", TimeSpan.FromSeconds(8));
+        await Task.Delay(200);
 
         var loginRpcs = relogged.World.RpcSnapshot();
         int friendIgnoreIdx = IndexOfRpc(loginRpcs, b => b.Length >= 8 && b[0] == 0x80 && b[1] == 0xe1 &&
@@ -92,15 +95,14 @@ public static partial class Scenarios
         int otherIgnoreIdx = IndexOfRpc(loginRpcs, b => b.Length >= 8 && b[0] == 0x80 && b[1] == 0xe1 &&
             BitConverter.ToUInt32(b, 4) == IgnoreListPackets.Listed &&
             StringAtOffset(b, 2) == canonicalOther);
-        int friendBuddyIdx = IndexOfRpc(loginRpcs, b => b.Length >= 8 && b[0] == 0x80 && b[1] == 0xd7 &&
-            StringAtOffset(b, 2) == canonicalFriend);
-        int friendOnlineIdx = IndexOfRpc(loginRpcs, b => b.Length >= 4 && b[0] == 0x80 && b[1] == 0xde &&
-            StringAtOffset(b, 2) == canonicalFriend);
+        int friendBuddyCount = loginRpcs.Count(r => r.Bytes.Length >= 8 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xd7 &&
+            StringAtOffset(r.Bytes, 2) == canonicalFriend);
+        int friendOnlineCount = loginRpcs.Count(r => r.Bytes.Length >= 4 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xde &&
+            StringAtOffset(r.Bytes, 2) == canonicalFriend);
 
         Check.That(friendIgnoreIdx >= 0 && otherIgnoreIdx >= 0, "Relog sends silent 80 e1 (0x8e00003d) for both ignored players");
-        Check.That(friendBuddyIdx >= 0 && friendOnlineIdx >= 0, "Relog still sends buddy 80 d7 and 80 de for QAFriend");
-        Check.That(friendIgnoreIdx < friendBuddyIdx && friendIgnoreIdx < friendOnlineIdx,
-            "80 e1 Listed must precede 80 d7 and 80 de so client.dll's ignoreMap suppresses buddy UI/chat");
+        Check.Equal(0, friendBuddyCount, "Ignored buddy must NOT receive 80 d7 on relog (one row only under Ignore, not duplicated under Online)");
+        Check.Equal(0, friendOnlineCount, "Ignored buddy must NOT receive 80 de on relog");
         Check.Equal(0, loginRpcs.Count(r => r.Bytes.Length >= 8 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xe1 &&
             BitConverter.ToUInt32(r.Bytes, 4) == IgnoreListPackets.Success),
             "Relog must not emit 80 e1 Success (0x8e000084) login spam");
@@ -109,30 +111,48 @@ public static partial class Scenarios
         await AssertBlockedChatAndTellAsync(relogged, friend, other, db, "post-relog-friend", 0x23);
         await AssertBlockedChatAndTellAsync(relogged, other, friend, db, "post-relog-other", 0x24);
 
-        // 4. Un-ignore both players -> canonical 80 e3 (0x8e000084), DB count 0, tell + area/say resume cleanly.
+        // 4. Un-ignore QAFriend -> canonical 80 e3 (0x8e000084) + silent 80 d7 (0x8e00003b FriendOnlineListed)
+        //    restoring QAFriend cleanly under Online; un-ignore QAOther -> canonical 80 e3 ONLY (no 80 d7).
+        int beforeUnignoreFriend = relogged.World.RpcSnapshot().Count;
         relogged.SkipReceived();
         relogged.SendRpc(BuildIgnoreEditRpc(0xe2, canonicalFriend));
         var friendRemoved = await relogged.WaitForRpcAsync("80 e3 08 00 84 00 00 8e");
         Check.Equal(canonicalFriend, StringAtOffset(friendRemoved.Bytes, 2), "80 e3 canonicalizes un-ignored buddy");
+        var friendRestored = await relogged.WaitForRpcAsync("80 d7 08 00 3b 00 00 8e");
+        Check.Equal(canonicalFriend, StringAtOffset(friendRestored.Bytes, 2),
+            "Un-ignoring buddy restores Online row via silent 80 d7 (0x8e00003b)");
+        var afterFriendSlice = relogged.World.RpcSnapshot().Skip(beforeUnignoreFriend).ToList();
+        Check.Equal(0, afterFriendSlice.Count(r => r.Bytes.Length >= 8 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xd7 &&
+            BitConverter.ToUInt32(r.Bytes, 4) == IgnoreListPackets.Success),
+            "Restoring un-ignored buddy must not send 0x8e000084 ('Added ...' spam)");
 
+        int beforeUnignoreOther = relogged.World.RpcSnapshot().Count;
         relogged.SkipReceived();
         relogged.SendRpc(BuildIgnoreEditRpc(0xe2, canonicalOther));
         var otherRemoved = await relogged.WaitForRpcAsync("80 e3 08 00 84 00 00 8e");
         Check.Equal(canonicalOther, StringAtOffset(otherRemoved.Bytes, 2), "80 e3 canonicalizes un-ignored non-buddy");
+        await Task.Delay(150);
+        Check.Equal(0, relogged.World.RpcSnapshot().Skip(beforeUnignoreOther)
+            .Count(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xd7),
+            "Un-ignoring non-buddy must not send 80 d7");
         Check.Equal(0L, await db.LongAsync($"SELECT COUNT(*) FROM ignorelist WHERE charId={ownerCharId}"),
             "ignorelist table empty after removing both ignores");
 
         await AssertAllowedChatAndTellAsync(relogged, friend, db, "unignored-friend", 0x25);
         await AssertAllowedChatAndTellAsync(relogged, other, db, "unignored-other", 0x26);
 
-        // Clean relog confirms ignore list stays empty.
+        // Final relog confirms ignore list stays empty and QAFriend is listed once under Online via 80 d7 + 80 de.
         await QuitAsync(relogged);
         using HeadlessPlayer reloggedClean = await HeadlessPlayer.LoginAsync(serverAddress, ownerUsername, ownerHandle);
         await reloggedClean.EnterWorldAsync();
-        await reloggedClean.WaitForRpcAsync("80 d7");
+        await reloggedClean.WaitForRpcAsync("80 d7 08 00 3b 00 00 8e");
+        await reloggedClean.WaitForRpcAsync("80 de");
         await Task.Delay(150);
         Check.Equal(0, reloggedClean.World.RpcSnapshot().Count(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xe1),
             "No 80 e1 packets after un-ignoring and relogging");
+        Check.Equal(1, reloggedClean.World.RpcSnapshot().Count(r => r.Bytes.Length >= 8 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xd7 &&
+            StringAtOffset(r.Bytes, 2) == canonicalFriend),
+            "Un-ignored buddy receives exactly one 80 d7 row on final relog");
         await QuitAsync(reloggedClean);
     }
 
