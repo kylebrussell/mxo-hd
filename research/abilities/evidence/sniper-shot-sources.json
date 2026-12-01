@@ -1,0 +1,13 @@
+{
+  "abilities": {
+    "505": {
+      "checks": {
+        "behavior-tests": {
+          "source": "GOB 505: IS 60, cast 6 s, reuse 45 s, range 30 m, Rifles style, one instant Ballistic health modifier 47, ApplyStunWithTimer marker 0.5/0.01 s with a 4 s Stun and separate immunity; July 2009 capture 1660/182 and 428/46 (docs/ABILITY-SNIPER-SHOT.md).",
+          "runtime": "AbilityHandler/CombatStyles.EnsureStyleFor, AbilityCosts/AbilityCooldowns, AbilityHandler.AbilityDamage with typed influence and resistance, AbilityConditionalControls captured stun stack.",
+          "test": "SniperParityTests.SniperAndDeadlyShotsUseTheirFixedBallisticBasesAndStoredCastTerms, ConcealedAndSniperShotsUseTheirOwnDelayedStunProbabilities, ArchivedSniperAndImmobilizingHitsAbsorbOnTheShippedCurve, ArchivedPairCannotShareANonNegativeWeaponTermWithTheStoredBases; CombatStyleTests.SniperShotSwitchesToLoadedRiflesAndRefusesWithoutThem; TimedEffectsTests stun-stack order; AbilityRefusalFeedbackTests 52/47 stock values."
+        }
+      }
+    }
+  }
+}

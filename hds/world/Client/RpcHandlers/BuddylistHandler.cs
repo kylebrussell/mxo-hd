@@ -35,7 +35,8 @@ namespace hds
 
         private static void EditFriend(WorldClient client, byte[] packet, bool remove)
         {
-            if (client?.playerData == null || !ReadHandle(packet, out string address)) return;
+            if (client?.playerData == null || client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                !ReadHandle(packet, out string address)) return;
 
             var db = Store.dbManager.WorldDbHandler;
             uint owner = client.playerData.getCharID();

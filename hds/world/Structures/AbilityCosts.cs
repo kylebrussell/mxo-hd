@@ -86,12 +86,18 @@ namespace hds
             return (UInt16)Math.Clamp(cost - AbilityStats.PercentDelta(cost, AbilityStats.Influence(client, 117)), 0, UInt16.MaxValue);
         }
 
+        /// <summary>Templates whose stored record ends before the IS-cost field. The native loader (6231bad0) reads only
+        /// the stored bytes and the getter (622ffce0) zero-fills the rest, so stock costs nothing (docs/ABILITY-EMP-BLAST.md).
+        /// Other unstored rows keep <see cref="Default"/> until each is reviewed.</summary>
+        public static readonly HashSet<UInt16> ZeroFilled = new HashSet<UInt16> { AbilityEmpBlast.Ability };
+
         public static UInt16 Cost(UInt16 abilityId)
         {
             UInt16 canonical = AbilityCatalog.Canonical(abilityId);
             // CompileActivate is a tool/UI session with no stored IS-cost field, not a generic cast.
             if (CraftingSession.Handles(canonical)) return 0;
             if (Retail.TryGetValue(canonical, out UInt16 cost)) return cost;
+            if (ZeroFilled.Contains(canonical)) return 0;
             var entry = AbilityCatalog.Find(canonical);
             return entry != null && entry.Has("Ability/AbilityInnerStrengthCost")
                 ? (UInt16)Math.Clamp(entry.Number("Ability/AbilityInnerStrengthCost"), 0, UInt16.MaxValue) : Default;

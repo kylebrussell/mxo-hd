@@ -212,9 +212,9 @@ PASSIVE_LIMITS = {
     75: 'record only: GOB177 links1055 with its own zero-filled owner coefficient, so1055 leaves every UDB0 radius unchanged (stock356 witness); [evidence](ABILITY-COSMETIC-ROWS.md)',
     161: 'record only: 577 has no AttributeLink; shipped BaseSneakAttackTestFn sets SUCCESS without reading it, and sneak opener admission ignores the target total; [evidence](ABILITY-COSMETIC-ROWS.md)',
     165: 'BLOCKED by the data-node tapping executor: TapDataNode_Subject/UpdateTapDataNode delegate to native activateTapDataNode/updateTapDataNode; access, yield and depletion rules are not shipped and no data node is placed; [evidence](ABILITY-COSMETIC-ROWS.md)',
-    297: 'BLOCKED: Decryption Skill709 has no reader; shipped Encrypt/DecryptCode (rules6003/6004) read learned297 x4, need Tool/Class4001 (Cryptography_Tool614 is4004) and a stored difficulty; no template uses either rule or stores either difficulty; [evidence](ABILITY-COSMETIC-ROWS.md)',
+    297: 'record only: Decryption Skill709 has no reader in the shipped scripts, GOB or client; shipped Encrypt/DecryptCode (rules6003/6004) read learned297 x4, need Tool/Class4001 (Cryptography_Tool614 is4004) and a stored difficulty, and no template uses either rule or stores either difficulty, so no 7.6005 object can be decrypted; [evidence](ABILITY-COSMETIC-ROWS.md)',
     397: 'metadata only: no modifier, children, grant or callback (only NPCAssassin714 names it); loading publishes no stat; [evidence](ABILITY-COSMETIC-ROWS.md)',
-    512: 'BLOCKED: Repair Skill708 has no reader; shipped Repair rule1337 returns SUCCESS without ability, tool or skill; its only RepairUsable (HardlineJunctionBox7456) has no placement and no item stores durability; [evidence](ABILITY-COSMETIC-ROWS.md)',
+    512: 'record only: Repair Skill708 has no reader in the shipped scripts, GOB or client; the only shipped repair rule (Repair1337) returns SUCCESS without reading the ability, tool or skill, and no item stores durability; [evidence](ABILITY-COSMETIC-ROWS.md)',
     515: 'WriteCodeTest discount is applied to the supported ordinary Writer path; wider category/signal-boost behavior unresolved',
     537: 'metadata only: Data Miner tree container for538-541/621/622; no modifier, grant or callback; loading publishes no stat; [evidence](ABILITY-COSMETIC-ROWS.md)',
     622: 'BLOCKED by the data-node tapping executor: stored AbilityID aliases165; native tapping, access and yield are unresolved and no data node is placed; [evidence](ABILITY-COSMETIC-ROWS.md)',
@@ -223,9 +223,29 @@ PASSIVE_LIMITS = {
 }
 
 
+# Retail-unusable templates and their sourced access answers (ABILITY-RETIRED-ACCESS.md).
+EVIDENCE = '[evidence](ABILITY-RETIRED-ACCESS.md)'
+RETIRED_ACCESS = {
+    7: 'retired: stored character level 99 refuses a direct load at levels 1–50; loads only as the owned parent Precise Blow 15 requires, and has no stored modifier; full-price rshooks.VendorBuyback refund; 2005 launch Awakened ability, absent from the July 2009 Awakened vendor stock; ' + EVIDENCE,
+    13: 'retired: stored character level 99 load gate; no grant, item or parent role in the 44,406-template GOB; full-price rshooks.VendorBuyback refund; 2005 launch Awakened ability, absent from the July 2009 Awakened vendor stock; QA-seeded damage, periodic FX and IS drain verified; ' + EVIDENCE,
+    366: 'retired: stored character level 99 load gate; no grant, item or parent role in the GOB; full-price rshooks.VendorBuyback refund; 2005 launch Master Shadow ability; QA-loaded cast verified in stock: self, already-invisible and 8 m range refusals, 100 IS, 1.5s cast and 629 kInvisible 120s on the selected friendly player ([native](https://github.com/kylebrussell/mxo-hd/pull/1181#issuecomment-7164105472)); ' + EVIDENCE,
+    871: 'retired: Zen Master discipline with stored character level 99 load gate; no grant, item or parent role (872 is its internal health-callback child); full-price rshooks.VendorBuyback refund; QA-forced loads run the while-loaded health listener that reapplies 872; ' + EVIDENCE,
+    947: 'unreleased: stored character level 99 load gate; no grant, item or parent role, no VendorPrice and no buyback entry; absent from the 2005 guide and the 2009 captures; ' + EVIDENCE,
+    948: 'unreleased: stored character level 99 load gate; no grant, item or parent role, no VendorPrice and no buyback entry; absent from the 2005 guide and the 2009 captures; ' + EVIDENCE,
+    1124: 'retired pre-revamp template: RequiresTool enforced before cost/cast, and none of 869 shipped tools names 1124 (Disrupt Connection Tool 470 names 1125); 384 replaced it under the same strings; no 7.6005 executor, and the 2005 effect is documented only in the guide; ' + EVIDENCE,
+}
+
 # Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
 # shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
-METADATA_ONLY = {18, 75, 161, 397, 537, 1199}
+METADATA_ONLY = {18, 75, 161, 297, 397, 512, 537, 1199}
+
+# Rows whose executor exists only in the unshipped retail server; no shipped source can close them.
+BLOCKED = {
+    165: 'Data-node tapping is server-native: TapDataNode_Subject/UpdateTapDataNode/TermTapDataNode call activateTapDataNode/updateTapDataNode, no shipped script reads Tap Data Node Skill 704, the access contest, yield and depletion rules are not shipped, no data node is placed in shipped world data ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    622: 'Same server-native tapping executor as 165, whose AbilityID it stores ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    35: 'Viral Defense needs an incoming viral attack on a player simulacrum, and the only incoming pet damage is NPC melee retaliation, so the NPC combat lane must add viral attacks on pets first. The sourced pulse (ApplyAuraEffect 697 every 5 s, no IS drain) can be added with that path ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    697: 'Same consumer gap as 35: selector 19 friendly simulacra within 10 m gain Viral Defense 183 at caster level x0.96 for 5 s, but nothing deals viral damage to a player simulacrum ([evidence](ABILITY-COSMETIC-ROWS.md))',
+}
 
 STOCK_VERIFIED_SUMMARIES = {
     362: '29 base IS, 2 s cast and 58 s reuse; selected hostile splash within 7 m of its centre; no damage; 12 s Blind with linked attack penalty and no immunity',
@@ -273,18 +293,12 @@ def server(i):
         return '30 IS; loaded Rifles and an equipped rifle required to start at rest; Ballistic Accuracy +20 consumed by ordinary rifle shots; 30 IS every5s; manual off or shortfall removes the bonus and starts 15s own reuse; [evidence](GUNMAN-PARITY-2.md)'
     if i == 436:
         return '100 IS, 8s cast and 15s reuse; caster-centred 10m team area with support-radius influence; 300s caster-level typed defense records; RefundIS grants 25 once to each terminating recipient; a pending cast requires loaded436 and landed copies persist through Archive unload'
-    if i in (947, 948):
-        return 'stored level 99 selected-load prerequisite exceeds the level 50 cap; no shipped prerequisite or grant includes this ability in another load; [qualification proof](https://github.com/kylebrussell/mxo-hd/pull/880)'
+    if i in RETIRED_ACCESS:
+        return RETIRED_ACCESS[i]
     if i == 1149:
         if any(m['consumer'] != 'total only' for m in coverage[i].get('buff_stats', [])):
             return "OURS: capped Initiative1044 adds attack-base points once in NPC/PvP interlock, excluding escape/freefire/freecast; sourced20s health snapshot, IS10/reuse90/buffer10; retail gameplay caller unresolved; [policy](DESPERATION-INITIATIVE.md)"
         return "COSMETIC:20s health/InitiativeBonus snapshot1044; IS10/reuse90/buffer10; expiry/death/unload cleanup; no recovered combat consumer; [source boundary](DESPERATION.md)"
-    if i == 7:
-        return 'stored character level 99 prerequisite enforced on load; inaccessible at retail levels 1–50; purchase/upload remain possible; no vulnerability effect claimed; [evidence](DETECT-VULNERABILITY.md)'
-    if i == 366:
-        return 'stored character level 99 load prerequisite; inaccessible at retail levels 1–50; QA-loaded cast verified in stock: self, already-invisible and 8 m range refusals, 100 IS, 1.5s cast and 629 kInvisible 120s on the selected friendly player; [native](https://github.com/kylebrussell/mxo-hd/pull/1181#issuecomment-7164105472)'
-    if i == 13:
-        return 'stored level 99 selected-load prerequisite with no parent or grant path in the shipped ability catalog; seeded damage, periodic FX and IS drain verified; [evidence](ABILITY-AWAKENED-COMBAT-ACTIVES.md#hyper-strength-access)'
     if i in DATA_MINING:
         return DATA_MINING[i][0]
     if i == 331:
@@ -299,8 +313,6 @@ def server(i):
         return '20 base IS and 30s reuse; caster-only captured Concentration +7, Heal and Upgrade Area Radius +10 and Healing +6; the live interruption, recipient range and heal totals consume them; Team Patcher replacement removes all three; [evidence](https://github.com/kylebrussell/mxo-hd/pull/960#issuecomment-7098249561)'
     r, f = coverage[i], fields(i)
     parts = []
-    if i == 1124:
-        parts.append('exact native tool prerequisite enforced before cost/cast; none of869 shipped component10 tools names1124 (470 names1125); effect remains unresolved, no alias to384; [evidence](ABILITY-1124.md)')
     if r.get('stealth'):
         parts.append('stealth state, visibility and detection executor; script tests/drains; [details and limits](STEALTH.md)')
     if r.get('utility'):
@@ -372,7 +384,7 @@ def server(i):
     elif i in LANE_THROWN_DAMAGE:
         parts.append(LANE_THROWN_DAMAGE[i])
     elif i == 505:
-        parts.append('stored fixed ballistic base 47 (legacy CSV endpoints 4..0) before influence and typed resistance; stock 52 neutral / 47 under +20 Ballistic, rank-50 57/57/54; archived 1660 with 182 absorbed lacks a caster/target profile, so historical magnitude unresolved')
+        parts.append('stored fixed ballistic base 47 (legacy CSV endpoints 4..0) before influence and typed resistance; stock 52 neutral / 47 under +20 Ballistic, rank-50 57/57/54; the archived July 2009 PvP hit (1660 landed, 182 absorbed) fits the shipped reduction curve at 50 vs 50, but its 1842 pre-mitigation magnitude comes from the server-only GetFullAbilityDamage inputs, so the absolute scale is a server choice; [evidence](ABILITY-SNIPER-SHOT.md)')
     elif i == 153:
         parts.append('stored fixed thrown base 52 (plus the stealth-started bonus) before typed influence and resistance; stock rear opener 311 neutral, 255 under +75 Thrown; wider damage scaling unresolved')
     elif i == 287:
@@ -593,7 +605,7 @@ def server(i):
 
 
 def status(i):
-    if i in (7, 13, 366, 871, 947, 948):
+    if i in RETIRED_ACCESS:
         return 'inaccessible'
     if i in DATA_MINING:
         return DATA_MINING[i][1]
@@ -618,11 +630,16 @@ def status(i):
 
 def remaining_items(i, current_status, runtime_summary):
     if current_status == 'inaccessible':
+        if i == 1124:
+            return {'access': 'Establish a stock tool or grant that satisfies the required-tool prerequisite'}
         if i in (947, 948):
             return {'access': 'Establish an ordinary load or grant path at playable levels'}
         if i == 13:
             return {'access': 'Recover any ordinary retail unlock independent of the level 99 selected-load gate'}
         return {'access': 'Resolve the stored character level 99 prerequisite against the retail level cap'}
+
+    if i in BLOCKED:
+        return {'blocked': BLOCKED[i]}
 
     r, f = coverage[i], fields(i)
     modifiers = mods(i)
@@ -687,6 +704,12 @@ def remaining_items(i, current_status, runtime_summary):
         open_items['script'] = 'Verify callback coverage for ' + ', '.join(hooks)
     if 'OURS' in runtime_summary or 'unresolved' in runtime_summary:
         open_items['source-parity'] = 'Resolve the inferred or unresolved behavior identified in the server column'
+    if i == 505:
+        open_items['source-parity'] = ('Server-only: retail Sniper Shot landed 1842 before mitigation where the stored base gives about 55, and '
+                                       'GetFullAbilityDamage is called only by the unshipped server, and no archived hit records its weapon, bonus, influence and tactic inputs')
+    if i == 1025:
+        open_items['source-parity'] = ('Server-only: NPC owners of grant 1026, the MISSIONREWARDS_EMCP reward-table contents and the '
+                                       'EMPDevice 43046 use contract are not shipped, and no capture uses the device')
     if i == 52 and r.get('utility'):
         open_items['source-parity'] = 'Verify Hack-specific cast progress and the stock rendering of the shipped Hack lines, and recover Camillo’s movement, which no shipped script drives'
     if i == 86:
@@ -748,7 +771,7 @@ Read alongside [`abilities.py`](../research/client-scripts/abilities.py), [`temp
 - **done**: every identified behavior executes and has test evidence, the family has a native-verified representative, and the remaining column is empty.
 - **partial**: some real effects execute; a listed behavior, scaling, target rule, condition or native presentation remains incomplete.
 - **missing**: intended effect lacks an executor; an animation, cost or generic damage fallback does not count.
-- **inaccessible**: primary client load prerequisite exceeds the retail character cap; no effect parity is claimed.
+- **inaccessible**: a shipped load or use prerequisite (character level 99, or a required tool no shipped item satisfies) keeps the template from retail players; with an empty remaining column this is the recorded parity answer ([evidence](ABILITY-RETIRED-ACCESS.md)); no effect parity is claimed.
 - **cosmetic**: discipline/passive loads or displays, but its native passive/stat behavior is not fully applied.
 
 The new catalog fallback supplies explicit costs, cast times, recast/family timers and timed controls, preserving retail overrides. Insufficient IS and incapacitated/powerless casts are rejected. Root blocks movement and jumps; stun/mez blocks actions; powerless blocks abilities; disarm blocks weapon fire; enrage blocks withdrawal. Pacify and scripted roots break as their health callbacks specify. A negative chance-root proc protects its first health change (including healing), then flips positive for later damage checks, as in the script. A control state cannot stack through its immunity timer.

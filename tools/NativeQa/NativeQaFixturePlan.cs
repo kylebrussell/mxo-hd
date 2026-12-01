@@ -16,6 +16,8 @@ public static class NativeQaFixturePlan
         ["MXO_AUTH_PORT"] = "11000", ["MXO_MARGIN_PORT"] = "10000", ["MXO_WORLD_PORT"] = "10000",
         ["MXO_CONSOLE_PORT"] = "55557", ["MXO_MOBS"] = "test", ["MXO_MOB_WANDER"] = "0",
         ["MXO_AGGRO"] = "0", ["MXO_PACKET_LOG"] = "1",
+        // The headless Harness defaults NPC health regeneration off for exact-health scenarios; native QA runs as production does.
+        ["MXO_NPC_REGEN"] = "1",
         ["MXO_GM_CHARACTER_IDS"] = plan.GmCharacter110 ? "110" : ""
         , ["MXO_CALLBACK_QA_ROLL15"] = plan.FixedCallbackRolls ? "0" : ""
         , ["MXO_CALLBACK_QA_ROLL100"] = plan.FixedCallbackRolls ? "0" : ""

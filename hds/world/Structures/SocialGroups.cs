@@ -151,6 +151,12 @@ namespace hds.world.Structures
             lock(sync)return first!=0&&second!=0&&teams.Values.Any(t=>t.HasMember(first)&&t.HasMember(second));
         }
 
+        /// <summary>Every member of a live team, snapshotted under the lock; empty when the team is gone.</summary>
+        internal UInt32[] TeamMemberIds(UInt32 teamId)
+        {
+            lock (sync) return teams.TryGetValue(teamId, out LiveTeam team) ? team.Members.Select(member => member.Key).ToArray() : Array.Empty<UInt32>();
+        }
+
         internal UInt32[] TeammatesOfLeader(UInt32 leader)
         {
             lock (sync)

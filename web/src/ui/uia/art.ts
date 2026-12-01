@@ -68,6 +68,15 @@ export class UiArt {
     return u;
   }
 
+  private tintCanvases = new Map<string, HTMLCanvasElement>();
+  /** The texture multiplied by an RGB tint, as a canvas to draw from (canvas flip-books, render.ts). */
+  tintedCanvas(tex: UiTexture, rgb: number): HTMLCanvasElement {
+    const key = tex.rid + ':' + (rgb & 0xffffff);
+    let c = this.tintCanvases.get(key);
+    if (!c) { c = this.tintCanvas(tex, rgb & 0xffffff); this.tintCanvases.set(key, c); }
+    return c;
+  }
+
   /**
    * docs/PERF.md: makes the tinted copies ahead of the HUD's first paint, encoded with toBlob (off the main thread);
    * tinted() then finds them. Its synchronous PNG encodes were most of a 0.37 s freeze when the HUD first mounted.

@@ -371,6 +371,8 @@ public sealed class ServerInstance : IDisposable
         start.Environment["MXO_DEV_ANY_PASSWORD"] = "1";
         start.Environment["MXO_DEV_COMMANDS"] = "1";
         start.Environment["MXO_DEBUG_LOG"] = "1";
+        // NPC health regeneration would move the exact health many scenarios assert; scenarios that test it opt in.
+        start.Environment["MXO_NPC_REGEN"] = "0";
         if (extraEnvironment != null)
         {
             foreach ((string key, string value) in extraEnvironment)

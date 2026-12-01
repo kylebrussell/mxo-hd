@@ -1,0 +1,440 @@
+{
+ "Afriel": {
+  "levels": [
+   53
+  ],
+  "max_health": [
+   2750
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 9,
+   "step": 3,
+   "percent_of_max_per_second": 0.108
+  }
+ },
+ "Anauel": {
+  "levels": [
+   53
+  ],
+  "max_health": [
+   2750
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 8,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.119
+  }
+ },
+ "Balthial": {
+  "levels": [
+   58
+  ],
+  "max_health": [
+   4450
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 12,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.061
+  }
+ },
+ "Barbelo": {
+  "levels": [
+   54
+  ],
+  "max_health": [
+   2800
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 8,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.094
+  }
+ },
+ "Blood Noble": {
+  "levels": [
+   59
+  ],
+  "max_health": [
+   1525,
+   2287,
+   3050
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 129,
+   "step": 3,
+   "percent_of_max_per_second": 0.096
+  }
+ },
+ "Chisels Stalwart": {
+  "levels": [
+   36
+  ],
+  "max_health": [
+   950
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 11,
+   "step": 1,
+   "percent_of_max_per_second": 0.105
+  }
+ },
+ "Corporate Security Sentinel": {
+  "levels": [
+   49
+  ],
+  "max_health": [
+   1912
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 13,
+   "step": 2,
+   "percent_of_max_per_second": 0.102
+  }
+ },
+ "Corrupted": {
+  "levels": [
+   23,
+   47,
+   48,
+   50,
+   67,
+   79
+  ],
+  "max_health": [
+   1225,
+   1250,
+   1950,
+   2025,
+   2500,
+   3450,
+   4050
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 109,
+   "step": 3,
+   "percent_of_max_per_second": 0.111
+  }
+ },
+ "Crow Bars Braggart": {
+  "levels": [
+   29
+  ],
+  "max_health": [
+   1162
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 35,
+   "step": 2,
+   "percent_of_max_per_second": 0.149
+  }
+ },
+ "Cypherite SMG Specialist": {
+  "levels": [
+   79
+  ],
+  "max_health": [
+   4050
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 329,
+   "step": 4,
+   "percent_of_max_per_second": 0.097
+  }
+ },
+ "Ecanus": {
+  "levels": [
+   54
+  ],
+  "max_health": [
+   2800
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 20,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.106
+  }
+ },
+ "Rhamiel": {
+  "levels": [
+   53
+  ],
+  "max_health": [
+   4075
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 17,
+   "step": 3,
+   "percent_of_max_per_second": 0.067
+  }
+ },
+ "Special Agent": {
+  "levels": [
+   49,
+   50,
+   51,
+   52,
+   53
+  ],
+  "max_health": [
+   2550,
+   2600,
+   2650,
+   2700,
+   2750
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 382,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.102
+  }
+ },
+ "Suit Office Girl": {
+  "levels": [
+   31
+  ],
+  "max_health": [
+   825
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 12,
+   "step": 1.0,
+   "percent_of_max_per_second": 0.114
+  }
+ },
+ "Suit Supervisor": {
+  "levels": [
+   31
+  ],
+  "max_health": [
+   1650
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 9,
+   "step": 1,
+   "percent_of_max_per_second": 0.058
+  }
+ },
+ "Suit Worker": {
+  "levels": [
+   31
+  ],
+  "max_health": [
+   1237
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 32,
+   "step": 1.0,
+   "percent_of_max_per_second": 0.085
+  }
+ },
+ "Warriors Brawl Boy": {
+  "levels": [
+   36
+  ],
+  "max_health": [
+   1425
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 10,
+   "step": 1.0,
+   "percent_of_max_per_second": 0.075
+  }
+ },
+ "Zero One Soldier": {
+  "levels": [
+   46,
+   50
+  ],
+  "max_health": [
+   1200,
+   2400,
+   2600
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 69,
+   "step": 3,
+   "percent_of_max_per_second": 0.24
+  }
+ },
+ "Zero One Taskmaster": {
+  "levels": [
+   60
+  ],
+  "max_health": [
+   3100
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 15,
+   "step": 3,
+   "percent_of_max_per_second": 0.102
+  }
+ },
+ "Zion Sentry": {
+  "levels": [
+   100
+  ],
+  "max_health": [
+   5100
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 62,
+   "step": 6.0,
+   "percent_of_max_per_second": 0.099
+  }
+ },
+ "Zombie Curse": {
+  "levels": [
+   52
+  ],
+  "max_health": [
+   2700
+  ],
+  "out_of_fight": {
+   "ticks": 0,
+   "step": null,
+   "percent_of_max_per_second": null
+  },
+  "in_fight": {
+   "ticks": 252,
+   "step": 3.0,
+   "percent_of_max_per_second": 0.103
+  }
+ },
+ "Zombie Lurch": {
+  "levels": [
+   52
+  ],
+  "max_health": [
+   1350
+  ],
+  "out_of_fight": {
+   "ticks": 133,
+   "step": 7,
+   "percent_of_max_per_second": 0.519
+  },
+  "in_fight": {
+   "ticks": 530,
+   "step": 1.0,
+   "percent_of_max_per_second": 0.082
+  }
+ },
+ "Zombie Rot": {
+  "levels": [
+   52
+  ],
+  "max_health": [
+   2025
+  ],
+  "out_of_fight": {
+   "ticks": 131,
+   "step": 10,
+   "percent_of_max_per_second": 0.494
+  },
+  "in_fight": {
+   "ticks": 510,
+   "step": 2.0,
+   "percent_of_max_per_second": 0.099
+  }
+ }
+}

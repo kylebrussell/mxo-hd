@@ -226,7 +226,8 @@ namespace hds
         /// <summary>Client 80 e0: ignore a player.</summary>
         public static void ProcessAdd(WorldClient client, byte[] rpcData)
         {
-            if (client?.playerData == null || !IgnoreListPackets.TryParseName(rpcData, out string name))
+            if (client?.playerData == null || client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                !IgnoreListPackets.TryParseName(rpcData, out string name))
             {
                 return;
             }
@@ -256,12 +257,17 @@ namespace hds
             }
             IgnoreFilter.Add(character, known);
             SocialHandler.Send(client, IgnoreListPackets.BuildAdded(Prefix + known, IgnoreListPackets.Success));
+            TradeHandler.AbortWithPartner(client, known);
+            DuelHandler.DeclinePendingFrom(client, known);
+            EmoteHandler.DeclinePendingFrom(client, known);
+            SocialHandler.DeclinePendingInvitesFrom(client, known);
         }
 
         /// <summary>Client 80 e2: stop ignoring a player.</summary>
         public static void ProcessRemove(WorldClient client, byte[] rpcData)
         {
-            if (client?.playerData == null || !IgnoreListPackets.TryParseName(rpcData, out string name))
+            if (client?.playerData == null || client.playerData.worldChangePending || client.playerData.waitForRPCShutDown ||
+                !IgnoreListPackets.TryParseName(rpcData, out string name))
             {
                 return;
             }

@@ -160,11 +160,11 @@ public class CrewFoundingLifecycleParityTests
         DrainRpcs(client);
         try
         {
-            // Crew creation (80 84) while trading emits 80 85 status=1 + notice without touching Store.dbManager.
+            // Crew creation (80 84) while trading emits neutral 80 85 status=0x0d00001f + notice without touching Store.dbManager.
             SocialHandler.ProcessCreateCrew(client, BuildCreateCrewBody("QAFriend", "QABlockedCrew"));
             var crewRpcs = DrainRpcs(client);
             Assert.Contains(crewRpcs, r => r.Length >= 13 && r[0] == 0x80 && r[1] == 0x85 &&
-                BitConverter.ToUInt32(r, 2) == 0u && BitConverter.ToUInt32(r, 9) == SocialPackets.CrewRequestError);
+                BitConverter.ToUInt32(r, 2) == 0u && BitConverter.ToUInt32(r, 9) == SocialPackets.CrewCreateInProgress);
             Assert.Contains("You cannot create a crew while trading.", ConcatText(crewRpcs));
 
             // Faction creation (7a) while trading emits 7b error + notice without touching Store.dbManager.

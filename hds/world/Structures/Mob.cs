@@ -411,6 +411,19 @@ namespace hds
         private readonly object deathLock = new object();
         private readonly object combatSync = new object();
         private readonly object hitSync = new object();
+        /// <summary>Health each player (by charId) took off this NPC since it spawned: experience.ComputeExperience's playerDamage.</summary>
+        private readonly System.Collections.Generic.Dictionary<uint, long> damageBy = new System.Collections.Generic.Dictionary<uint, long>();
+
+        /// <summary>The damage ledger for the kill reward, emptied so a later life starts clean.</summary>
+        internal System.Collections.Generic.Dictionary<uint, long> TakeDamageLedger()
+        {
+            lock (hitSync)
+            {
+                var ledger = new System.Collections.Generic.Dictionary<uint, long>(damageBy);
+                damageBy.Clear();
+                return ledger;
+            }
+        }
         private readonly System.Collections.Generic.HashSet<WorldClient> combatants = new System.Collections.Generic.HashSet<WorldClient>();
         private double nextRetaliation;
         private bool lastRetaliationAgainstPet;
@@ -486,6 +499,7 @@ namespace hds
         /// <summary>Back to life at the spawn point with full health, for a respawn after death.</summary>
         public void ResetForRespawn()
         {
+            lock (hitSync) damageBy.Clear();
             healthC = healthM;
             is_dead = false;
             is_lootable = false;
@@ -793,7 +807,7 @@ namespace hds
             }
         }
 
-        public void HitEnemyWithDamage(ushort hitValue, uint hitFxId)
+        public void HitEnemyWithDamage(ushort hitValue, uint hitFxId, WorldClient attacker = null)
         {
             lock (hitSync)
             {
@@ -806,12 +820,41 @@ namespace hds
                 else
                     healthC -= hitValue;
                 hitCounter++;
+                uint attackerId = attacker?.playerData?.getCharID() ?? 0;
+                if (attackerId != 0 && before > healthC)
+                    damageBy[attackerId] = (damageBy.TryGetValue(attackerId, out long dealt) ? dealt : 0) + (before - healthC);
                 if (before != healthC && TimedEffects.TryGetMobEffects(this, out var mobEffects) && mobEffects.Effects.HasActiveEffects)
                     TimedEffects.HealthChanged(mobEffects, before - healthC, healthC < healthM);
 
                 var hitPacket = new PacketContent();
                 hitPacket.AddByteArray(BuildHitUpdate(healthC, hitFxId, (byte)hitCounter));
                 Store.world.SendViewUpdateToClientsWhoHasMobSpawned(hitPacket, this);
+                if (healthC > 0 && healthC < healthM) MobHealthRegen.Hit(this, TimeUtils.GetSimTimeSeconds());
+            }
+        }
+
+        /// <summary>
+        /// Raises health from <paramref name="expected"/> to <paramref name="next"/> unless a hit or death got there
+        /// first, and returns the view update (<c>04 80 80 80 40 &lt;health&gt;</c>, retail's form for a rise).
+        /// </summary>
+        /// <summary>Dev fixture: sets a living NPC's health (1..max) and returns its health-only view update.</summary>
+        internal byte[] SetLivingHealth(ushort health)
+        {
+            lock (hitSync)
+            {
+                if (is_dead || healthC == 0 || healthM == 0) return null;
+                healthC = Math.Max((ushort)1, Math.Min(health, healthM));
+                return BuildHitUpdate(healthC, 0, 0);
+            }
+        }
+
+        internal byte[] Regenerate(ushort expected, ushort next)
+        {
+            lock (hitSync)
+            {
+                if (is_dead || healthC == 0 || healthC != expected || next <= healthC) return null;
+                healthC = Math.Min(next, healthM);
+                return BuildHitUpdate(healthC, 0, 0);
             }
         }
 

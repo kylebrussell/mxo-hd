@@ -364,7 +364,7 @@ namespace hds
 
                 if (inviterRefusal != null)
                 {
-                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewRequestError, inviteeHandle ?? ""));
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, LifecycleRefusalCode(groupType), inviteeHandle ?? ""));
                     Send(inviter, ServerPackets.BuildSystemChatMessage(inviterRefusal, "BROADCAST"));
                     return;
                 }
@@ -401,7 +401,7 @@ namespace hds
 
                 if (targetRefusal != null)
                 {
-                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewRequestError, inviteeHandle));
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, LifecycleRefusalCode(groupType), inviteeHandle));
                     Send(inviter, ServerPackets.BuildSystemChatMessage(targetRefusal, "BROADCAST"));
                     return;
                 }
@@ -538,12 +538,21 @@ namespace hds
             SocialBot.OnInvited(invitee, pending);
         }
 
+        /// <summary>
+        /// Neutral client-mapped status for Crew/Faction lifecycle refusals.
+        /// In stock client.dll, unmapped codes (including LT_ERROR = 1) fall through to "%s has declined to join your crew/faction."
+        /// in CrewManager::GetInviteError (0x621a3ad0) / FactionManager::GetInviteError (0x621b63c0), and to
+        /// "Crew could not be created (error = ERROR)." in CrewManager::OnCrewCreated (0x621a96e8).
+        /// 0x0d00001f and 0x0d00000c are the only mapped entries without a target "%s" blame string or raw LTRESULT fallback.
+        /// </summary>
+        internal static UInt32 LifecycleRefusalCode(byte groupType) => PreviousRequestCode(groupType);
+
         private static UInt32 PreviousRequestCode(byte groupType)
         {
             switch (groupType)
             {
                 case SocialPackets.GroupCrew: return SocialPackets.CrewPreviousRequestInProgress;
-                case SocialPackets.GroupFaction: return 0x0d00000c; // FACTIONPREVIOUSREQUESTINPROGRESS
+                case SocialPackets.GroupFaction: return SocialPackets.FactionPreviousRequestInProgress;
                 default: return SocialPackets.TeamPreviousRequestInProgress;
             }
         }
@@ -596,6 +605,30 @@ namespace hds
                 case SocialPackets.GroupFaction:
                     JoinFaction(invitee, inviter, invite);
                     break;
+            }
+        }
+
+        /// <summary>Declines any pending Crew or Faction invitations to <paramref name="ignorer"/> from <paramref name="ignoredHandle"/>.</summary>
+        internal static void DeclinePendingInvitesFrom(WorldClient ignorer, string ignoredHandle)
+        {
+            if (ignorer == null || string.IsNullOrEmpty(ignoredHandle)) return;
+            string myHandle = HandleOf(ignorer);
+            if (string.IsNullOrEmpty(myHandle)) return;
+            DateTime now = DateTime.UtcNow;
+            foreach (byte groupType in new[] { SocialPackets.GroupCrew, SocialPackets.GroupFaction })
+            {
+                PendingInvite invite = Groups.TakeInvite(myHandle, groupType, ignoredHandle, now);
+                if (invite == null) continue;
+                WorldClient inviter = FindOnlineByCharId(invite.InviterCharId);
+                if (inviter == null) continue;
+                if (invite.FromCrewCreation)
+                {
+                    Send(inviter, SocialPackets.CrewCreated(0, invite.GroupName, invite.Org, SocialPackets.CrewCreateDeclined));
+                }
+                else
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.InviteDeclinedCode(groupType), myHandle));
+                }
             }
         }
 
@@ -654,7 +687,7 @@ namespace hds
                 string inviteeRefusal = GetCrewFoundingRefusal(invitee, out bool inviteeIgnore);
                 if (inviterIgnore || inviteeIgnore || inviterRefusal != null || inviteeRefusal != null)
                 {
-                    RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewRequestError, refused);
+                    RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewCreateInProgress, refused);
                     return;
                 }
 
@@ -711,9 +744,10 @@ namespace hds
             SetOwnGroupIds(inviter, factionId, crewId, null);
             if (invite.FromCrewCreation)
             {
-                // Stock 80 85 (0x621a9520) transitions CrewManager state (0x621a39c0), adds the creator as captain,
-                // closes ViewCrewCreation and opens ViewCrew. Sending 80 86 (0x621a6fb0) afterwards skips the state
-                // transition and calls CrewManager::AddMember (0x621a9820 -> ViewCrew::AddMember 0x6208f0f0) again
+                // Stock 80 85 (0x621a9520) transitions CrewManager state (0x621a39c0), adds the creator as captain
+                // (calling CrewManager::AddMember at 0x621a9622 -> 0x621a9820, which prints retail's local
+                // "%s has joined the crew." line 0x02000119), closes ViewCrewCreation and opens ViewCrew. Sending
+                // 80 86 (0x621a6fb0) afterwards skips the state transition and calls CrewManager::AddMember again
                 // for the creator while ViewCrew is open, duplicating the founder row. Send 70 02 for the joining
                 // invitee instead so ViewCrew displays one row per member.
                 Send(inviter, SocialPackets.CrewCreated(crewId, invite.GroupName, invite.Org, SocialPackets.ResultOk));
@@ -735,7 +769,7 @@ namespace hds
             }
             if (lifecycleRefusal != null)
             {
-                RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewRequestError, lifecycleRefusal);
+                RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewPreviousRequestInProgress, lifecycleRefusal);
                 return null;
             }
 
@@ -787,7 +821,7 @@ namespace hds
             {
                 if (inviter != null)
                 {
-                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupFaction, SocialPackets.CrewRequestError, HandleOf(captain)));
+                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupFaction, SocialPackets.FactionPreviousRequestInProgress, HandleOf(captain)));
                 }
                 RefuseFactionAdmission(captain, inviter, lifecycleRefusal);
                 return;
@@ -1645,7 +1679,7 @@ namespace hds
             crewName = crewName.Trim();
             if (lifecycleRefusal != null)
             {
-                Send(client, SocialPackets.CrewCreated(0, crewName, org, SocialPackets.CrewRequestError));
+                Send(client, SocialPackets.CrewCreated(0, crewName, org, SocialPackets.CrewCreateInProgress));
                 Send(client, ServerPackets.BuildSystemChatMessage(lifecycleRefusal, "BROADCAST"));
                 return;
             }

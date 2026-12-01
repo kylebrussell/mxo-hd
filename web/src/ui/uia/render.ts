@@ -15,7 +15,7 @@
  * aligned by the record's alignment pair, at the size of its font class.
  */
 import { UIA_FONT, UIA_SNAP, type UiaImage, type UiaLayout, type UiaWidget } from '../../formats/uia';
-import { spriteStyle, type Rect, type UiArt } from './art';
+import { spriteStyle, type Rect, type UiArt, type UiTexture } from './art';
 import { cssColor } from '../install/colormap';
 import { BitmapText, type UiFonts } from './font';
 import { uiScale } from '../prefs';
@@ -39,6 +39,9 @@ export interface UiaNode {
   btext?: BitmapText;
   fill?: HTMLElement;
   input?: HTMLInputElement;
+  /** docs/PERF.md "HUD round 2": the last progress width and icon written (no CSSOM read or write when they hold). */
+  fillWidth?: string;
+  iconUrl?: string;
 }
 
 /**
@@ -95,6 +98,7 @@ export const UIA_CSS = `
 .uia-noscrollbar { scrollbar-width: none; }
 .uia-noscrollbar::-webkit-scrollbar { display: none; }
 .uia-hidden { display: none !important; }
+.uia-flip { inset: 0; width: 100%; height: 100%; }
 `;
 
 const STATE_SETS: Record<string, Record<string, number[]>> = {
@@ -110,7 +114,7 @@ export class UiaView {
   /** Design-space bounds of the rendered roots. */
   readonly box: Rect;
   private byName = new Map<string, UiaNode[]>();
-  private anims: { el: HTMLElement; img: UiaImage; w: number; h: number; t0: number; total: number; shown?: unknown }[] = [];
+  private anims: FlipBook[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(readonly layout: UiaLayout, readonly ctx: UiaCtx, roots: UiaWidget[], readonly id: string) {
@@ -124,7 +128,20 @@ export class UiaView {
     this.el.style.width = this.box.w + 'px';
     this.el.style.height = this.box.h + 'px';
     for (const r of roots) this.build(r, this.el, x0, y0);
-    if (this.anims.length) this.timer = setInterval(() => this.tick(), 50);
+    if (this.anims.length) { views.add(this); this.startFlipBooks(); }
+  }
+
+  /**
+   * docs/PERF.md "HUD round 1": a flip-book's frame change redrew the page (a background moved inside the document's
+   * layer: a paint of the whole layer and a re-layerization, several times a second for the toolbar's 22 empty slots).
+   * Drawn into its own small canvas instead, a frame change is a canvas update the compositor takes as it is.
+   */
+  private startFlipBooks() {
+    clearInterval(this.timer);
+    const canvas = flipBooksInCanvas();
+    for (const a of this.anims) { if (canvas) toCanvas(a); else fromCanvas(a); }
+    this.tick(true); // the first frames now, not a blank canvas until the timer's first tick
+    this.timer = setInterval(() => this.tick(), 50);
   }
 
   node(name: string): UiaNode | undefined { return this.byName.get(name.toLowerCase())?.[0]; }
@@ -154,7 +171,8 @@ export class UiaView {
   progress(name: string, frac: number) {
     const n = this.node(name);
     if (!n?.fill) return;
-    n.fill.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    const w = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    if (n.fillWidth !== w) { n.fill.style.width = w; n.fillWidth = w; }
   }
   checked(name: string, v: boolean) { this.node(name)?.el.classList.toggle('on', v); }
   disabled(name: string, v: boolean) { this.node(name)?.el.classList.toggle('off', v); }
@@ -162,6 +180,8 @@ export class UiaView {
   icon(name: string, url: string | undefined) {
     const n = this.node(name);
     if (!n) return;
+    if (n.iconUrl === (url ?? '')) return;
+    n.iconUrl = url ?? '';
     const v = url ? `url("${url}")` : '';
     if (n.el.style.backgroundImage !== v) { n.el.style.backgroundImage = v; n.el.style.backgroundSize = '100% 100%'; n.el.style.backgroundRepeat = 'no-repeat'; n.el.style.backgroundPosition = '0 0'; }
   }
@@ -268,6 +288,8 @@ export class UiaView {
     const p = parent ?? (n.w.parent ? this.nodes.find((x) => x.w === n.w.parent) : undefined);
     const ox = p ? p.cur.x : this.box.x, oy = p ? p.cur.y : this.box.y;
     Object.assign(n.el.style, { left: n.cur.x - ox + 'px', top: n.cur.y - oy + 'px', width: Math.max(0, n.cur.w) + 'px', height: Math.max(0, n.cur.h) + 'px' });
+    // the widget's flip-books (on it, or on a translucent layer in it) are re-made by the re-skin below
+    this.anims = this.anims.filter((a) => a.el !== n.el && a.el.parentNode !== n.el);
     if (n.el.querySelector(':scope > .uia-piece, :scope > .uia-fill')) {
       for (const k of n.el.querySelectorAll(':scope > .uia-piece, :scope > .uia-fill')) k.remove();
       n.el.style.backgroundImage = ''; n.el.style.background = '';
@@ -276,7 +298,7 @@ export class UiaView {
     n.btext?.resize(n.cur.w, n.cur.h);
   }
 
-  destroy() { if (this.timer) clearInterval(this.timer); this.el.remove(); }
+  destroy() { if (this.timer) clearInterval(this.timer); views.delete(this); this.el.remove(); }
 
   // ------------------------------------------------------------------ building
   private build(w: UiaWidget, parentEl: HTMLElement, ox: number, oy: number) {
@@ -443,23 +465,34 @@ export class UiaView {
     if (im.keys.length > 1) {
       const fw = im.frame.w || im.src.w, fh = im.frame.h || im.src.h;
       const total = im.keys.reduce((s, k) => s + Math.max(1, k.ms), 0);
-      this.anims.push({ el, img: { ...im, src: { ...im.src, w: fw, h: fh } }, w: dw, h: dh, t0: performance.now(), total });
+      const fb: FlipBook = { el, img: { ...im, src: { ...im.src, w: fw, h: fh } }, w: dw, h: dh, t0: performance.now(), total, url: el.style.backgroundImage, size: st.size, tex, rgb: url === tex.url ? 0xffffff : rgb };
+      this.anims.push(fb);
+      // a widget re-skinned after a resize: the view already runs its flip-books
+      if (views.has(this) && flipBooksInCanvas()) { toCanvas(fb); this.tick(true); }
     }
   }
 
-  private tick() {
-    if (typeof document !== 'undefined' && document.hidden) return;
+  private tick(all = false) {
+    if (!all && typeof document !== 'undefined' && document.hidden) return;
     const now = performance.now();
     for (const a of this.anims) {
-      if (!a.el.isConnected) continue;
-      let t = (now - a.t0) % a.total;
-      let k = a.img.keys[0];
-      for (const key of a.img.keys) { k = key; t -= Math.max(1, key.ms); if (t < 0) break; }
+      if (!all && !a.el.isConnected) continue;
+      const k = flipKeyAt(a.img.keys, a.total, now - a.t0);
       // docs/PERF.md: only when the frame changed (every 50 ms for every flip-book was the HUD's top self time)
       if (a.shown === k) continue;
       const tex = this.ctx.art.get(a.img.rid);
       if (!tex) continue;
       a.shown = k;
+      if (a.cv) {
+        const g = a.cv.getContext('2d');
+        if (!g) continue;
+        const src = a.rgb === 0xffffff ? tex.canvas : this.ctx.art.tintedCanvas(tex, a.rgb);
+        // cells past the texture's edge wrap, as the background's repeat (the client's texture addressing) did
+        const sx = ((k.sx % tex.width) + tex.width) % tex.width, sy = ((k.sy % tex.height) + tex.height) % tex.height;
+        g.clearRect(0, 0, a.cv.width, a.cv.height);
+        g.drawImage(src, sx, sy, a.cv.width, a.cv.height, 0, 0, a.cv.width, a.cv.height);
+        continue;
+      }
       const st = spriteStyle(tex, { x: k.sx, y: k.sy, w: a.img.src.w, h: a.img.src.h }, a.w, a.h);
       a.el.style.backgroundPosition = st.position;
       a.el.style.backgroundSize = st.size;
@@ -503,6 +536,55 @@ export class UiaView {
     }
     el.prepend(frag);
   }
+}
+
+/** A flip-book image block on an element: its keys and drawn size, and (canvas mode) the canvas it is drawn into. */
+interface FlipBook {
+  el: HTMLElement; img: UiaImage; w: number; h: number; t0: number; total: number; shown?: unknown;
+  /** The element's own background (the sheet) and its size, as paint() set them; the sheet's tint (white: none). */
+  url: string; size: string; tex: UiTexture; rgb: number;
+  cv?: HTMLCanvasElement;
+}
+
+/** Live views with flip-books, for setFlipBooksInCanvas. */
+const views = new Set<UiaView>();
+let flipMode: boolean | undefined;
+/** Whether flip-books are drawn into canvases: `?uiaflip=0` (or setFlipBooksInCanvas(false)) moves backgrounds. */
+export function flipBooksInCanvas(): boolean {
+  if (flipMode === undefined) flipMode = typeof location === 'undefined' || new URLSearchParams(location.search).get('uiaflip') !== '0';
+  return flipMode && typeof document !== 'undefined';
+}
+/** Switches every live view's flip-books between canvases and moving backgrounds (same-page A/B). */
+export function setFlipBooksInCanvas(on: boolean) {
+  flipMode = on;
+  for (const v of views) (v as unknown as { startFlipBooks(): void }).startFlipBooks();
+}
+
+/** The key a flip-book shows `t` ms into its cycle: each key holds for its ms (at least 1), cycling over their sum. */
+export function flipKeyAt<K extends { ms: number }>(keys: readonly K[], total: number, t: number): K {
+  let r = ((t % total) + total) % total;
+  let k = keys[0];
+  for (const key of keys) { k = key; r -= Math.max(1, key.ms); if (r < 0) break; }
+  return k;
+}
+
+/** A canvas in place of the element's background (a uia-piece, so a resize re-skins it), drawn on key changes. */
+function toCanvas(a: FlipBook) {
+  if (a.cv) return;
+  const cv = document.createElement('canvas');
+  cv.className = 'uia-piece uia-flip';
+  // one canvas pixel per texel of a cell; CSS scales it to the widget like the background was
+  cv.width = Math.max(1, a.img.src.w); cv.height = Math.max(1, a.img.src.h);
+  a.el.prepend(cv);
+  a.el.style.backgroundImage = 'none';
+  a.cv = cv; a.shown = undefined;
+}
+function fromCanvas(a: FlipBook) {
+  if (!a.cv) return;
+  a.cv.remove(); a.cv = undefined;
+  a.el.style.backgroundImage = a.url;
+  a.el.style.backgroundSize = a.size;
+  a.shown = undefined;
 }
 
 /** A child's rect after its parent went from `before` to `after` (all absolute design px), by its SnapTo corners. */
