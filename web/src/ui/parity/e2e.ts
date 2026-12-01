@@ -85,12 +85,22 @@ export async function parityE2e(o: ParityE2eOptions) {
     const rideMount = parity;
     parity = await until(() => { const p = o.parity(); return p && p !== rideMount ? p : null; }, 'the arrival world to finish loading', 30000, 100);
     m = parity.subway;
-    const car = await until(() => parity.subwayCars(o.feet() ?? f)[0], 'a subway car view near the platform', 30000, 250).catch(() => null);
+    let car = await until(() => parity.subwayCars(o.feet() ?? f)[0], 'a subway car view near the platform', 30000, 250).catch(() => null);
     if (car) {
+      // The cars cycle: one that is pulling away gets no 81 3a. Use the nearest car again (a car at the platform, within
+      // the 900 reach, first) until the map opens, as a player would press E again.
       t = performance.now();
-      parity.useSubwayCar(car.view, car.spawn);
-      await until(() => m.isOpen, 'the map from the car (81 3a)', 10000);
-      r.car = { view: car.view, d: Math.round(car.d), ms: Math.round(performance.now() - t), here: m.here };
+      const tries: { view: number; d: number }[] = [];
+      for (;;) {
+        const near = parity.subwayCars(o.feet() ?? f);
+        car = near.find((c) => c.d <= 900) ?? near[0] ?? car!;
+        tries.push({ view: car.view, d: Math.round(car.d) });
+        parity.useSubwayCar(car.view, car.spawn);
+        if (await until(() => m.isOpen, 'the map from the car (81 3a)', 2500).then(() => true, () => false)) break;
+        if (performance.now() - t > 30000) throw new Error(`no 81 3a after ${tries.length} uses of a car: ${JSON.stringify(tries)}`);
+        await sleep(500);
+      }
+      r.car = { view: car.view, d: Math.round(car.d), ms: Math.round(performance.now() - t), tries, here: m.here };
       clickWidget(widget('Cancel'), 'Cancel');
       await until(() => !m.isOpen, 'the map to close', 3000);
     } else r.car = 'no subway car view within reach';
