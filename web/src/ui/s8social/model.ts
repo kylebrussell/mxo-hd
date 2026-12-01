@@ -8,6 +8,8 @@ import * as G from '../../net/game';
 import * as E from '../../net/economy';
 import * as S from '../../net/social';
 import { parseDuel, type DuelEvent } from '../../net/duel';
+import * as C from '../../net/compile';
+import { parseStorageAdd, parseItemRemoved } from '../../net/items';
 
 export interface MoneyChange { at: number; delta: number; reason: number; total?: number }
 export interface TradeSide { info: number; items: { slot: number; goid: number; descriptor: number; quantity: number }[]; accepted: boolean }
@@ -36,6 +38,11 @@ export class SocialModel {
   lastTrade: Trade | null = null;
   compile: { open: boolean; toolSlot: number | null; record?: number } = { open: false, toolSlot: null };
   compileResults: { at: number; result: number; slot: number; item: number }[] = [];
+  /** The code archive's codes (../../net/compile.ts archiveCode), by slot: margin 07 at login, then 5e / 5f / 69 00. */
+  archive = new Map<number, C.ArchiveCode>();
+  private archiveSeed: unknown = null;
+  /** The Compile window's answers (61 <ResultCode>). */
+  compileDone: { at: number; result: number }[] = [];
   learned: { goid: number; complexity: number }[] = [];
   crew: S.CrewInfo | null = null;
   faction: { factionId: number; name: string; alignment: number; master: number; money: number; crews: Extract<S.FactionRecord, { mode: 2 }>['crews'] } | null = null;
@@ -74,6 +81,14 @@ export class SocialModel {
   on(f: () => void) { this.listeners.add(f); return () => this.listeners.delete(f); }
   changed() { this.version++; for (const f of this.listeners) f(); }
   note(text: string, at = performance.now()) { this.notices.push({ at, text }); }
+
+  /** Seeds the archive from a margin's archive list once per margin (a new login); later records keep it current. */
+  syncArchive(margin: object | null | undefined, known: readonly { slot: number; descriptor: number }[]) {
+    if (!margin || margin === this.archiveSeed) return;
+    this.archiveSeed = margin;
+    this.archive.clear();
+    for (const k of known) { const c = C.archiveCode(k.slot, k.descriptor); if (c) this.archive.set(c.slot, c); }
+  }
 
   /** Returns true when the record was one of ours. */
   onRpc(b: Uint8Array, at: number): boolean {
@@ -169,6 +184,16 @@ export class SocialModel {
         return false;
       }
       case 0x812f: { const r = E.parseCompileResult(b); if (!r) return false; this.compileResults.push({ at, ...r }); return true; }
+      case 0x61: { const r = C.parseCompileDone(b); if (r === null) return false; this.compileDone.push({ at, result: r }); return true; }
+      // ---- the code archive (the Compile window lists its codes)
+      case 0x5e: { const a = parseStorageAdd(b); const c = a && C.archiveCode(a.slot, a.value); if (!c) return false; this.archive.set(c.slot, c); return true; }
+      case 0x5f: { const r = parseItemRemoved(b); if (!r || r.bag || !this.archive.has(r.slot)) return false; this.archive.delete(r.slot); return true; }
+      case 0x69: {
+        if (b[1] !== 0x00 || b.length < 8) return false;
+        const slot = b[2] | (b[3] << 8), value = (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)) >>> 0;
+        const c = C.archiveCode(slot, value); if (!c) return false;
+        this.archive.set(slot, c); return true;
+      }
       case 0x8130: { const l = E.parseRecipeLearned(b); if (!l) return false; this.learned.push(l); return true; }
       // ---- crews and factions
       case 0x8086: { const c = S.parseCrewInfo(b); if (!c) return false; this.crew = c.crewId ? c : null; return true; }

@@ -15,7 +15,8 @@ import type { Recipe } from '../../formats/cookbook';
 import type { SocialModel } from './model';
 import { Win, colorOf, fmtInfo, listIn, row, writeText, type WinHost } from './win';
 import { promptText } from './dialogs';
-import { compileAnnounce, tradeOtherAccept } from '../uia/list-colors';
+import { tradeOtherAccept } from '../uia/list-colors';
+import { COMPILE_RESULTS, NOT_ENOUGH_INFO, compileSeconds, fillName, storedCompileRecord, type ArchiveCode } from '../../net/compile';
 
 export interface EconCtx {
   host: WinHost;
@@ -166,11 +167,21 @@ export class TradeWindow {
 }
 
 // ================================================================ compile
+/**
+ * Compile.uia as client.dll's Compile view (view 0x2b) runs it (../../net/compile.ts): the Compiler session (80 b9 with
+ * the Code Compiler Tool; the server's 80 bc 969/968 opens the window), the code archive's codes in Crafting_Code_Tree,
+ * and Compile (Crafting_Button_Action) sends 60 for the selected code, runs WriteCode_Progress and keeps the window
+ * disabled until the server's 61, whose ResultCode picks WC_Result_Announce and WC_Result_Text.
+ */
 export class CompileWindow {
   win: Win | null = null;
+  /** The selected archive slot. */
   sel: number | null = null;
-  filter: 'ready' | 'all' = 'ready';
-  private book: Map<number, Recipe> | null = null;
+  /** The compile waiting for its 61: what was sent, when, and the timer's estimate. */
+  pending: { goid: number; slot: number; at: number; seconds: number; doneMark: number } | null = null;
+  /** The result on show: from a 61, or the window's own not-enough-information refusal (sent nothing). */
+  shown: { result: number; goid: number; at: number; local: boolean } | null = null;
+  private timer = 0;
   constructor(private c: EconCtx) {}
   get isOpen() { return !!this.win?.isOpen; }
 
@@ -185,21 +196,40 @@ export class CompileWindow {
     return true;
   }
   deactivate() { const s = this.c.model.compile.toolSlot ?? this.toolSlot(); if (s !== null) this.c.rpc(E.toolActivateRecord(E.COMPILE.ability, s, false)); }
-  async compile(goid: number) {
-    this.book ??= await this.c.cookbook();
-    const r = this.book?.get(goid);
-    const slot = this.c.model.compile.toolSlot ?? this.toolSlot();
-    if (!r || slot === null) return false;
-    this.c.rpc(E.compileRecord(goid, slot, r.ingredients));
-    return true;
+
+  /** The archive's codes, by name. */
+  codes(): ArchiveCode[] {
+    const m = this.c.hud.state.margin;
+    this.c.model.syncArchive(m, m?.known ?? []);
+    return [...this.c.model.archive.values()].sort((a, b) => this.c.named(a.goid).name.localeCompare(this.c.named(b.goid).name) || a.slot - b.slot);
+  }
+  /**
+   * Compile the code in archive `slot` (the Compile button, 0x620836b0): below its cost the window answers 4 itself;
+   * else 60, and the window waits for the 61. Returns what happened, or false when nothing could be done.
+   */
+  compile(slot: number): 'sent' | 'refused' | false {
+    const code = this.c.model.archive.get(slot), tool = this.c.model.compile.toolSlot ?? this.toolSlot();
+    if (!code || tool === null || this.pending) return false;
+    const n = this.c.named(code.goid);
+    const now = performance.now();
+    if (this.c.hud.state.info < E.compileCost(n.price)) {
+      this.shown = { result: NOT_ENOUGH_INFO, goid: code.goid, at: now, local: true };
+      this.render();
+      return 'refused';
+    }
+    this.c.rpc(storedCompileRecord(code.goid, slot, tool));
+    this.pending = { goid: code.goid, slot, at: now, seconds: compileSeconds(n.complexity ?? 0), doneMark: this.c.model.compileDone.length };
+    this.shown = null;
+    if (!this.timer) this.timer = window.setInterval(() => this.render(), 250);
+    this.render();
+    return 'sent';
   }
   async ensure() {
     if (this.win) return this.win;
     const l = await this.c.host.layout('compile');
     if (!l) return null;
-    this.book = await this.c.cookbook();
     const w = (this.win = new Win(this.c.host, 'compile', l));
-    w.view.onClick('Crafting_Button_Close', () => { this.deactivate(); w.show(false); });
+    w.view.onClick('Crafting_Button_Close', () => { if (this.pending) return; this.deactivate(); w.show(false); });
     w.view.onClick('Crafting_Button_Action', () => { if (this.sel !== null) this.compile(this.sel); });
     w.view.show('Crafting_Button_Resize', false);
     for (const n of ['WC_SignalBoost_1', 'WC_SignalBoost_2', 'WC_SignalBoost_3']) w.view.show(n, false);
@@ -208,58 +238,55 @@ export class CompileWindow {
   async sync() {
     const open = this.c.model.compile.open;
     if (open && !this.isOpen) { const w = await this.ensure(); w?.show(true); }
-    if (!open && this.isOpen) this.win!.show(false);
+    if (!open && this.isOpen && !this.pending) this.win!.show(false);
     this.render();
   }
 
-  /** Known recipes: the margin's list plus what you learned by decompiling. */
-  known(): number[] { return [...new Set([...(this.c.hud.state.margin?.recipes ?? []), ...this.c.model.learned.map((l) => l.goid)])]; }
-  /** What a recipe needs against your bag: per ingredient goid, need and have. */
-  needs(goid: number): { goid: number; need: number; have: number }[] {
-    const r = this.book?.get(goid);
-    if (!r) return [];
-    const need = new Map<number, number>();
-    for (const g of r.ingredients) need.set(g, (need.get(g) ?? 0) + 1);
-    const have = new Map<number, number>();
-    for (const it of bag(this.c.hud)) have.set(it.goid, (have.get(it.goid) ?? 0) + it.count);
-    return [...need].map(([g, n]) => ({ goid: g, need: n, have: have.get(g) ?? 0 }));
+  /** Takes the 61 that answers the pending compile (the view's 0x62083820). */
+  private settle() {
+    const p = this.pending;
+    if (!p) return;
+    const done = this.c.model.compileDone[p.doneMark];
+    if (!done) return;
+    this.pending = null;
+    if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    // 2 resets the window and shows nothing (0x62082cff -> 0x620806f0).
+    this.shown = COMPILE_RESULTS[done.result] ? { result: done.result, goid: p.goid, at: done.at, local: false } : null;
   }
-  ready(goid: number) { const n = this.needs(goid); return n.length > 0 && n.every((x) => x.have >= x.need); }
 
   render() {
+    this.settle();
     const w = this.win;
     if (!w?.isOpen) return;
-    const { hud, model } = this.c;
-    const known = this.known().filter((g) => this.book?.has(g));
-    const ready = known.filter((g) => this.ready(g));
-    w.view.text('WC_WriteCodeText', `${ready.length} of ${known.length} known recipes ready — click to show ${this.filter === 'ready' ? 'all' : 'ready only'}`);
-    const wt = w.view.node('WC_WriteCodeText');
-    if (wt && !wt.el.dataset.bound) { wt.el.dataset.bound = '1'; wt.el.classList.add('uia-hit'); wt.el.style.pointerEvents = 'auto'; wt.el.addEventListener('click', () => { this.filter = this.filter === 'ready' ? 'all' : 'ready'; this.render(); }); }
+    const { hud } = this.c;
+    const busy = !!this.pending;
+    const codes = this.codes();
+    if (this.sel !== null && !this.c.model.archive.has(this.sel)) this.sel = null;
     const list = listIn(w, 'Crafting_Code_Tree', 'Crafting_Slider');
-    const shown = (this.filter === 'ready' && ready.length ? ready : known).slice(0, 400);
-    list.replaceChildren(...shown.map((g) => {
-      const n = this.c.named(g);
-      const cost = E.compileCost(n.price);
-      return row(hud, n.name, { icon: n.icon, right: `C${n.complexity ?? '?'} · ${fmtInfo(cost)}`, selected: this.sel === g, color: this.ready(g) ? undefined : colorOf(hud, 'Text_Disabled', '#888'), onclick: () => { this.sel = g; this.render(); }, ondblclick: () => this.compile(g) });
+    list.replaceChildren(...codes.map((code) => {
+      const n = this.c.named(code.goid);
+      return row(hud, n.name, { icon: n.icon, right: `×${code.charges} · ${fmtInfo(E.compileCost(n.price))}`, selected: this.sel === code.slot,
+        onclick: () => { if (!busy) { this.sel = code.slot; this.render(); } }, ondblclick: () => { if (!busy) this.compile(code.slot); } });
     }));
-    const sel = this.sel;
-    const n = sel !== null ? this.c.named(sel) : null;
+    const code = this.sel !== null ? this.c.model.archive.get(this.sel) ?? null : null;
+    const n = code ? this.c.named(code.goid) : null;
     w.view.icon('WC_SelectedItem_Icon', n?.icon);
-    if (sel !== null && n) {
-      const lines = this.needs(sel).map((x) => `${x.have >= x.need ? '{c:00FF00}' : '{c:FF6060}'}${this.c.named(x.goid).name} ${Math.min(x.have, x.need)}/${x.need}{/c}`);
-      w.view.text('WC_SelectedItem_Desc', `{c:00FFFF}${n.name}{/c}\nDifficulty ${n.complexity ?? '?'}   Cost ${fmtInfo(E.compileCost(n.price))} info\n\n${lines.join('\n')}${n.description ? '\n\n' + n.description : ''}`);
-    } else w.view.text('WC_SelectedItem_Desc', 'Select a recipe.');
+    if (code && n) {
+      w.view.text('WC_SelectedItem_Desc', `{c:00FFFF}${n.name}{/c}\nComplexity ${n.complexity ?? '?'}   Cost ${fmtInfo(E.compileCost(n.price))} info\nCharges ${code.charges}${n.description ? '\n\n' + n.description : ''}`);
+    } else w.view.text('WC_SelectedItem_Desc', codes.length ? 'Select a code.' : 'Your code archive has no codes to compile.');
     w.view.textParams('TextWealthCost', fmtInfo(hud.state.info));
-    w.view.disabled('Crafting_Button_Action', sel === null || !this.ready(sel));
-    const last = model.compileResults[model.compileResults.length - 1];
-    w.view.show('WC_ResultWindow', !!last);
-    if (last) {
-      // Stock: SUCCESS or FAILED in the label's own layout colour (client.dll 0x62082bb0, ../uia/list-colors.ts).
-      const ann = compileAnnounce(last.result === 1);
-      w.view.text('WC_Result_Announce', hud.data.str(ann.stringId) ?? ann.text);
-      const msg = [...hud.state.chat].reverse().find((e) => e.line.kind === 'system' && e.at >= last.at - 50 && e.at <= last.at + 2000);
-      w.view.text('WC_Result_Text', `${this.c.named(last.item).name}${last.result === 1 ? ` into slot ${last.slot}` : ''}${msg ? '\n' + msg.line.text : ''}`);
+    // While compiling the window takes no input (0x620837ff disables Crafting_BG until the 61).
+    w.view.disabled('Crafting_Button_Action', busy || !code);
+    w.view.disabled('Crafting_Button_Close', busy);
+    const p = this.pending;
+    w.view.progress('WriteCode_Progress', p ? Math.min(1, (performance.now() - p.at) / 1000 / p.seconds) : 0);
+    const r = this.shown, t = r ? COMPILE_RESULTS[r.result] : null;
+    w.view.show('WC_ResultWindow', !!t);
+    if (r && t) {
+      const name = this.c.named(r.goid).name;
+      // The client's own strings; the label keeps its layout colour (no colour set, 0x62082bb0).
+      w.view.text('WC_Result_Announce', hud.data.str(t.announce) ?? (r.result === 0 ? 'SUCCESS' : 'FAILED'));
+      w.view.text('WC_Result_Text', fillName(hud.data.str(t.text) ?? '%s', name));
     }
-    w.view.progress('WriteCode_Progress', last ? 1 : 0);
   }
 }
