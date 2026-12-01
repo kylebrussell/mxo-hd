@@ -147,6 +147,12 @@ export function targetRecord(view: number, spawn: number): Uint8Array {
 /** Client 81 4c CLIENT_RESPAWN_REQUEST (no body): the dead player asks to respawn. */
 export const respawnRecord = () => new Uint8Array([0x81, 0x4c]);
 
+/** Client 81 9e, /pvp (client.dll 0x621d5280): no fields and no reply but the own flag (PvpFlag.ProcessToggle). */
+export const pvpToggleRecord = () => new Uint8Array([0x81, 0x9e]);
+
+/** Client 81 55, /stuck (client.dll 0x62246b40): no fields (ClientActionsHandler.Stuck, docs/CLIENT-ACTIONS.md). */
+export const stuckRecord = () => new Uint8Array([0x81, 0x55]);
+
 /** Client 81 54 CLIENT_CMD_WHEREAMI (CommandHandler.cs 12-25), body ignored. */
 export const whereAmIRecord = () => new Uint8Array([0x81, 0x54]);
 

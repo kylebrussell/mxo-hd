@@ -73,4 +73,6 @@ None block the items above: every ranked gap has its server handler on `master`.
 | # | PR | State |
 |---|---|---|
 | audit | #1416 | merged |
-| 1 subway map | `opus/web-parity-2` | open: `?e2e=parity&steps=subway` |
+| 1 subway map | #1421 | merged: `?e2e=parity&steps=subway` |
+| 2 duel answer | #1439 | open: `?e2e=social&steps=duel` |
+| 3 `/pvp` flag, `/stuck` | #1440 | open: `?e2e=pvp` |
