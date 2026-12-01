@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { E2E_HOME, HOME_HARDLINE, homePlan, type V3 } from '../src/game/e2e-home';
+import { E2E_HOME, HOME_HARDLINE, homePlan, untilNavAt, type V3 } from '../src/game/e2e-home';
 
 describe("the base e2e's start", () => {
   it('is WebRunner\'s seeded spot beside the dev observer (proxy/DevServer.cs)', () => {
@@ -26,5 +26,22 @@ describe("the base e2e's start", () => {
     expect(homePlan(3, [0, 0, 0])).toMatchObject({ go: 'trip', logical: 1 });
     expect(homePlan(undefined, [0, 0, 0]).go).toBe('none');
     expect(homePlan(1, null).go).toBe('none');
+  });
+});
+
+describe('waiting for the nav at home after a move', () => {
+  it('asks for the nav until it locates home, and reports the wait', async () => {
+    let t = 0, loadedAt = 350, asked = 0;
+    const ms = await untilNavAt(() => t >= loadedAt, () => { asked++; }, 20000, 100, async (d) => { t += d; }, () => t);
+    expect(ms).toBe(400);
+    expect(asked).toBe(4);
+    loadedAt = Infinity; t = 0;
+    expect(await untilNavAt(() => t >= loadedAt, () => {}, 1000, 100, async (d) => { t += d; }, () => t)).toBeNull();
+  });
+
+  it('does not wait when the nav is already there', async () => {
+    let asked = 0;
+    expect(await untilNavAt(() => true, () => { asked++; }, 1000, 100, async () => {}, () => 0)).toBe(0);
+    expect(asked).toBe(0);
   });
 });

@@ -77,7 +77,7 @@ import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
 import { ElevatorRide } from './game/elevator-ride';
-import { E2E_HOME, homePlan } from './game/e2e-home';
+import { E2E_HOME, homePlan, untilNavAt } from './game/e2e-home';
 import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
@@ -1571,9 +1571,11 @@ async function goHome() {
   if (plan.go === 'trip') await hardlineTrip({ logical: plan.logical, hardline: plan.hardline });
   net.feet = [...E2E_HOME]; nav.current = null; nav.vy = 0;
   sendPosition(true);
+  // The nav around home loads after the move (ensureNav): the nav checks need it there (src/game/e2e-home.ts).
+  const navMs = await untilNavAt(() => !!nav.locate(E2E_HOME[0], E2E_HOME[1], E2E_HOME[2]), () => ensureNav(E2E_HOME));
   await sleep(400);
-  log(`e2e: home at ${fmt(E2E_HOME)} (from ${from ? fmt(from as V3) : '?'}, ${plan.go})`);
-  return { from, plan: plan.go, at: net.feet.map((v) => +v.toFixed(1)) };
+  log(`e2e: home at ${fmt(E2E_HOME)} (from ${from ? fmt(from as V3) : '?'}, ${plan.go}; nav there ${navMs === null ? 'not loaded' : `after ${navMs} ms`})`);
+  return { from, plan: plan.go, at: net.feet.map((v) => +v.toFixed(1)), navMs };
 }
 
 /** [parity] The hardline e2e: stand at this district's nearest hardline's spot and use its booth (E): its menu opens. */

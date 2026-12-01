@@ -26,3 +26,20 @@ export function homePlan(district: number | null | undefined, feet: readonly num
   if (district !== HOME_DISTRICT) return { go: 'trip', logical: HOME_DISTRICT, hardline: HOME_HARDLINE };
   return Math.hypot(feet[0] - home[0], feet[1] - home[1], feet[2] - home[2]) < 1 ? { go: 'stay' } : { go: 'move' };
 }
+
+/**
+ * After a move or a trip home, the client's nav there may not be loaded yet: the nav loads per sector around where we
+ * stand, so a move across a district (Skip Tutorial leaves WebRunner in the Slums at 12300,-705,59700) arrived with no
+ * nav at home and the first nav check found `client: null`. Waits until `located()` (the nav finds home), asking for
+ * the nav there (`request`) each time, up to `ms`. Returns the wait in ms, or null if it never loaded.
+ */
+export async function untilNavAt(located: () => boolean, request: () => void, ms = 20000, every = 100,
+  sleep = (t: number) => new Promise<void>((r) => setTimeout(r, t)), now = () => performance.now()): Promise<number | null> {
+  const t0 = now();
+  for (;;) {
+    if (located()) return Math.round(now() - t0);
+    if (now() - t0 > ms) return null;
+    request();
+    await sleep(every);
+  }
+}
