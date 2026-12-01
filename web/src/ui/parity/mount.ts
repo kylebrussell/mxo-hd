@@ -6,7 +6,7 @@
  *   parity.destroy();   // with the HUD
  *
  * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts), the marketplace
- * (./market-*.ts).
+ * (./market-*.ts), player Info and backgrounds (./player-info.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -29,6 +29,7 @@ import { MarketModel } from './market-model';
 import { MarketWindow, MARKET_LAYOUTS } from './market-window';
 import { ItemCategories } from './market-categories';
 import { GOB_PACK } from '../install/gob';
+import { PlayerInfoModel, PlayerInfoWindows, INFO_LAYOUTS } from './player-info';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -156,6 +157,20 @@ export function mountParity(o: ParityOptions) {
   });
   offs.push(hud.core.onChange(() => marketWin.render()));
 
+  // ---- player Info and backgrounds: /details, /setbackground, /getbackground (the social commands call playerInfo)
+  const info = new PlayerInfoModel({ send: (b, note) => rpc(b, note), sys, str: (id) => data.str(id), changed: () => infoWin.render() });
+  const infoLayouts = { info: layoutByRid(store, INFO_LAYOUTS.info), editor: layoutByRid(store, INFO_LAYOUTS.editor) };
+  const infoWin = new PlayerInfoWindows(host, info, {
+    layout: (k) => infoLayouts[k](), traitName: (t) => hud.core.named('ability', t).name,
+    vitals: (handle) => { const e = [...state.entities.values()].find((x) => x.kind === 'player' && x.name.toLowerCase() === handle.toLowerCase()); return e ? { level: e.level, health: e.health, maxHealth: e.maxHealth } : handle.toLowerCase() === state.self.name.toLowerCase() ? { level: state.self.level, health: state.self.health, maxHealth: state.self.maxHealth } : null; },
+  });
+  offs.push(hud.core.onChange(() => infoWin.render()));
+  function playerInfo(cmd: 'details' | 'set' | 'get', arg: string) {
+    if (cmd === 'details') { info.ask(arg); void infoWin.showInfo(); }
+    else if (cmd === 'set') void infoWin.showEditor();
+    else info.fetchOwn('chat');
+  }
+
   // E on a subway car (goid 6568, a server view): 80 c7 <view> <spawn> 02 00, and the server opens the map.
   offs.push(registerUsables(() => [...state.entities.values()]
     .filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
@@ -163,18 +178,18 @@ export function mountParity(o: ParityOptions) {
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
 
   // ---- server records
-  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b)) subway.onRpc(b); };
+  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); }));
+  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); }));
 
   const api = {
     subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
-    market, marketWin,
+    market, marketWin, info, infoWin, playerInfo,
     /** A booth's or the Loading Area's Marketplace. */
     openMarket() { void marketWin.open(); },
     /** Subway cars the server shows near a point, nearest first (for tests). */
@@ -183,7 +198,7 @@ export function mountParity(o: ParityOptions) {
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); marketWin.reset(); infoWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;

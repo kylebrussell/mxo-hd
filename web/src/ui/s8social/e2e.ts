@@ -12,6 +12,8 @@
  *   mood     — /mood drunk (35 16): our own view, the observer's and the peer's views of us in the mood (Demeanor 22) and our
  *              avatar on Stand_Idle1_Drunk, the client's success line; again: "You're already in that mood."; a mood above
  *              our level gets the client's level line; /mood off puts it all back
+ *   info     — /setbackground saves a 600-byte background (81 ab/ac, 81 96 → 81 97); WebScout's /details WebRunner shows it
+ *              (81 92 → 81 93, 81 98); ours on WebScout; an unknown handle (0x0c0001f6); /getbackground; a short inline save
  *   duel     — WebScout challenges (51: our Dueling Challenge box), we click No (53 "declined"); WebScout asks again
  *              within the minute (53 must wait); we challenge back, WebScout clicks Yes (55 on both); /duel stop is a
  *              surrender (56 on both, the 81 9d result line)
@@ -468,6 +470,60 @@ export async function socialE2e(o: SocialE2eOptions) {
       r.normal = { idle: plain.idle, peer: peerPlain };
       return { pass: own.idle === 'Stand_Idle1_Drunk' && !!atPeer && !!atObserver && !!(r.drunk as any).line && !!r.same && !!r.refused && plain.idle === 'Stand_Idle1' && !!peerPlain, ...r };
     } finally { o.watch.parsed.delete(f); }
+  });
+
+  // ---------------------------------------------------------------- player Info and backgrounds
+  await step('info', async () => {
+    const me = (window as any).mxoParity, peerParity = (P.win as any).mxoParity;
+    if (!me?.playerInfo || !peerParity?.playerInfo) throw new Error('no parity mount on one of the pages');
+    const r: Record<string, unknown> = {};
+    const TOKEN = `BG${Date.now() % 1000000}`;
+    const LONG = `LONG BG START ${TOKEN} ` + 'Raised in the slums of Richland, freed by a red pill. '.repeat(11) + 'LONG BG END';
+    const lineAfter = (t: number, re: RegExp, what: string, ms = 8000) => until(() => st.chat.find((c) => c.at >= t && re.test(c.line.text))?.line.text, what, ms);
+    const editorText = () => me.infoWin.editor?.view.node('EDITBG_text_input')?.el.querySelector('textarea') as HTMLTextAreaElement | null;
+    const save = async (text: string) => {
+      chat('/setbackground');
+      await until(() => me.infoWin.editor?.isOpen && me.info.own !== null && editorText()?.dataset.filled === '1', 'the Background Editor with the saved text (81 94 → 81 95)');
+      const before = editorText()!.value;
+      editorText()!.value = text;
+      const t = performance.now();
+      click(me.infoWin.editor.view.node('EDITBG_text_update')?.el, 'Apply');
+      const line = await lineAfter(t, /^Background update(d successfully| failed)\.$/, 'the save result (81 97)');
+      if (line !== 'Background updated successfully.') throw new Error(`the save was refused: ${line}`);
+      await until(() => !me.infoWin.editor.isOpen, 'the editor to close after the save');
+      return before;
+    };
+    // 1. A long background (81 ab / 81 ac / 81 96 00 00 01).
+    r.previous = (await save(LONG)).slice(0, 30);
+    r.saved = { bytes: LONG.length, records: me.info.log.length };
+    // 2. WebScout: /details WebRunner shows it.
+    P.hud.core.submitChat('/details WebRunner', 'area');
+    await until(() => peerParity.info.details?.handle === 'WebRunner' && peerParity.info.background?.includes(TOKEN), "WebScout's Info on us with the new background (81 92 → 81 93, 81 98)", 10000);
+    await until(() => peerParity.infoWin.info?.isOpen && peerParity.infoWin.info.view.node('InfoPlayer_Handle')?.el.textContent === 'WebRunner', "WebScout's InfoPanel_Player");
+    const pv = peerParity.infoWin.info.view;
+    r.peerSees = { handle: pv.node('InfoPlayer_Handle')?.el.textContent, name: pv.node('InfoPlayer_FullName')?.el.textContent, background: pv.node('InfoPlayer_MoreInfo')?.el.textContent?.includes(TOKEN) };
+    // 3. We: /details WebScout (in sight: level and health from the view).
+    chat('/details WebScout');
+    await until(() => me.info.details?.handle === 'WebScout' && me.infoWin.info?.isOpen, 'our Info on WebScout');
+    const v = me.infoWin.info.view;
+    await until(() => !/^ability \d+$/.test(v.node('InfoPlayer_Trait')?.el.textContent ?? '') && v.node('InfoPlayer_Trait')?.el.textContent, "the trait's name", 5000).catch(() => null);
+    r.weSee = Object.fromEntries(['FullName', 'Handle', 'Level', 'Trait', 'CQPoints', 'Organization', 'Faction', 'Crew'].map((k) => [k, v.node('InfoPlayer_' + k)?.el.textContent ?? '']));
+    // 4. Nobody: the server's not-found 81 93.
+    const who = `Nobody${Date.now() % 10000}`;
+    let t = performance.now();
+    chat(`/details ${who}`);
+    r.unknown = await lineAfter(t, new RegExp(`^There is no one called ${who}\.$`), 'the not-found line (81 93 0x0c0001f6)');
+    // 5. /getbackground: in chat.
+    t = performance.now();
+    chat('/getbackground');
+    const got = await until(() => st.chat.find((c) => c.at >= t && /^Background/.test(c.line.text) && c.line.text.includes(TOKEN))?.line.text, 'our background in chat (81 95)')
+      .catch((e) => { throw new Error(`${(e as Error).message}; lines: ${JSON.stringify(st.chat.filter((c) => c.at >= t).map((c) => c.line.text.slice(0, 60)))}`); });
+    r.got = got.slice(0, 50);
+    // 6. A short one (inline 81 96): the editor shows the long one first.
+    const shown = await save(`Web e2e ${TOKEN}`);
+    r.editorHadLong = shown === LONG;
+    me.infoWin.info?.show(false); peerParity.infoWin.info?.show(false);
+    return { pass: (r.peerSees as any).handle === 'WebRunner' && (r.peerSees as any).background === true && (r.weSee as any).Handle === 'WebScout' && !!r.unknown && r.editorHadLong === true, ...r };
   });
 
   // ---------------------------------------------------------------- duel

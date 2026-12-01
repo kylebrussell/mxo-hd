@@ -36,6 +36,8 @@ export interface CommandHost {
   level?(): number;
   /** Your demeanor as the server last gave it (for "You're already in that mood."). */
   demeanor?(): number | undefined;
+  /** [parity] Player Info and backgrounds (src/ui/parity/player-info.ts). */
+  playerInfo?(cmd: 'details' | 'set' | 'get', arg: string): void;
 }
 
 type Run = (args: string, h: CommandHost, word: string) => void;
@@ -134,6 +136,14 @@ export const COMMANDS: Command[] = [
   } },
   // ---- windows (web additions, the client opened these from its menus)
   { ids: [0x02000191], words: ['mail'], help: 'your mail (Phone > Email)', run: (_a, h) => h.open('mail') },
+  // Player Info (the radial's Info): /details [handle], else your player target: 81 92 → InfoPanel_Player.uia.
+  { ids: [0xc60027c5], words: ['details'], help: '/details [handle]: Info on a player (your target when no handle)', run: (a, h) => {
+    const t = h.target(); const who = a.trim() || (t?.kind === 'player' ? t.name : '');
+    if (!who) { h.sys('Usage: /details <handle> (or target a player)'); return; }
+    if (h.playerInfo) h.playerInfo('details', who); else h.sys('Player Info is not available.');
+  } },
+  { ids: [0xc60027bb], words: ['setbackground'], help: 'edit your background', run: (_a, h) => (h.playerInfo ? h.playerInfo('set', '') : h.sys('The Background Editor is not available.')) },
+  { ids: [0xc60027ba], words: ['getbackground'], help: 'your background, in chat', run: (_a, h) => (h.playerInfo ? h.playerInfo('get', '') : h.sys('Backgrounds are not available.')) },
   { ids: [], words: ['crewwindow'], help: 'the crew window', run: (_a, h) => h.open('crew') },
   { ids: [], words: ['factionwindow'], help: 'the faction window', run: (_a, h) => h.open('faction') },
   { ids: [], words: ['teamwindow'], help: 'the team management window', run: (_a, h) => h.open('team') },

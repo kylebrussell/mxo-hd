@@ -34,6 +34,8 @@ export interface SocialOptions {
   client: ProxyClient;
   /** [parity] Phone > Email (src/ui/parity/mail-window.ts), for /mail. */
   openMail?(): void;
+  /** [parity] Player Info and backgrounds (/details, /setbackground, /getbackground). */
+  playerInfo?(cmd: 'details' | 'set' | 'get', arg: string): void;
   hud: Hud;
   store?: AssetStore;
   input?: InputManager;
@@ -110,7 +112,7 @@ export function mountSocial(o: SocialOptions) {
     selfName: () => state.self.name || 'You', position: o.position,
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, jackOut: o.jackOut, logout: o.logout,
-    level: () => state.self.level, demeanor: () => player.demeanors.get(2),
+    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo,
   };
   const onLine = (text: string) => runCommand(text, cmd);
   hud.core.commands.unshift(onLine);
