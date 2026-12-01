@@ -35,10 +35,6 @@ public static partial class Scenarios
         await player.WaitForRpcAsync("81 67 ?? ?? ?? ?? 1c 22 00 c6 01 84 00 00 00"); // "You are now using the %1z martial arts style."
         Check.Equal(0, player.Received(ModPattern(1112, 522)).Count, "A loaded but inactive style contributes nothing");
 
-        // Special moves need their stored stance: Tomo Nage needs Aikido, which isn't loaded
-        Cast(player, 412, mob.ViewId);
-        await player.WaitForRpcAsync("80 ba 9c 01 00 00 6b 0d"); // the client's ID_ABILITY_NOT_IN_CORRECT_STYLE
-        Check.That(!context.Server.DebugLog().Contains("TomoNageAbility is the next move"), "A refused special does nothing");
         // Wounding Throw needs Spy Style, which is loaded: the server switches to it as the client's picker does
         Cast(player, 281, mob.ViewId);
         await player.WaitForViewUpdateAsync(2, "02 80 80 80 80 80 10 58 04 00 00");
@@ -63,6 +59,17 @@ public static partial class Scenarios
             TimeSpan.FromSeconds(30));
         Check.That(!new Regex(@"animation \d+ \(S[SPDB] vs S[SPDB]").IsMatch(context.Server.DebugLog()),
             "No Self-Defense-only exchange while the player fights in Kung-Fu");
+
+        // Special moves need their stored stance: Tomo Nage needs Aikido, which isn't loaded. Since d5d45b8d6 (#576) an
+        // Aikido special is admitted only on the live interlock opponent with its CastRequiredStates (4, Off Balance), and
+        // those refusals come first; so press it in this fight on the Off Balance NPC to reach the style check.
+        player.SendRpc($"81 51 {Le(mob.ViewId)} {mob.SpawnId:x2}");
+        player.SendChat("?combatdepth offbalance 30");
+        await player.WaitForTextAsync("OffBalance fixture applied 885/200");
+        int refusedFrom = context.Server.DebugLog().Length;
+        Cast(player, 412, mob.ViewId);
+        await player.WaitForRpcAsync("80 ba 9c 01 00 00 6b 0d"); // the client's ID_ABILITY_NOT_IN_CORRECT_STYLE
+        Check.That(!context.Server.DebugLog()[refusedFrom..].Contains("TomoNageAbility is the next move"), "A refused special does nothing");
         player.SendRpc("44 00");
         Check.Equal(0, player.World.Problems.Count, "Style switching protocol");
     }
@@ -88,6 +95,10 @@ public static partial class Scenarios
         await artist.WaitForViewUpdateAsync(2, "02 80 80 80 80 80 10 65 00 00 00");
         artist.SendRpc($"40 {HandleOf(first)} 01 6b");
         ushort firstView = await WaitForCombatView(artist);
+        // Tomo Nage's shipped CastRequiredStates 4 needs its opponent Off Balance (d5d45b8d6, #576).
+        artist.SendRpc($"81 51 {Le(first.ViewId)} {first.SpawnId:x2}");
+        artist.SendChat("?combatdepth offbalance 30");
+        await artist.WaitForTextAsync("OffBalance fixture applied 885/200");
         Cast(artist, 412, first.ViewId);
         await AssertRuleMoveAsync(artist, firstView, 751, "Tomo Nage with its explicit ability rule");
 

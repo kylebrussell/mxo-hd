@@ -15,11 +15,18 @@ public static partial class Scenarios
         await ConcentrationFixture.PrepareEnemyAsync(enemy);caster.SendChat("?pvpflag on");await caster.WaitForViewUpdateAsync(2,OwnPvpFlagOn);
         if(loaded)Check.That(caster.Received(PassiveRecord(628,564,30)).Count>0,"Loaded628 supplies exact native-value30 concentration");
         var target=await caster.WaitForViewNamedAsync(enemy.Handle);var victim=await enemy.WaitForViewNamedAsync(caster.Handle);
+        // The damage source was Machinegun Fist Combo (261), which since ea415205e (#467) is admitted only on the live
+        // interlock opponent. Any PvP damage event reaches AbilityCastInterrupts.OnDamage (PvpCombat.Damage), and the
+        // through-chance uses integer loss/maximum, so a normal Logic Barrage (330: two-second cast, docs/ABILITY-TRANSMIT-CODE.md)
+        // landing inside the four-second cast tests the same rule without an interlock.
+        await PrepareFreeCastViralFixture(context,enemy,330);
+        SelectStyle(enemy,CombatStyles.HackerStyle);
+        await enemy.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 10 ee 03 00 00");
         SelectStyle(caster,CombatStyles.HackerStyle);
         await caster.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 10 ee 03 00 00");
         caster.SendRpc(ConcentrationFixture.InsidiousRequest(target));await caster.WaitForRpcAsync("80 ac 68 01");
-        await Task.Delay(400);Cast(enemy,261,victim.ViewId);
-        await caster.WaitUntilAsync(()=>context.Server.DebugLog().Contains("MachinegunFistComboAbility lands on ConcentrateCaster"),"Actual wire damage during four-second cast",TimeSpan.FromSeconds(10));
+        await Task.Delay(400);Cast(enemy,330,victim.ViewId);
+        await caster.WaitUntilAsync(()=>System.Text.RegularExpressions.Regex.IsMatch(context.Server.DebugLog(),@"\[PVP\] ConcentrateEnemy's .+ lands on ConcentrateCaster for [1-9]"),"Actual wire damage during four-second cast",TimeSpan.FromSeconds(10));
         await caster.WaitUntilAsync(()=>context.Server.DebugLog().Contains("[CAST-INTERRUPT] 360 loss="),"Qualified damage invokes sourced concentration rule",TimeSpan.FromSeconds(8));
         Check.That(context.Server.DebugLog().Contains("through="+(loaded?90:75)+" roll=85"),"Same85 outcome differs only by loaded concentration");
         if(loaded)

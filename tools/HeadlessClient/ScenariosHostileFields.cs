@@ -2,56 +2,81 @@ namespace HeadlessClient;
 
 public static partial class Scenarios
 {
+    // Machinegun Fist Combo (261) is a Kung Fu Master special admitted only on the live interlock opponent
+    // (KungFuMasterSpecials.TryRefuse, ea415205e, #467); outside a fight it is refused with 24 InvalidTarget. In the
+    // fight it becomes the next move and lands through AbilityTargets.Land when its round's roll wins, so a press whose
+    // round is lost is pressed again.
+    private static async Task LandInterlockSpecialAsync(ScenarioContext context, HeadlessPlayer player, ushort ability,
+        ViewCreation target, string landed, string what)
+    {
+        int before = context.Server.DebugLog().Split(landed).Length;
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(120);
+        while (context.Server.DebugLog().Split(landed).Length == before)
+        {
+            Check.That(DateTime.UtcNow < deadline, what + " within 120 s of interlock rounds");
+            int rounds = player.Received("45").Count;
+            Cast(player, ability, target.ViewId);
+            await player.WaitUntilAsync(() => context.Server.DebugLog().Split(landed).Length > before || player.Received("45").Count >= rounds + 2,
+                what + " resolves within two rounds", TimeSpan.FromSeconds(15));
+        }
+        Check.That(!context.Server.DebugLog().Contains("Denied " + ability), what + ": admitted on the interlock opponent");
+    }
+
     private static async Task BuffDispelProcNpc(ScenarioContext context)
     {
-        var caster=await context.AddPlayerAsync(NearNpc("NpcProcCaster") with {InnerStrength=2000,MaxInnerStrength=2000});
+        var caster=await context.AddPlayerAsync(NearNpc("NpcProcCaster") with {InnerStrength=2000,MaxInnerStrength=2000,Health=5000,MaxHealth=5000});
         await LoadAbilitiesAsync(context,caster,133);
         await caster.EnterWorldAsync();
         var view=await caster.WaitForViewNamedAsync("WinterFrost");
+        SelectStyle(caster,133);
+        await caster.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 10 85 00 00 00");
+        caster.SendRpc($"40 {HandleOf(view)} 01 6b");await caster.WaitForRpcAsync("46");
         bool skipped=false;
         for(int attempt=0;attempt<8;attempt++)
         {
-            int before=context.Server.DebugLog().Split("261 lands on view").Length;
             int failures=caster.Received("81 67 ?? ?? ?? ?? 97 01 00 c6").Count;
-            Cast(caster,261,view.ViewId);
-            await caster.WaitUntilAsync(()=>context.Server.DebugLog().Split("261 lands on view").Length>before,
-                "Normal261 lands on NPC",TimeSpan.FromSeconds(12));
+            await LandInterlockSpecialAsync(context,caster,261,view,"261 lands on view","Normal261 lands on NPC");
             await Task.Delay(500);
             if(caster.Received("81 67 ?? ?? ?? ?? 97 01 00 c6").Count==failures) {skipped=true;break;}
             await Task.Delay(10500);
         }
         Check.That(skipped,"NPC no-upgrade failure output is skipped when261 does not proc");
+        caster.SendRpc("44 00");
         Check.Equal(0,caster.World.Problems.Count,"NPC dispel proc protocol");
     }
 
-    // Real 80 b9 dispatch, outside interlock: a landed 261 may leave an upgrade intact.
+    // Real 80 b9 dispatch in the interlock: a landed 261 may leave an upgrade intact.
     // Deterministic unit tests cover both sides and the exact 0.2 boundary; this bounded
     // smoke test never changes production RNG or adds a dev chance override.
     private static async Task BuffDispelProcPvp(ScenarioContext context)
     {
-        var caster = await context.AddPlayerAsync(new CharacterSeed("ProcCaster") { Level=50, Organization=1, InnerStrength=2000, MaxInnerStrength=2000 });
+        var caster = await context.AddPlayerAsync(new CharacterSeed("ProcCaster") { Level=50, Organization=1, InnerStrength=2000, MaxInnerStrength=2000, Health=10000, MaxHealth=10000 });
         var target = await context.AddPlayerAsync(new CharacterSeed("ProcTarget") { X=17120, Level=50, Organization=2, Health=10000, MaxHealth=10000 });
         await LoadAbilitiesAsync(context,caster,133);
         await caster.EnterWorldAsync(); await target.EnterWorldAsync();
-        target.SendChat("?pvpflag on"); await target.WaitForViewUpdateAsync(2,OwnPvpFlagOn);
+        foreach(var player in new[]{caster,target}) { player.SendChat("?pvpflag on"); await player.WaitForViewUpdateAsync(2,OwnPvpFlagOn); }
         var view = await caster.WaitForViewNamedAsync(target.Handle);
+        var casterView = await target.WaitForViewNamedAsync(caster.Handle);
         // Combat Evasion is a removable upgrade and needs no shield that might deny the opening.
         const ushort upgrade = 110;
         Cast(target,upgrade); await target.WaitForRpcAsync(ModPattern(upgrade,520));
+        SelectStyle(caster,133);
+        await caster.WaitForViewUpdateAsync(2,"02 80 80 80 80 80 10 85 00 00 00");
+        caster.SendRpc($"40 {HandleOf(view)} 01 6b");
+        await caster.WaitForRpcAsync($"46 {HandleOf(view)} 01");
+        await target.WaitForRpcAsync($"46 {HandleOf(casterView)} 01");
         bool skipped=false;
         for(int attempt=0;attempt<8;attempt++)
         {
-            int before=context.Server.DebugLog().Split("MachinegunFistComboAbility lands on ProcTarget").Length;
             int off=target.Received(ModPattern(upgrade,520,true)).Count;
-            Cast(caster,261,view.ViewId);
-            await target.WaitUntilAsync(()=>context.Server.DebugLog().Split("MachinegunFistComboAbility lands on ProcTarget").Length>before,
-                "Normal Machinegun Fist Combo lands",TimeSpan.FromSeconds(12));
+            await LandInterlockSpecialAsync(context,caster,261,view,"MachinegunFistComboAbility lands on ProcTarget","Normal Machinegun Fist Combo lands");
             await Task.Delay(500);
             if(target.Received(ModPattern(upgrade,520,true)).Count==off) { skipped=true; break; }
             await Task.Delay(15500);
             Cast(target,upgrade); await target.WaitForRpcAsync(ModPattern(upgrade,520));
         }
         Check.That(skipped,"A landed261 skips its20% dispel proc within eight attempts");
+        caster.SendRpc("44 00");
         await PrepareFreeCastViralFixture(context,caster,324);
         Cast(caster,324,view.ViewId);
         await target.WaitForRpcAsync(ModPattern(upgrade,520,true),TimeSpan.FromSeconds(10));
