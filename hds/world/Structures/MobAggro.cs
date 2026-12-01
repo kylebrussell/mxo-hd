@@ -317,7 +317,10 @@ namespace hds
             CombatHandler handler = CombatManager.GetHandler(client);
             if (!handler.CanStartNpcAggro || !client.Alive || !client.playerData.getOnWorld() ||
                 client.playerData.worldChangePending || client.playerData.isDead || client.playerData.duelDeath ||
-                mob.getIsDead() || mob.getCombatTarget() != null || view.viewNeedsToBeDeleted) return;
+                mob.getIsDead() || view.viewNeedsToBeDeleted) return;
+            // A busy NPC does not take on another fight, except that a Taunt turns it on its taunter (TauntAggro).
+            bool tauntTurn = mob.getCombatTarget() != null;
+            if (tauntTurn && !ReferenceEquals(CombatSpecials.MostHated(mob), client)) return;
 
             var effects = TimedEffects.ForMob(mob).Effects;
             if (ControlActions.Incapacitated(effects) || enrage != null &&
@@ -335,8 +338,10 @@ namespace hds
 
             if (!ControlActions.CanMove(TimedEffects.ForMob(mob).Effects) || MobiusCode.PreventsNpcInterlock(client)) return;
 
-            if (mob.missionInstance == 0 && (!ReachedMeleeDistance(dx * dx + dz * dz) ||
-                !NavMesh.HasSightPath(mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos(), px, py, pz)))
+            bool sightPath = NavMesh.HasSightPath(mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos(), px, py, pz);
+            // MobMotion does not move an NPC that is still in another fight, so a taunted one cannot pursue: within the
+            // Taunt radius it closes in directly, as every NPC attack did before pursuit existed.
+            if (mob.missionInstance == 0 && (!ReachedMeleeDistance(dx * dx + dz * dz) || !sightPath) && !(tauntTurn && sightPath))
             {
                 if(MobMotion.BeginChase(client,mob,enrage))Output.WriteDebugLog("[AGGRO] "+mob.getName()+" pursues "+client.playerData.getCharID());
                 return;
