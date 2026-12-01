@@ -42,6 +42,9 @@ public static partial class Scenarios
             Check.Equal(info,BitConverter.ToUInt32(result.Bytes,11),"Completion summary uses scaled info captured before level-up");
             Check.Equal(xp,BitConverter.ToUInt32(result.Bytes,15),"Completion summary uses scaled XP");
             await player.WaitForRpcAsync("80 e6 "+WireFormat.ToHex(BitConverter.GetBytes(xp))+" 02 00 00 00");
+            // Retail Recursion.log 19:53:54, this mission at level 6: ... 80 e6 f8 2a 00 00 02 .. 80 e5 .. 02 .., then
+            // 80 e7 0c 7b 00 00 00 00 00 00 02 00 00 00 (+31,500, "from completing a mission") and 80 e4 total 02 (docs/MISSION-INFO.md).
+            await player.WaitForRpcAsync("80 e7 "+WireFormat.ToHex(BitConverter.GetBytes((long)info))+" 02 00 00 00");
             await player.WaitForRpcAsync("80 e4 "+WireFormat.ToHex(BitConverter.GetBytes((uint)(beforeInfo+info)))+" 02 00 00 00");
             async Task AssertPaidOnce()
             {
@@ -64,6 +67,7 @@ public static partial class Scenarios
                 await relog.EnterWorldAsync();await Task.Delay(700);
                 Check.Equal(0,relog.Received("80 a2 00").Count,"Relog never replays a completed payout");
                 Check.Equal(0,relog.Received("80 e6 ?? ?? ?? ?? 02 00 00 00").Count,"Relog grants no mission XP");
+                Check.Equal(0,relog.Received("80 e7 ?? ?? ?? ?? ?? ?? ?? ?? 02 00 00 00").Count,"Relog announces no mission information");
                 await AssertPaidOnce();
                 Check.Equal(0,relog.World.Problems.Count,"Relog wire parsing");
             }

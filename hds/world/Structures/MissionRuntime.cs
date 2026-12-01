@@ -1330,7 +1330,11 @@ namespace hds
                     client.messageQueue.addRpcMessage(ServerPackets.BuildEXPTotal((uint)committed.ExperienceTotal,ServerPackets.ExpGainMission));
                     PlayerProgression.ApplyLevelUps(client);
                 }
-                if(info>0)packets.SendInfoCurrent(client,(uint)committed.InfoTotal,MissionRewardInfoReason);
+                // Retail (luizoe Recursion.log 19:53:54 and five more): 80 e7 +Info then 80 e4 total, both source 2, after the
+                // XP pair; the client prints "You gained N information from completing a mission." (docs/MISSION-INFO.md).
+                if(info>0)
+                    foreach(byte[] record in ServerPackets.BuildInfoCredit(committed.InfoCredited,(uint)committed.InfoTotal,MissionRewardInfoReason))
+                        client.messageQueue.addRpcMessage(record);
             }
             client.playerData.completedMissions?.Add(mission.id);
             Output.WriteDebugLog("[MISSION] Completed '" + mission.title + "'");

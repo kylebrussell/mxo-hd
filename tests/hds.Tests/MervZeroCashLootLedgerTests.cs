@@ -25,7 +25,7 @@ public class MervZeroCashLootLedgerTests
         records.AddRange(RawClaim.Select(Convert.FromHexString));
         var summary=new byte[26];summary[0]=0x80;summary[1]=0xa2;
         BitConverter.GetBytes(50u).CopyTo(summary,11);BitConverter.GetBytes(100u).CopyTo(summary,15);
-        records.AddRange(new[]{summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),Wallet(0xe4,141550,2)});
+        records.AddRange(new[]{summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(50L)).Concat(BitConverter.GetBytes(2u)).ToArray(),Wallet(0xe4,141550,2)}); // 80 e7 +50 "from completing a mission"
         return(records,new("literal claim323..329","Loot",2,9));
     }
     static MervRewardLedgerResult Reconcile(List<byte[]> records,MervLedgerOperation operation)=>
