@@ -299,7 +299,14 @@ public static partial class Scenarios
     /// escort (ExitEscortRide). The last 80 9e can't be used here. Since 0c24995f0 it points at the lobby car while the player
     /// is in the lobby, so using it from the floor rides back up and leaves the escort behind.
     /// </summary>
-    private static async Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, string nextBriefing)
+    private static Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, string nextBriefing) =>
+        LeaveMissionAreaByFloorDoor(context, player, () => player.WaitForTextAsync(nextBriefing, TimeSpan.FromSeconds(3)));
+
+    /// <summary>As above, done when <paramref name="left"/> holds (an escort goal, say) rather than on a briefing.</summary>
+    private static Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, Func<bool> left) =>
+        LeaveMissionAreaByFloorDoor(context, player, () => player.WaitUntilAsync(left, "escort ride from the floor", TimeSpan.FromSeconds(3)));
+
+    private static async Task LeaveMissionAreaByFloorDoor(ScenarioContext context, HeadlessPlayer player, Func<Task> arrived)
     {
         Match site = Regex.Matches(context.Server.DebugLog(),
             @"\[MISSION\] Phase \d+ at a .* floor in .* \([-\d.]+,[-\d.]+,[-\d.]+\), elevator ([0-9a-f]+) at ([-\d.]+),([-\d.]+),([-\d.]+), ").Last();
@@ -313,7 +320,7 @@ public static partial class Scenarios
             player.SendRpc($"80 c8 {door} 03 00");
             try
             {
-                await player.WaitForTextAsync(nextBriefing, TimeSpan.FromSeconds(3));
+                await arrived();
                 return;
             }
             catch (TimeoutException) when (attempt < 10)

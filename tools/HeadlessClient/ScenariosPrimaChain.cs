@@ -13,6 +13,10 @@ public static partial class Scenarios
             X=x,Z=z,Health=5000,MaxHealth=5000,InnerStrength=2000,MaxInnerStrength=2000,Organization=org};
     }
     // Shared test-only driver. Every selected completion is earned over the protocol; SQL seeds prerequisites only.
+    /// <summary>Whether this mission's latest staging line is for this phase (index from 0) on a generated floor.</summary>
+    private static bool OnGeneratedFloor(string missionLog,int phase)=>
+        Regex.Matches(missionLog,@"\[MISSION\] Phase (\d+) at a .* floor in ").Cast<Match>().LastOrDefault()?.Groups[1].Value==(phase+1).ToString(CultureInfo.InvariantCulture);
+
     private static async Task RunPrimaChain(ScenarioContext context,string handle,byte org,int[] ids,int[] prerequisites,
         string filePattern,double startX=17000,double startZ=2300,bool requireStandardCourier=false,string? evidenceLabel=null,bool relogAfterChain=false,bool checkpointRecreatedCarriedNpcs=false,bool strictFollowupApproach=false,int? actorLevel=null,
         IReadOnlyList<(ushort Ability, ushort Level)>? ownedLoadout=null)
@@ -226,7 +230,7 @@ public static partial class Scenarios
                                     }
                                 }
                             }
-                            if(to=="exit") {if(strictFollowupApproach)await MervFollowupRide(context,p,false,phaseCheckpoints,id,phase,authoredExit,number,exitOwner,escortIntentCursor);else await LeaveMissionArea(p);}
+                            if(to=="exit") {if(strictFollowupApproach)await MervFollowupRide(context,p,false,phaseCheckpoints,id,phase,authoredExit,number,exitOwner,escortIntentCursor);else if(OnGeneratedFloor(context.Server.DebugLog()[logStart..],phase))await LeaveMissionAreaByFloorDoor(context,p,()=>Done(number));else await LeaveMissionArea(p);}
                             else if(to=="hardline")await UploadOutside();
                             else if(to.StartsWith("npc:"))await PrimaNpc(context,p,Npc(to[4..]),viewsStart,true,strictFollowupApproach);
                             else if(to.StartsWith("object:")) {if(strictFollowupApproach)await MervFollowupObject(context,p,int.Parse(to[7..]),viewsStart,phaseCheckpoints);else await ZionObject(context,p,int.Parse(to[7..]));}
@@ -268,7 +272,14 @@ public static partial class Scenarios
                         else if(MervFollowupApproachFixture.OwnsWaitingPhase(actual,id,phase))await MervFollowupRide(context,p,false,phaseCheckpoints,id,phase);
                         else phaseCheckpoints.Add(new{Operation="legitimate-auto-advance-before-exit",Mission=id,CompletedPhase=phase,ActualMission=actual?.Mission,ActualPhase=actual?.Phase,Checkpoint=raw});
                     }
-                    else await LeaveMissionArea(p);
+                    else
+                    {
+                        // Ride down from the floor by its own door: the last 80 9e may be the lobby car, which rides back up.
+                        int Departures()=>Regex.Matches(Log(),@"\[MISSION\] (Left the area|Completed ')").Count;
+                        int before=Departures();
+                        if(OnGeneratedFloor(Log(),phase))await LeaveMissionAreaByFloorDoor(context,p,()=>Departures()>before);
+                        else await LeaveMissionArea(p);
+                    }
                 }
                 phase++;
                 if(phase<mission.Elements("phase").Count())

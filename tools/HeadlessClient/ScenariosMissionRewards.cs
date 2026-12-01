@@ -35,7 +35,9 @@ public static partial class Scenarios
             uint xp=ticket?(level==30?239105u:247350u):(level==2?5500u:11000u);
             uint info=ticket?(level==30?105000u:108500u):(level==2?21000u:31500u);
             int missionId=ticket?312101:1201;
-            await LeaveMissionArea(player);
+            // Hothouse ends on a generated floor: ride down by its own door (the last 80 9e can be the lobby car).
+            if(ticket)await LeaveMissionAreaByFloorDoor(context,player,()=>player.Received("80 a2 00").Count>0);
+            else await LeaveMissionArea(player);
             RpcRecord result=await player.WaitForRpcAsync("80 a2 00",TimeSpan.FromSeconds(20));
             Check.Equal(info,BitConverter.ToUInt32(result.Bytes,11),"Completion summary uses scaled info captured before level-up");
             Check.Equal(xp,BitConverter.ToUInt32(result.Bytes,15),"Completion summary uses scaled XP");

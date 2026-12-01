@@ -74,7 +74,7 @@ public static partial class Scenarios
         {
             var w=(await Saved()).Witness;
             Match site=Regex.Matches(context.Server.DebugLog(),
-                @"\[MISSION\] Phase \d+ at a .* floor in .* \(([-\d.]+),([-\d.]+),([-\d.]+)\), elevator .*; street door at ([-\d.]+),([-\d.]+),([-\d.]+)").Last();
+                @"\[MISSION\] Phase \d+ at a .* floor in .* \(([-\d.]+),([-\d.]+),([-\d.]+)\), elevator .*; (?:street door|lobby car [0-9a-f]+) at ([-\d.]+),([-\d.]+),([-\d.]+)").Last();
             double Number(int i)=>double.Parse(site.Groups[i].Value,CultureInfo.InvariantCulture);
             // Existing fixture movement reaches the actual street door; do not jump to a legacy site centre afterwards.
             await MoveForMissionTest(player,Number(4),Number(5),Number(6));
