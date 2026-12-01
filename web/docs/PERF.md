@@ -2552,3 +2552,47 @@ sector already showed (419 MB, 965 ms of `createGpu`).
 **Not done:** an interior bundle whose picks change is still uploaded whole (89 on the route, 294 MB). Keeping each
 placement's geometry in its own buffers would upload only the one that came into reach, but the draw, shadow and
 culling paths treat a sector's interiors as one bundle.
+
+## Frame round 13: the world's draw lists reused while the view is still (2026-12-01)
+
+**Where it went.** After round 11, `World.draw` was about 1.9 ms a frame standing on the laptop model: walking the
+district's ~1,500 sectors for what's shown (0.3–0.4 ms), testing ~590 bundles against the frustum and collecting the
+~220 visible ones' recordings and blended and decal batches (0.9–1.1 ms), then `executeBundles` (0.3 ms). Standing
+still, all of that comes out the same every frame.
+
+**What changed** (`world/world.ts` `draw`, `drawList`):
+
+- The sectors' part of the draw (the recordings to replay, the blended and decal batches, the counts) is kept with
+  what it depended on: the unjittered view-projection, `extVersion` (anything shown, staged in, destroyed or fading),
+  the GPU-culling records (`regVersion`, the culler's generation), the recordings' key and frame group, the textures'
+  epoch and version, the decal setting and the draw distance.
+- While all of those are unchanged and the last walk had no cross-fades and drew everything from recordings, the next
+  draw uses the kept lists as they are: no walk, no frustum tests, no recording checks. `executeBundles` still runs.
+- The far clusters and the other districts' silhouettes (a few) are listed every frame, as before.
+- `World.reuseDraw = false` (`&drawmemo=0`) is the old path, for A/B; `World.drawReuse` counts frames reused and walked.
+
+**Measured** (laptop model: page slowed 4x, high, standing at Mara):
+
+- **Same page** (8 alternating blocks of 60 frames): `World.draw` 1.90 ms [1.71–2.23] → **0.49 ms** [0.39–0.66]. Every
+  frame of the reuse blocks was reused.
+- **Same frames:** with AA off and the characters hidden, at four headings, a reused frame differs from a walked one no
+  more than two frames of the same mode do (the sky and animated props): px > 3/255 793–6,852 against 845–5,298.
+- **Perf runs** (`&drawmemo=0` against the default on one build; laptop model, high, `stand=20`; 5 rotated rounds 45 s
+  apart, each after a wait of at most 3 min for a CPU sample under 40%; machine 43–76%, the same mean for both).
+  Median [min–max], ms per frame:
+
+| | Walked every frame | Reused while still |
+|---|---:|---:|
+| `render:World` standing | 1.96 [1.42–3.12] | **0.50** [0.42–0.58] |
+| `host.scene` standing | 4.21 [2.93–7.53] | **2.83** [2.23–3.45] |
+| `render:World` running | 2.62 [1.94–2.98] | 1.66 [1.38–2.52] |
+| `host.scene` running | 6.03 [4.53–6.99] | 4.29 [3.61–5.92] |
+
+- Standing, `render:World` was lower in all 5 rounds. Running it was lower in 4 of 5: the route isn't all motion. On
+  one page (page slowed 4x), from the first step to the end of the e2e, the view didn't move in 485 of 900 frames and
+  339 draws were reused. A player running without stopping gets nothing from this round.
+- **What a player sees:** the same frames. Tests: `tests/draw-memo.test.ts` (the view comparison).
+
+**Not done:** `executeBundles` with ~220 recordings is unchanged (0.3 ms). Merging the shown sectors' recordings into one
+while the view is still (as the shadows' merged recordings do) would cut it, at the cost of a recording to make
+whenever the view settles.
