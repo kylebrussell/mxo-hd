@@ -25,6 +25,8 @@
  *            slot, onto the new stack, Cancel / Escape, the page's empty space; merged back after (./split-e2e.ts).
  *   chatoptions — Chat_Options.uia from the chat's options button: Colors (ColorPick.uia: Area red, a red line),
  *            Options (Large: a line in the large font), Streams (the active channel), Default on each tab (./chat-options-e2e.ts).
+ *   elevator — the nearest elevator panel opens ElevatorPanel.uia (81 3f): its page and floor display; Cancel (81 41);
+ *            again, the next floor's button (81 40 → 81 42), one floor's step (play.ts elevatorCheck).
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
  *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
  *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
@@ -50,6 +52,8 @@ export interface ParityE2eOptions {
   log(s: string): void;
   /** The stock hardline windows' step (./hardline-e2e.ts): play.ts's booth, session phase and windows. */
   hardline?: HardlineE2eHooks;
+  /** [#15] play.ts's elevator step through the stock ElevatorPanel.uia: Cancel, then the next floor's button. */
+  elevator?(): Promise<Record<string, unknown>>;
   /** The team window and its Find / Seek (./team-find-e2e.ts), from the social mount. */
   teamFind?(): TeamFindE2eHooks | undefined;
   /** The logical district we are in (1 Richland, 2 Downtown, 3 International), and a hardline trip (play.ts hardlineTrip). */
@@ -87,6 +91,10 @@ export async function parityE2e(o: ParityE2eOptions) {
   };
   const chat = (t: string) => hud.core.submitChat(t, 'area');
   const serverRecordAfter = (since: number, op: [number, number]) => client.rpcs.find((r) => r.src === 'self' && r.at >= since && r.bytes[0] === op[0] && r.bytes[1] === op[1]);
+
+  // ---------------------------------------------------------------- the elevator panel (PARITY-GAPS #15), first: it needs
+  // the Mara spawn's elevators (the subway, hardline and collector steps take us elsewhere)
+  await step('elevator', async () => { if (!o.elevator) throw new Error('no elevator hook'); const r = await o.elevator(); return { ...r, pass: !!r.pass }; });
 
   await step('subway', async () => {
     let parity = o.parity()!, m = parity.subway;
