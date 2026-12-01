@@ -682,7 +682,7 @@ public class HackerBatchBParityTests
     [Fact]
     public void BufferOverflow481ReservesAvailableSpaceAndReleasesItOnExpiry()
     {
-        var player = Client(1);
+        var player = Client(26); // native buffer 4 x 26 = 104
         Assert.True(AbilitySupport.BufferFits(player, 46));
         Assert.True(TimedEffects.ApplyToPlayer(player, 481, "Enemy"));
         var overflow = Assert.Single(TimedEffects.ForPlayer(player).Effects.Snapshot());

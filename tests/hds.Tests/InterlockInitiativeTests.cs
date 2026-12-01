@@ -33,13 +33,14 @@ public class InterlockInitiativeTests
     }
     [Fact] public void RealProducerCapUnloadAndSpecialAccuracyRemainSeparate()
     {
-        var c=Actor(1);c.playerInstance.Level.setValue((byte)1);
+        // Level 3: the lowest native buffer (4 x level) that holds Desperation's 10; Initiative's cap is 12 per level.
+        var c=Actor(1);c.playerInstance.Level.setValue((byte)3);
         try
         {
             AbilityPassives.SetLoaded(c,new[]{((ushort)1149,(ushort)1)});
-            Assert.True(AbilityBuffs.Apply(c,1149));Assert.Equal(12,InterlockInitiative.Bonus(c));
+            Assert.True(AbilityBuffs.Apply(c,1149));Assert.Equal(36,InterlockInitiative.Bonus(c));
             var move=new AbilityItem();move.setAbilityID(105);
-            Assert.Equal(AbilityStats.SpecialAttack(c,move)+12,InterlockInitiative.Attack(c,move));
+            Assert.Equal(AbilityStats.SpecialAttack(c,move)+36,InterlockInitiative.Attack(c,move));
             AbilityPassives.SetLoaded(c,Array.Empty<(ushort,ushort)>());
             Assert.Equal(0,InterlockInitiative.Bonus(c));Assert.Equal(AbilityStats.SpecialAttack(c,move),InterlockInitiative.Attack(c,move));
         }

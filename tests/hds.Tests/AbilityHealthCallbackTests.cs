@@ -213,9 +213,10 @@ public class AbilityHealthCallbackTests
         {
             Assert.True(AbilityAuras.Handles(378));Assert.True(AbilityAuras.Handles(380));
             Assert.Equal(7,AbilityAuras.DrainOf(378));Assert.Equal(693,AbilityAuras.EffectOf(378));
+            // The child (BufferSize 20) goes on first: at level 20 the native buffer is 4 x 20 = 80, which the overflow would fill.
+            Assert.True(AbilityBuffs.Apply(c,693));Assert.Equal(19,AbilityBuffs.Total(c,183));Assert.Equal(9,AbilityBuffs.Total(c,1009));
             Assert.True(TempMods.TryGet(481,out var overflow));
             TimedEffects.Apply(TimedEffects.ForPlayer(c),overflow,TimeUtils.GetSimTimeSeconds(),c,"Source");
-            AbilityBuffs.Apply(c,693);Assert.Equal(19,AbilityBuffs.Total(c,183));Assert.Equal(9,AbilityBuffs.Total(c,1009));
             AbilityHostile.PulseRandom=new ZeroRandom();
             Assert.True(TimedEffects.ForPlayer(c).Effects.HasParent(481));
             Assert.True(AbilityBuffs.Remove(c,693));Assert.Equal(0,AbilityBuffBuffer.Reserved(c));

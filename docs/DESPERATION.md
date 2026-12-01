@@ -2,7 +2,7 @@
 
 The shipped tooltip says Desperation boosts initiative more strongly at lower health. The catalog specifies10IS,90s reuse,buffer10 and a20s on-use modifier targeting Initiative1044. `tempmods.py:2402 DesperationFunction` runs at application: influence=1+InitiativeBonus1046/100; HP>integer(MaxHP/2) stores10*influence, otherwise(1-HP/MaxHP)*100*influence. Exactly half health takes the stronger branch. The result truncates on integer stat storage. Current1046 totals use the existing cap;1044 totals retain their existing600/12-per-level cap. Missing character attribute bases are not fabricated.
 
-The implementation snapshots once, retains the original value in its off record, and uses existing buff buffer accounting, cost, cooldown, expiry, death and zone cleanup. A loadout refresh that unloads1149 removes its snapshot. Buffer maximum100+4*level remains the server's documented approximation. The server now chooses an explicitly **OURS** additive interlock attack-base consumer; see [current gameplay and native checklist](DESPERATION-INITIATIVE.md). Initiative order and the authoritative retail chance remain unresolved.
+The implementation snapshots once, retains the original value in its off record, and uses existing buff buffer accounting, cost, cooldown, expiry, death and zone cleanup. A loadout refresh that unloads1149 removes its snapshot. Buffer maximum is the native 4*level+stat162. The server now chooses an explicitly **OURS** additive interlock attack-base consumer; see [current gameplay and native checklist](DESPERATION-INITIATIVE.md). Initiative order and the authoritative retail chance remain unresolved.
 
 ## New native consumer boundary
 

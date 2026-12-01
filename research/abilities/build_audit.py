@@ -542,7 +542,7 @@ def server(i):
     if r.get('sweep'):
         parts.append('instant25% cleanse of debuff parents (UDB0, not exempt)' if i == 868 else 'pulse sweep removes cleansable debuff parents (UDB0, not exempt)')
     if r.get('buff_buffer'):
-        parts.append('native script buffer reservation min(Value,free); baseline100+4level is OURS; refuses new upgrades until removal/expiry')
+        parts.append('native script buffer reservation min(Value,free); capacity native 4level+stat162 (getBuffBufferMax 625c67e0); refuses new upgrades until removal/expiry')
     if r.get('instant_hostile'):
         parts.append('Trojan Horse pulse: hostile players lose 20 current IS, clamped at zero' if i == 946
                      else 'instant script: removable buffs (UBF0) / current IS on landing')
