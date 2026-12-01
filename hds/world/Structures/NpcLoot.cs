@@ -357,6 +357,7 @@ namespace hds
                 }
                 else
                 {
+                    UInt32 credited = 0;
                     if (corpse.Info > 0)
                     {
                         if (missionCorpse)
@@ -366,13 +367,16 @@ namespace hds
                         }
                         else
                         {
-                            UInt32 total = (UInt32)Math.Min(client.playerData.getInfo() + (long)corpse.Info, UInt32.MaxValue);
+                            long before = client.playerData.getInfo();
+                            UInt32 total = (UInt32)Math.Min(before + (long)corpse.Info, UInt32.MaxValue);
+                            credited = (UInt32)Math.Max(0, total - before);
                             Store.dbManager.WorldDbHandler.SaveInfo(client, total);
                             client.playerData.setInfo(total);
                             corpse.Info = 0;
                         }
                     }
-                    packets.SendInfoCurrent(client, (UInt32)client.playerData.getInfo());
+                    foreach (byte[] record in ServerPackets.BuildCorpseInfo(credited, (UInt32)client.playerData.getInfo()))
+                        client.messageQueue.addRpcMessage(record);
                     var claimed = GiveItems(client, corpse);
                     if (corpse.MissionItem != 0 && MissionRuntime.OnMissionItemLooted(client, corpse.MissionItem))
                     {
@@ -398,7 +402,7 @@ namespace hds
         private static bool ClaimOrdinary(WorldClient client, NpcLootCache.Corpse corpse)
         {
             var publication = new AbilityAcquisition.Publication(client);
-            (uint Cash, (int Index, ushort Slot, int Count, bool Added)[] Items) result;
+            (uint Cash, uint Credited, (int Index, ushort Slot, int Count, bool Added)[] Items) result;
             try
             {
                 result = Store.dbManager.WorldDbHandler.ClaimCorpseLoot(publication.Character, corpse.Info, corpse.Items, corpse.Instances);
@@ -419,7 +423,8 @@ namespace hds
                 return false;
             }
 
-            var replies = new List<byte[]> { ServerPackets.BuildInfoCurrent(result.Cash, ServerPackets.InfoReasonLoad) };
+            // Retail: 80 e7 +Info "from searching a body" (only when Info was credited), then 80 e4 total, both source 0x17.
+            var replies = ServerPackets.BuildCorpseInfo(result.Credited, result.Cash);
             var claimed = new (byte[] Data, uint Item)[result.Items.Length];
             for (int i = 0; i < result.Items.Length; i++)
             {

@@ -40,10 +40,12 @@ public class ZionAfter1212LedgerTests
         byte[] id=Convert.FromHexString("00000008B31A0000");
         byte[] window=Convert.FromHexString("811900000000100007000000000000000100").Concat(id).ToArray();
         byte[] accepted=Convert.FromHexString("81200C0000000000000000000100").Concat(id).ToArray();
-        var records=new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),window,Wallet(0xe4,1007,0),accepted,summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),Wallet(0xe4,1057,2)};
-        var op=new[]{new ZionAfter1212LedgerOperation("actual corpse claim","Loot",2,5)};
+        // Corpse Take All: 80 e7 +7 then 80 e4 1007, both source 0x17 "from searching a body" (docs/LOOT-INFO.md).
+        byte[] delta=new byte[]{0x80,0xe7}.Concat(BitConverter.GetBytes(7L)).Concat(BitConverter.GetBytes(0x17u)).ToArray();
+        var records=new[]{Wallet(0xe5,1000,0),Wallet(0xe4,1000,0),window,delta,Wallet(0xe4,1007,0x17),accepted,summary,Wallet(0xe6,100,2),Wallet(0xe5,1100,2),Wallet(0xe4,1057,2)};
+        var op=new[]{new ZionAfter1212LedgerOperation("actual corpse claim","Loot",2,6)};
         var result=ZionAfter1212RewardLedger.Reconcile(records,op,1000,1000,new uint[]{100},new uint[]{50});Assert.Equal(7,result.LootInformation);Assert.Equal(1057u,result.Information);
-        records[4]=Convert.FromHexString("81200C0000000000000000000000");Assert.Throws<InvalidDataException>(()=>ZionAfter1212RewardLedger.Reconcile(records,op,1000,1000,new uint[]{100},new uint[]{50}));
+        records[5]=Convert.FromHexString("81200C0000000000000000000000");Assert.Throws<InvalidDataException>(()=>ZionAfter1212RewardLedger.Reconcile(records,op,1000,1000,new uint[]{100},new uint[]{50}));
     }
 
 }

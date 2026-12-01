@@ -268,6 +268,19 @@ namespace hds
         public const UInt32 InfoReasonVendorSell = 0x07;
         public const UInt32 InfoReasonVendorBuy = 0x08;
         public const UInt32 InfoReasonRecycle = 0x0f;
+        /// <summary>Corpse Take All. The client (80 e7 handler 621e5b90, jump table 621e5e1c) words source 0x17 as
+        /// "from searching a body" (0x26000016): "You gained 15,860 information from searching a body." Retail sent
+        /// 80 e7 +Info then 80 e4 total, both 0x17, for every corpse whose Info it credited (docs/LOOT-INFO.md).</summary>
+        public const UInt32 InfoReasonSearchBody = 0x17;
+
+        /// <summary>A corpse Take All's cash records: 80 e7 +credited (only when Info was credited) then 80 e4 total.</summary>
+        internal static List<byte[]> BuildCorpseInfo(UInt32 credited, UInt32 total)
+        {
+            var packets = new List<byte[]>();
+            if (credited > 0) packets.Add(BuildInfoDelta(credited, InfoReasonSearchBody));
+            packets.Add(BuildInfoCurrent(total, InfoReasonSearchBody));
+            return packets;
+        }
 
         /// <summary>80 ab: organization byte followed by signed reputation. The client's mission UI reads this update.</summary>
         internal static byte[] BuildOrganizationReputation(byte org, short reputation)

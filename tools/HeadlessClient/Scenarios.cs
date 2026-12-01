@@ -108,6 +108,7 @@ public static partial class Scenarios
         new Scenario("loot-lifecycle-parity", LootLifecycleParity, StillNpcs),
         new Scenario("item-singletons", ItemSingletons, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("item-stacks-client-rule", ItemStacksClientRule, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
+        new Scenario("loot-info-source", LootInfoSource, StillNpcs),
         new Scenario("loot-gear-roll", LootGearRoll, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-announcements", LootAnnouncements, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",
             ["MXO_MOB_CORPSE_SECONDS"]=LootAnnouncementsCorpseSeconds, ["MXO_MOB_RESPAWN_SECONDS"]="600"}),
