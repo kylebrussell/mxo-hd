@@ -30,6 +30,8 @@ namespace hds
         internal MissionOpenFloorPendingAdmission pendingOpenFloor;
         /// <summary>The next area's open-floor layout job this phase is waiting for (not saved; MissionOpenFloorGeometryJobs).</summary>
         internal System.Threading.Tasks.Task openFloorGeometryWait;
+        /// <summary>The next open-floor area's site choices, made once per area off the caller's thread (not saved).</summary>
+        internal MissionOpenFloorSiteChoices openFloorSiteChoices;
         internal bool openFloorCheckpoint;
         internal int? openFloorResolvedPhase;
         internal int? openFloorLegacyPhase;

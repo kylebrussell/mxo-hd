@@ -1583,6 +1583,7 @@ namespace hds
                     return;
                 }
                 MissionOpenFloorAdmission.Plan openFloorPlan=null;MissionNpcInteriorAdmission.Plan npcPlan=null;MissionStreetAdmission.Plan streetPlan=null;
+                var commitClock=System.Diagnostics.Stopwatch.StartNew();
                 if(MissionOpenFloorAdmission.Requires(progress.mission.phases[progress.phaseIndex+1]))
                 {
                     // The layout runs off this shared tick (MissionOpenFloorGeometryJobs); until it finishes the phase keeps
@@ -1596,7 +1597,7 @@ namespace hds
                         if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending)
                         {
                             progress.openFloorGeometryWait=MissionOpenFloorGeometryJobs.LastPending;
-                            Output.WriteDebugLog("[MISSION] Next-area layout running off the mission tick: phase "+(progress.phaseIndex+1));
+                            Output.WriteDebugLog("[MISSION] Next-area "+MissionOpenFloorGeometryJobs.LastPendingWork+" running off the mission tick: phase "+(progress.phaseIndex+1));
                             return;
                         }
                     }
@@ -1648,6 +1649,7 @@ namespace hds
                 }
                 if(openFloorPlan!=null&&!openFloorPlan.BindOutput(client))return;
                 if(npcPlan!=null&&!npcPlan.BindOutput(client))return;
+                long admittedMs=commitClock.ElapsedMilliseconds;
                 MissionStaging.DespawnObjects(client, progress);
                 progress.NextPhase();
                 progress.pendingOpenFloor=null;progress.nextAreaRefusal=null;
@@ -1659,7 +1661,10 @@ namespace hds
                 }
                 else if(openFloorPlan==null)MissionStaging.Stage(client, progress);
                 else {if(openFloorPlan.Adopted)progress.openFloorCheckpoint=true;MissionStaging.StagePrepared(client,progress,openFloorPlan);}
+                long stagedMs=commitClock.ElapsedMilliseconds;
                 SendPhase(client, progress);
+                // Where a phase change's tick goes (the Slow mission tick line has the total, with the save after it)
+                Output.WriteDebugLog("[MISSION] Next-area commit: phase "+progress.phaseIndex+" admitted in "+admittedMs+" ms, staged in "+(stagedMs-admittedMs)+" ms, sent in "+(commitClock.ElapsedMilliseconds-stagedMs)+" ms");
 
                 if(npcPlan!=null)npcPlan.RequirePublished(client);
 

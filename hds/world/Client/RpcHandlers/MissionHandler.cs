@@ -47,7 +47,7 @@ namespace hds
         private sealed class DeferredAccept
         {
             internal Mission Mission; internal UInt16 Txn; internal MissionProgress Progress; internal MissionProgress Before;
-            internal System.Threading.Tasks.Task Job; internal System.Diagnostics.Stopwatch Clock;
+            internal System.Threading.Tasks.Task Job; internal System.Diagnostics.Stopwatch Clock; internal string Work;
         }
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorldClient, DeferredAccept> deferredAccepts =
             new System.Runtime.CompilerServices.ConditionalWeakTable<WorldClient, DeferredAccept>();
@@ -68,7 +68,7 @@ namespace hds
                 Output.WriteDebugLog("[MISSION] Deferred acceptance dropped: the mission state changed while its area was laid out");
                 return;
             }
-            Output.WriteDebugLog("[MISSION] Deferred acceptance resumes after " + pending.Clock.ElapsedMilliseconds + " ms of layout");
+            Output.WriteDebugLog("[MISSION] Deferred acceptance resumes after " + pending.Clock.ElapsedMilliseconds + " ms of " + pending.Work);
             Accept(client, pending.Mission, pending.Txn, null, pending.Progress);
         }
 
@@ -105,9 +105,9 @@ namespace hds
                         if(!prepared&&refusal==MissionOpenFloorGeometryJobs.Pending&&MissionOpenFloorGeometryJobs.LastPending!=null)
                         {
                             var pending=new DeferredAccept{Mission=mission,Txn=txn,Progress=openFloorProgress,Before=data.missionProgress,
-                                Job=MissionOpenFloorGeometryJobs.LastPending,Clock=System.Diagnostics.Stopwatch.StartNew()};
+                                Job=MissionOpenFloorGeometryJobs.LastPending,Clock=System.Diagnostics.Stopwatch.StartNew(),Work=MissionOpenFloorGeometryJobs.LastPendingWork};
                             deferredAccepts.AddOrUpdate(client,pending);
-                            Output.WriteDebugLog("[MISSION] Acceptance layout running off the packet thread: '"+mission.title+"'");
+                            Output.WriteDebugLog("[MISSION] Acceptance "+MissionOpenFloorGeometryJobs.LastPendingWork+" running off the packet thread: '"+mission.title+"'");
                             DelayedActions.AfterFor(client,0.25,()=>PollDeferredAccept(client,pending));
                             return false;
                         }
