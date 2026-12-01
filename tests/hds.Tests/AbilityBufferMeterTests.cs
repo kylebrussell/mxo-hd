@@ -129,3 +129,54 @@ public class AbilityBufferMeterTests
         AbilityBuffs.RemoveAll(c);
     }
 }
+
+/// <summary>The stock lines when a full buffer refuses a program (AbilityBuffBuffer.TellFull).</summary>
+[Collection("DelayedActions")]
+public class AbilityBufferFullLineTests
+{
+    private static WorldClient Client(string name, byte level)
+    {
+        var c = (WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
+        c.playerData = new ClientData(); c.playerInstance = new PlayerCharacter(); c.messageQueue = new MessageQueue();
+        c.playerInstance.Level.setValue(level);
+        c.playerInstance.CharacterName.setValue(name);
+        c.playerInstance.MaxHealth.setValue((ushort)500); c.playerInstance.Health.setValue((ushort)500);
+        c.playerInstance.InnerStrengthMax.setValue((ushort)200); c.playerInstance.InnerStrengthAvailable.setValue((ushort)200);
+        typeof(WorldClient).GetField("lastFlushTick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(c, long.MaxValue);
+        return c;
+    }
+
+    private static List<byte[]> Lines(WorldClient c) => c.messageQueue.RPCMessagesQueue.Cast<SequencedMessage>()
+        .Select(m => m.content.Skip(1).ToArray()).Where(b => b[0] == 0x81 && b[1] == 0x67).ToList();
+
+    [Fact]
+    public void TheStringIdsAreTheTablesBufferFullLines()
+    {
+        Assert.Equal(0x5e00008cu, AbilityMessages.BufferFullCaster);  // ID_BUFFER_OVERFLOW
+        Assert.Equal(0x7a00027au, AbilityMessages.BufferFullTarget);  // ID_BUFFER_OVERFLOW_TARGET
+        Assert.Equal(0x7a00027du, AbilityMessages.BufferFullSelf);    // ID_BUFFER_OVERFLOW_TARGET_IS_CASTER
+    }
+
+    [Fact]
+    public void OnYourselfOnlyTheSelfLine()
+    {
+        var c = Client("Neo", 50);
+        AbilityBuffBuffer.TellFull(c, c, 1102);
+        Assert.Equal(AbilityMessages.AboutAbility(AbilityMessages.BufferFullSelf, true, 1102, "Neo", "Neo"), Assert.Single(Lines(c)));
+    }
+
+    [Fact]
+    public void AProgramFromSomeoneElseTellsTheCasterAndTheRecipient()
+    {
+        var caster = Client("Medic", 50);
+        var target = Client("Trinity", 3); // buffer 12: Combat Enhancement's 10 fits, Personal Firewall 2.0's 24 does not
+        Assert.True(AbilityBuffs.Apply(target, 173, caster));
+        Assert.False(AbilitySupport.BufferFits(target, 319));
+        caster.messageQueue.RPCMessagesQueue.Clear(); target.messageQueue.RPCMessagesQueue.Clear();
+        AbilityBuffBuffer.TellFull(caster, target, 319);
+        Assert.Equal(AbilityMessages.AboutAbility(AbilityMessages.BufferFullCaster, true, 319, "Medic", "Trinity"), Assert.Single(Lines(caster)));
+        Assert.Equal(AbilityMessages.AboutAbility(AbilityMessages.BufferFullTarget, false, 319, "Medic", "Trinity"), Assert.Single(Lines(target)));
+        AbilityBuffs.RemoveAll(target);
+    }
+}

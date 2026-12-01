@@ -87,7 +87,11 @@ namespace hds
                     Output.WriteDebugLog($"[ABILITY] {id} fizzles: sight lost to {TimedEffects.PlayerName(target)}");
                     continue;
                 }
-                if (!BufferFits(target,id)) continue;
+                if (!BufferFits(target,id))
+                {
+                    AbilityBuffBuffer.TellFull(caster, target, id);
+                    continue;
+                }
                 if (entry?.Healing == true)
                 {
                     UInt16 amount = AbilityHealing.Amount(caster, target, id);

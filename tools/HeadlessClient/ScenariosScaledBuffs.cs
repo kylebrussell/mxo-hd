@@ -188,6 +188,24 @@ public static partial class Scenarios
         Check.Equal(0,p.World.Problems.Count,"Buffer meter protocol");
     }
 
+    /// <summary>A full buffer: Consistent Technique (BufferSize 12) at level 2 (buffer 8). The stock self line
+    /// ID_BUFFER_OVERFLOW_TARGET_IS_CASTER (7a00027d) in 81 67, a silent 80 ba (reason 10), and no cast, cost or record.</summary>
+    private static async Task AbilityBufferFull(ScenarioContext context)
+    {
+        var p=await context.AddPlayerAsync(new CharacterSeed("BufferFull") {Level=2,InnerStrength=1000,MaxInnerStrength=1000});
+        await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={p.CharId}");
+        await LoadAbilitiesAsync(context,p,2,1099,6);
+        await p.EnterWorldAsync();
+        await p.WaitForRpcAsync($"80 c1 00 00 {Le((ushort)BufferMeterMaximum(2))}",TimeSpan.FromSeconds(10));
+        Cast(p,6);
+        await p.WaitForRpcAsync("81 67 ?? ?? ?? ?? 7d 02 00 7a 01 06 00 00 00",TimeSpan.FromSeconds(5));
+        await p.WaitForRpcAsync("80 ba 06 00 00 00 6b 0a 00 00 00",TimeSpan.FromSeconds(5));
+        await Task.Delay(1500);
+        Check.Equal(0,p.Received(ModPattern(6,180)).Count,"No Consistent Technique record on a full buffer");
+        Check.Equal(0,p.Received("80 ac").Count,"No cast bar on a full buffer");
+        Check.Equal(0,p.World.Problems.Count,"Buffer full protocol");
+    }
+
     // The server's capacity at a level with no stat 162 bonus (AbilityBuffBuffer.Maximum).
     private static int BufferMeterMaximum(int level) => 4 * level;
 

@@ -1005,7 +1005,8 @@ namespace hds
             {
                 bool clientReportsConcealmentGate = concealment &&
                     (stealthRefusalReason == AbilityRefusals.MustBeOutsideCombat || stealthRefusalReason == AbilityRefusals.WrongStyle);
-                Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: !clientReportsConcealmentGate);
+                if (ReferenceEquals(refusal, Stealth.BufferFullRefusal)) DenyBufferFull(AbilityID, new[] { Store.currentClient });
+                else Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: !clientReportsConcealmentGate);
                 return;
             }
             if (StealthShieldAbilities.Refusal(Store.currentClient,AbilityID,currentTargetViewId) is string freeRefusal)
@@ -1066,7 +1067,7 @@ namespace hds
                 }
                 if (AbilitySupport.RequiresBuffer(AbilityID) && targets.All(target => !AbilitySupport.BufferFits(target, AbilityID)))
                 {
-                    Deny(AbilityID, "The upgrade buffer is full.");
+                    DenyBufferFull(AbilityID, targets);
                     return;
                 }
             }
@@ -1514,6 +1515,14 @@ namespace hds
         }
 
         public const double DuplicateAbilityWindowSeconds = 0.5;
+
+        /// <summary>A full buffer has no 80 ba reason: reason 6 would read "You cannot activate %o while using this tactic."
+        /// The refusal record stays silent (reason 10) and the stock buffer lines say why.</summary>
+        private static void DenyBufferFull(UInt16 id, IEnumerable<WorldClient> recipients)
+        {
+            foreach (WorldClient recipient in recipients) AbilityBuffBuffer.TellFull(Store.currentClient, recipient, id);
+            Deny(id, "The upgrade buffer is full.", AbilityRefusals.NoClientMessage, sendServerText: false);
+        }
 
         private static void Deny(UInt16 id, string message, uint reason = AbilityRefusals.LegacyAmbiguous, uint deficit = 0,
             bool sendServerText = true)

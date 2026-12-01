@@ -302,6 +302,44 @@ public class AbilityRefusalFeedbackTests:IDisposable
     }
 
     static byte[] Hex(string s)=>Convert.FromHexString(s);
+    [Fact]
+    public void AFullBufferRefusesAnUpgradeWithTheStockSelfLineAndASilentRecordBeforeCost()
+    {
+        const ushort id = 1102; // Determination: self-only, BufferSize 25
+        var caster = Client();
+        Store.currentClient = caster;
+        var ability = new AbilityItem();
+        ability.setAbilityID(id);
+        ability.setAbilityName("Determination");
+        ability.setCastAnimStart(new byte[4]);
+        DataLoader.getInstance().AbilityDB.Add(ability);
+        AbilityPassives.SetLoaded(caster, new (ushort, ushort)[] { (id, 50) });
+        // Level 50: 200 of buffer. Buffer Overflow 2.0 and 1.0 reserve 150 and then the remaining 50.
+        foreach (ushort overflow in new ushort[] { 481, 395 })
+        {
+            Assert.True(TempMods.TryGet(overflow, out var effect));
+            TimedEffects.Apply(TimedEffects.ForPlayer(caster), effect, TimeUtils.GetSimTimeSeconds(), caster, "QAEnemy");
+        }
+        Assert.Equal(200, AbilityBuffBuffer.Reserved(caster));
+        caster.messageQueue.RPCMessagesQueue.Clear();
+        var request = new byte[41];
+        BitConverter.GetBytes(id).CopyTo(request, 0);
+        double before = caster.playerData.castEndsAt;
+        try
+        {
+            new AbilityHandler().ProcessAbility(ref request);
+            var rpcs = Rpcs(caster);
+            Assert.Equal(2, rpcs.Length);
+            string name = TimedEffects.PlayerName(caster);
+            Assert.Equal(AbilityMessages.AboutAbility(AbilityMessages.BufferFullSelf, true, id, name, name), rpcs[0]);
+            Assert.Equal(AbilityRefusals.Encode(new(id, AbilityRefusals.NoClientMessage)), rpcs[1]);
+            Assert.Equal(500, AbilityHandler.CurrentInnerStrength(caster));
+            Assert.Equal(before, caster.playerData.castEndsAt);
+            Assert.False(AbilityBuffs.IsActive(caster, id));
+        }
+        finally { TimedEffects.Clear(TimedEffects.ForPlayer(caster)); AbilityPassives.SetLoaded(caster, Array.Empty<(ushort, ushort)>()); }
+    }
+
     static WorldClient Client(ushort inner=500)
     {
         var c=(WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));c.Alive=true;

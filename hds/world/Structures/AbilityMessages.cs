@@ -39,6 +39,11 @@ namespace hds
         public const UInt32 RootCaster = 0x7c00014d;        // Immobilizing Shot StatModifier/ActivationStringSubject
         public const UInt32 RootTarget = 0x7c000152;        // ID_CLIENT_STATE_ENABLE_ROOT_TARGET "%2s's %1z has locked you in place!"
         public const UInt32 StateEnded = 0x7a00003c;        // ID_CLIENT_STATE_DISABLE_TARGET "You are no longer %4z."
+        // A full upgrade buffer refusing a program. No shipped script or client.dll code names these three: they are the
+        // native server's lines, in the scripts' %2s caster / %3s target layout.
+        public const UInt32 BufferFullCaster = 0x5e00008c;  // ID_BUFFER_OVERFLOW "%3s's buffer is full and cannot accept any more programs."
+        public const UInt32 BufferFullTarget = 0x7a00027a;  // ID_BUFFER_OVERFLOW_TARGET "Your buffer is full and cannot accept %2s's program."
+        public const UInt32 BufferFullSelf = 0x7a00027d;    // ID_BUFFER_OVERFLOW_TARGET_IS_CASTER "Your buffer is full and cannot accept any more programs."
 
         /// <summary>The ability id field of a line that names the ability by game-object id (damage lines).</summary>
         public const UInt32 ByGameObject = 0x1000;
