@@ -5,17 +5,33 @@ public static partial class Scenarios
     private static string PassiveRecord(ushort ability, ushort stat, int value, bool off = false) =>
         $"80 bc 45 00 ?? ?? 00 {Le((uint)ability)} {Le(stat)} {Le(unchecked((uint)value))} {(off ? "01" : "00")} 00 00 00 00";
 
+    /// <summary>The live total of the stat 1031 (viral influence) records on the wire: last value per source ability.</summary>
+    private static int ViralInfluenceRecords(HeadlessPlayer player)
+    {
+        var live = new Dictionary<uint, int>();
+        foreach (var r in player.World.RpcSnapshot())
+        {
+            var b = r.Bytes;
+            if (b.Length < 18 || b[0] != 0x80 || b[1] != 0xbc || b[6] != 0 || BitConverter.ToUInt16(b, 11) != 1031) continue;
+            uint source = BitConverter.ToUInt32(b, 7);
+            if (b[17] == 0) live[source] = BitConverter.ToInt32(b, 13); else live.Remove(source);
+        }
+        return live.Values.Sum();
+    }
+
     private static void SetAbilityLoaded(HeadlessPlayer player, ushort slot, ushort ability, ushort level, bool loaded) =>
         player.SendRpc($"80 ae 00 00 00 00 {(loaded ? "00 00 0a 00" : "0a 00 00 00")} 01 00 00 {Le(slot)} {Le((uint)ability)} {Le(level)}");
 
     private static async Task AbilityPassivesLifecycle(ScenarioContext context)
     {
-        var player = await context.AddPlayerAsync(new CharacterSeed("Passives") { Level = 50, Info = 10000000 });
+        // Training (80 b7) caps at the stored exp's character level (5c9fc1323, #215) and loading 37 needs its owned
+        // prerequisite 2 loaded (ee9cf9c09, #212): the fixture stores a level-50 exp and owns a loaded 2 in slot 305.
+        var player = await context.AddPlayerAsync(new CharacterSeed("Passives") { Level = 50, Info = 10000000, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50) });
         int Goid(ushort id) => unchecked((int)(0x80000000u | ((uint)id << 10)));
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={player.CharId}; " +
             $"INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES " +
             $"({player.CharId},300,{Goid(45)},50,1),({player.CharId},301,{Goid(269)},50,1)," +
-            $"({player.CharId},302,{Goid(52)},49,1),({player.CharId},303,{Goid(37)},15,0),({player.CharId},304,{Goid(7)},5,0)");
+            $"({player.CharId},302,{Goid(52)},49,1),({player.CharId},303,{Goid(37)},15,0),({player.CharId},304,{Goid(7)},5,0),({player.CharId},305,{Goid(2)},50,1)");
         await player.EnterWorldAsync();
         await player.WaitForRpcAsync(PassiveRecord(52, 643, 196));
         SetAbilityLoaded(player, 304, 7, 5, true);
@@ -135,13 +151,18 @@ public static partial class Scenarios
         Cast(caster, 474, target.ViewId);
         var virus = await enemy.WaitForRpcAsync(ModPattern(474, 1157));
         int total = BitConverter.ToInt32(virus.Bytes, 13);
-        Check.That(total >= 995 && total <= 1012, "A viral DOT's captured866..880 base gains the caster's15% influence once");
+        // 330 and 474 now load only with their owned prerequisites (ee9cf9c09, #212; fixture #1530). Two of those carry viral
+        // influence of their own at the loaded training levels: 309 +2 and 310 +1 (stat 1031, the kind-45 records), on top of
+        // 95's +15. Influence is additive (AbilityStats.ScaleTypedAbilityDamage; docs/ABILITY-TRANSMIT-CODE.md), so the
+        // legal profile is +18: the captured 866..880 base becomes 1021..1038, and 330's fixed 424 becomes int(424 x 1.18) = 500.
+        Check.Equal(18, ViralInfluenceRecords(caster), "Loaded viral influence: 95 +15, 309 +2, 310 +1");
+        Check.That(total >= 1021 && total <= 1038, "A viral DOT's captured866..880 base gains the caster's18% influence once");
         Cast(caster, 330, target.ViewId);
-        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("lands on ViralEnemy for 487"),
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains("lands on ViralEnemy for 500"),
             "PvP direct ability uses viral influence", TimeSpan.FromSeconds(10));
         await Task.Delay(4500);
         Cast(caster, 330, mob.ViewId);
-        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains($"330 lands on view {mob.ViewId} for 487"),
+        await caster.WaitUntilAsync(() => context.Server.DebugLog().Contains($"330 lands on view {mob.ViewId} for 500"),
             "NPC direct ability uses the same viral influence", TimeSpan.FromSeconds(10));
         Check.Equal(0, caster.World.Problems.Count + enemy.World.Problems.Count, "Passive damage protocol");
     }

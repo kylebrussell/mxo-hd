@@ -6,30 +6,43 @@ public static partial class Scenarios
 {
     private static async Task SetProcHealth(HeadlessPlayer p,ushort value,ushort expected)
     {
-        int before=p.World.ViewSnapshot().Count;
+        // A proc that also restores IS shares the own-view update with the new health (mask 40|10), so read every own
+        // health field rather than a health-only frame.
+        int before=PresentedOwnHealth(p).Count;
         p.SendChat("?health "+value);
-        var pattern=BytePattern.Parse("02 00 02 80 80 80 40 "+Le(expected));
-        await p.WaitUntilAsync(()=>p.World.ViewSnapshot().Skip(before).Any(pattern.Occurs),
+        await p.WaitUntilAsync(()=>PresentedOwnHealth(p).Skip(before).Contains(expected),
             "New health update after callback: "+expected,TimeSpan.FromSeconds(8));
     }
 
     private static async Task ZenMaster(ScenarioContext context)
     {
         // Explicit forced level99 disposable actor: shipped parent871 is inaccessible at retail level50.
-        var p=await context.AddPlayerAsync(new CharacterSeed("ZenMaster") {Level=99,Health=500,MaxHealth=500,InnerStrength=198,MaxInnerStrength=200});
+        // IS starts well below the 200 cap: IS regenerates 8 every 2 s tick (AbilityHandler.InnerStrengthRegenPerTick), so a
+        // 198 start was usually full before the first proc, and since b95c47862 (#1064) a proc at the cap restores nothing
+        // and shows no line.
+        var p=await context.AddPlayerAsync(new CharacterSeed("ZenMaster") {Level=99,Health=500,MaxHealth=500,InnerStrength=120,MaxInnerStrength=200});
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={p.CharId}");
         await LoadAbilitiesAsync(context,p,871);
         await p.EnterWorldAsync();
         const string activation="81 67 ?? ?? ?? ?? 20 21 00 c6";
+        int procLog=context.Server.DebugLog().Length;
         await SetProcHealth(p,400,400);
         var restored=await p.WaitForRpcAsync(activation);
         int values=BitConverter.ToUInt16(restored.Bytes,19);
         Check.Equal((ushort)1,BitConverter.ToUInt16(restored.Bytes,values),"Restore line has its required numeric substitution");
-        Check.That(BitConverter.ToInt32(restored.Bytes,values+2) is >=0 and <=5,"Restore line reports capped IS delta");
-        await p.WaitForViewUpdateAsync(2,"02 80 80 80 10 c8 00");
+        Check.Equal(5,BitConverter.ToInt32(restored.Bytes,values+2),"Below the cap the restore line reports 872's full +5");
+        var restoredTo=System.Text.RegularExpressions.Regex.Match(context.Server.DebugLog()[procLog..],@"871->872 restores IS to (\d+)");
+        Check.That(restoredTo.Success,"The proc restored IS");
+        await p.WaitForViewUpdateAsync(2,"02 80 80 80 10 "+Le(ushort.Parse(restoredTo.Groups[1].Value)));
         int previous=p.Received(activation).Count;
         await SetProcHealth(p,450,450); // external healing invokes the same sourced callback
         await p.WaitUntilAsync(()=>p.Received(activation).Count>previous,"Zen external-heal activation",TimeSpan.FromSeconds(5));
+        // At the 200 cap a proc restores nothing and shows nothing (b95c47862, #1064).
+        await p.WaitForViewUpdateAsync(2,"02 80 80 80 10 c8 00",TimeSpan.FromSeconds(30));
+        previous=p.Received(activation).Count;int capLog=context.Server.DebugLog().Length;
+        await SetProcHealth(p,400,400);
+        await p.WaitUntilAsync(()=>context.Server.DebugLog()[capLog..].Contains("871->872 skips restore at cap 200"),"Capped proc",TimeSpan.FromSeconds(5));
+        Check.Equal(previous,p.Received(activation).Count,"A capped proc sends no restore line");
         await SetProcHealth(p,500,500);
         previous=p.Received(activation).Count;
         Cast(p,872);await Task.Delay(400);

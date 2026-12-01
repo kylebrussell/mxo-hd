@@ -53,7 +53,8 @@ public static partial class Scenarios
         Check.That(actor.Received("47").Count>0,"Queued next-move records sent");
         if(pvp) await enemy.WaitUntilAsync(()=>OwnHealth(enemy)<5000,"PvP authoritative HP changes in actual combat",TimeSpan.FromSeconds(15));
         else Check.That(ViewUpdateValues(actor,target.ViewId,NpcHealthUpdate).Count>0,"NPC authoritative HP updates");
-        actor.SendRpc("44 00");await actor.WaitForRpcAsync("46");
+        // Ordinary withdrawal is a contested roll each round since 9894edab3 (#272), so it can take several rounds.
+        actor.SendRpc("44 00");await actor.WaitForRpcAsync("46",TimeSpan.FromSeconds(30));
         Check.Equal(0,actor.World.Problems.Count+enemy.World.Problems.Count,"Typed accuracy wire framing");
         await File.WriteAllTextAsync(Path.Combine(Path.GetTempPath(),"mxo-typed-attack-"+(pvp?"pvp":"npc")+"-success.log"),context.Server.FullOutput()+"\n"+context.Server.DebugLog());
     }
