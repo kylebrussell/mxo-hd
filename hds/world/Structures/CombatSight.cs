@@ -57,7 +57,7 @@ namespace hds
                 ? Result.Clear : Result.FloorBlocked;
         }
 
-        private static bool Indoors(ushort district, double x, double y, double z) =>
+        internal static bool Indoors(ushort district, double x, double y, double z) =>
             NavMesh.Locate(district, x, y, z, out NavLocation at) && at.indoors;
 
         internal static bool Line(ushort district, double x, double y, double z, double tx, double ty, double tz,

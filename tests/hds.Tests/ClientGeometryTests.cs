@@ -311,9 +311,12 @@ public class ClientGeometryTests : IDisposable
         Assert.True(ClientGeometry.Available);
         // The combat-depth fixtures, at eye height (positions + 70). sightclear: two metres of open street.
         Assert.True(ClientGeometry.Clear(1, 23828.3, 1365, 13984.9, 23828.3, 1365, 14184.9, wait: true));
-        // sightgap: the floor path is broken by a nav hole, but nothing stands in the eye line.
+        // sightgap: the owner stands indoors, where interiors are not loaded, so the eye line misses everything; detection
+        // then keeps the floor path (CombatSight.Check).
         Assert.True(ClientGeometry.Clear(1, 23828.3, 1365, 13984.9, 23540.7, 1365, 15548.3, wait: true));
         // eyeblock: a continuous floor path, but a prop crosses the eye line.
         Assert.False(ClientGeometry.Clear(1, 12864.9, 965, -5039.4, 13843.4, 965, -5446.9, wait: true));
+        // eyegap: outdoors across a nav-mesh hole; nothing in the eye line.
+        Assert.True(ClientGeometry.Clear(1, 11535.1, 965, -4889.6, 12371.3, 965, -4996.0, wait: true));
     }
 }
