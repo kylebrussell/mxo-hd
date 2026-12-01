@@ -1,0 +1,44 @@
+{
+  "abilities": {
+    "297": {
+      "family": "record-only-skill-stock",
+      "checks": {
+        "stats": {
+          "source": "GOB 297 stores one while-enabled modifier, Decryption Skill 709 (learned-level function 2, +50 at 50), with no AttributeLink to or from 709. No shipped script, GOB string or client string reads 709. The shipped EncryptCode/DecryptCode rules 6003/6004 read learned 297 x4 and an Encrypt/DecryptDifficulty and require Tool/Class 4001, but no template uses either rule or stores either difficulty, and Cryptography_Tool 614 is class 4004 (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (709 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        },
+        "consumer": {
+          "source": "GOB 297 stores one while-enabled modifier, Decryption Skill 709 (learned-level function 2, +50 at 50), with no AttributeLink to or from 709. No shipped script, GOB string or client string reads 709. The shipped EncryptCode/DecryptCode rules 6003/6004 read learned 297 x4 and an Encrypt/DecryptDifficulty and require Tool/Class 4001, but no template uses either rule or stores either difficulty, and Cryptography_Tool 614 is class 4004 (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (709 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        },
+        "behavior-tests": {
+          "source": "GOB 297 stores one while-enabled modifier, Decryption Skill 709 (learned-level function 2, +50 at 50), with no AttributeLink to or from 709. No shipped script, GOB string or client string reads 709. The shipped EncryptCode/DecryptCode rules 6003/6004 read learned 297 x4 and an Encrypt/DecryptDifficulty and require Tool/Class 4001, but no template uses either rule or stores either difficulty, and Cryptography_Tool 614 is class 4004 (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (709 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        }
+      }
+    },
+    "512": {
+      "family": "record-only-skill-stock",
+      "checks": {
+        "stats": {
+          "source": "GOB 512 stores one while-enabled modifier, Repair Skill 708 (learned-level function 2, +50 at 50), with no AttributeLink to or from 708. No shipped script, GOB string or client string reads 708; the only repair rule, Repair 1337 (serverrules.py:333), returns SUCCESS without reading the ability, tool or skill, and no item stores durability (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (708 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        },
+        "consumer": {
+          "source": "GOB 512 stores one while-enabled modifier, Repair Skill 708 (learned-level function 2, +50 at 50), with no AttributeLink to or from 708. No shipped script, GOB string or client string reads 708; the only repair rule, Repair 1337 (serverrules.py:333), returns SUCCESS without reading the ability, tool or skill, and no item stores durability (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (708 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        },
+        "behavior-tests": {
+          "source": "GOB 512 stores one while-enabled modifier, Repair Skill 708 (learned-level function 2, +50 at 50), with no AttributeLink to or from 708. No shipped script, GOB string or client string reads 708; the only repair rule, Repair 1337 (serverrules.py:333), returns SUCCESS without reading the ability, tool or skill, and no item stores durability (ABILITY-COSMETIC-ROWS.md).",
+          "runtime": "AbilityPassives publishes the total and its 80 bc record; no server path reads the skill, and no aura, buff, temp-mod or utility executor handles the ability.",
+          "test": "tests/hds.Tests/CosmeticRowResolutionTests.cs CraftingToolSkillsPublishOnlyTheirUnreadSkillRecord (708 +50 is the only changed stat; no stat links to it; RequiresTool with no CastingScript or executor). Native record check: NativeQa ability-parity-record-only-skills."
+        }
+      }
+    }
+  }
+}

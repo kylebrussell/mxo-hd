@@ -212,9 +212,9 @@ PASSIVE_LIMITS = {
     75: 'record only: GOB177 links1055 with its own zero-filled owner coefficient, so1055 leaves every UDB0 radius unchanged (stock356 witness); [evidence](ABILITY-COSMETIC-ROWS.md)',
     161: 'record only: 577 has no AttributeLink; shipped BaseSneakAttackTestFn sets SUCCESS without reading it, and sneak opener admission ignores the target total; [evidence](ABILITY-COSMETIC-ROWS.md)',
     165: 'BLOCKED by the data-node tapping executor: TapDataNode_Subject/UpdateTapDataNode delegate to native activateTapDataNode/updateTapDataNode; access, yield and depletion rules are not shipped and no data node is placed; [evidence](ABILITY-COSMETIC-ROWS.md)',
-    297: 'BLOCKED: Decryption Skill709 has no reader; shipped Encrypt/DecryptCode (rules6003/6004) read learned297 x4, need Tool/Class4001 (Cryptography_Tool614 is4004) and a stored difficulty; no template uses either rule or stores either difficulty; [evidence](ABILITY-COSMETIC-ROWS.md)',
+    297: 'record only: Decryption Skill709 has no reader in the shipped scripts, GOB or client; shipped Encrypt/DecryptCode (rules6003/6004) read learned297 x4, need Tool/Class4001 (Cryptography_Tool614 is4004) and a stored difficulty, and no template uses either rule or stores either difficulty, so no 7.6005 object can be decrypted; [evidence](ABILITY-COSMETIC-ROWS.md)',
     397: 'metadata only: no modifier, children, grant or callback (only NPCAssassin714 names it); loading publishes no stat; [evidence](ABILITY-COSMETIC-ROWS.md)',
-    512: 'BLOCKED: Repair Skill708 has no reader; shipped Repair rule1337 returns SUCCESS without ability, tool or skill; its only RepairUsable (HardlineJunctionBox7456) has no placement and no item stores durability; [evidence](ABILITY-COSMETIC-ROWS.md)',
+    512: 'record only: Repair Skill708 has no reader in the shipped scripts, GOB or client; the only shipped repair rule (Repair1337) returns SUCCESS without reading the ability, tool or skill, and no item stores durability; [evidence](ABILITY-COSMETIC-ROWS.md)',
     515: 'WriteCodeTest discount is applied to the supported ordinary Writer path; wider category/signal-boost behavior unresolved',
     537: 'metadata only: Data Miner tree container for538-541/621/622; no modifier, grant or callback; loading publishes no stat; [evidence](ABILITY-COSMETIC-ROWS.md)',
     622: 'BLOCKED by the data-node tapping executor: stored AbilityID aliases165; native tapping, access and yield are unresolved and no data node is placed; [evidence](ABILITY-COSMETIC-ROWS.md)',
@@ -237,7 +237,15 @@ RETIRED_ACCESS = {
 
 # Rows whose shipped data proves no executor of their own: tree containers, prerequisite tiers and stats whose only
 # shipped consumer is null. Their remaining evidence is tests plus a native load/record pass (ABILITY-COSMETIC-ROWS.md).
-METADATA_ONLY = {18, 75, 161, 397, 537, 1199}
+METADATA_ONLY = {18, 75, 161, 297, 397, 512, 537, 1199}
+
+# Rows whose executor exists only in the unshipped retail server; no shipped source can close them.
+BLOCKED = {
+    165: 'Data-node tapping is server-native: TapDataNode_Subject/UpdateTapDataNode/TermTapDataNode call activateTapDataNode/updateTapDataNode, no shipped script reads Tap Data Node Skill 704, the access contest, yield and depletion rules are not shipped, no data node is placed in shipped world data ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    622: 'Same server-native tapping executor as 165, whose AbilityID it stores ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    35: 'Viral Defense needs an incoming viral attack on a player simulacrum, and the only incoming pet damage is NPC melee retaliation, so the NPC combat lane must add viral attacks on pets first. The sourced pulse (ApplyAuraEffect 697 every 5 s, no IS drain) can be added with that path ([evidence](ABILITY-COSMETIC-ROWS.md))',
+    697: 'Same consumer gap as 35: selector 19 friendly simulacra within 10 m gain Viral Defense 183 at caster level x0.96 for 5 s, but nothing deals viral damage to a player simulacrum ([evidence](ABILITY-COSMETIC-ROWS.md))',
+}
 
 STOCK_VERIFIED_SUMMARIES = {
     362: '29 base IS, 2 s cast and 58 s reuse; selected hostile splash within 7 m of its centre; no damage; 12 s Blind with linked attack penalty and no immunity',
@@ -629,6 +637,9 @@ def remaining_items(i, current_status, runtime_summary):
         if i == 13:
             return {'access': 'Recover any ordinary retail unlock independent of the level 99 selected-load gate'}
         return {'access': 'Resolve the stored character level 99 prerequisite against the retail level cap'}
+
+    if i in BLOCKED:
+        return {'blocked': BLOCKED[i]}
 
     r, f = coverage[i], fields(i)
     modifiers = mods(i)
