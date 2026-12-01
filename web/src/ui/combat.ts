@@ -279,6 +279,10 @@ export class CombatHud {
   /** Each frame: floating numbers rise and fade over 1.4 s above their entity; buff timers count down. */
   frame(viewProj: Float32Array | null | undefined, width: number, height: number) {
     const now = performance.now();
+    // The .uia HUD, built after control (docs/PERF.md "Laptop load, step 1"), empties the container this overlay was
+    // put in (its panels had already moved into the HUD's frames): the floating numbers went with it and were never
+    // seen in game. Back on the page, outside the HUD's zoom (the numbers are placed in the game canvas's CSS pixels).
+    if (!this.root.isConnected && this.floaters.length && typeof document !== 'undefined') document.body.append(this.root);
     const { combat, textScale, safePalette } = this.reading.prefs;
     if (this.root.hasAttribute('data-safe-palette') !== safePalette) this.root.toggleAttribute('data-safe-palette', safePalette);
     this.floaters = this.floaters.filter((f) => {
@@ -312,7 +316,10 @@ export class CombatHud {
     for (const b of this.buffs.values()) {
       if (b.until === null) continue;
       const s = Math.max(0, (b.until - now) / 1000);
-      (b.el.lastChild as HTMLElement).textContent = s >= 1 ? s.toFixed(0) : '';
+      // docs/PERF.md "HUD round 5": written on a change only (the same text every frame replaced the text node: a
+      // style, layout and paint of the buff bar every frame while a timed buff was up)
+      const text = s >= 1 ? s.toFixed(0) : '', span = b.el.lastChild as HTMLElement;
+      if (span.textContent !== text) span.textContent = text;
     }
   }
 }
