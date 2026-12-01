@@ -525,6 +525,8 @@ try
                     result = await NativeQa.Modes.FactionCaptainSyncParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewFirstMateSyncParityMode && action == "crew-first-mate-sync")
                     result = await NativeQa.Modes.CrewFirstMateSyncParityMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.FactionEjectionAuthorityParityMode && action == "faction-eject-auth")
+                    result = await NativeQa.Modes.FactionEjectionAuthorityParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")

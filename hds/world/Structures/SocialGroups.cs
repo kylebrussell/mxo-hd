@@ -94,6 +94,18 @@ namespace hds.world.Structures
             newRank = (ushort) wanted;
             return SocialPackets.ResultOk;
         }
+
+        /// <summary>
+        /// Retail client.dll ViewFactionMore::BuildContextMenu (0x620b36c0..0x620b370f) offers Remove (73) only when
+        /// actorRank == 1 and actorRank &lt; targetRank. The faction leader's own crew can never be ejected (it must
+        /// disband the faction instead; otherwise factions.master_player_handle would be permanently orphaned).
+        /// </summary>
+        public static bool CanEjectCrew(ushort actorRank, ushort targetRank, bool targetLeadsFaction)
+        {
+            return actorRank == SocialPackets.TopFactionRank
+                && !targetLeadsFaction
+                && actorRank < targetRank;
+        }
     }
 
     /// <summary>Mission teams and pending invites, shared by all client threads.</summary>
