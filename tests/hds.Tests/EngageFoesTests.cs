@@ -4,7 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class EngageFoesTests
 {
     private sealed class Fixture:IDisposable

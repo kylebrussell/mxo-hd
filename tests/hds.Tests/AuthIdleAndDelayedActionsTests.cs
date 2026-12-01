@@ -12,6 +12,7 @@ using HDS.Network;
 
 namespace hds.Tests;
 
+[Collection("WorldState")]
 public class AuthIdleAndDelayedActionsTests
 {
     private static int GetFreeTcpPort()

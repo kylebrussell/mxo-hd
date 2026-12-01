@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using hds;
 using hds.shared;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class SharpshooterFreeFireTests
 {
     private static WorldClient Client(int district=1)

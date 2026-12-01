@@ -14,7 +14,7 @@ namespace hds.Tests;
 /// The audit's cosmetic rows whose shipped data carries no gameplay executor of their own
 /// (docs/ABILITY-COSMETIC-ROWS.md). Loading one must publish exactly its stored passive records and nothing else.
 /// </summary>
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class CosmeticRowResolutionTests
 {
     private const ushort SneakAttackDetection = 577, DebuffAreaRadiusBonus = 1055, DebuffAreaRadius = 177;

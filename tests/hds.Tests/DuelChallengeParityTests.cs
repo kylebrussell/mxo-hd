@@ -8,7 +8,7 @@ using Xunit;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class DuelChallengeParityTests
 {
     private static WorldClient MakeClient(uint charId, ulong entityId, string handle, uint districtId = 1,

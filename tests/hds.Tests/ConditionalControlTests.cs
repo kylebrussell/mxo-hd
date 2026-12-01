@@ -2,7 +2,7 @@ using hds;
 using hds.shared;
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class ConditionalControlTests
 {
     private sealed class Subject : TimedEffects.Subject

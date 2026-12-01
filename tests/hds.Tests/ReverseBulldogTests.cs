@@ -3,7 +3,7 @@ using hds.shared;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class ReverseBulldogTests
 {
     private sealed class Fixture:IDisposable

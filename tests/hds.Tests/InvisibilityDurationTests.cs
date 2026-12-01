@@ -3,7 +3,7 @@ using hds;
 using hds.shared;
 using HeadlessClient;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class InvisibilityDurationTests
 {
     private static WorldClient Client()

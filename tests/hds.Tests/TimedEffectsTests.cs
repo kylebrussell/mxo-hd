@@ -4,7 +4,7 @@ using hds.shared;
 namespace hds.Tests;
 
 // The timed-effects tick is shared like DelayedActions' queue: running it in one class would fire the other's.
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class TimedEffectsTests
 {
     private static string Hex(byte[] bytes) => StringUtils.bytesToString_NS(bytes).ToLowerInvariant();
@@ -374,7 +374,8 @@ public class TimedEffectsTests
         victim.playerInstance = new PlayerCharacter();
         victim.playerInstance.CharacterName.setValue(victimName);
         var subject = TimedEffects.ForPlayer(victim);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
         var init = Assert.Single(AbilityCatalog.Find(ability).Modifiers,
             modifier => modifier.Text("StatModInitFunc") == "EnableRootWithChance");
         Assert.Equal(AbilityMessages.RootCaster, init.Number("ActivationStringSubject"));
@@ -458,7 +459,8 @@ public class TimedEffectsTests
         WorldClient client = NewClient();
         client.playerData.nextBuffRecordId = 0x14;
         PlayerEffects effects = TimedEffects.ForPlayer(client);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
         TimedEffects.Apply(effects, vector, now, null, "KaosDevil");
         List<string> on = Rpcs(client);
         // Retail's four records, byte for byte, in retail's order
@@ -500,7 +502,8 @@ public class TimedEffectsTests
         victim.playerInstance.CharacterName.setValue(victimName);
         victim.playerData.nextBuffRecordId = 0x012b;
         var effects = TimedEffects.ForPlayer(victim);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
 
         try
         {
@@ -570,7 +573,8 @@ public class TimedEffectsTests
         victim.playerInstance = new PlayerCharacter();
         victim.playerInstance.CharacterName.setValue(victimName);
         var subject = TimedEffects.ForPlayer(victim);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
         try
         {
             Assert.True(TempMods.TryGet(ability, out var effect));
@@ -619,7 +623,8 @@ public class TimedEffectsTests
         victim.playerInstance.CharacterName.setValue(victimName);
         victim.playerData.nextBuffRecordId = 0x0502;
         var effects = TimedEffects.ForPlayer(victim);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
         try
         {
             int attackBefore = AbilityStats.Attack(victim, true);
@@ -691,7 +696,8 @@ public class TimedEffectsTests
         client.playerInstance.Health.setValue((UInt16)2500);
         client.playerInstance.CharacterName.setValue("Morpheuzzz");
         PlayerEffects effects = TimedEffects.ForPlayer(client);
-        double now = TimeUtils.GetSimTimeSeconds();
+        // Ahead of the live 250 ms TimedEffects tick, which would otherwise land due markers before the test drives RunDue.
+        double now = TimeUtils.GetSimTimeSeconds() + 100;
         var infection = new TempMods.Effect
         {
             Ability = 474, Virus = true,

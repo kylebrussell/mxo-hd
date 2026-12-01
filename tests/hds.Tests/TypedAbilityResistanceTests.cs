@@ -1,7 +1,7 @@
 using hds;
 using System.Runtime.CompilerServices;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class TypedAbilityResistanceTests
 {
     private static WorldClient Client()

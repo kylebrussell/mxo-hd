@@ -10,7 +10,7 @@ using Xunit;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class SpyBullDog1110ParityTests
 {
     private const ushort BullDog = StealthShieldAbilities.BullDog; // 1110

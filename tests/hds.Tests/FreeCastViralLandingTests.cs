@@ -104,7 +104,7 @@ public class FreeCastViralLandingTests : IDisposable
             double before = TimeUtils.GetSimTimeSeconds();
             handler.ProcessAbility(ref request);
             double end = caster.playerData.castEndsAt;
-            Assert.InRange(end, before + 2, TimeUtils.GetSimTimeSeconds() + 2);
+            Assert.InRange(end, before + 2, (double)TimeUtils.GetSimTimeSeconds() + 2);
             Assert.Equal(458, AbilityHandler.CurrentInnerStrength(caster));
             AbilityCastInterrupts.FinishDue(caster, end);
             Assert.Equal(1000, PvpCombat.HealthOf(target));
@@ -327,7 +327,7 @@ public class FreeCastViralLandingTests : IDisposable
                 double ends = caster.playerData.castEndsAt;
                 Assert.True(ends > start, string.Join(" ", caster.messageQueue.RPCMessagesQueue.Cast<SequencedMessage>()
                     .Select(message => Convert.ToHexString(message.content))));
-                Assert.InRange(ends, start + castSeconds, TimeUtils.GetSimTimeSeconds() + castSeconds);
+                Assert.InRange(ends, start + castSeconds, (double)TimeUtils.GetSimTimeSeconds() + castSeconds);
                 Assert.Equal(innerStrength, AbilityHandler.CurrentInnerStrength(caster));
                 return ends;
             }
@@ -397,7 +397,7 @@ public class FreeCastViralLandingTests : IDisposable
             double before = TimeUtils.GetSimTimeSeconds();
             handler.ProcessAbility(ref request);
             double end = caster.playerData.castEndsAt;
-            Assert.InRange(end, before + 4, TimeUtils.GetSimTimeSeconds() + 4);
+            Assert.InRange(end, before + 4, (double)TimeUtils.GetSimTimeSeconds() + 4);
             Assert.Equal(678, AbilityHandler.CurrentInnerStrength(caster));
             Assert.Equal(1000, PvpCombat.HealthOf(target));
             AbilityCastInterrupts.FinishDue(caster, end);
@@ -483,7 +483,7 @@ public class FreeCastViralLandingTests : IDisposable
             double start = TimeUtils.GetSimTimeSeconds();
             handler.ProcessAbility(ref request);
             double end = caster.playerData.castEndsAt;
-            Assert.InRange(end, start + 8, TimeUtils.GetSimTimeSeconds() + 8);
+            Assert.InRange(end, start + 8, (double)TimeUtils.GetSimTimeSeconds() + 8);
             Assert.Equal(444, AbilityHandler.CurrentInnerStrength(caster));
             Assert.All(actors, actor => Assert.Equal(1000, PvpCombat.HealthOf(actor)));
             if (replaceSpawn) targetView.spawnId++;
@@ -571,7 +571,7 @@ public class FreeCastViralLandingTests : IDisposable
             double before = TimeUtils.GetSimTimeSeconds();
             new AbilityHandler().ProcessAbility(ref request);
             double end = caster.playerData.castEndsAt;
-            Assert.InRange(end, before + cast, TimeUtils.GetSimTimeSeconds() + cast);
+            Assert.InRange(end, before + cast, (double)TimeUtils.GetSimTimeSeconds() + cast);
             Assert.Equal(500 - cost, AbilityHandler.CurrentInnerStrength(caster));
             Assert.All(clients, player => Assert.Empty(TimedEffects.ForPlayer(player).Effects.Snapshot()));
             AbilityCastInterrupts.FinishDue(caster, end);
@@ -1135,7 +1135,7 @@ public class FreeCastViralLandingTests : IDisposable
             double before = TimeUtils.GetSimTimeSeconds();
             new AbilityHandler().ProcessAbility(ref request);
             double end = caster.playerData.castEndsAt;
-            Assert.InRange(end, before + 6, TimeUtils.GetSimTimeSeconds() + 6);
+            Assert.InRange(end, before + 6, (double)TimeUtils.GetSimTimeSeconds() + 6);
             Assert.Equal(30, AbilityCosts.Cost(pulse));
             Assert.Equal(671, AbilityHandler.CurrentInnerStrength(caster));
             Assert.All(subjects, subject => Assert.Empty(subject.Effects.Snapshot()));
@@ -1710,7 +1710,7 @@ public class FreeCastViralLandingTests : IDisposable
             double before = TimeUtils.GetSimTimeSeconds();
             handler.ProcessAbility(ref request);
             double landed = caster.playerData.castEndsAt;
-            Assert.InRange(landed, before + 8, TimeUtils.GetSimTimeSeconds() + 8);
+            Assert.InRange(landed, before + 8, (double)TimeUtils.GetSimTimeSeconds() + 8);
             Assert.Equal(300, AbilityHandler.CurrentInnerStrength(caster));
             Assert.All(clients, recipient => Assert.False(AbilityBuffs.IsActive(recipient, shield)));
             AbilityCastInterrupts.FinishDue(caster, landed);

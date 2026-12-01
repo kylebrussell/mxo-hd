@@ -12,7 +12,7 @@ using Xunit;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class ProfileSupportParityTests
 {
     private static WorldClient MakeClient(uint charId, bool onWorld = true)

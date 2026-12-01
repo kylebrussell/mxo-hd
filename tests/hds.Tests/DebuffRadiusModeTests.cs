@@ -4,7 +4,7 @@ using hds;
 using hds.shared;
 using System.Runtime.CompilerServices;
 namespace hds.Tests;
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class DebuffRadiusModeTests
 {
     [Fact] public void ModeUsesOrdinaryPvpServerAutoflagsAndIsolatedExactBoundaries()

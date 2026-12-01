@@ -5,8 +5,19 @@ using hds.shared;
 
 namespace hds.Tests;
 
-public class NpcLootTests
+[Collection("WorldState")]
+public class NpcLootTests : IDisposable
 {
+    // MakeTestClient installs a new WorldServer (which also replaces WorldServer.Clients): put the previous ones back.
+    private readonly WorldServer previousWorld = Store.world;
+    private readonly Dictionary<string, WorldClient> previousClients = WorldServer.Clients;
+
+    public void Dispose()
+    {
+        Store.world = previousWorld;
+        WorldServer.Clients = previousClients;
+    }
+
     private static string Hex(byte[] bytes) => StringUtils.bytesToString_NS(bytes).ToLowerInvariant();
 
     [Fact]

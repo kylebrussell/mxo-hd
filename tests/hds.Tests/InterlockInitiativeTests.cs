@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 using hds;
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class InterlockInitiativeTests
 {
     private static WorldClient Actor(ushort health=250)

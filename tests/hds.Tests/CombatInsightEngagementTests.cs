@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using hds;
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class CombatInsightEngagementTests
 {
     [Theory]

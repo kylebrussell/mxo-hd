@@ -9,7 +9,7 @@ using MxoHd.PacketResearch;
 using HeadlessClient;
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class SneakScaledGrantTests
 {
     static string Root {get{var p=AppContext.BaseDirectory;while(!File.Exists(Path.Combine(p,"hds.sln")))p=Path.GetDirectoryName(p)!;return p;}}

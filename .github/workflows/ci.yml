@@ -42,7 +42,19 @@ jobs:
         run: dotnet build hds.sln --configuration Release --no-restore --nologo
 
       - name: Test
-        run: dotnet test hds.sln --configuration Release --no-build --nologo
+        # --blame: if the test host dies, TestResults/**/Sequence_*.xml names the tests that were running instead of
+        # only "Test host process crashed". (Not --blame-crash: its dump variables reach the NativeQa child processes
+        # some tests start, whose expected failures then print createdump lines to stderr.)
+        run: dotnet test hds.sln --configuration Release --no-build --nologo --blame --results-directory TestResults
+
+      - name: Upload test host crash evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-crash-${{ github.run_id }}-${{ github.run_attempt }}
+          path: TestResults/**/Sequence_*.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Check historical audit snapshot policy
         if: github.event_name == 'pull_request'

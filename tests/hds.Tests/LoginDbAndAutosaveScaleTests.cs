@@ -7,6 +7,7 @@ using Xunit;
 
 namespace hds.Tests;
 
+[Collection("WorldState")]
 public class LoginDbAndAutosaveScaleTests
 {
     [Fact]

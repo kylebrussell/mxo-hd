@@ -12,7 +12,7 @@ using Xunit;
 
 namespace hds.Tests;
 
-[Collection("DelayedActions")]
+[Collection("WorldState")]
 public class ConsumableLifecycleParityTests
 {
     private static readonly FieldInfo SessionsField =
