@@ -611,3 +611,94 @@ low and hitches, and does better on p99 and the longest frame. It keeps a large 
 | overall | pass | pass |
 
 The failure modes from step 4 still apply. Pacing is no longer one of them; latency at 60 Hz moves up the list.
+
+## Late latch, and a stricter re-measurement: the default stays off (2026-12-01)
+
+The coordinator's 3 rotated rounds on this desktop put `raf` and `message` pacing level: both about 116 fps
+standing, 1% low about 60, once a dip under load was excluded. The 95-against-52 1% low in "Frame pacing" didn't
+reproduce. So, before any `'auto'` flip: implement the late latch, and re-measure with 5 rounds per mode on a quieter
+machine, reporting the spread.
+
+**Late latch** (`src/render/frame-latch.ts`, a pure class with tests; `&latch=<ms>`):
+- When a vblank finds no camera newer than the one last drawn, the worker waits up to `latch` ms for the page's
+  camera and draws as soon as it arrives, or with the last camera when the wait runs out.
+- A wait still running at the next vblank is that vblank's frame.
+- The worker reports how often it waited and how often the fresh camera came in time; perf results show it under
+  `render.latch`.
+
+**Series:**
+- Build `9f432b02` (this branch's first commit; the latch then defaulted to 4 ms), high preset, vsync (120 Hz), 5 rounds.
+- Modes in rotated order:
+  - desktop: page, `message` pacing, `raf` without latch, `raf` with a 4 ms latch;
+  - laptop model (`--cpu 4`, worker `&workerslow=4`): page, `raf` without latch, `raf` with a 4 ms latch.
+- 45 s apart, all 35 runs passing.
+- **Load:** each run waited for a 5 s CPU sample under 40% (at most 10 min in round 1, then 3 min). The machine
+  rarely got there; during runs it read 67–98%, partly our own Chrome, server and asset workers.
+
+Median [min–max] over 5 runs:
+
+| Desktop, standing | Page | Worker `message` | Worker `raf` | Worker `raf` + latch 4 ms |
+|---|---:|---:|---:|---:|
+| fps | 103.1 [88.1–107.7] | 112.4 [88.0–114.1] | 105.1 [95.1–116.2] | 117.1 [102.6–119.8] |
+| 1 % low | **59.5 [58.8–59.5]** | 42.6 [33.9–54.1] | 42.2 [34.2–60.6] | 57.8 [43.7–99.0] |
+| p99 (ms) | **16.8 [16.8–17.0]** | 23.5 [18.5–29.5] | 23.7 [16.5–29.2] | 17.3 [10.1–22.9] |
+| hitches per minute | 0 [0–3] | 3 [0–3] | 0 [0–3] | 0 [0–0] |
+| page-to-submit p50 (ms) | — | 3.9 | 11.1 | 10.1 |
+
+| Desktop, running | Page | Worker `message` | Worker `raf` | Worker `raf` + latch |
+|---|---:|---:|---:|---:|
+| fps | 103.2 [86.3–110.3] | 100.7 [97.6–116.4] | 100.2 [95.2–113.4] | 102.6 [95.1–113.1] |
+| 1 % low | 40.0 [39.8–59.5] | 33.7 [31.7–53.5] | 40.0 [35.8–52.1] | 39.2 [36.1–50.0] |
+| p99 (ms) | 25.0 [16.8–25.1] | 29.7 [18.7–31.5] | 25.0 [19.2–27.9] | 25.5 [20.0–27.7] |
+| hitches per minute | 0 [0–7.6] | 1.9 [0–9.5] | 3.8 [1.9–9.5] | 3.8 [0–11.4] |
+
+| Laptop model | Page | Worker `raf` | Worker `raf` + latch |
+|---|---:|---:|---:|
+| standing: fps / 1 % low | 29.1 [15.4–33.4] / 13.3 [7.5–17.1] | **69.1 [63.3–77.5] / 38.2 [29.2–42.9]** | 60.6 [52.8–75.0] / 26.5 [24.5–42.4] |
+| standing: hitches per minute | 195 [75–635] | **0 [0–0]** | 6 [0–27] |
+| running: fps / 1 % low | 15.0 [9.3–16.6] / 5.0 [3.4–5.7] | **59.3 [54.6–60.8] / 19.2 [18.5–20.2]** | 53.5 [46.8–60.8] / 18.3 [15.6–20.4] |
+| running: hitches per minute | 483 [457–518] | 41 [36–59] | 50 [29–69] |
+| page `frame()` CPU p50, standing (ms) | 20.8 | 2.4 | 2.5 |
+| page-to-submit p50, standing (ms) | — | 18.7 | 20.0 |
+
+**What it says:**
+
+- **Desktop: no clear win for the worker.**
+  - Page mode's 1% low and p99 are the steadiest of all: frames sometimes take two vblanks, never more.
+  - `raf` without the latch is level with page mode on the median and wider in spread: on the 1% low standing, and
+    a few more hitches running.
+  - With the latch it is close to page mode standing (median 1% low 57.8 against 59.5, with a much wider range),
+    level running, and has a little more hitching.
+  - This agrees with the coordinator's run. The "Frame pacing" section's 95 against 52 came from a quieter session
+    and doesn't hold here.
+- **Laptop model: the worker wins by a wide margin** on fps, 1% low and hitches, standing and running. The page
+  frame drops from about 21 ms to about 2.4 ms.
+- **The latch rarely catches the page's camera:** 20–33% of its waits on the desktop (51–94 of 193–340), 5–9% on the
+  laptop model (27–43 of 414–958). The page's frame (its rAF) runs well after the worker's vblank, so a 4 ms wait
+  mostly runs out. It saves about 1 ms of latency, and on the laptop model it costs jitter: standing 1% low 26.5
+  against 38.2 without it, 6 hitches a minute against 0. **The latch stays, opt-in (`&latch=<ms>`, default 0).**
+  Catching the camera would need the page to send it earlier in its frame, or the worker to time the page's frames.
+
+### NOTE: decision
+
+No `'auto'` flip: on a fast desktop at vsync the worker doesn't clearly beat page mode on the 1% low or hitches.
+`renderWorker` stays `'off'`, with `&worker=1` and the setting as the opt-in.
+
+The case for the worker is CPU-bound machines, where the laptop model's gain is large and consistent. A gated
+default (worker only on a slow-CPU device class) is the way to use that, but it needs real-laptop numbers first. CDP
+throttling plus `workerslow` is a model, and the gate needs a device signal that works in the field (core count, the
+first-run GPU probe, a measured frame-time budget).
+
+**Next: the biggest page-mode frame costs.** These are the default path. Medians of the page-mode runs above, ms per
+frame (`partsMeanMs`):
+
+| Part | Desktop standing / running | Laptop model standing / running |
+|---|---:|---:|
+| render CPU, total | 2.65 / 3.10 | 13.7 / 18.0 |
+| of which scene encoding (`host.scene`) | 1.17 / 1.62 | 5.5 / 8.6 |
+| of which sun-shadow cascades (`host.shadows`) | 0.86 / 0.82 | 4.5 / 6.0 |
+| of which post chain (`chain`) | 0.77 / 0.78 | 4.6 / 4.5 |
+| entities (placement, nameplates) | 0.92 / 0.38 | 4.3 / 2.4 |
+| streaming (world update) | 0.37 / 0.58 | 2.2 / **7.5** |
+
+The shadow cascades (re-encoded every frame) and the world update while running are the next targets on the page.

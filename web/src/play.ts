@@ -199,7 +199,7 @@ async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend
     // docs/RENDER-WORKER.md "Frame pacing": &workerpace=message draws on the page's frame messages (steps 2–4) instead
     // of the worker's own requestAnimationFrame
     const b = await WorkerBackend.start(canvas, settings, { bc: params.get('bc') !== '0', log, slow: Number(params.get('workerslow') ?? 1), pace: params.get('workerpace') === 'message' ? 'message' : 'raf',
-      // docs/RENDER-WORKER.md "Late latch": &latch=<ms> (0 off; default 4)
+      // docs/RENDER-WORKER.md "Late latch": &latch=<ms> (opt-in; default 0, off)
       latch: params.has('latch') ? Number(params.get('latch')) : undefined });
     b.onPresented = (r) => perfWindow?.presented(r.submittedAt - performance.timeOrigin, r.fresh ? r.submittedAt - r.sentAt : undefined, r.cpuMs, r.sentAt - performance.timeOrigin);
     log(`render worker: drawing in a worker (BC textures ${b.supportsBC ? 'native' : 'decoded'}, frames on ${b.pace === 'raf' ? `its own requestAnimationFrame, late latch ${b.latch} ms` : 'frame messages from the page'})`);

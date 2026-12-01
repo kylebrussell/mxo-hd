@@ -17,7 +17,7 @@ export class FrameLatch {
   readonly stats = { frames: 0, waited: 0, caught: 0 };
   private timer: unknown = null;
 
-  constructor(private host: FrameLatchHost, public latchMs = 4) {}
+  constructor(private host: FrameLatchHost, public latchMs = 0) {}
 
   /** The display's vblank (the worker's requestAnimationFrame). */
   vblank(): void {

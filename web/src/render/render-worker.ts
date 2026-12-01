@@ -79,7 +79,7 @@ const latch = new FrameLatch({
   draw: drawLatest,
   setTimer: (f, ms) => setTimeout(f, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
-}, 4);
+}, 0);
 
 function drawLatest(): void {
   const l = latest;
@@ -113,7 +113,8 @@ async function handle(m: ToWorker): Promise<void> {
     case 'init': {
       canvas = m.canvas;
       slow = Math.max(1, m.slow ?? 1);
-      latch.latchMs = Math.max(0, Math.min(12, m.latch ?? 4));
+      // docs/RENDER-WORKER.md "Late latch": opt-in (measured: it rarely caught the page's camera in time)
+      latch.latchMs = Math.max(0, Math.min(12, m.latch ?? 0));
       settings.set(sanitize(m.settings), false);
       renderer = await Renderer.create(canvas, { settings, bc: m.bc, offscreenHost: true });
       (renderer.host!.sizer as FixedSizer).setSize(m.size[0], m.size[1]);
