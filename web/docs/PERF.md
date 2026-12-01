@@ -2276,3 +2276,59 @@ other agents and the native client: 63–98% during runs. Median [min–max], ms
 
 **Not done:** casters per cascade still cost per instance for characters, doors and booths (four encoder calls each
 per cascade). Recording them per cascade is the next step.
+
+## Frame round 8: the world's plan skips settled sectors (2026-12-01)
+
+**Where it went.** On the laptop model (page slowed 4x, high), the world update (`streaming`) is about 2 ms a frame
+standing and 6–10 ms running. Instrumented on one run (`World` methods wrapped, 20 s standing then the route), ms of
+main-thread time per frame while running:
+
+| Part | ms |
+|---|---:|
+| Uploads: `createGpu` (buffers and `writeBuffer` of each new tier's geometry) | 2.5 |
+| Uploads: textures, promotion of staged tiers | 1.2 |
+| `plan()`: every 150 units moved or 250 ms; all ~1,500 sectors' three layers | 1.4 |
+| `Sky.update` (every frame, standing too) | 1.0 |
+
+The uploads grow with movement: about 640 tiers came in on the 32 s route, against none standing. They're the
+geometry itself, and their mean can't be cut without sending less. In single frames they reach 70 ms (round 9).
+`plan()` was 3–4 ms a call, standing or running, though almost every sector's plan comes out the same as the last.
+
+**What changed** (`world/world.ts` `plan`, `world/quality.ts` `planBreaks` / `planBand`):
+
+- `planBreaks` lists every distance at which a sector's plan can change: the exterior tiers' edges and
+  `desiredTier`'s hysteresis margins either side, the silhouettes' radius and its 10% hold, and the interiors' reach.
+- After each full plan a sector keeps the open band between the two breaks around its distance.
+- A later plan skips a sector when all of these hold:
+  - its distance is still strictly inside that band;
+  - it is settled: nothing in flight or staged, and each layer shows what it wants (or nothing);
+  - it isn't within interior reach (interiors follow the camera's cell);
+  - its cluster's state is unchanged;
+  - no change since forces a full plan (quality, the horizon, the far atlases, a cluster built).
+- Inside a band every want comes out the same: the test checks this over every preset, LOD bias and current tier.
+  So a skipped sector is exactly one whose `planLayer` calls would all have returned at once.
+- `World.planSkip = false` is the old path, for A/B; `planStats` counts skips.
+
+**Measured.**
+
+- **`plan()` per call** (same page, settled at Mara, page slowed 4x, 15 alternating blocks of 20 calls each):
+  3.15 ms → **1.31 ms**. The floor, a loop of the distances alone, is 0.30 ms. Standing, about 99% of sectors are
+  skipped; over a whole run including the route, 83%.
+- **Perf runs** (master `8707d9b0` against this; laptop model, high, `stand=20`, 5 rotated rounds 45 s apart, each
+  run after a wait for a CPU sample under 40% of at most 3 min; machine 72–90%). Median [min–max], ms per frame:
+
+| `streaming` | Master | This |
+|---|---:|---:|
+| Standing | 2.38 [1.85–3.36] | **1.81** [1.70–2.29] (lower in 4 of 5 rounds) |
+| Running | 6.80 [5.39–9.58] | 7.68 [7.26–11.59] |
+
+- Running, the route's world update swings 5–12 ms from run to run in both builds (the uploads), and a gain of about
+  1 ms in `plan()` is lost in that. The per-call measurement is the reliable one.
+- **What a player sees:** nothing; the same sectors at the same tiers. Tests: `tests/plan-skip.test.ts` covers the
+  breaks, the bands, wants constant inside a band, and settled layers.
+
+**Tried, not kept: the characters' and doors' shadow casters from one recording per cascade.** The idea was a render
+bundle per cascade, recorded again only when the set of casters changed. On the same page (page slowed 4x, 8
+alternating blocks of 60 frames), `host.shadows` was 4.52 ms recorded against 4.18 ms encoded directly, and avatars
+1.15 against 1.05 ms. That's no gain: the time is in the per-instance cull and in the frame's pose upload, which
+happens on the first shadow draw, not in the four encoder calls per instance.
