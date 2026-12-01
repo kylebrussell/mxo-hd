@@ -41,6 +41,15 @@ public class MissionComputerHackTests
         Assert.DoesNotContain(Rpcs(client), CompletedHack);
 
         Use(client, view, 4, 7);
+        // The bar starts first (80 ac naming Hacker and use 4 for 9.4 s); the goal waits for it.
+        Assert.False(progress.IsDone(1));
+        Assert.Single(Rpcs(client), rpc => rpc.SequenceEqual(ComputerHackActivation.StartPacket((float)ComputerHackActivation.Duration(0))));
+        var pending = ComputerHackActivation.CurrentFor(client);
+        Assert.NotNull(pending);
+        Use(client, view, 4, 7); // A second Hack while the bar runs starts nothing.
+        Assert.Same(pending, ComputerHackActivation.CurrentFor(client));
+        Finish(client, pending!);
+        Assert.Null(ComputerHackActivation.CurrentFor(client));
         Assert.True(progress.IsDone(1));
         Assert.False(progress.IsDone(2));
         Assert.False(progress.IsDone(3));
@@ -72,11 +81,42 @@ public class MissionComputerHackTests
         Assert.DoesNotContain(Rpcs(client), rpc => HackLine(rpc, MissionRuntime.HackComputerSuccess));
     }
 
+    [Fact]
+    public void MovingOrLosingTheComputerCancelsTheBarWithoutAResult()
+    {
+        var xml = new XmlDocument();
+        xml.Load(DataLoader.DataPath("missions", "machines_1_1_3_scheduled_for_deletion.xml"));
+        var (client, progress, view) = Start(xml, 3);
+        client.playerData.passives.Loaded[52] = 2;
+
+        Use(client, view, 4, 7);
+        var pending = ComputerHackActivation.CurrentFor(client)!;
+        Assert.Null(ComputerHackActivation.CancelReason(client, pending));
+        client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(ComputerHackActivation.MoveToleranceUnits + 1, 0, 0));
+        Assert.Equal(ComputerHackActivation.CancelMovement, ComputerHackActivation.CancelReason(client, pending));
+        Finish(client, pending);
+        Assert.False(progress.IsDone(1));
+        Assert.Null(ComputerHackActivation.CurrentFor(client));
+        Assert.Contains(Rpcs(client), rpc => rpc.SequenceEqual(new byte[] { 0x80, 0xad, 0x34, 0, 0, 0, 1 }));
+        Assert.DoesNotContain(Rpcs(client), rpc => HackLine(rpc, MissionRuntime.HackComputerSuccess));
+
+        client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(0, 0, 0));
+        Use(client, view, 4, 7);
+        pending = ComputerHackActivation.CurrentFor(client)!;
+        progress.objects.Remove(1);
+        Assert.Equal(ComputerHackActivation.CancelInteract, ComputerHackActivation.CancelReason(client, pending));
+        ComputerHackActivation.Cancel(client, pending, ComputerHackActivation.CancelInteract, flush: false);
+        Assert.False(progress.IsDone(1));
+    }
+
     private static (WorldClient, MissionProgress, ClientView) Start(XmlDocument xml, ushort goid)
     {
         var progress = new MissionProgress(MissionXml.Parse(xml.DocumentElement!));
         var client = (WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
         client.playerData = new ClientData();
+        client.playerData.setOnWorld(true);
+        client.playerInstance = new PlayerCharacter();
+        client.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(0, 0, 0));
         client.playerData.missionProgress = progress;
         client.viewMan = new ViewManager();
         client.messageQueue = new MessageQueue();
@@ -86,6 +126,14 @@ public class MissionComputerHackTests
         state.shownState = MissionStaging.ComputerStateFor(progress, state);
         progress.objects.Add(state.def.id, state);
         return (client, progress, view);
+    }
+
+    private static void Finish(WorldClient client, ComputerHackActivation.Pending pending)
+    {
+        using var output = MissionOutput.Begin(client.messageQueue);
+        var previous = Store.currentClient;
+        try { Store.currentClient = client; MissionRuntime.FinishComputerHack(client, pending); output.Commit(); }
+        finally { Store.currentClient = previous; }
     }
 
     private static void Use(WorldClient client, ClientView view, byte action, byte spawn)

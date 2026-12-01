@@ -281,11 +281,18 @@ public static partial class Scenarios
         player.SendRpc($"80 c7 {MissionNpcId(npc)} 09 00");
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HeadlessPlayer, double[]> lastMissionTestPosition = new();
+
     private static async Task MoveForMissionTest(HeadlessPlayer player, double x, double y, double z)
     {
         player.SendChat(FormattableString.Invariant($"?tp {x} {y} {z} 0 0 0"));
         await player.WaitForTextAsync("Teleported to 0/0",TimeSpan.FromSeconds(60));
+        lastMissionTestPosition.AddOrUpdate(player, new[] { x, y, z });
     }
+
+    /// <summary>Where the last MoveForMissionTest put the player.</summary>
+    private static double[] LastMissionTestPosition(HeadlessPlayer player) =>
+        lastMissionTestPosition.TryGetValue(player, out var at) ? at : throw new ScenarioFailure("No MoveForMissionTest position yet");
 
     /// <summary>
     /// Leaves a generated floor by its own elevator door, the way a player with followers does: the ride down carries an

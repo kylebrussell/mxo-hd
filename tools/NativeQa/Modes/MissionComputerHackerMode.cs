@@ -30,8 +30,9 @@ public sealed class MissionComputerHackerMode : NativeQaMode
             "Open the printed street door and enter the lobby. In the stock lift choose Open. Wait for the Operator's 'Sending you to the right floor' and for the ride to finish on the mission floor.",
             "After the stock lift ride finishes, follow the printed Computer object 1 stand and facing. The assisted ?tp is only valid after that ride.",
             "Use ?qaunload 52, then right-click Hack. Expect the stock combat-log line 'Hack failed! Make sure you have the Hacker ability loaded.', goal 1 still open, and no XP.",
-            "Use ?qaload 52. Check [MODIFIER] source=52 stat=643 +8, then use stock Hack again. Expect 'Computer hacked successfully!', one goal 1 completion, idle terminal, and one 6030 XP gain.",
-            "Try Hack again if the menu still offers it. No second gain. Note any progress bar and how the stock feedback renders."
+            "Use ?qaload 52. Check [MODIFIER] source=52 stat=643 +8, then use stock Hack again and step away at once. Expect the cast bar labelled Hacker to start ([HACK-BAR] start skill643=8 seconds=9.4, PacketLog 80 ac 34 00 00 00 ... 04 00 00 00 66 66 16 41), then stop with Interrupted when you move ([HACK-BAR] cancel reason=1, 80 ad 34 00 00 00 01). Goal 1 stays open and no XP.",
+            "Return to the printed stand and Hack again without moving. The bar fills for 9.4 s (server choice: clamp(10 - 643 x 0.75 / 10, 2, 20), docs/COMPUTER-HACK-ACTIVATION.md). Only when it ends expect 'Computer hacked successfully!', one goal 1 completion, idle terminal, one 6030 XP gain ('from hacking a computer') and [HACK-BAR] complete.",
+            "Try Hack again if the menu still offers it. No second bar or gain. Note how the bar text renders."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)
