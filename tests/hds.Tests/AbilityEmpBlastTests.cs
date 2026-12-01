@@ -21,6 +21,15 @@ public class AbilityEmpBlastTests
     [InlineData("1",null,false)]
     public void WeaknessFixtureRequiresExactDevAndDisposableDatabase(string dev,string? db,bool expected)
         => Assert.Equal(expected,AbilityEmpBlast.FixtureAllowed(dev,db));
+    [Fact] public void UnstoredCostFieldIsZeroFilledLikeTheNativeGetter()
+    {
+        // The 47-byte 1025 record ends before the IS-cost field; 622ffce0 zero-fills it, so stock charges nothing.
+        Assert.False(AbilityCatalog.Find(AbilityEmpBlast.Ability)!.Has("Ability/AbilityInnerStrengthCost"));
+        Assert.Equal(0, AbilityCosts.Cost(AbilityEmpBlast.Ability));
+        Assert.Equal(0, AbilityCosts.Cost((ushort)(AbilityEmpBlast.Ability + 4096)));
+        // Other unstored rows keep the reviewed-per-row fallback for now.
+        Assert.Equal(AbilityCosts.Default, AbilityCosts.Cost(CombatSpecials.HolyWater));
+    }
     [Fact] public void ShippedContractRemainsDistinctFromMarker()
     {
         var e=AbilityCatalog.Find(1025);

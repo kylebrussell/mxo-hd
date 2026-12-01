@@ -226,6 +226,26 @@ public class CombatStyleTests
     }
 
     [Fact]
+    public void SniperShotSwitchesToLoadedRiflesAndRefusesWithoutThem()
+    {
+        const ushort sniperShot = 505;
+        Assert.Equal(CombatStyles.Rifles, CombatStyles.RequiredStyle(sniperShot));
+        var loaded = Client();
+        AbilityPassives.SetLoaded(loaded, new (ushort, ushort)[] { (2, 50), (CombatStyles.Rifles, 50) });
+        CombatStyles.Select(loaded, CombatStyles.SelfDefense);
+        Assert.False(CombatStyles.CanUse(loaded, sniperShot));
+        Assert.True(CombatStyles.EnsureStyleFor(loaded, sniperShot));
+        Assert.Equal(CombatStyles.Rifles, CombatStyles.Active(loaded));
+        Assert.Equal(CombatStyles.Rifles, (ushort)loaded.playerData.combatSelection);
+
+        var missing = Client();
+        AbilityPassives.SetLoaded(missing, new (ushort, ushort)[] { (2, 50) });
+        CombatStyles.Select(missing, CombatStyles.SelfDefense);
+        Assert.False(CombatStyles.EnsureStyleFor(missing, sniperShot));
+        Assert.Equal(CombatStyles.SelfDefense, CombatStyles.Active(missing));
+    }
+
+    [Fact]
     public void WeaponStylesUseOnlyTheSelectedLearnedLevelNumbers()
     {
         foreach (ushort weapon in new ushort[] { 129, 147, 158 })

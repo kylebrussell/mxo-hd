@@ -25,3 +25,17 @@ Remaining gaps: production marker grants/eligibility, TestFunction2/native targe
 Fresh scenario `ability-emp-blast` checks unmarked0, refusal of marker activation,30s cooldown denial, marked6000 to1000 and1000 to0, HP/FX packets and protocol parsing. Units cover target-specific grant/removal, unrelated grants, exact fixture gates and stored timing/selector values.
 
 Claude-only NativeQa mode `emp-blast` owns2,17,1025 and starts at the normal NPC fixture. Read-only `--fixture-plan emp-blast` must report dev1 before setup. The worker never executes setup, opens the native client, takes its lock or submits broker requests. The PR contains the pinned-head one-pass native checklist.
+
+## Source review of the open items
+
+Each open item from the earlier review is either resolved or recorded as unrecoverable below.
+
+- **IS cost: resolved, 0.** The 1025 record stores 47 bytes and ends before the IS-cost field. The native loader (`6231bad0`) reads only the stored bytes, and the getter (`622ffce0`) zero-fills anything past them ([ABILITY-DEBUFF-RADIUS.md](ABILITY-DEBUFF-RADIUS.md)). Stock therefore charges nothing. `AbilityCosts.ZeroFilled` now returns 0 for 1025 instead of the generic fallback of 20, and the 20 IS seen in the PR1178 native run was that fallback. 35 other audit rows also have no stored cost and still use the fallback. Among them are the exile weapons 207, 208, 547 and 1022–1024, which have the same record layout. They are left unchanged until each is reviewed.
+- **TestFunction 2: type known, no roll.** `client.dll` maps TestFunction 2 to the viral attack/defense contest. Other abilities with the same selector and TestFunction 2 (38, 47, 97, 694, 701, 946) roll that contest for each target. `EMPBlast_DirectObject` itself never reads it, and nothing shows whether the server rolled it for this neutral fixed-damage script. Not rolling it remains a server choice, pinned by `AreaDisruptionTests` and `UiLagAreaTests`.
+- **Item source: partly shipped.** The four `Collector_*_Merovingian_PDA` templates (39545, 39547, 39550, 39554) map `MISSIONREWARDS_EMCP_Codes_42` to `MISSIONREWARDS_EMCP_Stack_42`, with the dialogue in strings `dc00001a`/`dc00001b`. `EMCP_Codes` 43050 cannot be traded or sold. EMPDevice 43046's `ExecuteRuleID` 10001 is `serverrules.TestInvPickup`, a mission-key pickup rule, not an activation rule. The reward tables' contents are not shipped: `client.dll` has no `MISSIONREWARDS` strings.
+- **Server-only, and not recoverable:**
+  - which NPCs own the 1026 marker (NPC ability lists are not in the client GOB);
+  - the reward-table contents;
+  - the wire contract and result of using EMPDevice 43046.
+
+  None of the 277 tracked capture files contains a 1025 request, a 1026 reference or "EMCP" text. The audit's `source-parity` item now names exactly these items.
