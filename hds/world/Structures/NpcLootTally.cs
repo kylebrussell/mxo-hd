@@ -71,6 +71,18 @@ namespace hds
                 yield return $"  {LootGear.NameOf(goid)} ({goid}) purity {LootGear.Purity(instance)} stability {LootGear.Stability(instance)} (0x{instance:x2})";
         }
 
+        /// <summary>?iteminfo lines: each bag row's stored descriptor byte, purity and stability.</summary>
+        public static IEnumerable<string> ItemInfoLines(IReadOnlyList<(ushort Slot, uint Goid, uint Purity)> rows)
+        {
+            if (rows.Count == 0) { yield return "No matching bag item."; yield break; }
+            foreach (var (slot, goid, purity) in rows)
+            {
+                byte instance = (byte)(purity >> 24);
+                yield return $"Bag slot {slot}: {LootGear.NameOf(goid)} ({goid}) descriptor 0x{instance:x2}: " +
+                             (instance == 0 ? "plain item" : $"purity {LootGear.Purity(instance)} stability {LootGear.Stability(instance)}");
+            }
+        }
+
         /// <summary>Runs ?lootroll for a player: chat tally, then up to four rolled gear items in the current corpse.</summary>
         public static void Run(WorldClient client, int corpses, ushort level)
         {

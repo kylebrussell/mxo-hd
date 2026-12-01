@@ -21,10 +21,15 @@ public static partial class Scenarios
         await DefeatMissionNpc(p, target);
         Check.That(p.Received("81 19").Count > 0, "The kill opened the corpse window");
 
-        int cursor = p.World.RpcSnapshot().Count;
+        p.SkipReceived();
         p.SendChat("?lootroll 200 50");
         await p.WaitForTextAsync("Loot roll: 200 corpses at level 50");
         await p.WaitForTextAsync("sample gear items into your open corpse window");
+        // The ordinary re-presentation closes the old window first; the stock client echoes 81 1a, then the new 81 19 opens.
+        await p.WaitUntilAsync(() => p.Received("81 1a").Count > 0, "The server closes the old window first", TimeSpan.FromSeconds(10));
+        int cursor = p.World.RpcSnapshot().Count;
+        p.SendRpc("81 1a");
+        await p.WaitForRpcAsync("81 19");
         var window = p.World.RpcSnapshot().Skip(cursor).Last(r => r.Bytes.Length >= 18 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x19);
         int count = BitConverter.ToUInt16(window.Bytes, 16);
         var rows = Enumerable.Range(0, count).Select(k => (Instance: window.Bytes[21 + 8 * k], Goid: BitConverter.ToUInt32(window.Bytes, 22 + 8 * k))).ToList();
@@ -44,6 +49,10 @@ public static partial class Scenarios
             long purity = await context.Database.LongAsync($"SELECT purity FROM inventory WHERE charId={p.CharId} AND goid={row.Goid} AND slot<97 LIMIT 1");
             Check.Equal((long)unchecked((int)((uint)row.Instance << 24)), purity, $"Stored descriptor of {row.Goid}");
         }
+
+        p.SendChat("?iteminfo");
+        foreach (var row in rows)
+            await p.WaitForTextAsync($"({row.Goid}) descriptor 0x{row.Instance:x2}: purity {LootGear.Purity(row.Instance)} stability {LootGear.Stability(row.Instance)}");
 
         string username = await context.Database.ScalarAsync($"SELECT username FROM users JOIN characters USING(userId) WHERE charId={p.CharId}");
         p.SendRpc("80 fe 00");

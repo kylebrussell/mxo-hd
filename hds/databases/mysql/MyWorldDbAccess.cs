@@ -1125,6 +1125,16 @@ namespace hds.databases{
 			return items;
 		}
 
+		public List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)> GetInventoryDescriptors(UInt32 charId)
+		{
+			var items = new List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)>();
+			QueryRows("SELECT slot, goid, purity FROM inventory WHERE charId = @charId ORDER BY slot",
+				reader => items.Add((Convert.ToUInt16(reader.GetValue(0)), Convert.ToUInt32(Convert.ToInt64(reader.GetValue(1))),
+					unchecked((UInt32)Convert.ToInt32(reader.GetValue(2))))),
+				P("@charId", charId));
+			return items;
+		}
+
 		/// <summary>Sets how many items the stack in a slot holds (inventory.count).</summary>
 		public void SetInventoryCount(UInt16 slotId, UInt32 charId, int count)
 		{

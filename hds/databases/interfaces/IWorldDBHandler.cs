@@ -116,6 +116,8 @@ namespace hds.databases.interfaces{
         bool TrySetBackground(uint charId, string background);
         UInt32 GetItemGOIDAtInventorySlot(UInt16 slotId);
         List<Crafting.InventoryItem> GetInventoryItems(UInt32 charId);
+        /// <summary>Every inventory row as (slot, goid, stored descriptor), for the dev ?iteminfo command.</summary>
+        List<(UInt16 Slot, UInt32 Goid, UInt32 Purity)> GetInventoryDescriptors(UInt32 charId);
         void SetInventoryCount(UInt16 slotId, UInt32 charId, int count);
         void EnsureTransactionalInventory();
         CollectorExchange ExchangeCollectorItems(UInt32 charId, UInt32 requiredItem, int quantity, UInt32 rewardItem, bool uniqueReward = false);

@@ -240,7 +240,9 @@ namespace hds
                 corpse.Instances.Clear();
                 corpse.Items.AddRange(items);
                 corpse.Instances.AddRange(instances);
-                SendWindowContents(client, corpse, clearCache: true);
+                // The ordinary re-presentation: 81 1a, wait for the client's 81 1a echo (or 2 s), then the new 81 19.
+                // Writing 81 1a + 81 19 directly let the echo close the new window, so Take All found none open.
+                SendWindow(client, corpse);
                 return true;
             }
         }

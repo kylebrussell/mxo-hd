@@ -26,8 +26,8 @@ public sealed class LootGearRollMode : NativeQaMode
             $"Level {Level}, empty bag. CSR ({X},{Y},{Z}) faces three passive level-50 Loot Gear Targets (300 HP, ordinary loot) at x {TargetX}, z 2150/2300/2450.",
             "1. Kill a Loot Gear Target with ordinary close combat (a few rounds). Its corpse window opens with the live level-50 roll; note what it holds (gear rows show Purity/Stability on hover).",
             "2. With that window open, type ?lootroll 20 (or ?lootroll 20 <level>). Chat prints the tally for 20 rolled corpses: corpses holding each family (expect roughly code bit 9, weapon 3, clothing 3, health pill 2, exile weapon 1-2, tool 1, fragment 0-1, about 5 with none), Code Bit tiers, and gear purity P1/P2 and stability S1-S4, then up to six gear lines with their quality.",
-            "3. The corpse window reopens with up to four sample gear items (one per family). Hover each row: the tooltip should show its Purity and Stability as printed. Take All, then hover the items in the bag: same Purity and Stability. ServerLog: [LOOT-ROLL] and [LOOT] Take All committed.",
-            "4. Optional: relog and hover the items again; the bag keeps their quality. Record PASS/FAIL with the tally lines, tooltips and the full head."
+            "3. The window closes and reopens (81 1a, your client's 81 1a echo, then 81 19) with up to four sample gear items, one per family. The client's loot tooltips do not show purity or stability, so check quality from the server: Take All (ServerLog: [LOOT] Take All committed with the item count), then type ?iteminfo. Each bag line shows the item, its descriptor byte and its purity (1-2) and stability (1-4), matching the gear lines ?lootroll printed. ?iteminfo <bag slot> shows one slot.",
+            "4. Optional: relog and type ?iteminfo again; the bag keeps every item's descriptor. Record PASS/FAIL with the tally, the ?iteminfo lines and the full head."
         });
 
     public override Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)

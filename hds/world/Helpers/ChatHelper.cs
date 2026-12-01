@@ -584,6 +584,17 @@ namespace hds
                     NpcLootTally.Run(Store.currentClient, corpses, level);
                 }
 
+                if (command.Equals("?iteminfo") && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
+                {
+                    // Dev command: ?iteminfo [bag slot] prints the stored descriptor of that slot, or of every bag item
+                    // with its own quality: purity bits 26-27 and stability bits 28-30 (LootGear, docs/NPC-LOOT.md).
+                    ushort? wanted = commands.Length > 1 && ushort.TryParse(commands[1], out ushort s) ? s : (ushort?)null;
+                    var rows = Store.dbManager.WorldDbHandler.GetInventoryDescriptors(Store.currentClient.playerData.getCharID())
+                        .Where(r => r.Slot >= 1 && r.Slot <= 96 && (wanted.HasValue ? r.Slot == wanted.Value : (r.Purity >> 24) != 0)).Take(12).ToList();
+                    foreach (string line in NpcLootTally.ItemInfoLines(rows))
+                        new ServerPackets().sendSystemChatMessage(Store.currentClient, line, "BROADCAST");
+                }
+
                 if (command.Equals("?exileweakness") && commands.Length >= 2 && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
                 {
                     // Dev command: the nearest live NPC (within 20 m, optionally of that name) gets an Exile weakness
