@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Linq;
 using hds;
 
@@ -54,7 +55,7 @@ public class LazySiteAdmissionTests
     {
         var sites = Band(MissionSites.AdmissionCandidateBudget + 200);
         int checks = 0;
-        var chosen = MissionSites.Choose(sites, "Normal", 0, 0, 1, 0, new Random(2), admissible: s => { checks++; return false; });
+        var chosen = MissionSites.Choose(sites, "Normal", 0, 0, 1, 0, new Random(2), admissible: s => { Interlocked.Increment(ref checks); return false; }); // checked in parallel batches (MissionSites.CheckBatch)
         Assert.Null(chosen);
         Assert.Equal(MissionSites.AdmissionCandidateBudget, checks);
     }
