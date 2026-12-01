@@ -417,8 +417,22 @@ Results at this branch (desktop, vsync; machine 90–93% loaded by other agents)
 `avatarCheck`'s plate numbers in worker mode now come from the worker's test (6 tested, 3 hidden in this run). Through
 step 3b they were 0, because the test didn't run in worker mode.
 
-A first page-mode run failed only on the fight's gun phase (`gunOk`: no shots after a long melee of 130 clips). Its
-clips, damage, melee and FX all passed, and the rerun above was clean. It's fight flow under load, not drawing.
+**Two e2e fixes from this step's QA** (both test harness; neither touches drawing):
+
+- **The fight e2e's gun phase** (`src/combat/e2e.ts`) failed in page mode in 3 of 3 QA runs and in 3 of 4 of mine
+  (`gunOk`: no shots). In every failing run the server answered the shot with "Target is out of sight". The
+  straight-line approach to the nearest NPC was blocked by a wall, so every shot was refused. The phase's stop
+  condition also counted deaths from before it fired, so it could end at once on an NPC that had already died.
+  - Which NPC is nearest depends on where the previous run left the character on the same server. That's why
+    consecutive runs on one QA pair failed together.
+  - Now NPCs combat saw die are skipped, only deaths after the shot count, and a target that takes no shot within
+    6 s is left for the next nearest (up to 3). `?e2e=worker` reports the fight's melee and gun details.
+- **The world e2e's observer relay check** read the observer's last relayed position right after the nav walk.
+  Under load the observer's update for the last step arrived after that read: 1,817 and 2,203 units behind in two
+  runs, and once in #1454's QA. It now waits up to 3 s for the observer to catch up before comparing.
+- **Back-to-back runs on one QA server** also fail the base e2e. The server holds a character for about 30 s after
+  its session ends ("Character 4101 is already in use"), so the next run's login is refused at first and the
+  observer never sees it (0 updates relayed). Leave about 45 s between runs on the same pair.
 
 Tests: `tests/fx-remote.test.ts` covers anchored and fixed effects, the anchors sent each frame, finished effects
 and failed ids, stop and dispose, and the backend's FX routing, plate anchors on frames (and none with
