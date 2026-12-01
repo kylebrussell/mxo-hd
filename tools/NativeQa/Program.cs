@@ -529,6 +529,8 @@ try
                     result = await NativeQa.Modes.FactionEjectionAuthorityParityMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.BuddyPresenceLifecycleMode && action == "buddy-presence")
                     result = await NativeQa.Modes.BuddyPresenceLifecycleMode.SendActionAsync(actor, q, server.ConfiguredAddress, helpers);
+                else if (fixtureMode is NativeQa.Modes.TeamLifecycleParityMode && action == "team-lifecycle")
+                    result = await NativeQa.Modes.TeamLifecycleParityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")
