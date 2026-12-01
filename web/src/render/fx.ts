@@ -459,6 +459,8 @@ export class FxSimulation {
   }
 
   get active(): number { return this.instances.size; }
+  /** Whether an effect (by its handle) is still playing or has particles left. */
+  alive(handle: number): boolean { return this.instances.has(handle); }
   get particleCount(): number { return this.particles.length; }
 
   play(fxId: number, at: FxPlayAt, parent?: number, depth = 0): number | undefined {
@@ -688,7 +690,20 @@ export interface FxRendererOptions {
 
 type TexState = { state: 'loading' } | { state: 'ready'; group: GPUBindGroup } | { state: 'failed'; why: string };
 
-export class FxRenderer implements Drawable {
+/**
+ * The combat FX as the page uses them: `FxRenderer` (drawn on the page) or, with the render worker, `FxRemote`
+ * (src/render/fx-remote.ts: the same calls, drawn in the worker; anchors are evaluated on the page).
+ */
+export interface FxApi {
+  readonly stats: { active: number; sprites: number; particles: number; textures: number; drawn: number; failures: number; framesDrawn: number };
+  play(fxId: number, at: { position?: [number, number, number]; anchor?: () => [number, number, number] | undefined; yaw?: number }): number | undefined;
+  stop(handle: number): void;
+  update(dt: number): void;
+  preload(fxId: number): void;
+  dispose(): void;
+}
+
+export class FxRenderer implements Drawable, FxApi {
   readonly sim: FxSimulation;
   private pipelines: Record<FxBlend, GPURenderPipeline>;
   private pipelineKey: string;
@@ -714,7 +729,8 @@ export class FxRenderer implements Drawable {
   private styles = new Map<number, FxBlend | 'loading' | 'failed'>();
   private quads: FxQuad[] = [];
   private bc: boolean;
-  readonly stats = { active: 0, sprites: 0, particles: 0, textures: 0, drawn: 0, failures: 0 };
+  /** `drawn`: quads in the last frame; `framesDrawn`: frames that drew any (checks: an effect reached the screen). */
+  readonly stats = { active: 0, sprites: 0, particles: 0, textures: 0, drawn: 0, failures: 0, framesDrawn: 0 };
   /** Texture rids that failed (missing from the install or undecodable), with the reason. */
   readonly failed = new Map<number, string>();
 
@@ -779,6 +795,9 @@ export class FxRenderer implements Drawable {
   }
 
   stop(handle: number): void { this.sim.stop(handle); }
+
+  /** docs/RENDER-WORKER.md: whether an effect (by its handle) is still playing or has particles left. */
+  alive(handle: number): boolean { return this.sim.alive(handle); }
 
   update(dt: number): void {
     this.sim.update(dt);
@@ -861,6 +880,7 @@ export class FxRenderer implements Drawable {
     add.sort((a, b) => a.texture - b.texture);
     const list = [...alpha, ...add];
     this.stats.drawn = list.length;
+    if (list.length) this.stats.framesDrawn++;
     if (!list.length) return;
     if (list.length > this.capacity) this.grow(Math.max(list.length, this.capacity * 2));
     const data = new Float32Array(list.length * INST_FLOATS);

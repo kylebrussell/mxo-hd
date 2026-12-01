@@ -11,6 +11,7 @@ import type { ChainStats } from './post/chain';
 import type { AdapterFacts } from './gpu-class';
 import type { AvatarBatch, AvatarReply, AvatarReport } from '../game/avatars-remote';
 import type { ObjectOp, ObjectsReport } from '../world/objects-remote';
+import type { FxOp, FxReport } from './fx-remote';
 
 export interface CameraState { pos: [number, number, number]; yaw: number; pitch: number }
 
@@ -36,7 +37,8 @@ export type ToWorker =
   | { type: 'ready'; id: number; rid: number; pos: [number, number, number]; timeoutMs: number; radius: number }
   | { type: 'hold'; above: number }
   | { type: 'disposeWorld'; id: number }
-  | { type: 'frame'; seq: number; cam: CameraState; sentAt: number }
+  /** `plates`: [id, x, y, z] per nameplate anchor to depth-test after this frame (step 3c). */
+  | { type: 'frame'; seq: number; cam: CameraState; sentAt: number; plates?: number[] }
   | { type: 'idle'; rid: number }
   // step 3a: the avatars (src/game/avatars-remote.ts)
   | { type: 'avatarsInit' }
@@ -44,7 +46,10 @@ export type ToWorker =
   | { type: 'avatarsSettled'; rid: number }
   // step 3b: doors, booths and props (src/world/objects-remote.ts)
   | { type: 'objectsInit' }
-  | { type: 'objects'; ops: ObjectOp[] };
+  | { type: 'objects'; ops: ObjectOp[] }
+  // step 3c: combat FX (src/render/fx-remote.ts)
+  | { type: 'fxInit' }
+  | { type: 'fx'; ops: FxOp[] };
 
 /** The last frame, as the page's perf numbers and HUD readout want it. */
 export interface FrameReport {
@@ -66,6 +71,9 @@ export interface FrameReport {
   world?: { id: number; stats: WorldStats; readyTrace: unknown; night: boolean };
   avatars?: AvatarReport;
   objects?: ObjectsReport;
+  fx?: FxReport;
+  /** Step 3c: the nameplates the last occlusion answer hid (sent when a new answer came). */
+  plates?: { occluded: number[]; last: { tested: number; occluded: number; at: number; ms: number } };
 }
 
 export type FromWorker =

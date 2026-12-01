@@ -23,7 +23,7 @@ import { PlatePool } from './game/plate-pool';
 import { CharacterPreview } from './game/character-preview';
 import { MarkerRenderer } from './render/markers';
 import { Avatars, type AvatarsApi } from './game/avatars';
-import { PlateOcclusion } from './game/occlusion';
+import { PlateOcclusion, type PlateOcclusionApi } from './game/occlusion';
 import { Renderer } from './render/renderer';
 import { LocalBackend, renderWorkerSupport, type RenderBackend } from './render/backend';
 import { WorkerBackend } from './render/worker-backend';
@@ -42,7 +42,8 @@ import { WorldObjects, staticUseRecord, doorStateName, type WorldObjectsApi } fr
 import { PropsRemote } from './world/objects-remote';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
-import { mountCombat, preloadCombat, type CombatMount } from './combat/mount';
+import { mountCombat, preloadCombat, type CombatMount, type CombatScene } from './combat/mount';
+import { FxRenderer } from './render/fx';
 import { mountItems } from './ui/items/mount';
 import { fightE2e } from './combat/e2e';
 import { openerE2e } from './combat/opener-e2e';
@@ -63,7 +64,7 @@ import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
 import { applyMobileDefaults, hasSavedSettings } from './platform/device';
-import { applyHardwarePreset } from './render/gpu-class';
+import { adapterFacts, applyHardwarePreset, type AdapterFacts } from './render/gpu-class';
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
@@ -119,6 +120,11 @@ const SELF_MARKER = -2;   // marker / avatar id of our own body (third person)
 
 let store: AssetStore | undefined;
 let renderer: Renderer | undefined;
+/**
+ * What the page knows of the GPU side whichever thread draws: the settings and whether textures stay BC-compressed.
+ * docs/RENDER-WORKER.md step 3c: with the render worker there is no renderer on the page at all.
+ */
+let gfx: { settings: SettingsStore; supportsBC: boolean } | undefined;
 /** docs/RENDER-WORKER.md: the GPU side behind one seam (step 1: the main-thread backend, same calls as before). */
 let backend: RenderBackend | undefined;
 let markers: MarkerRenderer | undefined;
@@ -147,6 +153,35 @@ const chainStats = () => (backend instanceof WorkerBackend ? backend.chain.stats
  * the browser can (renderWorkerSupport). The canvas can only be handed over once: a worker that fails after that turns
  * the setting off and reloads, so the next load draws on the page.
  */
+/**
+ * docs/RENDER-WORKER.md step 3c: a WebGPU device on the page while the renderer is in the worker, for what still draws
+ * here (the character preview's canvases) and the first-run GPU probe. Asked for on first use.
+ */
+let pageGpuP: Promise<{ device: GPUDevice; adapter: AdapterFacts; bc: boolean } | null> | undefined;
+function pageGpu(): Promise<{ device: GPUDevice; adapter: AdapterFacts; bc: boolean } | null> {
+  return pageGpuP ??= (async () => {
+    const a = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (!a) return null;
+    const bc = a.features.has('texture-compression-bc') && params.get('bc') !== '0';
+    const device = await a.requestDevice({ requiredFeatures: bc ? ['texture-compression-bc'] : [] });
+    return { device, adapter: adapterFacts(a), bc };
+  })().catch(() => null);
+}
+
+/** docs/RENDER-WORKER.md step 3c: where combat's FX draw (the page's renderer or the worker), and its camera matrices. */
+function combatScene(): CombatScene {
+  const w = wasm;
+  return {
+    viewProj: () => backend?.viewProj() ?? null,
+    fx: (lib) => {
+      if (backend instanceof WorkerBackend) return { fx: backend.fx(), remove: () => {} };
+      const r = renderer!;
+      const fx = new FxRenderer(r.device, r.colorFormat, store!, lib, { decodeBC: r.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), supportsBC: r.supportsBC });
+      return { fx, remove: r.addDrawable(fx) };
+    },
+  };
+}
+
 async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend | undefined> {
   const forced = params.get('worker');
   if (forced === '0' || (forced !== '1' && settings.settings.renderWorker === 'off')) return undefined;
@@ -168,7 +203,7 @@ async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend
 let avatars: AvatarsApi | undefined;
 /** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
 let objects: WorldObjectsApi | undefined;
-let occlusion: PlateOcclusion | undefined;
+let occlusion: PlateOcclusionApi | undefined;
 /** This frame's nameplates (anchors for the occlusion test after rendering). */
 let framePlates = new Map<number, Plate>();
 /** Plate occlusion on (?plates=all turns it off). */
@@ -267,57 +302,60 @@ let gfxPanel: SettingsPanel | undefined;
 async function useInstall(fs: InstallFS) {
   perfMark('installOpen');
   wasm ??= await MxoWasm.load();
-  if (!renderer) {
+  if (!gfx) {
     // [platform] first run on a phone or tablet: Classic preset and a HUD scale that fits (src/platform/device.ts)
     const settings = new SettingsStore(undefined, params.get('preset'));
     // docs/PERF.md "Hardware-aware defaults": no saved settings yet (read before anything below saves them)
     const firstRun = !params.has('preset') && !hasSavedSettings();
     const mobile = params.has('preset') ? null : applyMobileDefaults(settings);
     if (mobile) log(`mobile device: first-run defaults ${mobile.preset} preset, HUD scale ${mobile.uiScale}`);
-    // docs/RENDER-WORKER.md: the renderer in a worker when the setting (or &worker=1) asks and the browser can (step 2:
-    // the world, sky and post chain draw there; the page's renderer below stays, headless, for the entities)
+    // docs/RENDER-WORKER.md: the renderer in a worker when the setting (or &worker=1) asks and the browser can; then
+    // everything draws there (step 3c) and the page has no renderer. Otherwise the renderer draws on the page.
     const wb = await startRenderWorker(settings);
+    if (wb) wb.occlude = () => occludePlates;
     // [platform] ?bc=0: decode BC textures in WASM even where the GPU has them (the fallback path)
-    renderer = await Renderer.create(wb ? new OffscreenCanvas(1, 1) : canvas, { settings, bc: params.get('bc') !== '0', ...(wb ? { post: false } : {}) });
-    backend = wb ?? new LocalBackend(renderer, canvas, { world: () => streaming, objects: () => (noStatic ? undefined : objects), occlusion: () => occlusion, occlude: () => occludePlates });
-    log(`renderer: BC textures ${renderer.supportsBC ? 'native' : 'decoded in WASM'}`);
+    if (!wb) renderer = await Renderer.create(canvas, { settings, bc: params.get('bc') !== '0' });
+    gfx = { settings, supportsBC: wb ? wb.supportsBC : renderer!.supportsBC };
+    backend = wb ?? new LocalBackend(renderer!, canvas, { world: () => streaming, objects: () => (noStatic ? undefined : objects), occlusion: () => (occlusion instanceof PlateOcclusion ? occlusion : undefined), occlude: () => occludePlates });
+    log(`renderer: BC textures ${gfx.supportsBC ? 'native' : 'decoded in WASM'}${wb ? ' (render worker)' : ''}`);
     // docs/RENDER-WORKER.md: &workerprobe=1 reports whether this browser could run the renderer in a worker
     if (params.has('workerprobe')) void renderWorkerSupport().then((r) => { state.renderWorker = r; log(`render worker: ${r.ok ? 'supported' : 'not available: ' + r.reason}`); });
     // First run on a desktop or laptop: a preset that fits this GPU at this screen's resolution (render/gpu-class.ts).
     // In the background (the probe is ~10-100 ms of GPU), done long before a world loads. &gpuprobe=1 measures and logs
     // without applying (perf runs, which set ?preset=); &gpuprobe=force probes a software adapter too.
     if ((firstRun && !mobile) || params.has('gpuprobe')) {
-      const r = renderer, px = Math.round(innerWidth * devicePixelRatio) * Math.round(innerHeight * devicePixelRatio);
-      void applyHardwarePreset(settings, r.device, r.adapter, px, firstRun && !mobile, params.get('gpuprobe') === 'force').then((c) => {
+      const px = Math.round(innerWidth * devicePixelRatio) * Math.round(innerHeight * devicePixelRatio);
+      // with the render worker, on a device of the page's own (docs/RENDER-WORKER.md step 3c)
+      void (renderer ? Promise.resolve({ device: renderer.device, adapter: renderer.adapter }) : pageGpu()).then((r) => r && applyHardwarePreset(settings, r.device, r.adapter, px, firstRun && !mobile, params.get('gpuprobe') === 'force').then((c) => {
         state.gpuProbe = c;
         log(`graphics: ${c.class} GPU (${r.adapter.vendor || '?'} ${r.adapter.architecture || ''}), probe ${c.probe ? `${c.probe.score} MP/ms (${c.probe.ms} ms, ${c.probe.timing})` : 'n/a'}, ${firstRun && !mobile ? 'first-run preset' : 'would choose'} ${c.preset}: ${c.reason}`);
-      });
+      }));
     }
     // docs/PERF.md: &uncapped=1 (tools/perf-run.mjs --uncapped) holds the render scale, so real fps shows costs; &dd= sets
     // the draw distance (draw-distance measurements at 1x and 4x)
-    if (params.get('uncapped') === '1') renderer.settings.set({ dynamicResolution: false });
-    if (params.has('dd')) renderer.settings.set({ drawDistance: Number(params.get('dd')) });
-    if (params.has('wb')) renderer.settings.set({ worldBundles: params.get('wb') === '1' }); // docs/PERF.md frame round 5 A/B
-    if (params.has('maxpx')) renderer.settings.set({ maxPixels: Number(params.get('maxpx')) }); // resolution cap A/B (0 = native)
-    if (params.has('cull')) renderer.settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
-    if (params.has('horizon')) renderer.settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
-    if (params.has('others')) renderer.settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
-    if (params.has('far')) renderer.settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
-    if (params.has('facades')) renderer.settings.set({ farFacades: params.get('facades') === '1' }); // [lod] far façades
-    if (params.has('glow')) renderer.settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
-    if (params.has('skyline')) renderer.settings.set({ skylineBake: params.get('skyline') === '1' }); // [lod] skyline bake
-    if (params.has('meshes')) renderer.settings.set({ skylineMeshes: params.get('meshes') === '1' }); // [lod] skyline stand-ins
-    if (params.has('detail')) renderer.settings.set({ buildingDetail: snapDetail(Number(params.get('detail')), 1) }); // [lod] building detail distance
-    if (params.has('atmos')) renderer.settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
-    if (params.has('fade')) renderer.settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
-    if (params.has('imp')) renderer.settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
+    if (params.get('uncapped') === '1') settings.set({ dynamicResolution: false });
+    if (params.has('dd')) settings.set({ drawDistance: Number(params.get('dd')) });
+    if (params.has('wb')) settings.set({ worldBundles: params.get('wb') === '1' }); // docs/PERF.md frame round 5 A/B
+    if (params.has('maxpx')) settings.set({ maxPixels: Number(params.get('maxpx')) }); // resolution cap A/B (0 = native)
+    if (params.has('cull')) settings.set({ gpuCulling: params.get('cull') === '1' }); // [lod] A/B of GPU culling
+    if (params.has('horizon')) settings.set({ cityHorizon: params.get('horizon') === '1' }); // [lod] HLOD to the horizon
+    if (params.has('others')) settings.set({ otherDistricts: params.get('others') === '1' }); // [lod] other districts
+    if (params.has('far')) settings.set({ farTextures: params.get('far') === '1' }); // [lod] textured far LOD
+    if (params.has('facades')) settings.set({ farFacades: params.get('facades') === '1' }); // [lod] far façades
+    if (params.has('glow')) settings.set({ farGlow: params.get('glow') === '1' }); // [lod] far window glow
+    if (params.has('skyline')) settings.set({ skylineBake: params.get('skyline') === '1' }); // [lod] skyline bake
+    if (params.has('meshes')) settings.set({ skylineMeshes: params.get('meshes') === '1' }); // [lod] skyline stand-ins
+    if (params.has('detail')) settings.set({ buildingDetail: snapDetail(Number(params.get('detail')), 1) }); // [lod] building detail distance
+    if (params.has('atmos')) settings.set({ atmosphere: params.get('atmos') === '1' }); // [lod] haze (atmosphere)
+    if (params.has('fade')) settings.set({ lodFade: params.get('fade') === '1' }); // [lod] dithered LOD fades
+    if (params.has('imp')) settings.set({ impostors: params.get('imp') === '1' }); // [lod] character impostors
   }
   if (!gfxPanel) {
     // [render] graphics settings (F10 through the action layer): presets drive the post chain and the world's streaming distances
-    gfxPanel = new SettingsPanel(renderer.settings, { chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain), hotkey: '' });
-    renderer.settings.subscribe((s) => streaming?.setQuality(worldQuality(s)));
+    gfxPanel = new SettingsPanel(gfx.settings, { chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain), hotkey: '' });
+    gfx.settings.subscribe((s) => streaming?.setQuality(worldQuality(s)));
   }
-  if (!markers) {
+  if (!markers && renderer) {
     markers = new MarkerRenderer(renderer.device, renderer.colorFormat);
     if (!noEntities) renderer.drawables.add(markers);
   }
@@ -325,7 +363,7 @@ async function useInstall(fs: InstallFS) {
   // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
   if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
   // docs/PERF.md "Hosted load": &derived=<url> reads prebuilt sector bundles and textures (tools/prebuild.ts) from a host
-  pool = openExecutor(fs, renderer.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : backend instanceof WorkerBackend ? { workers: 2 } : {}), derived: params.get('derived') ?? undefined });
+  pool = openExecutor(fs, gfx.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : backend instanceof WorkerBackend ? { workers: 2 } : {}), derived: params.get('derived') ?? undefined });
   // docs/RENDER-WORKER.md: the render worker reads the same install with its own reader and asset workers
   if (backend instanceof WorkerBackend) {
     const src = installSource(fs);
@@ -341,46 +379,50 @@ async function useInstall(fs: InstallFS) {
   // docs/PERF.md "HUD round 7": the HUD's textures decoded in an asset worker on a cold load; `&uiartworker=0` here
   { const p = pool; setUiArtDecoder(params.get('uiartworker') === '0' ? null : (rid) => p.then((ex) => ex.submit('uiart:' + rid, { type: 'uiArt', rid }, 1700))
     .then((r) => (r.type === 'blob' ? r.bytes : null))); }
-  if (avatars) { if (avatars instanceof Avatars) renderer.drawables.delete(avatars); avatars.clear(); }
+  if (avatars) { if (avatars instanceof Avatars) renderer?.drawables.delete(avatars); avatars.clear(); }
   const w = wasm;
-  const rs = renderer.settings;
+  const rs = gfx.settings, bc = gfx.supportsBC;
   // docs/RENDER-WORKER.md step 3a: with the render worker the avatars and their markers load, animate and draw there
   avatars = backend instanceof WorkerBackend ? backend.avatars(store)
-    : new Avatars(renderer.device, renderer.colorFormat, store, markers, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
+    : new Avatars(renderer!.device, renderer!.colorFormat, store, markers!, { decodeBC: bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), impostors: () => rs.settings.impostors });
   avatars.log = log;
-  if (!noEntities && avatars instanceof Avatars) renderer.drawables.add(avatars);
+  if (!noEntities && avatars instanceof Avatars) renderer!.drawables.add(avatars);
   // [s8social] your 3D character in the Status and Inventory windows (src/game/character-preview.ts)
   {
     const mp = (window as any).mxoPlay;
-    mp.preview?.dispose();
+    mp.preview?.dispose(); mp.preview = undefined;
     const av = avatars;
-    mp.preview = new CharacterPreview(renderer.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    // with the render worker the preview draws on a device of the page's own (docs/RENDER-WORKER.md step 3c)
+    const g = renderer ? { device: renderer.device, bc: renderer.supportsBC } : await pageGpu();
+    if (g) mp.preview = new CharacterPreview(g.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: g.bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    else log('character preview: no WebGPU device on the page');
   }
-  if (objects) { if (objects instanceof WorldObjects) renderer.drawables.delete(objects); objects.clear(); }
+  if (objects) { if (objects instanceof WorldObjects) renderer?.drawables.delete(objects); objects.clear(); }
   // docs/RENDER-WORKER.md step 3b: with the render worker the doors, booths and props draw there; the page keeps the index
   const remoteObjects = backend instanceof WorkerBackend ? backend.objects(store) : null;
-  objects = remoteObjects?.objects ?? new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  objects = remoteObjects?.objects ?? new WorldObjects(renderer!.device, renderer!.colorFormat, store, { decodeBC: bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   objects.log = log;
-  if (!noStatic && objects instanceof WorldObjects) renderer.drawables.add(objects);
+  if (!noStatic && objects instanceof WorldObjects) renderer!.drawables.add(objects);
   nav.gate = objects.gate;
   // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
   {
     const mp = (window as any).mxoPlay;
-    if (mp.props) { if (!(mp.props instanceof PropsRemote)) renderer.removeDrawable(mp.props); mp.props.dispose(); }
+    if (mp.props) { if (!(mp.props instanceof PropsRemote)) renderer?.removeDrawable(mp.props); mp.props.dispose(); }
     if (remoteObjects) mp.props = remoteObjects.props;
     else {
       const { WorldProps } = await import('./world/props');
-      mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects as WorldObjects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
-      if (!noStatic) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
+      mp.props = new WorldProps(renderer!.device, renderer!.colorFormat, store, objects as WorldObjects, { settings: rs, decodeBC: bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+      if (!noStatic) renderer!.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
     }
     mp.props.log = log;
   }
   // [/world8 props]
-  occlusion ??= new PlateOcclusion(renderer.device);
+  // the nameplate occlusion test runs where the frame is drawn (docs/RENDER-WORKER.md step 3c)
+  occlusion ??= backend instanceof WorkerBackend ? backend.occlusion : new PlateOcclusion(renderer!.device);
   avatars.set(SELF_MARKER, { kind: 'self' });
   select = new SelectScreen(avatars);
-  defaultLighting ??= structuredClone(renderer.lighting);
+  if (renderer) defaultLighting ??= structuredClone(renderer.lighting);
   $('install').textContent = `install: ${fs.label}`;
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
   perfMark('installReady');
@@ -480,7 +522,7 @@ function remountHud() {
   hudGate?.open(); // a previous gate nobody opened (a failed select): let its HUD go
   let open!: () => void;
   hudGate = params.get('hudlate') === '0' ? null : { promise: new Promise<void>((r) => { open = r; }), open: () => open() };
-  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain,
+  gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return gfx?.settings; }, chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain),
     opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
@@ -579,7 +621,7 @@ async function createCharacter(c: { handle: string; first: string; last: string;
 // [/world8 create]
 
 async function enterWorld(charId: number, handle: string) {
-  if (!client || !store || !renderer || !wasm) throw new Error('connect and open an install first');
+  if (!client || !store || !gfx || !wasm) throw new Error('connect and open an install first');
   net.charId = charId; net.handle = handle;
   perfMark('select');
   log(`select ${handle}: margin load…`);
@@ -625,7 +667,7 @@ async function enterLoaded(mark: number) {
  * The Loading Area has no spawn: it shows the hardline picker instead.
  */
 async function loadInto(w: LoadWorld) {
-  if (!client || !store || !renderer) throw new Error('not connected');
+  if (!client || !store || !gfx) throw new Error('not connected');
   const c = client;
   net.metr = w.metr; net.env = w.env; net.district = w.district;
   log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}, district ${w.district}`);
@@ -636,7 +678,7 @@ async function loadInto(w: LoadWorld) {
   // (sky, silhouette index) while the server spawns us, and combat mounts alongside (its data was preloaded at install).
   streaming?.dispose(); streaming = undefined;
   const combatP = startCombat();
-  const worldP = openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log, infos: net.sectors });
+  const worldP = openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(gfx.settings.settings), log, infos: net.sectors });
   const cmark = c.creations.length;
   c.rpc(RPC.spawnReady);
   log('sent 05 CLIENT_SPAWN_READY; waiting for the self spawn');
@@ -890,13 +932,12 @@ async function walkTo(x: number, z: number, speed = WALK, maxMs = Infinity) {
 let thirdBeforeFight: boolean | null = null;
 async function startCombat() {
   combat?.dispose(); combat = undefined;
-  if (!client || !store || !renderer || !avatars || params.get('combat') === '0') return; // ?combat=0: without combat
+  if (!client || !store || !gfx || !avatars || params.get('combat') === '0') return; // ?combat=0: without combat
   const w = wasm;
   try {
     combat = await mountCombat({
-      client, store, renderer, avatars, world, hud: gameHud, canvas, cssSize: () => cssSize, container: $('ui'), selfId: SELF_MARKER, input,
+      client, store, scene: combatScene(), avatars, world, hud: gameHud, canvas, cssSize: () => cssSize, container: $('ui'), selfId: SELF_MARKER, input,
       selfPosition: () => net.feet, log, moveSelf: (p) => landSelf(p),
-      decodeBC: renderer.supportsBC || !w ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y),
       onFight: (on) => {
         if (on) { thirdBeforeFight = thirdPerson; thirdPerson = true; }
         else if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
@@ -1122,7 +1163,7 @@ async function perf(ms = 5000, lod = true) {
   const q = (a: number[], f: number) => { const b = [...a].sort((x, y) => x - y); return +b[Math.min(b.length - 1, Math.floor(f * b.length))].toFixed(2); };
   const mean = (a: number[]) => +(a.reduce((x, y) => x + y, 0) / Math.max(1, a.length)).toFixed(2);
   return { lod, frames: times.length, frameMs: { mean: mean(times), p50: q(times, 0.5), p95: q(times, 0.95) }, avatarUpdateMs: { mean: mean(upd), p95: q(upd, 0.95) },
-    renderCpuMs: { mean: mean(cpu), p95: q(cpu, 0.95) }, gpuMs: renderer?.lastGpuMs ?? null, avatars: avatars?.stats };
+    renderCpuMs: { mean: mean(cpu), p95: q(cpu, 0.95) }, gpuMs: backend?.lastGpuMs ?? null, avatars: avatars?.stats };
 }
 
 /**
@@ -1162,13 +1203,13 @@ function runIndoorCheck() {
  * there locally (nothing is sent), for checking indoor walking and the drawn objects without a disposable server.
  */
 async function walkOffline(name: string, at: number[]) {
-  if (!store || !renderer) throw new Error('open an install first');
+  if (!store || !gfx) throw new Error('open an install first');
   const metr = WORLDS[name] ?? name;
   net.sectors = await loadWorldIndex(store, metr);
   const spawn: V3 = at.length === 3 && at.every(Number.isFinite) ? [at[0], at[1], at[2]] : [17020, 495, 2693];
   streaming?.dispose();
   // the fixed-view shots (&shotview) follow the settings' draw distances, like play does; plain offline walks stay medium
-  streaming = await openWorld(metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? (params.has('shotview') ? worldQuality(renderer.settings.settings) : 'medium'), log });
+  streaming = await openWorld(metr, { env: params.get('env') ?? '', quality: params.get('quality') ?? (params.has('shotview') ? worldQuality(gfx.settings.settings) : 'medium'), log });
   await streaming.ready(spawn);
   const here = sectorAt(spawn) ?? net.sectors[0];
   await loadNav(nearestSectors(net.sectors, here, 25));
@@ -1183,7 +1224,7 @@ async function walkOffline(name: string, at: number[]) {
     fly = true; cam.pos = [sv[0], sv[1], sv[2]]; cam.yaw = sv[3]; cam.pitch = sv[4];
     await new Promise((r) => setTimeout(r, Number(params.get('settle') ?? 30000)));
     const s = streaming?.stats();
-    state.e2e = { finished: true, pass: true, shot: { view: sv, triangles: s?.triangles, drawCalls: s?.drawCalls, gpuMs: renderer?.lastGpuMs ?? null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null, farOthers: streaming?.farOthers, landmarks: streaming ? { ...streaming.landmarks } : null } };
+    state.e2e = { finished: true, pass: true, shot: { view: sv, triangles: s?.triangles, drawCalls: s?.drawCalls, gpuMs: backend?.lastGpuMs ?? null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null, farOthers: streaming?.farOthers, landmarks: streaming ? { ...streaming.landmarks } : null } };
   }
 }
 
@@ -1255,7 +1296,7 @@ async function teardownWorld(why: string) {
     // The sky set the clear colour, fog and sun for its world: back to the renderer's own (character select, LA).
     Object.assign(renderer.lighting, structuredClone(defaultLighting ?? renderer.lighting));
     await renderer.device.queue.onSubmittedWorkDone();
-  }
+  } else if (backend) await backend.idle(); // the render worker released its world's textures and lighting itself
   memNote(`after unload (${why})`);
   if (params.has('trace')) { state.trace = leakTrace().slice(0, 12); state.traces.push({ why, phase: session.phase, sites: state.trace }); } // what the last unload left alive
 }
@@ -1389,13 +1430,13 @@ async function openTravel() {
  * from the middle, ask for the hardline lists (6c) with the 05, and show the picker; 80 ff leaves.
  */
 async function loadLoadingArea(w: LoadWorld) {
-  if (!store || !renderer || !client) return;
+  if (!store || !gfx || !client) return;
   net.sectors = await loadWorldIndex(store, w.metr);
   const lo = [0, 1, 2].map((i) => Math.min(...net.sectors.map((s) => s.min[i])));
   const hi = [0, 1, 2].map((i) => Math.max(...net.sectors.map((s) => s.max[i])));
   const centre: V3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   streaming?.dispose();
-  streaming = await openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(renderer.settings.settings), log });
+  streaming = await openWorld(w.metr, { env: w.env, quality: params.get('quality') ?? worldQuality(gfx.settings.settings), log });
   await streaming.ready(centre);
   Object.assign(cam, { pos: [centre[0], centre[1] + 200, hi[2] + 600], yaw: Math.PI, pitch: -0.15 });
   for (const d of SN.DISTRICTS.slice(0, 3)) session.requestHardlines(d.logical);
@@ -1740,8 +1781,8 @@ function perfHost(ch: { charId: number; handle: string }): import('./perf/perf-e
       const ents = [...world.entities.values()];
       const s = streaming?.stats();
       return { players: ents.filter((e) => e.kind === 'player').length, npcs: ents.filter((e) => e.kind === 'npc').length, objects: ents.filter((e) => e.kind === 'object').length,
-        avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: renderer?.lastGpuMs ?? null,
-        render: chainStats() ? { ...chainStats()!, passes: undefined, dpr: devicePixelRatio, preset: renderer!.settings.preset, backend: backend?.kind } : null,
+        avatars: avatars ? { ...avatars.stats } : null, triangles: s?.triangles, drawCalls: s?.drawCalls, resident: s?.resident, canvas: [canvas.width, canvas.height], gpuMs: backend?.lastGpuMs ?? null,
+        render: chainStats() ? { ...chainStats()!, passes: undefined, dpr: devicePixelRatio, preset: gfx!.settings.preset, backend: backend?.kind } : null,
         gpuCull: streaming?.culler ? { ...streaming.culler.stats } : null, far: streaming?.far ? { ...streaming.far.stats, tiles: streaming.far.bakedTiles } : null };
     },
   };
@@ -1800,6 +1841,8 @@ async function e2e() {
     const samples = await navSamples();
     out.nav = { checks: navChecks, samples, pass: navChecks.every((c: any) => c.match) && samples.pass, blockedMoves: net.blockedMoves };
     out.final = net.feet; out.movesSent = net.movesSent;
+    // the observer's view of our last move can lag the walk under load: give it up to 3 s to arrive before comparing
+    if (client!.hello!.observer) await client!.waitFor(() => (net.relayed.last && net.feet && dist(net.relayed.last, net.feet) < 1 ? true : undefined), 'the observer to relay our last position', 3000).catch(() => null);
     out.observerRelayed = {
       updates: net.relayed.count, matchedSent: net.relayed.matched, unmatched: net.relayed.unmatched,
       last: net.relayed.last, distanceFromClient: net.relayed.last ? +dist(net.relayed.last, net.feet!).toFixed(3) : null,
@@ -1828,6 +1871,7 @@ async function e2e() {
         backend: () => backend?.kind, log, sleep, chat: (t) => (gameHud ? gameHud.core.submitChat(t, 'area') : client!.chat(t)), emotes: () => social?.player.played,
         window: (w, open) => gameHud?.toggle(w, open), preview: () => (window as any).mxoPlay.preview?.info(),
         props: () => (window as any).mxoPlay.props, feet: () => net.feet, fight: () => (combat ? fight() : Promise.resolve({ pass: false, error: 'combat did not mount' })),
+        plates: () => (occlusion ? { ...occlusion.last, shown: framePlates.size } : undefined), viewProj: () => backend?.viewProj() ?? null,
       }, { combat: params.get('combat') !== '0' });
       out.pass = out.pass && (out.worker as any).pass;
     }

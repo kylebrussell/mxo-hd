@@ -17,6 +17,17 @@ import type { FrameReport, FromWorker, ToWorker, WorldOpen } from './worker-prot
 import type { AssetStore } from '../assets';
 import { AvatarsRemote } from '../game/avatars-remote';
 import { ObjectsRemote, PropsRemote } from '../world/objects-remote';
+import { FxRemote } from './fx-remote';
+import type { PlateOcclusionApi } from '../game/occlusion';
+
+/** Step 3c: the nameplate occlusion answers the worker sends (its depth test of the anchors each frame carries). */
+export class OcclusionRemote implements PlateOcclusionApi {
+  last = { tested: 0, occluded: 0, at: 0, ms: 0 };
+  private hidden = new Set<number>();
+  occluded(id: number): boolean { return this.hidden.has(id); }
+  /** @internal the worker's report */
+  apply(r: { occluded: number[]; last: OcclusionRemote['last'] }): void { this.hidden = new Set(r.occluded); this.last = { ...r.last, at: performance.now() }; }
+}
 
 const EMPTY_STATS: WorldStats = {
   sectors: 0, resident: { ext: [0, 0, 0], int: 0, slod: 0 }, pending: 1, queued: 0, running: 0, triangles: 0, drawCalls: 0,
@@ -90,6 +101,11 @@ export class WorkerBackend implements RenderBackend {
   private remote: AvatarsRemote | null = null;
   /** Step 3b: the page's index of the doors, booths and props the worker draws. */
   private objectsRemote: ObjectsRemote | null = null;
+  /** Step 3c: the combat FX the worker draws, and its nameplate occlusion answers. */
+  private fxRemote: FxRemote | null = null;
+  readonly occlusion = new OcclusionRemote();
+  /** Whether the nameplate anchors go with each frame for the worker's depth test (play.ts: &plates=all turns it off). */
+  occlude: () => boolean = () => true;
 
   /** @internal (tests): a backend over any worker-like port and size source */
   static attach(worker: Pick<Worker, 'postMessage' | 'onmessage' | 'onerror'>, sizer: Pick<CanvasSizer, 'peek' | 'maxPixels'>, settings: SettingsStore): WorkerBackend {
@@ -152,6 +168,8 @@ export class WorkerBackend implements RenderBackend {
         if (r.world) this.worlds.get(r.world.id)?.proxy.apply(r.world);
         if (r.avatars) this.remote?.report(r.avatars);
         if (r.objects) this.objectsRemote?.report(r.objects);
+        if (r.fx) this.fxRemote?.report(r.fx);
+        if (r.plates) this.occlusion.apply(r.plates);
         this.onPresented?.(r);
         this.inFlight = false;
         if (this.pending) { const p = this.pending; this.pending = null; this.inFlight = true; this.post(p); }
@@ -200,6 +218,14 @@ export class WorkerBackend implements RenderBackend {
     return { objects, props };
   }
 
+  /** Step 3c: combat FX, drawn in the worker (combat calls these as it called FxRenderer). A new call replaces the last. */
+  fx(): FxRemote {
+    this.post({ type: 'fxInit' });
+    const r = new FxRemote((ops) => this.post({ type: 'fx', ops }));
+    this.fxRemote = r;
+    return r;
+  }
+
   /** The asset workers' hold (docs/PERF.md "Laptop load"): only jobs below this priority start. */
   hold(above: number): void { this.post({ type: 'hold', above }); }
 
@@ -220,6 +246,9 @@ export class WorkerBackend implements RenderBackend {
       type: 'frame', seq: ++this.seq, cam: { pos: [i.cam.pos[0], i.cam.pos[1], i.cam.pos[2]], yaw: i.cam.yaw, pitch: i.cam.pitch },
       sentAt: performance.timeOrigin + performance.now(),
     };
+    // step 3c: this frame's nameplate anchors, for the worker's depth test after it draws
+    const pl = this.occlude() ? i.plates?.() : null;
+    if (pl?.length) { const a: number[] = []; for (const p of pl) a.push(p.id, p.pos[0], p.pos[1], p.pos[2]); msg.plates = a; }
     if (this.inFlight) this.pending = msg; // the worker is behind: draw the newest camera next, not every one
     else { this.inFlight = true; this.post(msg); }
     u = performance.now(); parts.render = u - t;
