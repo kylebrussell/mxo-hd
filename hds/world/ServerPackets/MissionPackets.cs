@@ -67,7 +67,8 @@ namespace hds
             return messages;
         }
 
-        public void sendMissionInfo(Mission mission, UInt16 txn, byte difficulty, WorldClient client)
+        /// <param name="previewPending">The preview site is still being chosen (MissionPreviews): show retail's distance.</param>
+        public void sendMissionInfo(Mission mission, UInt16 txn, byte difficulty, WorldClient client, bool previewPending = false)
         {
             // 8099 00000000 <txn> 2f00 <org u16> 0000 <difficulty echoed> ... (retail: org 01 for Tyndall's, 02 for Agent
             // Gray's, 00 for The Newsie's)
@@ -86,8 +87,13 @@ namespace hds
             NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref px, ref py, ref pz);
             float firstLocationDistance = MissionDistance(mission.FirstWaypoint, px, pz);
             float maxLocationDistance = MissionDistance(mission.LastWaypoint, px, pz);
-            MissionSite preview = MissionStaging.Preview(client, mission);
-            if (preview != null)
+            MissionSite preview = previewPending ? null : MissionStaging.Preview(client, mission);
+            if (previewPending)
+            {
+                // Every captured generated site was 153-165 m from the player; the choice aims for that band
+                firstLocationDistance = maxLocationDistance = (float)MissionSites.TargetDistance;
+            }
+            else if (preview != null)
             {
                 // A generated mission: its first site is picked now, and kept if the player accepts
                 MissionWaypoint door = new MissionWaypoint { x = preview.elevatorDoor.pos_x, z = preview.elevatorDoor.pos_z };

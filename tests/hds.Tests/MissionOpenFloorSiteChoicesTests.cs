@@ -49,6 +49,79 @@ public class MissionOpenFloorSiteChoicesTests
         finally { MissionOpenFloorSiteChoices.BeforeChooseForTests = null; gate.Set(); }
     }
 
+    private static void WaitForNoSpeculation()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (MissionOpenFloorSiteChoices.Speculating > 0 && clock.Elapsed < TimeSpan.FromSeconds(120)) Thread.Sleep(50);
+        Assert.Equal(0, MissionOpenFloorSiteChoices.Speculating);
+    }
+
+    [Fact]
+    public void TheFirstAreaChosenWhileTheInfoIsReadIsTheOneTheAcceptCommits()
+    {
+        R.LoadNav();
+        WaitForNoSpeculation();
+        var c = R.Client(); var m = R.Definition(); var (site, _) = R.QualifiedScene(); var catalog = new[] { site };
+        c.playerData.missionPreview = site; c.playerData.missionPreviewFor = m;
+        MissionOpenFloorSiteChoices.Speculate(c, m, site, catalog);
+        var ahead = c.playerData.missionPreviewChoice;
+        Assert.NotNull(ahead);
+        Assert.True(ahead.Job.Wait(TimeSpan.FromSeconds(60)));
+        // Viewing the same info again starts nothing new
+        MissionOpenFloorSiteChoices.Speculate(c, m, site, catalog);
+        Assert.Same(ahead, c.playerData.missionPreviewChoice);
+
+        var p = new MissionProgress(m) { startedAt = 100 };
+        Assert.True(MissionOpenFloorAdmission.TryPrepare(c, p, 0, null!, out var plan, out var selected, out string why, catalog), why);
+        Assert.Same(site, plan.Site);
+        Assert.Equal(0, p.openFloorSiteChoices.Started); // adopted: the accept made no choice of its own
+        Assert.Equal(ahead.Job.Result.Choices.Select(x => x.RawSpotJson), selected.Choices.Select(x => x.RawSpotJson));
+        Assert.True(plan.Adopted);
+        WaitForNoSpeculation();
+    }
+
+    [Fact]
+    public void OnlyTheSamePreviewOfTheFirstAreaIsAdopted()
+    {
+        var m = R.Definition(); var other = R.Definition(); var site = new MissionSite(); var catalog = new[] { site };
+        var data = new ClientData();
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, site, catalog, false, null, 0));
+        data.missionPreviewChoice = new MissionOpenFloorSiteChoices.Speculation
+            { Mission = m, Preview = site, Catalog = catalog, Street = false, Job = Task.FromResult(new MissionOpenFloorSiteChoices.Fresh()) };
+        Assert.NotNull(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, site, catalog, false, null, 0));
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, other, 0, site, catalog, false, null, 0));          // another mission
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 1, site, catalog, false, null, 0));              // a later area
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, new MissionSite(), catalog, false, null, 0)); // another preview
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, site, new[] { site }, false, null, 0));      // another catalog
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, site, catalog, true, null, 0));               // street policy differs
+        Assert.Null(MissionOpenFloorSiteChoices.Adoptable(data, m, 0, site, catalog, false, new[] { site }, 0));   // an alternative after a refusal
+    }
+
+    [Fact]
+    public void PreviewsLayOutAheadOnlyUpToTheServerWideLimit()
+    {
+        R.LoadNav();
+        WaitForNoSpeculation();
+        var m = R.Definition(); var (site, _) = R.QualifiedScene(); var catalog = new[] { site };
+        var gate = new ManualResetEventSlim(false);
+        MissionOpenFloorSiteChoices.BeforeChooseForTests = () => gate.Wait(TimeSpan.FromSeconds(60));
+        var clients = new List<WorldClient>();
+        try
+        {
+            for (int i = 0; i <= MissionOpenFloorSiteChoices.MaxSpeculating; i++)
+            {
+                var c = R.Client(); clients.Add(c);
+                MissionOpenFloorSiteChoices.Speculate(c, m, site, catalog);
+            }
+            for (int i = 0; i < MissionOpenFloorSiteChoices.MaxSpeculating; i++) Assert.NotNull(clients[i].playerData.missionPreviewChoice);
+            Assert.Null(clients[MissionOpenFloorSiteChoices.MaxSpeculating].playerData.missionPreviewChoice);
+            Assert.Equal(MissionOpenFloorSiteChoices.MaxSpeculating, MissionOpenFloorSiteChoices.Speculating);
+        }
+        finally { gate.Set(); MissionOpenFloorSiteChoices.BeforeChooseForTests = null; }
+        foreach (var c in clients) c.playerData.missionPreviewChoice?.Job.Wait(TimeSpan.FromSeconds(60));
+        WaitForNoSpeculation();
+    }
+
     [Fact]
     public void AWaitingCallerStillGetsItsAnswerInOneCall()
     {

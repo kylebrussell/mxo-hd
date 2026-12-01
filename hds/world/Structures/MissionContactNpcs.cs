@@ -356,6 +356,7 @@ namespace hds
             data.selectedMissionIndex = -1;
             new ServerPackets().sendMissionList(txn, contact, list, client);
             client.FlushQueue();
+            MissionPreviews.Prefetch(client, list);
             Output.WriteDebugLog("[MISSION] " + contact.name + " listed " + list.Count + " missions");
         }
 
