@@ -7,6 +7,7 @@ import type { ProxyClient, ProxyEvent } from '../../net/client';
 import * as G from '../../net/game';
 import * as E from '../../net/economy';
 import * as S from '../../net/social';
+import { parseDuel, type DuelEvent } from '../../net/duel';
 
 export interface MoneyChange { at: number; delta: number; reason: number; total?: number }
 export interface TradeSide { info: number; items: { slot: number; goid: number; descriptor: number; quantity: number }[]; accepted: boolean }
@@ -49,6 +50,10 @@ export class SocialModel {
   who: { handle: string; level: number }[] = [];
   emoteRequests: { emoteId: number; from: number; at: number }[] = [];
   emoteAnswers: { result: number; emoteId: number; at: number }[] = [];
+  /** Duel records (51 … 57, and the 81 9d result and kill notices), in order: the mount prints and answers them. */
+  duels: { at: number; e: DuelEvent }[] = [];
+  /** The duel opponent's handle (55 sets it, 56 clears it). */
+  duelOpponent: number | null = null;
   /** Group replies and refusals worth a chat line: the mount turns these into system lines. */
   notices: { at: number; text: string }[] = [];
   /** What the model decoded, for evidence. */
@@ -80,6 +85,13 @@ export class SocialModel {
   }
 
   private decode(op: number, b: Uint8Array, at: number): boolean {
+    if ((op >= 0x51 && op <= 0x57) || op === 0x819d) {
+      const e = parseDuel(b); if (!e) return false;
+      if (e.kind === 'begin') this.duelOpponent = e.opponent;
+      if (e.kind === 'stop') this.duelOpponent = null;
+      this.duels.push({ at, e });
+      return true;
+    }
     switch (op) {
       // ---- money
       case 0x80e7: { const d = E.parseInfoDelta(b); if (!d) return false; this.money.push({ at, delta: d.delta, reason: d.reason }); return true; }

@@ -9,6 +9,9 @@
  *              founded and disbanded, kick, crew disbanded
  *   chat     — area, tell, team, crew, faction, broadcast (?message), a chat room, ignore (filtered client-side), /who
  *   emote    — /clap: the server's animation block on our view, the observer's view of us and the peer's view of us
+ *   duel     — WebScout challenges (51: our Dueling Challenge box), we click No (53 "declined"); WebScout asks again
+ *              within the minute (53 must wait); we challenge back, WebScout clicks Yes (55 on both); /duel stop is a
+ *              surrender (56 on both, the 81 9d result line)
  */
 import type { ProxyClient } from '../../net/client';
 import type { ViewParse } from '../../net/views';
@@ -52,7 +55,10 @@ export async function socialE2e(o: SocialE2eOptions) {
   const { social, hud, client, log } = o;
   const st = hud.state, m = social.model;
   const out: Record<string, any> = { steps: {} as Record<string, any> };
+  // &steps=duel,trade,…: only those (the second client always joins).
+  const only = params.get('steps')?.split(',').filter(Boolean);
   const step = async (name: string, f: () => Promise<Record<string, unknown>>) => {
+    if (only && name !== 'peer' && !only.includes(name)) return;
     const t = performance.now();
     try { const r = await f(); out.steps[name] = { ...r, ms: Math.round(performance.now() - t) }; log(`social e2e ${name}: ${JSON.stringify(r)}`); }
     catch (e) { out.steps[name] = { pass: false, error: (e as Error).message, ms: Math.round(performance.now() - t) }; log(`social e2e ${name} failed: ${(e as Error).message}`); }
@@ -414,6 +420,48 @@ export async function socialE2e(o: SocialE2eOptions) {
       action: own.action, name: own.name, clip: own.clip, playedOnSelf: own.played, peer: atPeer ? { view: atPeer.view, clip: atPeer.clip, played: atPeer.played } : null,
       observer: atObserver ? { view: atObserver.view, action: atObserver.action } : null, clipCoverage: { total: cov.total, hit: cov.hit, missingSample: cov.missing.slice(0, 12) },
     };
+  });
+
+  // ---------------------------------------------------------------- duel
+  await step('duel', async () => {
+    const r: Record<string, unknown> = {};
+    const me = () => [...pst.entities.values()].find((e) => e.kind === 'player' && e.name === 'WebRunner')!;
+    const ownLine = (re: RegExp, since: number, what: string) => until(() => st.chat.find((e) => e.at >= since && !e.mine && re.test(e.line.text)), what, 10000);
+    const peerLineRe = (re: RegExp, n0: number, what: string) => until(() => pst.chat.slice(n0).find((e) => !e.mine && re.test(e.line.text)), what, 10000);
+    // 1. WebScout challenges us: our Dueling Challenge box (MessageBox.uia); No → 53 00 01 to WebScout.
+    let t = performance.now(), pn = pst.chat.length;
+    const d0 = social.duelDialogs.length;
+    P.hud.send.target(me().view);
+    await sleep(200);
+    P.hud.core.submitChat('/duel', 'area');
+    const box = await until(() => social.duelDialogs[d0]?.win?.isOpen && social.duelDialogs[d0], 'our Dueling Challenge box (51)');
+    r.challenge = { text: box.text, timeout: box.win!.view.node('MB_TimeoutText')?.el.textContent };
+    r.sent = (await peerLineRe(/challenged WebRunner to a duel/, pn, "WebScout's 'You have challenged' line (54)")).line.text;
+    click(box.win!.view.node('MB_Button_No')?.el, 'No');
+    r.declined = (await peerLineRe(/declined your challenge/, pn, "WebScout's declined line (53 00 01)")).line.text;
+    // 2. WebScout asks again at once: the server makes it wait (53 reason 12).
+    pn = pst.chat.length;
+    P.hud.core.submitChat('/duel', 'area');
+    r.mustWait = (await peerLineRe(/must wait \d+ seconds/, pn, "WebScout's must-wait line (53 0c)")).line.text;
+    // 3. We challenge WebScout; WebScout clicks Yes: 55 on both.
+    t = performance.now(); pn = pst.chat.length;
+    const pd0 = P.social.duelDialogs.length;
+    hud.send.target(scout().view);
+    await sleep(200);
+    chat('/duel');
+    const pbox = await until(() => P.social.duelDialogs[pd0]?.win?.isOpen && P.social.duelDialogs[pd0], "WebScout's Dueling Challenge box");
+    click(pbox.win!.view.node('MB_Button_Yes')?.el, 'Yes');
+    r.begin = (await ownLine(/in a duel to the death with WebScout/, t, 'our duel begin line (55)')).line.text;
+    r.peerBegin = (await peerLineRe(/in a duel to the death with WebRunner/, pn, "WebScout's begin line")).line.text;
+    r.opponent = m.duelOpponent !== null;
+    // 4. /duel stop: a surrender, 56 reason 2 to both and the 81 9d result.
+    t = performance.now(); pn = pst.chat.length;
+    chat('/duel stop');
+    r.surrender = (await ownLine(/You have surrendered to WebScout/, t, 'our surrender line (56 02 00)')).line.text;
+    r.peerSurrender = (await peerLineRe(/WebRunner has surrendered to you/, pn, "WebScout's line (56 02 01)")).line.text;
+    r.broadcast = (await ownLine(/surrendered to WebScout in a dueling challenge/, t, 'the result line (81 9d 57)').catch(() => null))?.line.text ?? null;
+    await sleep(500);
+    return { pass: !!r.begin && !!r.peerBegin && !!r.surrender && m.duelOpponent === null, ...r };
   });
 
   out.chat = chatResults;

@@ -89,7 +89,7 @@ export const COMMANDS: Command[] = [
   { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
   { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {
     if (/^stop/i.test(a.trim())) { h.rpc(S.duelRecord(0)); return; }
-    const t = h.target(); if (!t || t.kind !== 'player') { h.sys('Target a player to duel.'); return; }
+    const t = h.target(); if (!t || t.kind !== 'player') { h.sys(h.str(0x3a0000a0) ?? 'You must target another player before issuing a duel challenge.'); return; }
     h.rpc(S.duelRecord(handle(t)));
   } },
   { ids: [0x600000d7], words: ['target'], help: '/target <name>', run: (a, h) => { if (need(a, h, '/target <name>') && !h.targetByName(a.trim())) h.sys(`No one called ${a.trim()} is near.`); } },

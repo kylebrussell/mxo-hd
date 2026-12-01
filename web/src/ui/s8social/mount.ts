@@ -25,6 +25,9 @@ import { PAIRED_IDS } from './emotes';
 import type { UiaCtx } from '../uia/render';
 import { VendorNpcs, type StaticLike, type VendorNpc } from './vendor-npcs';
 import { pickEntity } from '../../combat/mount';
+import { DUEL_CONSIDER_MS, DUEL_FALLBACK, DUEL_STRINGS, duelChallengeText, duelLine } from '../../net/duel';
+import { hexAttrUint } from '../../net/attrs';
+import type { Win } from './win';
 
 type V3 = [number, number, number];
 export interface SocialOptions {
@@ -123,6 +126,27 @@ export function mountSocial(o: SocialOptions) {
     else if (w === 'trade') startTrade();
   }
 
+  // ---- duels (src/net/duel.ts): the challenge dialog (51 → 52) and the client's own lines for 53 … 57 and 81 9d
+  const entityOfHandle = (h: number) => { const view = h & 0xffff, spawn = (h >>> 16) & 0xff; return view === 2 ? null : [...state.entities.values()].find((e) => e.view === view && (e.spawn & 0xff) === spawn) ?? state.entities.get(view) ?? null; };
+  const nameOfHandle = (h: number) => ((h & 0xffff) === 2 ? state.self.name || undefined : entityOfHandle(h)?.name);
+  /** Open challenge dialogs (for tests: their MessageBox windows and what was answered). */
+  const duelDialogs: { challenger: number; name: string; text: string; win?: Win; answer?: boolean; at: number }[] = [];
+  async function answerDuel(challenger: number) {
+    const e = entityOfHandle(challenger);
+    // The challenger must be in view: there is no name in 51. Without a view the client answers "not in view" (0, 2).
+    if (!e) { rpc(S.duelAnswerRecord(challenger, false, 2)); return; }
+    // The discipline: the challenger's title ability (TitleAbility on their view), named from the install.
+    const titleId = hexAttrUint(e.attrs.TitleAbility);
+    const discipline = titleId ? await data.ability(titleId).then((n) => n.name, () => undefined) : undefined;
+    const str = (id: number) => data.str(id);
+    const d = { challenger, name: e.name, text: duelChallengeText(str, e.name, e.level, discipline), at: performance.now() } as (typeof duelDialogs)[number];
+    duelDialogs.push(d);
+    const yes = await confirmBox(host, str(DUEL_STRINGS.challengeCaption) ?? DUEL_FALLBACK[DUEL_STRINGS.challengeCaption], d.text, false, { timeoutMs: DUEL_CONSIDER_MS, onOpen: (w) => { d.win = w; } });
+    d.answer = yes;
+    rpc(S.duelAnswerRecord(challenger, yes));
+  }
+  let seenDuels = model.duels.length;
+
   // ---- model → windows and chat
   let notices = model.notices.length;
   let seenRequests = model.emoteRequests.length;
@@ -137,6 +161,12 @@ export function mountSocial(o: SocialOptions) {
     void compile.sync();
     void crew.sync(); void faction.sync(); team.render();
     invites.sync();
+    for (; seenDuels < model.duels.length; seenDuels++) {
+      const { e, at } = model.duels[seenDuels];
+      if (e.kind === 'challenged') { void answerDuel(e.challenger); continue; }
+      const line = duelLine(e, nameOfHandle, (id) => data.str(id));
+      if (line) state.sys(line, at);
+    }
     for (; seenRequests < model.emoteRequests.length; seenRequests++) {
       const r = model.emoteRequests[seenRequests];
       const who = [...state.entities.values()].find((e) => E.handleOf(e.view, e.spawn) === r.from)?.name ?? 'Someone';
@@ -218,7 +248,7 @@ export function mountSocial(o: SocialOptions) {
     model, vendor, trade, compile, crew, faction, team, invites, emoteWin, player, commands: cmd,
     /** [tests only] Opens a vendor by id (80 c8 <id> 02 00) without walking to it; players use E on a drawn vendor. */
     talkToVendor(staticId: number) { rpc(useVendorRecord(staticId)); },
-    emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor,
+    emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor, duelDialogs,
     /** Every chat channel byte this module sends on (for the e2e). */
     paired: PAIRED_IDS,
     destroy() {
