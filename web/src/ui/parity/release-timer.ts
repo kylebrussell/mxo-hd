@@ -26,6 +26,8 @@ export class ReleaseTimer {
   maxSeconds = RELEASE_TIME_MAX;
   diedAt: number | null = null;
   sent: 'button' | 'auto' | null = null;
+  /** The last reconstruct sent (kept after the respawn heal resets `sent`). */
+  last: { why: 'button' | 'auto'; at: number } | null = null;
   constructor(private d: ReleaseDeps) {}
   private now() { return this.d.now ? this.d.now() : performance.now(); }
   /** Follows the own death state; true while the window should show. Reconstructs itself at zero. */
@@ -40,6 +42,7 @@ export class ReleaseTimer {
   reconstruct(why: 'button' | 'auto') {
     if (this.sent || this.diedAt === null) return false;
     this.sent = why;
+    this.last = { why, at: this.now() };
     this.d.send(respawnRecord(), `81 4c reconstruct (${why})`);
     return true;
   }

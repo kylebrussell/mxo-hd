@@ -401,15 +401,16 @@ export async function parityE2e(o: ParityE2eOptions) {
     const w = P().releaseWin.win!, t = P().release;
     r.window = { title: w.view.node('Release_Timer')?.el.textContent, fraction: +t.fraction().toFixed(3), max: t.maxSeconds, oldRespawnHidden: !respawnBtn() || respawnBtn()!.classList.contains('uia-hidden') };
     clickWidget(w.view.node('Release_Button')?.el, 'Reconstruct');
-    r.button = t.sent;
+    r.button = t.last?.why;
     await backToMara('Reconstruct');
     // 2. The timer running out reconstructs by itself (ui_ReleaseTimeMax cut to 3 s for the test).
-    P().release.maxSeconds = 3;
     chat('?die');
     await until(() => P().releaseWin.win?.isOpen, 'ReleaseTimer.uia on the second death', 10000);
+    // Cut on the mount that shows the window (a world load remounts it): the countdown runs from the death.
     const t2 = P().release;
-    await until(() => t2.sent, 'the automatic reconstruct', 10000);
-    r.auto = t2.sent;
+    t2.maxSeconds = 3;
+    await until(() => t2.last, 'the automatic reconstruct', 10000); // the respawn heal clears `sent` quickly
+    r.auto = t2.last?.why;
     await backToMara('the timer');
     return { pass: (r.window as any).oldRespawnHidden && (r.window as any).max === 590 && (r.window as any).fraction > 0.95 && r.button === 'button' && r.auto === 'auto', ...r };
   });
