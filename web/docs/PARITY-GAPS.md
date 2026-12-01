@@ -34,19 +34,29 @@ L = several windows, long records or new install parsing.
 | 15 | **Elevator panel** | Travel | `ElevatorPanel.uia`: floor buttons cloned into a 5-row grid (1–4 columns), Previous / Next pages with their ranges, the floor display, Lobby, Mission, Cancel; `81 40 <floor>` | Done: the panel as client.dll draws it (`ui/parity/elevator-panel.ts`); the HTML list is the fallback. Mission is off (the web has no mission floor) | L | S | ready |
 | 16 | **Simulacra / constructs windows** | Abilities | `Simulacra.uia` opened by the server's `81 76` (updates `81 78`, closed by `81 77`), orders `81 7a`–`81 7c`; `HackConstructs.uia` only for a faction at war | Done: the Simulacra window (`ui/parity/simulacra.ts`): name, level, health, the lit command and stance, every button's order. HackConstructs stays unbound: the stock client offers Hack Construct only to a faction at war, and the server has no faction wars (docs/UTILITY-ABILITIES.md) | L | M | ready (Simulacra); none (constructs) |
 | 17 | **Help / CCR petition (CS Assist)** | Support | The Options tab's Support, `/ccr` and `/report` call 0x6223ce60(0), `/bug` calls it with 1. With the default cvars (UseCSAssist 1, UseRNT 1) Support / `/ccr` / `/report` open `CCRPetition_Dialog.uia`, whose only action is "Go To Support Web Page" (SOE's RightNow site, gone); CS Assist (`HELP_CS_Common.uia` + one page layout each: Instructions `HELP_CS_topics`, Knowledge Base `HELP_CS_KB`, New Ticket `HELP_CS_new_ticket`, CS Tickets `HELP_CS_tickets`, Add Comment `HELP_CS_ticket_comments`) opens for `/bug`, and for all of them with UseRNT 0: `81 b2`/`81 b7` on opening, policy `81 bd`, search `81 b9`, article `81 bb`, new ticket or bug **`81 ae`** (answer `81 af`), ticket `81 b4`, comment / Delete `81 b0` | Done: CS Assist as the stock client runs it with UseRNT 0 (`ui/parity/support-*.ts`, `net/support.ts`): every page, the one-ticket rule, the bug box, `/bug` `/ccr` `/report` (`/ccr` was wrongly crew chat). Display Help (SOE's online manual) is off | L | M | added: `81 ae` / `81 af` (tickets and bug reports), chunked `81 b0` / `81 ae` text, deleted tickets leave the list; comments still replace the ticket's text (no `81 b6`) |
+| 18 | **The Options tab's popup menu** | HUD | The Options tab (`Tabs.uia` `Tab_Button_Options`, `TOpt`) opens a popup menu built at client.dll 0x620fec00: "Options (%OPMCI)" `TOtS` (0x88000052), "World Events" `TOFT` (0x0200014c), "Radio" `RdSh` (0x4400000a, only while 0x629e757c is 0), "Support" `TOtT` (0x020000a0, CS Assist #17), "Help" `TOtH` (0x2800003c, opens the client's browser, view 0x28, at a URL the client holds), "Jackout" `TOtJ` (0xc6001a5a, 0x6214d180(1)); handled at 0x620fee9e | The tab opens the web's own HTML Options panel at once (`ui/uia/hud.ts` toggleOptions); Support, World Events and Jackout are not offered there | M | S | client-only |
+| 19 | **Web buttons over stock HUD widgets** | HUD | Native shots (`%TEMP%/mxo-compare/native` 01, 04, 06, 1024x768): the bottom-right corner is the lag meter (`LagMeter.uia`) and the Options tab (`Tabs.uia`), the chat window's Chat / Buddy buttons sit above it, nothing else | The web's Readability / Hotbars / HUD Layout buttons (`ui/readability.ts`, `ui/hotbars.ts`, `ui/layout-editor.ts`) cover the lag meter (934,741) and the Options tab (991,741) at 1024x768; "Copy chat" covers the chat's buttons; a nearby-names list sits under the target window | M | S | client-only |
+| 20 | **Target window with no target** | HUD | Native shots 01 and 04 (nothing targeted): no Target window; 06: it shows with the target (name, level chevrons, health) | Always shown, "No target" in Target_Label_Name (a web text) | M | S | client-only (the client.dll show/hide path of view `Target.uia` 0x280000b3, loaded at 0x62101ca8, still to trace before starting) |
+| 21 | **Status window's Base page art** | Character | `Status_Base.uia` (0xb2001649) has FX widgets CUIFX-0/2/3/4/5/6/7/8 (the brain, DNA strand, counters of native shot 04) and `StatusBase_CharacterRenderPlaceholder` (402,163 192x258), where the native client renders the whole character | The FX widgets are not drawn (a plain backdrop) and the placeholder shows a head portrait | M | M | client-only |
+
+Rows 18–21 come from comparing fresh web screenshots (1024x768, dev panels aside) with the native shots in
+`%TEMP%/mxo-compare/native` and from the web's remaining HTML stand-ins for client.dll windows (2026-12-01).
 
 Small text parity items, done with the nearest feature PR:
-- **Unknown slash commands.** The stock client prints "Unrecognized command." (e.g. for `/c` and `/f`; crew chat is
-  `/cc`, faction chat `/fc`). The web client prints "Unrecognized command: /c. Type /commands for the list.".
-- **`/afk`.** The server sends "You are now away." / "You are no longer away." (`ClientActionsHandler.Afk`, seen in the
-  PvpPresence native QA); the web client adds its own "You are now away from keyboard." / "You are back." on top.
+- **Unknown slash commands.** Done: a line starting with `/` that no command takes prints string 0x2e000002,
+  "Unrecognized command.  Please try again." (client.dll 0x6225a73d), as the stock client does for `/c` and `/f` (crew
+  chat is `/cc`, faction chat `/fc`). The web used to add "Type /commands for the list.".
+- **`/afk`.** Done: the stock client prints its own line, "You are now marked AFK." / "You are no longer marked AFK."
+  (0xc60027c7 / 0xc60027c8, client.dll 0x6225a1b6), sends `2a <on>`, and the server adds "You are now away." / "You are
+  no longer away." (`ClientActionsHandler.Afk`); the web printed its own invented lines instead of the client's.
+  `?e2e=parity&steps=texts`.
 
 ## By area: what works today
 
 | Area | Stock client | Web client | Gaps |
 |---|---|---|---|
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump aiming by click isn't done (CTRL+Space jumps forward) | Hyper Jump click-aim (L, M) |
-| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14) | Stock "Unrecognized command." text; the eight chat option checks |
+| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14); the stock "Unrecognized command." line | The eight chat option checks |
 | Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes, paired emotes, stances, the emote list window | Moods (#7); 46 emote rows without a resolved clip |
 | Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
@@ -92,4 +102,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 14 chat options | #1522 | merged: `?e2e=parity&steps=chatoptions` |
 | 15 elevator panel | #1525 | merged: `?e2e=parity&steps=elevator` |
 | 16 Simulacra window | #1532 | merged: `?e2e=parity&steps=simulacra` (`?pet`) |
-| 17 CS Assist | `opus/web-parity-17-help` | open: `?e2e=parity&steps=support` |
+| 17 CS Assist | #1542 | merged: `?e2e=parity&steps=support` |
+| text items | `opus/web-parity-text-items` | open: `?e2e=parity&steps=texts` |
