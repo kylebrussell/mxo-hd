@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using hds.shared;
 
 namespace hds
 {
@@ -20,11 +21,14 @@ namespace hds
             return ids;
         }
         public static int Used(WorldClient client) => Parents(client).Sum(Size);
+        private static bool Reserves(ushort parent) => AbilityCatalog.Find(parent)?.Modifiers.Any(
+            d=>d.Text("StatModInitFunc")=="BufferOverflowInit") == true;
+        /// <summary>Whether a timed effect of this parent occupies or reserves buffer, so its start or end moves the meter.</summary>
+        internal static bool Affects(ushort parent) => Size(parent) > 0 || Reserves(parent);
         public static int Reserved(WorldClient client)
         {
             int amount=TimedEffects.ForPlayer(client).Effects.Snapshot()
-                .Where(m=>m.Expires>TimeUtils.GetSimTimeSeconds() && AbilityCatalog.Find(m.Parent)?.Modifiers.Any(
-                    d=>d.Text("StatModInitFunc")=="BufferOverflowInit") == true).Sum(m=>Math.Max(0,m.Value));
+                .Where(m=>m.Expires>TimeUtils.GetSimTimeSeconds() && Reserves(m.Parent)).Sum(m=>Math.Max(0,m.Value));
             // BufferOverflowUpdate removes its own reservation, then adds min(Value, max-current).
             // Recompute on every query, which also implements BufferOverflowEvent after buff changes.
             return Math.Min(amount,Math.Max(0,Maximum(client)-Used(client)));
@@ -44,6 +48,65 @@ namespace hds
             if(stacking>0) replacing.UnionWith(ids.Where(other=>AbilityCatalog.Find(other)?.Number("Ability/StackingType")==stacking));
             int credit=ids.Where(replacing.Contains).Sum(Size);
             return cost <= Math.Max(0,Maximum(client)-Used(client)-Reserved(client))+credit;
+        }
+
+        /// <summary>
+        /// The toolbar's upgrade-buffer meter. client.dll's 80 c1 class (ctor 6213bda0, printer 62151f00 "CurVal:"
+        /// "MaxVal:") is dispatched at 6217a097 to 621d05b0, which stores CurVal on the local character (+0x17c) and
+        /// hands both to the toolbar (window 0x24, 62104200): the Toolbar_Buffer bar's maximum and value, with
+        /// ID_BUFFER's tooltip. Nothing else fills that bar. Retail sent it with the first world-entry records and on
+        /// every buffer change: AfterWhoruNeo's Evade Combat (BufferSize 1) 0/200 -> 1/200 -> 0/200, Upgrade Attacks
+        /// (22) 22/200; entilsar's Hyper Speed (25) plus Energized Attacks (8) 33/396. CurVal includes Buffer
+        /// Overflow's reservation, which tempmods.BufferOverflowUpdate adds to the buff buffer.
+        /// </summary>
+        public const ushort MeterOpcode = 0x80c1;
+
+        public static byte[] BuildMeter(int current, int maximum)
+        {
+            PacketContent pak = new PacketContent();
+            pak.AddHexBytes("80c1");
+            pak.AddUint16((ushort)Math.Clamp(current, 0, ushort.MaxValue), 1);
+            pak.AddUint16((ushort)Math.Clamp(maximum, 0, ushort.MaxValue), 1);
+            return pak.ReturnFinalPacket();
+        }
+
+        public static (int Current, int Maximum) MeterValues(WorldClient client) =>
+            (Used(client) + Reserved(client), Maximum(client));
+
+        public sealed class Meter
+        {
+            internal readonly object Sync = new object();
+            internal long Requested, Published;
+            internal bool Sent;
+            internal (int World, long Transport)? Stamp;
+            internal int Current, Maximum;
+        }
+
+        /// <summary>
+        /// Sends the meter when its values (or the presented world) changed since the last one sent. Callers are the
+        /// buffer's changes: buffs, auras, stealth states and timed effects on or off, and passive refreshes (world
+        /// entry, level, loadout). Values are computed outside the meter's own lock so no caller's lock order changes;
+        /// a later request that already published wins over an earlier one finishing late.
+        /// </summary>
+        public static void Publish(WorldClient client)
+        {
+            var owner = client?.playerData;
+            if (owner == null || client.messageQueue == null) return;
+            if (!AbilityPassives.CanPublish(client, out var stamp)) return;
+            var meter = owner.bufferMeter;
+            long request = System.Threading.Interlocked.Increment(ref meter.Requested);
+            var (current, maximum) = MeterValues(client);
+            lock (meter.Sync)
+            {
+                if (request < meter.Published) return;
+                meter.Published = request;
+                if (meter.Sent && Nullable.Equals(meter.Stamp, stamp) && meter.Current == current && meter.Maximum == maximum) return;
+                meter.Sent = true; meter.Stamp = stamp; meter.Current = current; meter.Maximum = maximum;
+                byte[] packet = BuildMeter(current, maximum);
+                if (stamp is { } expected) client.messageQueue.AddWorldBoundRpc(packet, expected.World, expected.Transport);
+                else client.messageQueue.addRpcMessage(packet);
+            }
+            Output.WriteDebugLog($"[BUFFER] char={owner.getCharID()} meter {current}/{maximum}");
         }
     }
 }

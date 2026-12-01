@@ -749,6 +749,7 @@ namespace hds
                 TimedEffects.ForPlayer(client).TrackBuff(abilityId, active.Generation,
                     TimeUtils.GetSimTimeSeconds() + buff.Seconds);
             }
+            AbilityBuffBuffer.Publish(client);
             return true;
         }
 
@@ -888,6 +889,7 @@ namespace hds
                 published=true;
             }))lease.Cancelled=true;
             if(!published){lease.Cancelled=true;return;}
+            if(shortfall)AbilityBuffBuffer.Publish(client);
             client.FlushQueue(); // Never flush/broadcast/term callbacks inside the transport or activation gates.
             if (movementReset != null && lease.ScopeCurrent && !IsActive(client, HyperSprint))
                 PvpFlag.ToWatchers(client, movementReset);
@@ -976,6 +978,8 @@ namespace hds
             {
                 Output.WriteDebugLog("[BUFF] " + abilityId + " off");
             }
+            // A replacement (ApplyCore's keepVitals removal) leaves the meter, like the vitals, to the new activation.
+            if (!keepVitals) AbilityBuffBuffer.Publish(client);
             return true;
         }
 

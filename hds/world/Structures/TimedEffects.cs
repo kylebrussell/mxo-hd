@@ -1088,6 +1088,7 @@ namespace hds
             if (AbilityHostile.ChangesVitals(added) || AbilityHostile.ChangesVitals(replaced)) AbilityBuffs.RefreshVitals(client);
             var changed = added.Concat(replaced);
             AbilityBuffs.PresentTimedMovementChange(client, changed);
+            if (changed.Any(m => AbilityBuffBuffer.Affects(m.Parent))) AbilityBuffBuffer.Publish(client);
             FlushStateUpdates(changed);
             Output.WriteDebugLog("[EFFECTS] " + effect.Ability + " on " + Name + ": " + added.Count + " tempmods");
         }
@@ -1189,6 +1190,7 @@ namespace hds
                 }
             }
             AbilityBuffs.PresentTimedMovementChange(client, ended);
+            if (ended.Exists(m => AbilityBuffBuffer.Affects(m.Parent))) AbilityBuffBuffer.Publish(client);
             FlushStateUpdates(ended);
         }
     }

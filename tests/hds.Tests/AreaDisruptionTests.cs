@@ -145,6 +145,8 @@ public class AreaDisruptionTests : IDisposable
     public void ActualEnumerationBarrierRejectsAnInvalidatedCasterSnapshot(int mutation)
     {
         var c=Actor();var t=Target(c,111,100);Exception? error=null;
+        // Loading the actor's passives shows its buffer meter (80 c1); only the landing's output matters here.
+        c.messageQueue.RPCMessagesQueue.Clear();t.messageQueue.RPCMessagesQueue.Clear();
         var worker=new Thread(()=>{try{CasterHostileArea.Land(c,Ability());}catch(Exception ex){error=ex;}});
         lock(WorldServer.mobs.SyncRoot)
         {

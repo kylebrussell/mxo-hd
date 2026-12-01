@@ -152,6 +152,7 @@ namespace hds
                 client.messageQueue.AddWorldBoundRpc(AbilityMessages.AboutAbility(onSelf, true, id, name, name, values),
                     lifetime.World, lifetime.Transport);
             }
+            AbilityBuffBuffer.Publish(client);
             client.FlushQueue();
             Output.WriteDebugLog("[AURA] " + id + " on for " + name);
             if (aura?.Text("StatModInitFunc") == "ApplyAuraEffect") Pulse(client, id,generation);
@@ -321,6 +322,7 @@ namespace hds
             if (id == CombatAuraTwo && shortfall > 0) PublishShortfall();
             if (Friendly(id) && id != Virii.DeflectVirus1Ability && id != CombatAuraTwo)
                 AbilityCooldowns.Start(client, id, TimeUtils.GetSimTimeSeconds());
+            AbilityBuffBuffer.Publish(client);
             client.FlushQueue();
             Output.WriteDebugLog("[AURA] " + id + " off for " + TimedEffects.PlayerName(client));
             return true;
