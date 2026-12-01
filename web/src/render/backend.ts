@@ -8,7 +8,7 @@ import type { Camera } from './math';
 import type { Renderer } from './renderer';
 import type { SettingsStore } from './settings';
 import type { World } from '../world/world';
-import type { WorldObjects } from '../world/objects';
+import type { WorldObjectsApi } from '../world/objects';
 import type { PlateOcclusion } from '../game/occlusion';
 
 /** CPU ms of each part of the last frame (the perf run's frameParts). */
@@ -44,7 +44,7 @@ export interface RenderBackend {
 /** The page's current world-side objects (they come and go with worlds; the backend reads them each frame). */
 export interface LocalScene {
   world(): World | undefined;
-  objects(): WorldObjects | undefined;
+  objects(): WorldObjectsApi | undefined;
   occlusion(): PlateOcclusion | undefined;
   /** Nameplate occlusion on (the page's setPlateOcclusion). */
   occlude(): boolean;

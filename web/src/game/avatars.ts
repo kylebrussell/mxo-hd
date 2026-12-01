@@ -151,7 +151,7 @@ export interface AvatarInfo {
 
 /** What the page does with an entity's character: one-shot and looping clips (combat, emotes), the model (previews). */
 export interface AvatarCharacter {
-  play(name: string, o?: Omit<PlayOptions, 'onEvent' | 'onEnd'> & { onEvent?: (e: { text: string }) => void }): Promise<boolean>;
+  play(name: string, o?: Omit<PlayOptions, 'onEvent'> & { onEvent?: (e: { text: string }) => void }): Promise<boolean>;
   stopClip(): void;
   readonly model?: CharacterModel;
 }

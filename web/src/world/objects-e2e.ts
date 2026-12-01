@@ -10,13 +10,13 @@
  *      server closes it (closing, closed) and deletes it about 26 s after the open.
  */
 import { NavWorld, POSITION_ABOVE_FLOOR, floorAt } from './nav';
-import { PASSABLE, doorStateName, staticUseRecord, type StaticObject, type WorldObjects } from './objects';
+import { PASSABLE, doorStateName, staticUseRecord, type StaticObject, type WorldObjectsApi } from './objects';
 
 type V3 = [number, number, number];
 
 export interface IndoorContext {
   nav: NavWorld;
-  objects: WorldObjects;
+  objects: WorldObjectsApi;
   feet(): V3;
   /** Teleport (the next position update carries it). */
   setFeet(p: V3): void;

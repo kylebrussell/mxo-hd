@@ -16,6 +16,7 @@ import type { WorldStats } from '../world/world';
 import type { FrameReport, FromWorker, ToWorker, WorldOpen } from './worker-protocol';
 import type { AssetStore } from '../assets';
 import { AvatarsRemote } from '../game/avatars-remote';
+import { ObjectsRemote, PropsRemote } from '../world/objects-remote';
 
 const EMPTY_STATS: WorldStats = {
   sectors: 0, resident: { ext: [0, 0, 0], int: 0, slod: 0 }, pending: 1, queued: 0, running: 0, triangles: 0, drawCalls: 0,
@@ -87,6 +88,8 @@ export class WorkerBackend implements RenderBackend {
   private readyP: Promise<void>;
   /** Step 3a: the page's handle on the avatars the worker draws. */
   private remote: AvatarsRemote | null = null;
+  /** Step 3b: the page's index of the doors, booths and props the worker draws. */
+  private objectsRemote: ObjectsRemote | null = null;
 
   /** @internal (tests): a backend over any worker-like port and size source */
   static attach(worker: Pick<Worker, 'postMessage' | 'onmessage' | 'onerror'>, sizer: Pick<CanvasSizer, 'peek' | 'maxPixels'>, settings: SettingsStore): WorkerBackend {
@@ -138,7 +141,7 @@ export class WorkerBackend implements RenderBackend {
       case 'worldFailed': this.worlds.get(m.id)?.opened(false, m.error); return;
       case 'readyDone': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.({ ok: m.ok, readyTrace: m.readyTrace }); return; }
       case 'idleDone': case 'reply': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.(undefined); return; }
-      case 'avatarFacts': case 'avatarPlayed': case 'avatarEvent': this.remote?.receive(m); return;
+      case 'avatarFacts': case 'avatarPlayed': case 'avatarEvent': case 'avatarClipEnd': this.remote?.receive(m); return;
       case 'log': this.onLog(m.text); return;
       case 'error': this.onLog(`render worker: ${m.error}`); if (m.fatal) fail(new Error(m.error)); return;
       case 'frame': {
@@ -148,6 +151,7 @@ export class WorkerBackend implements RenderBackend {
         this.chain.stats = { ...r.chain, passes: r.passes }; this.chain.sampleCount = r.sampleCount;
         if (r.world) this.worlds.get(r.world.id)?.proxy.apply(r.world);
         if (r.avatars) this.remote?.report(r.avatars);
+        if (r.objects) this.objectsRemote?.report(r.objects);
         this.onPresented?.(r);
         this.inFlight = false;
         if (this.pending) { const p = this.pending; this.pending = null; this.inFlight = true; this.post(p); }
@@ -182,6 +186,18 @@ export class WorkerBackend implements RenderBackend {
       () => this.call<void>((rid) => ({ type: 'avatarsSettled', rid })));
     this.remote = r;
     return r;
+  }
+
+  /**
+   * Step 3b: doors, booths and props, drawn in the worker; the page keeps the index (statics, views, door states, the
+   * nav gate) and the props' picks and use handlers. A new call replaces the previous layers.
+   */
+  objects(store: AssetStore): { objects: ObjectsRemote; props: PropsRemote } {
+    this.post({ type: 'objectsInit' });
+    const objects = new ObjectsRemote(store, (ops) => this.post({ type: 'objects', ops }));
+    const props = new PropsRemote(objects);
+    this.objectsRemote = objects;
+    return { objects, props };
   }
 
   /** The asset workers' hold (docs/PERF.md "Laptop load"): only jobs below this priority start. */

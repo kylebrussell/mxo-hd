@@ -17,6 +17,10 @@ import { cameraMatrices } from './post/frame';
 import { MarkerRenderer } from './markers';
 import { Avatars } from '../game/avatars';
 import { applyAvatarOps, type AvatarBatch } from '../game/avatars-remote';
+import { WorldObjects } from '../world/objects';
+import { WorldProps } from '../world/props';
+import { applyObjectOps, type ObjectOp } from '../world/objects-remote';
+import type { Entity } from '../game/entities';
 import { MxoWasm } from '../wasm';
 import type { CameraState, FromWorker, FrameReport, ToWorker } from './worker-protocol';
 
@@ -35,6 +39,12 @@ let av: { a: Avatars; m: MarkerRenderer; lastAt: number } | undefined;
 let avMarkers: MarkerRenderer | undefined;
 const avPending: AvatarBatch[] = [];
 let wasm: Promise<MxoWasm | null> | undefined;
+/** Step 3b: doors and booths (WorldObjects) and props (WorldProps), fed by the page's index; batches before them wait. */
+let ob: { objects: WorldObjects; props: WorldProps; entities: Map<number, Entity>; failures: number; propsVersion: number } | undefined;
+const obPending: ObjectOp[][] = [];
+/** The last frame's start (the frame time the avatars and doors animate by). */
+let lastFrameAt = 0;
+const decoder = async () => (renderer!.supportsBC ? null : await (wasm ??= MxoWasm.load().catch(() => null)));
 /**
  * docs/RENDER-WORKER.md "Measuring": the laptop model for this thread. CDP's CPU throttling reaches pages only ("only
  * supported for pages, not workers"), so `&workerslow=N` makes each frame take N times its CPU time here by waiting
@@ -120,7 +130,7 @@ async function handle(m: ToWorker): Promise<void> {
       if (!renderer || !install) throw new Error('avatarsInit before init / install');
       if (av) { renderer.drawables.delete(av.a); av.a.clear(); }
       if (!avMarkers) { avMarkers = new MarkerRenderer(renderer.device, renderer.colorFormat); renderer.drawables.add(avMarkers); }
-      const w = renderer.supportsBC ? null : await (wasm ??= MxoWasm.load().catch(() => null));
+      const w = await decoder();
       const a = new Avatars(renderer.device, renderer.colorFormat, install.store, avMarkers, {
         decodeBC: w ? (f, d, x, y) => w.decodeBC(f, d, x, y) : undefined, impostors: () => settings.settings.impostors,
       });
@@ -134,6 +144,23 @@ async function handle(m: ToWorker): Promise<void> {
     }
     case 'avatars': if (av) applyAvatars(m); else avPending.push(m); return;
     case 'avatarsSettled': await av?.a.settled(); post({ type: 'reply', rid: m.rid }); return;
+    case 'objectsInit': {
+      if (!renderer || !install) throw new Error('objectsInit before init / install');
+      if (ob) { renderer.drawables.delete(ob.objects); renderer.removeDrawable(ob.props); ob.props.dispose(); ob.objects.clear(); }
+      const w = await decoder();
+      const decodeBC = w ? (f: 1 | 2 | 3, d: Uint8Array, x: number, y: number) => w.decodeBC(f, d, x, y) : undefined;
+      const objects = new WorldObjects(renderer.device, renderer.colorFormat, install.store, { decodeBC });
+      // the page's index logs the views' states; here only what goes wrong with drawing
+      objects.log = (s) => { if (/fail|no gameobjects|unreadable/.test(s)) log(s); };
+      const props = new WorldProps(renderer.device, renderer.colorFormat, install.store, objects, { settings, decodeBC });
+      props.log = log;
+      renderer.drawables.add(objects);
+      renderer.addDrawable(props);
+      ob = { objects, props, entities: new Map(), failures: 0, propsVersion: -1 };
+      for (const ops of obPending.splice(0)) applyObjectOps(ob, ops);
+      return;
+    }
+    case 'objects': if (ob) applyObjectOps(ob, m.ops); else obPending.push(m.ops); return;
   }
 }
 
@@ -155,12 +182,12 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
   const t0 = performance.now();
   world?.w.update(cam.pos);
   const ta = performance.now();
+  const dt = lastFrameAt ? Math.min(0.25, (t0 - lastFrameAt) / 1000) : 0;
+  lastFrameAt = t0;
+  // step 3b: which doors and booths are drawn, their clips from the views' states
+  ob?.objects.update(dt, cam.pos);
   // step 3a: the avatars' speeds, animation LOD and poses for this frame (the page placed them)
-  if (av) {
-    const dt = av.lastAt ? Math.min(0.25, (t0 - av.lastAt) / 1000) : 0;
-    av.lastAt = t0;
-    av.a.update(dt, cam.pos, cameraMatrices(cam, canvas.width, canvas.height, settings.settings.fovDeg, 10).viewProj);
-  }
+  if (av) av.a.update(dt, cam.pos, cameraMatrices(cam, canvas.width, canvas.height, settings.settings.fovDeg, 10).viewProj);
   const t1 = performance.now();
   const st = renderer.render({ pos: [cam.pos[0], cam.pos[1], cam.pos[2]], yaw: cam.yaw, pitch: cam.pitch }, canvas);
   let t2 = performance.now();
@@ -177,6 +204,16 @@ function frame(seq: number, cam: CameraState, sentAt: number): void {
     if (world) report.world = { id: world.id, stats: world.w.stats(), readyTrace: world.w.readyTrace, night: !!world.w.sky?.night };
     if (av) report.avatars = { stats: av.a.stats, live: av.a.live() };
   }
+  // what the doors and props layers drew, every 8th frame (the page's index answers info(), the props' checks)
+  if (ob && reportEvery % 8 === 0) {
+    const o = ob.objects, p = ob.props;
+    report.objects = {
+      drawn: o.stats.drawn, shown: o.drawnStates(),
+      ...(o.failures.size !== ob.failures ? { failures: [...o.failures] } : {}),
+      props: { stats: p.stats(), ...(p.version !== ob.propsVersion ? { shown: p.shownStates() } : {}) },
+    };
+    ob.failures = o.failures.size; ob.propsVersion = p.version;
+  }
   post({ type: 'frame', report });
 }
 
@@ -185,6 +222,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   // frames don't wait behind a slow message (a world opening); everything else keeps its order
   if (m.type === 'frame' && renderer) { try { frame(m.seq, m.cam, m.sentAt); } catch (err) { post({ type: 'error', error: (err as Error).message, fatal: false }); } return; }
   // the avatars' calls and placements apply on arrival too (in order; before the avatars exist they wait for them)
+  if (m.type === 'objects') { try { if (ob) applyObjectOps(ob, m.ops); else obPending.push(m.ops); } catch (err) { post({ type: 'error', error: 'objects: ' + (err as Error).message, fatal: false }); } return; }
   if (m.type === 'avatars') { try { if (av) applyAvatars(m); else avPending.push(m); } catch (err) { post({ type: 'error', error: 'avatars: ' + (err as Error).message, fatal: false }); } return; }
   chain = chain.then(() => handle(m)).catch((err) => post({ type: 'error', error: `${m.type}: ${(err as Error).message}`, fatal: m.type === 'init' }));
 };
