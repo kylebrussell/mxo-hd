@@ -584,6 +584,13 @@ namespace hds
                     NpcLootTally.Run(Store.currentClient, corpses, level);
                 }
 
+                if (command.Equals("?lootitems") && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
+                {
+                    // Dev command: ?lootitems <goid> [goid ...] puts these plain items (up to eight) into the open corpse
+                    // window, re-presented the ordinary way, so Take All's loot lines can be checked (docs/LOOT-ANNOUNCEMENTS.md).
+                    NpcLootTally.LoadItems(Store.currentClient, commands.Skip(1));
+                }
+
                 if (command.Equals("?iteminfo") && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
                 {
                     // Dev command: ?iteminfo [bag slot] prints the stored descriptor of that slot, or of every bag item

@@ -170,9 +170,10 @@ public static partial class Scenarios
         ViewCreation function = await player.WaitForViewNamedAsync("Override Function", TimeSpan.FromSeconds(15));
         await DefeatMissionNpc(player, function);
         player.SendRpc("81 1f");
-        await player.WaitForTextAsync("Your inventory is full.");
         RpcRecord reply = await player.WaitForRpcAsync("81 20");
-        Check.Equal(48150u, BitConverter.ToUInt32(reply.Bytes, 18), "The loot reply retains Function Data");
+        Check.Equal((ushort)0, BitConverter.ToUInt16(reply.Bytes, 12), "The loot reply takes nothing, so Function Data stays in the window");
+        // docs/LOOT-ANNOUNCEMENTS.md: the client words this as "...did not have room in your inventory."
+        await player.WaitForRpcAsync("81 8a 16 bc 00 00 00");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={player.CharId} AND slot=0"),
             "No world drop is written into slot zero");
         await FreeLastBagSlot(player);

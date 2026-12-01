@@ -694,6 +694,9 @@ namespace hds
                     (claimed, empty) =>
                     {
                         client.messageQueue.addRpcMessage(ServerPackets.BuildLootAccepted(claimed));
+                        // Retail answered every taken mission row (instance 0x82) with "You received" too.
+                        foreach (var row in claimed)
+                            client.messageQueue.addRpcMessage(ServerPackets.BuildLootReceived(client.playerData.getCharID(), row.Item));
                         if (empty) client.messageQueue.addRpcMessage(ServerPackets.BuildLootClosed());
                     },
                     () => ObjectStates.ShowOpened(client, state.entity, state.goid),

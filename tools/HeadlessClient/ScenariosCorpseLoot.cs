@@ -227,6 +227,8 @@ public static partial class Scenarios
         player.SendRpc("81 1f");
         RpcRecord full = await player.WaitForRpcAsync("81 20");
         Check.Equal((ushort)0, BitConverter.ToUInt16(full.Bytes, 12), "Full bag acknowledges no claimed identities");
+        // docs/LOOT-ANNOUNCEMENTS.md: the revolver left behind gets a solo 81 8a, worded by the client.
+        await player.WaitForRpcAsync("81 8a 05 0a 00 00 00");
         Check.Equal(0, player.Received("80 a0 18 06 00 01").Count, "The tutorial loot goal waits for its items");
 
         await FreeLastBagSlot(player);
@@ -237,6 +239,7 @@ public static partial class Scenarios
         RpcRecord partial = await player.WaitForRpcAsync("81 20");
         Check.Equal((ushort)1, BitConverter.ToUInt16(partial.Bytes, 12), "The successfully claimed revolver is removed from the loot UI");
         Check.Equal(2565u, BitConverter.ToUInt32(partial.Bytes, 18), "Partial acknowledgement identifies the revolver, not the unclaimed letter");
+        await player.WaitForRpcAsync("81 89 " + WireFormat.ToHex(BitConverter.GetBytes(player.CharId)) + " 05 0a 00 00");
         Check.Equal(0, player.Received("80 a0 18 06 00 01").Count, "A partial claim keeps the tutorial loot goal open");
 
         player.SendRpc("5d 5f 00 01 01");

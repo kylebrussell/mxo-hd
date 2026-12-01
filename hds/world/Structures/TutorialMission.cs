@@ -882,9 +882,13 @@ namespace hds
             {
                 if (wardrobeOpen && !done.Contains(LOOT_GOAL))
                 {
-                    GiveItem(1258, false);
-                    GiveItem(905, false);
-                    GiveItem(DoorKey, true);
+                    // Retail tutorial capture (luizoe Unknown.log 17:23:54): each 5e is followed by its "You received"
+                    // 81 89, then the 81 20 (docs/LOOT-ANNOUNCEMENTS.md).
+                    foreach ((UInt32 item, bool keyed) in new[] { (1258u, false), (905u, false), (DoorKey, true) })
+                    {
+                        GiveItem(item, keyed);
+                        client.messageQueue.addRpcMessage(ServerPackets.BuildLootReceived(client.playerData.getCharID(), item));
+                    }
                     wardrobeOpen = false;
                     CompleteGoal(LOOT_GOAL);
                     new ServerPackets().SendLootAccepted(client);

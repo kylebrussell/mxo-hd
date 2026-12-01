@@ -22,7 +22,7 @@ Items flagged `InvItem/Singleton` in the GOB can be held only once. There are 61
 |---|---|
 | Vendor purchase | `0x80000088` |
 | Vendor buyback | `0x80000088` |
-| Corpse loot Take All | The singleton stays in the corpse; `0x80000088` |
+| Corpse loot Take All | The singleton stays in the corpse; `81 8a`, which the client words as `0x80000085` ("You would have received %s but you have one and it is a singleton.", [LOOT-ANNOUNCEMENTS.md](LOOT-ANNOUNCEMENTS.md)) |
 | Generic item add (`?additem`, mission loot, crafting results, data-mining tools) | `0x80000088` |
 | Secure trade, when the receiver already holds an offered singleton | `0x80000087` |
 | Collector exchange (a Singleton reward counts as unique) | `0x80000089` |
