@@ -84,7 +84,7 @@ var rows = AbilityCatalog.All.Values.OrderBy(e => e.Id).Select(e =>
     return new
     {
         id = e.Id, cost = HealthBoostPills.Handles(e.Id) ? 0 : AbilityCosts.Cost(e.Id), cost_source = HealthBoostPills.Handles(e.Id) ? "owned item path" : CraftingSession.Handles(e.Id) ? "stored tool/UI session" : AbilityCosts.Retail.ContainsKey(e.Id) ? "capture" :
-            e.Has("Ability/AbilityInnerStrengthCost") ? "stored" : "fallback",
+            e.Has("Ability/AbilityInnerStrengthCost") ? "stored" : "zero-filled",
         cooldown = cooldown ? new { cd.Seconds, cd.Group, cd.GroupSeconds } : null,
         buff_buffer = e.Modifiers.Any(m => m.Text("StatModInitFunc") == "BufferOverflowInit"),
         health_callback = AbilityHealthCallbacks.Describe(e.Id),

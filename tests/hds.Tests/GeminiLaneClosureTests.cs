@@ -186,8 +186,9 @@ public class GeminiLaneClosureTests
     [Fact]
     public void HolyWater547And1023ResolveExactUninfectedAndInfectedPlayerDamage()
     {
-        Assert.Equal(20, AbilityCosts.Cost(CombatSpecials.HolyWater));
-        Assert.Equal(20, AbilityCosts.Cost(CombatSpecials.HolyWaterPlus));
+        // No stored IS-cost field: the native getter zero-fills it (docs/ABILITY-ZERO-FILLED-COSTS.md).
+        Assert.Equal(0, AbilityCosts.Cost(CombatSpecials.HolyWater));
+        Assert.Equal(0, AbilityCosts.Cost(CombatSpecials.HolyWaterPlus));
 
         var caster = Client(Array.Empty<ushort>(), level: 19, selectSpy: false);
         var target = Client(Array.Empty<ushort>(), level: 19, selectSpy: false);

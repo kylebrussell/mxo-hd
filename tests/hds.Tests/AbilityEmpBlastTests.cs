@@ -27,8 +27,7 @@ public class AbilityEmpBlastTests
         Assert.False(AbilityCatalog.Find(AbilityEmpBlast.Ability)!.Has("Ability/AbilityInnerStrengthCost"));
         Assert.Equal(0, AbilityCosts.Cost(AbilityEmpBlast.Ability));
         Assert.Equal(0, AbilityCosts.Cost((ushort)(AbilityEmpBlast.Ability + 4096)));
-        // Other unstored rows keep the reviewed-per-row fallback for now.
-        Assert.Equal(AbilityCosts.Default, AbilityCosts.Cost(CombatSpecials.HolyWater));
+        Assert.True(AbilityCosts.ZeroFilled(AbilityEmpBlast.Ability));
     }
     [Fact] public void ShippedContractRemainsDistinctFromMarker()
     {

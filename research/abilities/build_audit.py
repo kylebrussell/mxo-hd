@@ -224,6 +224,10 @@ PASSIVE_LIMITS = {
 }
 
 
+# Usable rows whose stored record ends before the IS-cost field (ABILITY-ZERO-FILLED-COSTS.md).
+ZERO_FILLED_USABLE = {9, 14, 15, 16, 17, 44, 101, 129, 132, 133, 142, 147, 156, 158, 186, 207, 208, 276, 277, 297, 363, 507,
+                      512, 547, 872, 969, 1008, 1022, 1023, 1024, 1025, 1111, 1112, 1114, 1137, 1180, 1181, 1182}
+
 # Retail-unusable templates and their sourced access answers (ABILITY-RETIRED-ACCESS.md).
 EVIDENCE = '[evidence](ABILITY-RETIRED-ACCESS.md)'
 RETIRED_ACCESS = {
@@ -322,7 +326,11 @@ def server(i):
         parts.append(UTILITY_NOTES[i])
     if r.get('multifighting'):
         parts.append(r['multifighting'])
-    if r['cost_source'] != 'fallback':
+    if r['cost_source'] == 'zero-filled':
+        # Unstored cost field, zero-filled by the native getter; named only on rows a player can use.
+        if i in ZERO_FILLED_USABLE and i != 1025:
+            parts.append('IS 0 (unstored, zero-filled; [evidence](ABILITY-ZERO-FILLED-COSTS.md))')
+    elif r['cost_source'] != 'fallback':
         parts.append(f"IS {r['cost']} ({r['cost_source']})")
     if r['cooldown']:
         cd = r['cooldown']

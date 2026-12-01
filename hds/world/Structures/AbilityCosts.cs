@@ -9,11 +9,13 @@ namespace hds
     /// <c>80 b9 &lt;ability&gt;</c>, taking the value most uses agree on (regeneration ticks of 1-6 a second can
     /// hide a point or two in single samples). E.g. Overclock/Avoidance, abilities_useoverclocked: IS 231 after
     /// the cast; entilsar lastday2 and the abilitychangecoder log: 20 every time. Abilities not in the table cost
-    /// <see cref="Default"/>.
+    /// their stored AbilityInnerStrengthCost. A template whose stored record ends before that field costs 0: the native
+    /// loader (6231bad0) reads only the stored bytes and the getter (622ffce0) zero-fills the rest
+    /// (docs/ABILITY-ZERO-FILLED-COSTS.md). Only an id with no template at all costs <see cref="Default"/>.
     /// </summary>
     public static class AbilityCosts
     {
-        /// <summary>Cost of abilities without a retail measurement (the old flat cost).</summary>
+        /// <summary>Cost of an id with no catalog template (the old flat cost).</summary>
         public const UInt16 Default = 20;
 
         /// <summary>Ability id (abilityIDs.csv) to its retail Inner Strength cost.</summary>
@@ -86,10 +88,13 @@ namespace hds
             return (UInt16)Math.Clamp(cost - AbilityStats.PercentDelta(cost, AbilityStats.Influence(client, 117)), 0, UInt16.MaxValue);
         }
 
-        /// <summary>Templates whose stored record ends before the IS-cost field. The native loader (6231bad0) reads only
-        /// the stored bytes and the getter (622ffce0) zero-fills the rest, so stock costs nothing (docs/ABILITY-EMP-BLAST.md).
-        /// Other unstored rows keep <see cref="Default"/> until each is reviewed.</summary>
-        public static readonly HashSet<UInt16> ZeroFilled = new HashSet<UInt16> { AbilityEmpBlast.Ability };
+        /// <summary>True when the template's stored record ends before the IS-cost field, which the native getter
+        /// zero-fills.</summary>
+        public static bool ZeroFilled(UInt16 abilityId)
+        {
+            var entry = AbilityCatalog.Find(AbilityCatalog.Canonical(abilityId));
+            return entry != null && !entry.Has("Ability/AbilityInnerStrengthCost");
+        }
 
         public static UInt16 Cost(UInt16 abilityId)
         {
@@ -97,10 +102,10 @@ namespace hds
             // CompileActivate is a tool/UI session with no stored IS-cost field, not a generic cast.
             if (CraftingSession.Handles(canonical)) return 0;
             if (Retail.TryGetValue(canonical, out UInt16 cost)) return cost;
-            if (ZeroFilled.Contains(canonical)) return 0;
             var entry = AbilityCatalog.Find(canonical);
-            return entry != null && entry.Has("Ability/AbilityInnerStrengthCost")
-                ? (UInt16)Math.Clamp(entry.Number("Ability/AbilityInnerStrengthCost"), 0, UInt16.MaxValue) : Default;
+            if (entry == null) return Default;
+            return entry.Has("Ability/AbilityInnerStrengthCost")
+                ? (UInt16)Math.Clamp(entry.Number("Ability/AbilityInnerStrengthCost"), 0, UInt16.MaxValue) : (UInt16)0;
         }
     }
 }
