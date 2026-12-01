@@ -26,7 +26,7 @@ export interface CommandHost {
   /** The last player who sent you a tell (for /r). */
   lastTeller(): string | null;
   emote(id: number, paired: boolean): void;
-  open(win: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade'): void;
+  open(win: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade' | 'mail'): void;
   trade(): void;
   afk: { on: boolean };
   jackOut?(): void;
@@ -116,6 +116,7 @@ export const COMMANDS: Command[] = [
     h.chat(`rolls ${1 + Math.floor(Math.random() * n)} (1-${n})`, G.CHANNEL.area);
   } },
   // ---- windows (web additions, the client opened these from its menus)
+  { ids: [0x02000191], words: ['mail'], help: 'your mail (Phone > Email)', run: (_a, h) => h.open('mail') },
   { ids: [], words: ['crewwindow'], help: 'the crew window', run: (_a, h) => h.open('crew') },
   { ids: [], words: ['factionwindow'], help: 'the faction window', run: (_a, h) => h.open('faction') },
   { ids: [], words: ['teamwindow'], help: 'the team management window', run: (_a, h) => h.open('team') },

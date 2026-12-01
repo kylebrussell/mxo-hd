@@ -9,6 +9,10 @@
  *            ?gotopos beside her, E (80 c8 <id> 01 00) opens collector.uia (81 15/13/14); Close (81 17 00…); E again,
  *            Accept (81 16): the server takes the ten and gives her Surveillance (5f, 5e), 81 17 … 01 shows the closing
  *            text; E once more (nothing to give: Accept disabled) and walk out of range: the client closes it.
+ *   mail   — ?mailbot sends a mail with a Code Bit 1 ("You have new mail from MailBot."); /mail opens the inbox (81 ea);
+ *            open it (81 f0 → 81 f3), Take All (81 fc → 81 fd, the Code Bit in the bag); Reply with a long body (81 ab /
+ *            81 ac before 81 e5) and the Code Bit attached ("Mail sent successfully.", 5f); MailBot's answer carries
+ *            both back; Delete (81 f4 4), close (81 f6 4 5, 1 2) and open again: the deleted one is gone.
  */
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
@@ -187,6 +191,77 @@ export async function parityE2e(o: ParityE2eOptions) {
       pass: !!r.closed && ex.functionData === Math.max(fd0, 10) - 10 && ex.surveillance === surveillance0 + 1 && !!ex.closing && r.emptyAcceptDisabled === true && r.outOfRange === true && (r.open as any).acceptEnabled === true,
       ...r,
     };
+  });
+
+  // ---------------------------------------------------------------- email
+  await step('mail', async () => {
+    const CODE_BIT = 7332, SUBJECT = `Web mail ${Math.floor(Date.now() / 1000) % 100000}`;
+    const P = () => o.parity()!, m = P().mail, W = () => P().mailWin;
+    const st = hud.state, r: Record<string, unknown> = {};
+    const bagHas = (goid: number) => [...st.inventory.values()].some((i) => i.goid === goid && i.slot >= 1 && i.slot <= 96);
+    const lineAfter = (t: number, re: RegExp, what: string, ms = 10000) => until(() => st.chat.find((c) => c.at >= t && re.test(c.line.text))?.line.text, what, ms);
+    const inboxNode = (n: string) => W().inbox?.node(n)?.el, composeNode = (n: string) => W().compose?.node(n);
+    const row = (subject: string) => [...(inboxNode('MAIL_yourmail_list')?.querySelectorAll<HTMLElement>('.mxo-mail-row') ?? [])].find((e) => e.children[2]?.textContent === subject); // the Subject column
+    const openMessage = async (subject: string) => {
+      const el = await until(() => row(subject), `the inbox row "${subject}"`);
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      return until(() => (m.message?.subject === subject ? m.message : null), `the message "${subject}" (81 f3)`);
+    };
+
+    // 1. A mail arrives.
+    let t = performance.now();
+    chat(`?mailbot ${SUBJECT}`);
+    r.notice = await lineAfter(t, /^You have new mail from MailBot\.$/, 'the new-mail line (81 ed, Notification)');
+    // 2. /mail: the inbox.
+    chat('/mail');
+    await until(() => W().isOpen && W().mode === 'inbox' && row(SUBJECT), 'the inbox with the new mail (81 ea → 81 ed)');
+    r.usage = inboxNode('MAIL_Label-Usage')?.textContent;
+    // 3. Read it and take the Code Bit.
+    const first = await openMessage(SUBJECT);
+    r.read = { body: inboxNode('MAIL_message_text')?.textContent?.slice(0, 60), attachments: inboxNode('MAIL_attachments_list')?.textContent?.trim(), items: first.items.length };
+    const hadCodeBit = bagHas(CODE_BIT);
+    t = performance.now();
+    clickWidget(inboxNode('MAIL_Button-takeall_yourmail'), 'Take All');
+    r.taken = await lineAfter(t, /^Attachments retrieved successfully\.$/, 'the claim (81 fd)');
+    await until(() => bagHas(CODE_BIT) && m.message?.items.length === 0, 'the Code Bit in the bag and the attachments gone (5e, 81 f3)');
+    // 4. Reply, long, with the Code Bit attached.
+    clickWidget(inboxNode('MAIL_Button-reply_yourmail'), 'Reply');
+    await until(() => W().mode === 'compose' && W().compose && !W().compose!.el.classList.contains('uia-hidden'), 'the compose window');
+    const to = (composeNode('MAIL_new_msg_to_input')?.input as HTMLInputElement).value, subject = (composeNode('MAIL_new_msg_subject_input')?.input as HTMLInputElement).value;
+    const body = composeNode('MAIL_message_input')!.el.querySelector('textarea')!;
+    const LONG = 'LONG MAIL START ' + 'The web client writes back. '.repeat(16) + 'LONG MAIL END';
+    body.value = LONG + body.value;
+    const codeRow = await until(() => [...(composeNode('MAIL_attachments_list')?.el.querySelectorAll<HTMLElement>('.s8-row') ?? [])].find((e) => /Code Bit/.test(e.textContent ?? '')), 'the Code Bit in the attachment picker');
+    codeRow.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await until(() => W().attached.length === 1, 'the Code Bit attached');
+    t = performance.now();
+    clickWidget(composeNode('MAIL_Button-send_newmsg')?.el, 'Send');
+    r.sent = await lineAfter(t, /^Mail sent successfully\.$/, 'the send result (81 e6)');
+    await until(() => !bagHas(CODE_BIT) && W().mode === 'inbox', 'the Code Bit gone from the bag (5f) and the inbox back');
+    r.reply = { to, subject, hadCodeBit, bodyBytes: new TextEncoder().encode(LONG).length };
+    // 5. MailBot answers with both.
+    const answer = `RE: ${subject}`;
+    await lineAfter(t, /^You have new mail from MailBot\.$/, "MailBot's answer");
+    const back = await openMessage(answer);
+    r.answer = { hasLong: back.body.includes('LONG MAIL START') && back.body.includes('LONG MAIL END'), items: back.items.map((i) => i.classData) };
+    t = performance.now();
+    clickWidget(inboxNode('MAIL_Button-takeall_yourmail'), 'Take All');
+    await lineAfter(t, /^Attachments retrieved successfully\.$/, 'the second claim');
+    await until(() => bagHas(CODE_BIT), 'the Code Bit back in the bag');
+    // 6. Delete the first, close, open again.
+    await openMessage(SUBJECT);
+    clickWidget(inboxNode('MAIL_Button-delete_yourmail'), 'Delete');
+    await until(() => /Deleted/.test(row(SUBJECT)?.textContent ?? '') && /Undelete/.test(inboxNode('MAIL_Button-delete_yourmail')?.textContent ?? ''), 'the row deleted (81 f4 4)');
+    clickWidget(inboxNode('MAIL_Button-close_yourmail'), 'Close');
+    await until(() => !W().isOpen, 'the inbox closed (81 f6)');
+    await sleep(500);
+    chat('/mail');
+    await until(() => W().isOpen && row(answer), 'the inbox again');
+    await sleep(800);
+    r.deletedGone = !row(SUBJECT);
+    clickWidget(inboxNode('MAIL_Button-close_yourmail'), 'Close');
+    const a = r.answer as { hasLong: boolean; items: number[] };
+    return { pass: to === 'MailBot' && subject === `RE: ${SUBJECT}` && a.hasLong && a.items.includes(CODE_BIT) && r.deletedGone === true && (r.read as any).items === 1, ...r };
   });
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
