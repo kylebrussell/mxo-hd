@@ -18,6 +18,8 @@
 import { h } from '../dom';
 import type { UiaLayout } from '../../formats/uia';
 import { UiaView } from './render';
+import { MarkerCanvas, systemLabel, type MarkerDraw } from './marker-canvas';
+import { uiScale } from '../prefs';
 import { registerUiaModule, type UiaModuleHost, type UiaModuleInstance } from './modules';
 import { missionsOf, type MissionState, type MissionNpc, type ObjectiveRow, type MissionEvent } from '../../game/missions';
 import { ORGS, type Contact } from '../../game/contacts';
@@ -428,17 +430,34 @@ function build(host: UiaModuleHost): UiaModuleInstance {
 
   // ---------------------------------------------------------------- world markers (waypoints, mission NPCs)
   const markers = new Map<string, HTMLElement>();
+  // docs/PERF.md "HUD round 4": drawn into one canvas (marker-canvas.ts); `?msnmarkers=dom` keeps the DOM markers
+  const markerCanvas = new MarkerCanvas((text, color, k) => (host.txt(text, color, 1).querySelector('canvas') as HTMLCanvasElement | null) ?? systemLabel(text, color, k));
+  const markerDraws: MarkerDraw[] = [];
   function renderMarkers() {
     const w = ms.world;
     const a = ms.active;
     // docs/PERF.md "HUD round 3": every frame, so nothing is allocated while there's no mission and no marker
-    if (!markers.size && !(a && w)) return;
+    if (!markers.size && !markerDraws.length && !(a && w)) return;
     const want = new Map<string, { pos: V3; label: string; npc: boolean }>();
     const f = core.game.position();
     if (a && w) {
       for (const [i, wp] of a.waypoints) want.set('w' + i, { pos: wp.pos, label: S(STR.meters, Math.round(metres(wp.pos, f))) ?? '', npc: false });
       for (const o of ms.openObjectives()) { const n = ms.npcFor(o); if (n?.pos) want.set('n' + n.view, { pos: n.pos, label: `${n.name} ${Math.round(metres(n.pos, f))} m`, npc: true }); }
     }
+    if (!markerCanvas.domMode) {
+      for (const el of markers.values()) el.remove();
+      markers.clear();
+      markerDraws.length = 0;
+      const vp = w?.viewProj(), size = w?.size();
+      if (vp && size) for (const [k, m] of want) {
+        const p = project(vp, [m.pos[0], m.pos[1] + (m.npc ? 120 : 60), m.pos[2]], size.w, size.h);
+        if (p) markerDraws.push({ key: k, x: p[0], y: p[1], label: m.label, npc: m.npc });
+      }
+      markerCanvas.show(markerDraws, size?.w ?? innerWidth, size?.h ?? innerHeight, uiScale());
+      return;
+    }
+    markerCanvas.clear();
+    markerDraws.length = 0;
     for (const [k, el] of markers) if (!want.has(k)) { el.remove(); markers.delete(k); }
     if (!w) return;
     const vp = w.viewProj(), size = w.size();
@@ -501,6 +520,8 @@ function build(host: UiaModuleHost): UiaModuleInstance {
 
   // For e2e and other modules: the window's controls.
   const api = {
+    /** The mission state (checks and the perf harness's synthetic markers) and the markers' canvas (A/B switch). */
+    state: ms, markers: markerCanvas,
     open: () => toggle(true), close: () => toggle(false), page: () => (ms.active ? 'status' : page),
     pickContact(id: number) { selContact = ms.contactList().find((c) => c.id === id) ?? null; render(); return !!selContact; },
     call: () => callSelected(),
@@ -518,7 +539,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   return {
     windows: { missions: { ids: ['missionContact', 'missionSelect', 'missionMoreInfo', 'missionStatus'], render, toggle } },
     render, tick,
-    close() { for (const f of cleanups) f(); cancelAnimationFrame(raf); for (const el of markers.values()) el.remove(); markers.clear(); if (ms.ui === api) ms.ui = null; },
+    close() { for (const f of cleanups) f(); cancelAnimationFrame(raf); for (const el of markers.values()) el.remove(); markers.clear(); markerCanvas.clear(); if (ms.ui === api) ms.ui = null; },
   };
 }
 

@@ -2085,3 +2085,34 @@ high; machine 47–97% loaded):
 - Tests: the new plan picks the same statics as the old one on 600 synthetic statics with repeats and live views
   (`tests/objects-plan.test.ts`), the bone matrix reads the same at offsets, the plate pool reuses and drops plates
   (`tests/plate-pool.test.ts`).
+
+## HUD round 4: the mission's world markers drawn into a canvas (2026-11-30)
+
+**Where it went.** During a mission, the waypoint and NPC markers (missions.ts `renderMarkers`, every frame) were DOM
+elements moved by `left`/`top`, each reading the HUD scale with `getComputedStyle` per marker per frame. With the camera
+or the player moving (always, while playing), every frame laid the page out, repainted it and layerized it again.
+
+**What changed** (`ui/uia/marker-canvas.ts`, `ui/uia/missions.ts`): the markers draw into one canvas over the game,
+as the nameplates do (HUD round 1). Each marker's look, the glowing diamond and its bitmap-font label, is a sprite drawn
+once (again when its label, kind or the HUD scale changes), placed where the DOM marker stood (its label offsets
+measured from the DOM one); the canvas is drawn only when a marker moved, changed, came or went, and removed when there
+are none. The HUD scale comes from the cached `uiScale()`. `?msnmarkers=dom` (or `mxoMissions.markers.domMode = true`)
+keeps the DOM markers.
+
+**Measured** (same page, alternating 8 s blocks ABBA, traced; Mara, high, page slowed 4x, `workers=3`; four synthetic
+waypoints 15–30 m ahead set through `mxoMissions.state`, the camera swaying ±0.2 rad; medians, ms per frame):
+
+| | DOM markers | Canvas | |
+|---|---:|---:|---|
+| Paint, pre-paint, layerize, commit | 16.08 | **7.43** | run 1, 8 blocks, machine 40–95% |
+| of which `Layerize` | 9.19 | **1.97** | |
+| Style / layout | 0.61 / 1.05 | **0.18 / 0.38** | |
+| Busy (all tasks) | 52.2 | **41.4** | |
+| Frames per second | 19.0 | 24.3 | |
+| Paint, pre-paint, layerize, commit | 21.66 | **13.64** | run 2, 8 blocks, machine 84–100% |
+| of which `Layerize` | 11.0 | **4.0** | |
+
+- With the camera still the two are within the noise (paint group 7.1 / 6.5 ms, 4 blocks): unmoved DOM markers wrote
+  the same values. The cost was in moving, which is how missions are played.
+- **What a player sees:** the same markers in the same places (screenshots of both modes match: diamond, glow, label
+  and its distance); `tests/marker-canvas.test.ts` covers the redraw check.
