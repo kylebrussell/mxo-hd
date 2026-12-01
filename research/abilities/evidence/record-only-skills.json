@@ -1,4 +1,13 @@
 {
+  "families": {
+    "record-only-skill-stock": {
+      "representative": 297,
+      "result": "pass",
+      "head": "12a1635f",
+      "native": "https://github.com/kylebrussell/mxo-hd/pull/1425#issuecomment-7298093586",
+      "scope": "Stock mode ability-parity-record-only-skills on the real 7.6005 client. Status Bonuses showed Decryption Skill +50 (source Cryptography) and Repair Skill +50 (source Repair Items). ?qaunload/?qaload of 297 and of 512 each removed and restored only its own row, with matching [MODIFIER] source=297 stat=709 and source=512 stat=708 remove/add records and 80 bc 45 records; no CRC drops or exceptions. No tool, decryption or repair outcome is claimed."
+    }
+  },
   "abilities": {
     "297": {
       "family": "record-only-skill-stock",
