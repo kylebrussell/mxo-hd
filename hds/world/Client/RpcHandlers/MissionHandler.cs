@@ -92,6 +92,21 @@ namespace hds
                 {
                     return false;
                 }
+                // The mission's preview is still being chosen off the packet thread (its info went with the estimated distance):
+                // wait for that one choice rather than make a second, and accept with it (MissionPreviews)
+                if(direct==null)
+                {
+                    var previewing=MissionPreviews.AwaitForAccept(client,mission);
+                    if(previewing!=null)
+                    {
+                        var pending=new DeferredAccept{Mission=mission,Txn=txn,Progress=resume??new MissionProgress(mission),Before=data.missionProgress,
+                            Job=previewing,Clock=System.Diagnostics.Stopwatch.StartNew(),Work="preview"};
+                        deferredAccepts.AddOrUpdate(client,pending);
+                        Output.WriteDebugLog("[MISSION] Acceptance waits for the preview still being chosen: '"+mission.title+"'");
+                        DelayedActions.AfterFor(client,0.25,()=>PollDeferredAccept(client,pending));
+                        return false;
+                    }
+                }
                 MissionProgress streetProgress=null;MissionStreetAdmission.Plan streetPlan=null;
                 MissionProgress openFloorProgress=null;MissionOpenFloorAdmission.Plan openFloorPlan=null;
                 MissionProgress npcProgress=null;MissionNpcInteriorAdmission.Plan npcPlan=null;
@@ -188,8 +203,8 @@ namespace hds
             }
 
             Store.currentClient.playerData.selectedMissionIndex = missionIndexFromList;
-            ServerPackets pak = new ServerPackets();
-            pak.sendMissionInfo(list[missionIndexFromList], txn, difficulty, Store.currentClient);
+            // The preview site's choice runs off this thread; the reply waits for it when it isn't ready (MissionPreviews)
+            MissionPreviews.SendInfo(Store.currentClient, list[missionIndexFromList], txn, difficulty);
         }
 
         public void processAbortMission(ref byte[] packet)

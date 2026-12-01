@@ -166,6 +166,7 @@ namespace hds
         public readonly object missionSync = new object();
 		public TutorialMission tutorial;
 		public MissionSite missionPreview; public Mission missionPreviewFor; // a generated mission's first site, picked for its info
+		internal MissionOpenFloorSiteChoices.Speculation missionPreviewChoice; // that site's first area, chosen and laid out while the info is read
 		public StaticWorldObject elevatorPanel; // the panel last used, for the floor the player picks next
 		public UInt16? elevatorRegionOverride; // ?elevator <n>: tries a region value on the next panel (dev)
 		public bool leavingTutorial; // jacks straight into Richland from the Loading Area, as retail did

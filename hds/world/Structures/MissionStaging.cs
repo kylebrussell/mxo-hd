@@ -87,22 +87,34 @@ namespace hds
                 return data.missionPreview;
             }
 
-            double px = 0, py = 0, pz = 0;
-            NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref px, ref py, ref pz);
+            // Usually chosen already, off the packet thread (MissionPreviews); else here, as before
+            if (!MissionPreviews.TryTake(data, mission, out MissionSite site))
+            {
+                double px = 0, py = 0, pz = 0;
+                NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref px, ref py, ref pz);
+                site = ChoosePreview(mission, px, pz, data.getCharID());
+            }
+            data.missionPreview = site;
+            data.missionPreviewFor = mission;
+            MissionOpenFloorSiteChoices.Speculate(client, mission, data.missionPreview);
+            return data.missionPreview;
+        }
+
+        /// <summary>A generated mission's preview site for a player standing at (px, pz). Reads only shared read-only data.</summary>
+        internal static MissionSite ChoosePreview(Mission mission, double px, double pz, uint character)
+        {
             MissionPhase phase = mission.phases[0];
             int npcs = mission.npcs.Count(n => n.at == 1) + SpotsForWaves(phase);
             int objects = PlacesNeeded(phase);
             int furniture = FurnitureNeeded(phase);
-            Random rng = LayoutRandom(mission.id,0,unchecked((int)data.getCharID() * 7919 + mission.id * 31 + Environment.TickCount));
+            Random rng = LayoutRandom(mission.id,0,unchecked((int)character * 7919 + mission.id * 31 + Environment.TickCount));
             List<MissionSite> sites = MissionSites.For(mission.district);
             List<string> hoods = phase.neighbourhoods.Count > 0 ? phase.neighbourhoods : mission.neighbourhoods;
             Func<MissionSite,bool> certified=MissionNpcCoverage.Filter(mission,0);
             var street=MissionStreetCoverage.Filter(mission,0);
             bool Eligible(MissionSite s)=>(street==null||street(s))&&MissionInteriorSites.Eligible(phase,s,out _,npcs)&&(certified==null||certified(s));
-            data.missionPreview = MissionSites.Choose(sites, phase.site, px, pz, npcs, objects, rng, neighbourhoods: hoods, requiredFurniture: furniture,admissible:Eligible) ??
-                                  MissionSites.Choose(sites, "Any", px, pz, npcs, objects, rng, neighbourhoods: hoods, requiredFurniture: furniture,admissible:Eligible);
-            data.missionPreviewFor = mission;
-            return data.missionPreview;
+            return MissionSites.Choose(sites, phase.site, px, pz, npcs, objects, rng, neighbourhoods: hoods, requiredFurniture: furniture,admissible:Eligible) ??
+                   MissionSites.Choose(sites, "Any", px, pz, npcs, objects, rng, neighbourhoods: hoods, requiredFurniture: furniture,admissible:Eligible);
         }
 
         /// <summary>
@@ -185,6 +197,7 @@ namespace hds
                 var selected=streetPrepared?.Selected??npcPrepared?.Selected??ChooseSiteAt(client,progress,progress.phaseIndex,px,pz);rng=selected.Random;site=selected.Site;
                 client.playerData.missionPreview = null;
                 client.playerData.missionPreviewFor = null;
+                client.playerData.missionPreviewChoice = null;
                 if (site == null)
                 {
                     Output.WriteLine("[MISSION] No site for phase " + at + " of '" + mission.title + "'");
@@ -196,7 +209,7 @@ namespace hds
                 prepared.RequireCurrent(client,progress);
                 site=prepared.Site;
                 if(prepared.Adopted)progress.openFloorResolvedPhase=progress.phaseIndex;
-                client.playerData.missionPreview=null;client.playerData.missionPreviewFor=null;
+                client.playerData.missionPreview=null;client.playerData.missionPreviewFor=null;client.playerData.missionPreviewChoice=null;
             }
 
             // No layout RNG is consumed between site choice and object placement. Materialize the

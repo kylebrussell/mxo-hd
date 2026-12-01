@@ -159,7 +159,8 @@ namespace hds
                 var exclude=new HashSet<MissionSite>(progress.sites);var rejectedNow=rejected==null?null:new HashSet<MissionSite>(rejected);
                 bool EligibleNow(MissionSite s)=>(rejectedNow==null||!rejectedNow.Contains(s))&&(street==null||street(s))&&MissionInteriorSites.Eligible(phase,s,out _,requiredNpcs);
                 var key=new MissionOpenFloorSiteChoices.Key(phaseIndex,progress.startedAt,data.getCharID(),sites,preview,rejectedNow);
-                if(!MissionOpenFloorSiteChoices.TryGet(progress,key,()=>ChooseFresh(mission,phaseIndex,sites,preview,x,z,seed,exclude,EligibleNow,requiredNpcs,progress),out var chosen))
+                var adopt=MissionOpenFloorSiteChoices.Adoptable(data,mission,phaseIndex,preview,sites,progress.streetPolicy,rejectedNow,progress.sites.Count);
+                if(!MissionOpenFloorSiteChoices.TryGet(progress,key,()=>ChooseFresh(mission,phaseIndex,sites,preview,x,z,seed,exclude,EligibleNow,requiredNpcs,progress),out var chosen,adopt))
                 {refusal=MissionOpenFloorGeometryJobs.Pending;return false;}
                 site=chosen.Site;
                 if(chosen.PoolRefused){refusal=chosen.PoolRefusal;return false;}
