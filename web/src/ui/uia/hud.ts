@@ -34,6 +34,7 @@ import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
 import { conditionsOf } from './conditions';
+import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
 import { missionsOf } from '../../game/missions';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -514,7 +515,6 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
 
   await yieldNow();
   // ================================================================ target (Target.uia) and the nearby list
-  const CHEVRONS = ['chevron01_weakling', 'chevron02_tough', 'chevron03_boss'];
   const target = mount('target', ['Target_Window', ...CHEVRONS])!;
   const nearbyEl = h('div', { class: 'uia-nearby' });
   const opposingEl = h('div', { class: 'mxo-target-of-target', hidden: true });
@@ -542,11 +542,11 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
     target.text('Target_Label_Level', en?.level != null ? String(en.level) : '');
     target.progress('Target_Progress_Health', en?.maxHealth ? (en.health ?? 0) / en.maxHealth : 0);
-    // NPCRank (view attribute; the server sends 1 for mobs, retail 1–3): one, two or three chevrons.
+    // NPCRank (view attribute; 1 boss, 2 tough, 3 weakling): three, two or one chevrons, as client.dll (./target-rank.ts).
     const rank = en?.kind === 'npc' ? hexAttrUint(en.attrs.NPCRank) ?? 0 : 0;
-    CHEVRONS.forEach((c, i) => target.show(c, i < rank));
+    chevronsShown(rank).forEach((on, i) => target.show(CHEVRONS[i], on));
     const tw = target.node('Target_Window')!.el;
-    tw.title = en ? `${en.kind} · view ${en.view} · goid ${en.goid}${rank ? ` · rank ${rank}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${metres ? ` · ${metres} m` : ''}` : 'Tab: next target';
+    tw.title = en ? `${en.kind} · view ${en.view} · goid ${en.goid}${rank ? ` · rank ${rank}${RANK_NAMES[rank] ? ` (${RANK_NAMES[rank]})` : ''}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${metres ? ` · ${metres} m` : ''}` : 'Tab: next target';
   }
   function renderNearby() {
     const list = core.nearby().slice(0, 12);
