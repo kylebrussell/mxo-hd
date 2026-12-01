@@ -110,7 +110,7 @@ public class ClientGeometryTests : IDisposable
         return file.ToArray();
     }
 
-    internal static byte[] Metr(float minX, float minZ, float maxX, float maxZ, uint sid)
+    internal static byte[] Metr(float minX, float minZ, float maxX, float maxZ, uint sid, uint sidi = 0)
     {
         var scin = new List<byte>();
         byte[] path = Encoding.ASCII.GetBytes("worlds\\test\\test_0");
@@ -118,7 +118,7 @@ public class ClientGeometryTests : IDisposable
         U16(scin, 0);
         for (int i = 0; i < 6; i++) I16(scin, 0);
         foreach (float f in new[] { minX, -1000f, minZ, maxX, 5000f, maxZ, maxX - minX, 6000f, maxZ - minZ }) F32(scin, f);
-        U32(scin, 1); U32(scin, sid); U32(scin, 0); U32(scin, 0); U32(scin, 0); U32(scin, 0);
+        U32(scin, 1); U32(scin, sid); U32(scin, sidi); U32(scin, 0); U32(scin, 0); U32(scin, 0);
         var file = new List<byte>();
         Tag(file, "METR"); U32(file, 0); U32(file, 0);
         Tag(file, "SINS"); U32(file, 0); U32(file, 1);
@@ -168,6 +168,133 @@ public class ClientGeometryTests : IDisposable
         Tag(file, "SIMP"); U32(file, 0); U32(file, 0); U32(file, 0); U32(file, 0xdabeef02); file.AddRange(new byte[12]);
         file.AddRange(Chunk("SIMP", simpBody.ToArray(), false, 2));
         return file.ToArray();
+    }
+
+    /// <summary>An OSID .sidi whose buffer 0 places each (iprf rid, pivot in tens, rotation) once (web/src/formats/sidi.ts).</summary>
+    internal static byte[] Sidi(params (uint Rid, short X, short Y, short Z, ushort Rotation)[] placements)
+    {
+        var ipi = new List<byte>();
+        U32(ipi, (uint)placements.Length);
+        foreach (var p in placements)
+        {
+            U32(ipi, p.Rid);
+            I16(ipi, p.X); I16(ipi, p.Y); I16(ipi, p.Z);
+            for (int i = 0; i < 6; i++) I16(ipi, 0);
+            U16(ipi, p.Rotation); U16(ipi, 0); U32(ipi, 0x31000001); U16(ipi, 0);
+            U32(ipi, 1); ipi.AddRange(new byte[74]);                         // one game object
+            U32(ipi, 1); ipi.AddRange(new byte[26]);                         // one 26-byte entry
+            U32(ipi, 1); U32(ipi, 0); U32(ipi, 0x99); ipi.AddRange(new byte[72]); U32(ipi, 1); ipi.AddRange(new byte[72]); // a prop
+            U32(ipi, 1); ipi.AddRange(new byte[8]);
+            U32(ipi, 2); ipi.AddRange(new byte[4]);
+            U32(ipi, 1); ipi.AddRange(new byte[64 + 7]);                     // one room record
+            Tag(ipi, "ISHD"); U32(ipi, 0x101); U32(ipi, 5); U32(ipi, 0xffffffff); ipi.AddRange(new byte[5]);
+            U32(ipi, 1); ipi.AddRange(new byte[12]);                         // one room box
+            U32(ipi, 1); Tag(ipi, "ISHD"); U32(ipi, 0x101); U32(ipi, 0); U32(ipi, 0xffffffff); // one trailing block
+        }
+        var file = new List<byte>();
+        Tag(file, "OSID"); U32(file, 0x115); U32(file, 0); U32(file, 16);
+        for (int i = 0; i < 10; i++)
+        {
+            byte[] buffer = i == 0 ? ipi.ToArray() : Array.Empty<byte>();
+            U32(file, (uint)buffer.Length); U32(file, (uint)(file.Count + 4));
+            file.AddRange(buffer);
+        }
+        return file.ToArray();
+    }
+
+    /// <summary>An .iprf with one room whose RMSH holds <paramref name="quad"/> in vertex format 0x33 (40 bytes).</summary>
+    internal static byte[] Iprf(float[][] quad)
+    {
+        var mesh = new List<byte>();
+        mesh.Add(0); mesh.Add(0); U16(mesh, 1); U32(mesh, 0); U32(mesh, 0xffffffff); U32(mesh, 0);
+        U32(mesh, 4); U32(mesh, 2); U32(mesh, 0x33);
+        foreach (var v in quad) { F32(mesh, v[0]); F32(mesh, v[1]); F32(mesh, v[2]); for (int i = 0; i < 7; i++) F32(mesh, 0); }
+        foreach (ushort i in new ushort[] { 0, 1, 2, 0, 2, 3 }) U16(mesh, i);
+        mesh.AddRange(new byte[64]);
+        byte[] rmsh = Chunk("RMSH", Chunk("MESH", mesh.ToArray(), true), false, 1);
+        var block = new List<byte>(Chunk("BASE", new byte[26], true)); block.AddRange(rmsh);
+        byte[] blks = Chunk("BLKS", Chunk("IBLK", block.ToArray(), false, 2), false, 1);
+        var room = new List<byte>();
+        U32(room, 0); U32(room, 0); U32(room, 6); U32(room, 0); U32(room, 0xdabeef02); room.AddRange(new byte[12]);
+        room.AddRange(Chunk("BASE", new byte[2], true));
+        room.AddRange(blks);
+        var header = new List<byte>();
+        Tag(header, "IPRF"); U32(header, 0); U32(header, 10); U32(header, 0x100); U32(header, 0xdabeef02); header.AddRange(new byte[12]);
+        header.AddRange(Chunk("LITE", new byte[4], true));
+        var file = new List<byte>(new byte[0x800]);
+        void Entry(int i, int offset, int size) { var e = BitConverter.GetBytes(offset).Concat(BitConverter.GetBytes(size)).ToArray(); for (int k = 0; k < 8; k++) file[8 * i + k] = e[k]; }
+        Entry(1, 0x800, header.Count); file.AddRange(header);
+        Entry(2, file.Count, room.Count); file.AddRange(room);
+        return file.ToArray();
+    }
+
+    private const uint SidiRid = 0x30000005, IprfRid = 0x2f000006;
+
+    /// <summary>A sector with no exterior geometry and the interior prefab placed at each (pivot tens, rotation).</summary>
+    private static Fake InteriorWorld(byte[]? iprf, params (short X, short Z, ushort Rotation)[] placements)
+    {
+        var fake = new Fake();
+        fake.Loose["test/test.metr"] = Metr(10000, 20000, 20000, 30000, SidRid, SidiRid);
+        fake.Packed[SidRid] = Sid(EprfRid, 0, 0, 0, 0);
+        fake.Packed[EprfRid] = Eprf(new[] { new[] { 0f, -900f, 0f }, new[] { 0f, -800f, 0f }, new[] { 1f, -800f, 0f }, new[] { 1f, -900f, 0f } });
+        fake.Packed[SidiRid] = Sidi(placements.Select(p => (IprfRid, p.X, (short)0, p.Z, p.Rotation)).ToArray());
+        if (iprf != null) fake.Packed[IprfRid] = iprf;
+        ClientGeometry.UseSource(fake);
+        return fake;
+    }
+
+    // An interior wall along x = 0 (prefab-local), z -500..500, floor to ceiling (0..600), plus nothing else.
+    [Fact]
+    public void AnInteriorWallBlocksTheEyeLineInItsPlacedFrame()
+    {
+        InteriorWorld(Iprf(Wall), (500, 500, 0));
+        Assert.False(ClientGeometry.Clear(District, 14000, 165, 25000, 16000, 165, 25000, wait: true));
+        Assert.True(ClientGeometry.Clear(District, 14000, 165, 26000, 16000, 165, 26000, wait: true));
+        Assert.True(ClientGeometry.Clear(District, 14000, 700, 25000, 16000, 700, 25000, wait: true));
+        Assert.True(ClientGeometry.InteriorLoaded(District, 15000, 300, 25000));
+        Assert.False(ClientGeometry.InteriorLoaded(District, 18000, 300, 28000));
+    }
+
+    [Fact]
+    public void InteriorPlacementsTurnAndShareOnePrefab()
+    {
+        // Two placements of the same .iprf: unturned at x 15000 and turned a quarter (the wall runs along x) at z 27000.
+        InteriorWorld(Iprf(Wall), (500, 500, 0), (300, 700, 1));
+        Assert.False(ClientGeometry.Clear(District, 14000, 165, 25000, 16000, 165, 25000, wait: true));
+        Assert.False(ClientGeometry.Clear(District, 13000, 165, 26000, 13000, 165, 28000, wait: true));
+        Assert.True(ClientGeometry.Clear(District, 12000, 165, 27200, 14000, 165, 27200, wait: true));
+        Assert.Equal(1, ClientGeometry.InteriorPrefabsRead);
+    }
+
+    [Fact]
+    public void AnUnreadableInteriorIsSkippedAndLeavesThePointUncovered()
+    {
+        InteriorWorld(new byte[] { 1, 2, 3 }, (500, 500, 0));
+        Assert.True(ClientGeometry.Clear(District, 14000, 165, 25000, 16000, 165, 25000, wait: true));
+        Assert.False(ClientGeometry.InteriorLoaded(District, 15000, 300, 25000));
+        InteriorWorld(null, (500, 500, 0));
+        Assert.True(ClientGeometry.Clear(District, 14000, 165, 25000, 16000, 165, 25000, wait: true));
+        Assert.False(ClientGeometry.InteriorLoaded(District, 15000, 300, 25000));
+    }
+
+    [Fact]
+    public void InteriorCoverageNeedsTheSectorLoadedFirst()
+    {
+        InteriorWorld(Iprf(Wall), (500, 500, 0));
+        Assert.False(ClientGeometry.InteriorLoaded(District, 15000, 300, 25000)); // nothing read yet
+        ClientGeometry.Clear(District, 14000, 165, 25000, 16000, 165, 25000, wait: true);
+        Assert.True(ClientGeometry.InteriorLoaded(District, 15000, 300, 25000));
+    }
+
+    [Fact]
+    public void RigidInverseUndoesTheQuarterTurnPlacement()
+    {
+        for (int r = 0; r < 4; r++)
+        {
+            double[] m = ClientGeometry.QuarterTurnMatrix(r, 123, 45, -678), inv = ClientGeometry.Invert(m);
+            double[] back = ClientGeometry.Multiply(inv, m);
+            for (int i = 0; i < 12; i++) Assert.Equal(i % 5 == 0 ? 1 : 0, back[i], 9);
+        }
     }
 
     private static void UseWorld(byte[] eprf, short pivotX = 0, short pivotZ = 0, ushort rotation = 0)
@@ -311,12 +438,18 @@ public class ClientGeometryTests : IDisposable
         Assert.True(ClientGeometry.Available);
         // The combat-depth fixtures, at eye height (positions + 70). sightclear: two metres of open street.
         Assert.True(ClientGeometry.Clear(1, 23828.3, 1365, 13984.9, 23828.3, 1365, 14184.9, wait: true));
-        // sightgap: the owner stands indoors, where interiors are not loaded, so the eye line misses everything; detection
-        // then keeps the floor path (CombatSight.Check).
-        Assert.True(ClientGeometry.Clear(1, 23828.3, 1365, 13984.9, 23540.7, 1365, 15548.3, wait: true));
+        // sightgap: the owner stands indoors (sector 209, region 82); with interiors loaded, the room wall native QA saw in
+        // front of them blocks the eye line.
+        Assert.False(ClientGeometry.Clear(1, 23828.3, 1365, 13984.9, 23540.7, 1365, 15548.3, wait: true));
+        Assert.True(ClientGeometry.InteriorLoaded(1, 23828.3, 1365, 13984.9));
         // eyeblock: a continuous floor path, but a prop crosses the eye line.
         Assert.False(ClientGeometry.Clear(1, 12864.9, 965, -5039.4, 13843.4, 965, -5446.9, wait: true));
         // eyegap: outdoors across a nav-mesh hole; nothing in the eye line.
         Assert.True(ClientGeometry.Clear(1, 11535.1, 965, -4889.6, 12371.3, 965, -4996.0, wait: true));
+        // roomwall / roomopen: one mission building's interior (sector 311, region 15).
+        Assert.False(ClientGeometry.Clear(1, 66136.8, 2565, -86868.5, 65697.6, 2565, -87364.3, wait: true));
+        Assert.True(ClientGeometry.Clear(1, 66136.8, 2565, -86868.5, 66333.1, 2565, -87682.5, wait: true));
+        Assert.True(ClientGeometry.InteriorLoaded(1, 66136.8, 2565, -86868.5));
+        Assert.True(ClientGeometry.InteriorLoaded(1, 66333.1, 2565, -87682.5));
     }
 }

@@ -20,7 +20,10 @@ namespace hds
     /// holds its most detailed meshes (vertex format 0x13, u16 triangle lists).</para>
     ///
     /// <para>Props (.prop: lamps, fences, cars, rubble) placed by .sid buffer 6 and nested in prefab placements are loaded
-    /// with their quaternion pose. Not loaded: interiors (.iprf). The retail test,
+    /// with their quaternion pose. Interiors: each sector's .sidi buffer 0 places interior prefabs (.iprf: floors, rooms,
+    /// lobbies) with the same quarter turn and pivot; every room's RMSH/GSRF meshes (web/src/formats/iprf.ts) go into one
+    /// triangle hierarchy per .iprf, in its own frame, shared by all its placements, and the eye line is transformed into
+    /// that frame. Props placed inside interiors are not loaded. The retail test,
     /// <c>physics.clearLine</c>, runs against the client's collision world, which we have not decoded (the .eprf
     /// TBBT/BOXH chunks); render triangles stand in for it. See docs/COMBAT-DEPTH.md.</para>
     ///
@@ -49,13 +52,28 @@ namespace hds
         private static readonly ConcurrentDictionary<long, byte> loading = new ConcurrentDictionary<long, byte>();
         private static readonly ConcurrentDictionary<uint, float[]> prefabs = new ConcurrentDictionary<uint, float[]>();
         private static readonly ConcurrentDictionary<uint, float[]> props = new ConcurrentDictionary<uint, float[]>();
-        private static long useClock;
+        // One hierarchy per .iprf, held strongly only by the loaded sectors that place it, so memory follows the sector
+        // cache (all 1,232 unique interiors of the four cities are 3.65 M triangles).
+        private static readonly ConcurrentDictionary<uint, WeakReference<SectorMesh>> interiorPrefabs =
+            new ConcurrentDictionary<uint, WeakReference<SectorMesh>>();
+        private static long useClock, interiorPrefabsRead, interiorTrianglesRead;
 
         internal sealed class SectorInfo
         {
             public int Index;
             public float MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
-            public uint Sid;
+            public uint Sid, Sidi;
+        }
+
+        /// <summary>A placed interior prefab: its shared hierarchy, the world-to-prefab transform and its world bounds.</summary>
+        internal sealed class InteriorPlacement
+        {
+            public uint Rid;
+            public SectorMesh Mesh;
+            public double[] Inverse;
+            public double MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
+            public bool Contains(double x, double y, double z) =>
+                x >= MinX && x <= MaxX && y >= MinY && y <= MaxY && z >= MinZ && z <= MaxZ;
         }
 
         /// <summary>Where resource bytes come from: the install (rezmap + packs), or a test's dictionary.</summary>
@@ -129,7 +147,7 @@ namespace hds
                     if (rezmap != null && File.Exists(rezmap))
                     {
                         source = new InstallSource(root, ParseRezMap(File.ReadAllBytes(rezmap)));
-                        Output.WriteLine("[SIGHT] Eye-height sight uses exterior geometry from the client install");
+                        Output.WriteLine("[SIGHT] Eye-height sight uses exterior and interior geometry from the client install");
                     }
                 }
                 catch (Exception ex)
@@ -152,6 +170,9 @@ namespace hds
                 loading.Clear();
                 prefabs.Clear();
                 props.Clear();
+                interiorPrefabs.Clear();
+                Interlocked.Exchange(ref interiorPrefabsRead, 0);
+                Interlocked.Exchange(ref interiorTrianglesRead, 0);
                 Volatile.Write(ref initialised, true);
             }
         }
@@ -167,9 +188,15 @@ namespace hds
                 loading.Clear();
                 prefabs.Clear();
                 props.Clear();
+                interiorPrefabs.Clear();
+                Interlocked.Exchange(ref interiorPrefabsRead, 0);
+                Interlocked.Exchange(ref interiorTrianglesRead, 0);
                 Volatile.Write(ref initialised, false);
             }
         }
+
+        /// <summary>Interior prefabs (.iprf) read and built since the source was set (tests and the load log).</summary>
+        internal static long InteriorPrefabsRead => Interlocked.Read(ref interiorPrefabsRead);
 
         // ---------------------------------------------------------------- query
 
@@ -194,9 +221,50 @@ namespace hds
                 if (mesh == null) { complete = false; continue; }
                 if (mesh.Failed) return null;
                 if (clear && mesh.Hits(x, y, z, tx, ty, tz)) clear = false;
+                if (clear && HitsInterior(mesh, x, y, z, tx, ty, tz)) clear = false;
             }
             if (!clear) return false;
             return complete ? true : (bool?)null;
+        }
+
+        private static bool HitsInterior(SectorMesh sector, double x, double y, double z, double tx, double ty, double tz)
+        {
+            foreach (InteriorPlacement p in sector.Interiors)
+            {
+                if (p.Mesh == null || !SegmentTouchesBox3(x, y, z, tx, ty, tz, p)) continue;
+                double[] m = p.Inverse;
+                double lx = m[0] * x + m[1] * y + m[2] * z + m[3], ly = m[4] * x + m[5] * y + m[6] * z + m[7], lz = m[8] * x + m[9] * y + m[10] * z + m[11];
+                double ltx = m[0] * tx + m[1] * ty + m[2] * tz + m[3], lty = m[4] * tx + m[5] * ty + m[6] * tz + m[7], ltz = m[8] * tx + m[9] * ty + m[10] * tz + m[11];
+                if (p.Mesh.Hits(lx, ly, lz, ltx, lty, ltz)) return true;
+            }
+            return false;
+        }
+
+        private static bool SegmentTouchesBox3(double x, double y, double z, double tx, double ty, double tz, InteriorPlacement b)
+        {
+            double t0 = 0, t1 = 1, dx = tx - x, dy = ty - y, dz = tz - z;
+            return Clip(-dx, x - b.MinX, ref t0, ref t1) && Clip(dx, b.MaxX - x, ref t0, ref t1) &&
+                   Clip(-dy, y - b.MinY, ref t0, ref t1) && Clip(dy, b.MaxY - y, ref t0, ref t1) &&
+                   Clip(-dz, z - b.MinZ, ref t0, ref t1) && Clip(dz, b.MaxZ - z, ref t0, ref t1);
+        }
+
+        /// <summary>
+        /// Whether a point lies inside a loaded interior placement whose prefab geometry was read (its bounds, 50 units of
+        /// slack). Only already loaded sectors are consulted; nothing is read here.
+        /// </summary>
+        public static bool InteriorLoaded(ushort district, double x, double y, double z)
+        {
+            Source src = source;
+            if (src == null || !districts.TryGetValue(district, out SectorInfo[] infos) || infos == null) return false;
+            foreach (SectorInfo info in infos)
+            {
+                if (x < info.MinX || x > info.MaxX || z < info.MinZ || z > info.MaxZ) continue;
+                if (!sectors.TryGetValue(((long)district << 32) | (uint)info.Index, out SectorMesh mesh) || mesh.Failed) continue;
+                foreach (InteriorPlacement p in mesh.Interiors)
+                    if (p.Mesh != null && x >= p.MinX - 50 && x <= p.MaxX + 50 && y >= p.MinY - 50 && y <= p.MaxY + 50 &&
+                        z >= p.MinZ - 50 && z <= p.MaxZ + 50) return true;
+            }
+            return false;
         }
 
         private static bool SegmentTouchesBox(double x, double z, double tx, double tz, SectorInfo b)
@@ -296,13 +364,83 @@ namespace hds
                 }
                 foreach (PropPlacement prop in ParsePropPlacements(SidBuffer(sid, 6)))
                     Append(triangles, Prop(src, prop.Rid), Multiply(corner, prop.Matrix));
-                return SectorMesh.Build(triangles.ToArray());
+                SectorMesh mesh = SectorMesh.Build(triangles.ToArray());
+                LoadInteriors(src, info, mesh);
+                return mesh;
             }
             catch (Exception ex)
             {
                 Output.WriteDebugLog("[SIGHT] sector " + info.Index + " unreadable: " + ex.Message);
                 return SectorMesh.FailedMesh();
             }
+        }
+
+        private static void LoadInteriors(Source src, SectorInfo info, SectorMesh sector)
+        {
+            if (info.Sidi == 0) return;
+            byte[] sidi = src.Read(info.Sidi);
+            if (sidi == null) return;
+            long readBefore = Interlocked.Read(ref interiorPrefabsRead);
+            int missing = 0;
+            long placedTriangles = 0;
+            foreach (PrefabPlacement p in ParseInteriorPlacements(SidBuffer(sidi, 0)))
+            {
+                SectorMesh prefab = Interior(src, p.Rid);
+                if (prefab == null || prefab.TriangleCount == 0) { missing++; continue; }
+                double[] world = QuarterTurnMatrix(p.Rotation, p.PivotX + info.MinX, p.PivotY, p.PivotZ + info.MinZ);
+                var placement = new InteriorPlacement { Rid = p.Rid, Mesh = prefab, Inverse = Invert(world) };
+                prefab.Bounds(out double ax, out double ay, out double az, out double bx, out double by, out double bz);
+                placement.MinX = placement.MinY = placement.MinZ = double.MaxValue;
+                placement.MaxX = placement.MaxY = placement.MaxZ = double.MinValue;
+                foreach (double cx in new[] { ax, bx })
+                    foreach (double cy in new[] { ay, by })
+                        foreach (double cz in new[] { az, bz })
+                        {
+                            double wx = world[0] * cx + world[1] * cy + world[2] * cz + world[3];
+                            double wy = world[4] * cx + world[5] * cy + world[6] * cz + world[7];
+                            double wz = world[8] * cx + world[9] * cy + world[10] * cz + world[11];
+                            placement.MinX = Math.Min(placement.MinX, wx); placement.MaxX = Math.Max(placement.MaxX, wx);
+                            placement.MinY = Math.Min(placement.MinY, wy); placement.MaxY = Math.Max(placement.MaxY, wy);
+                            placement.MinZ = Math.Min(placement.MinZ, wz); placement.MaxZ = Math.Max(placement.MaxZ, wz);
+                        }
+                sector.Interiors.Add(placement);
+                placedTriangles += prefab.TriangleCount;
+            }
+            if (sector.Interiors.Count > 0 || missing > 0)
+                Output.WriteDebugLog(FormattableString.Invariant(
+                    $"[SIGHT] sector {info.Index}: {sector.TriangleCount} exterior triangles, {sector.Interiors.Count} interior placements ({placedTriangles} placed triangles, {Interlocked.Read(ref interiorPrefabsRead) - readBefore} new .iprf read{(missing > 0 ? ", " + missing + " unreadable" : "")}); interiors read so far {Interlocked.Read(ref interiorPrefabsRead)} prefabs, {Interlocked.Read(ref interiorTrianglesRead)} triangles"));
+        }
+
+        private static SectorMesh Interior(Source src, uint rid)
+        {
+            if (interiorPrefabs.TryGetValue(rid, out WeakReference<SectorMesh> held) && held.TryGetTarget(out SectorMesh alive)) return alive;
+            SectorMesh mesh;
+            try
+            {
+                byte[] bytes = src.Read(rid);
+                if (bytes == null) return null;
+                mesh = SectorMesh.Build(IprfTriangles(bytes));
+            }
+            catch (Exception ex)
+            {
+                Output.WriteDebugLog("[SIGHT] interior " + rid.ToString("x8") + " unreadable: " + ex.Message);
+                return null;
+            }
+            interiorPrefabs[rid] = new WeakReference<SectorMesh>(mesh);
+            Interlocked.Increment(ref interiorPrefabsRead);
+            Interlocked.Add(ref interiorTrianglesRead, mesh.TriangleCount);
+            return mesh;
+        }
+
+        /// <summary>The inverse of a rigid 3x4 transform (rotation part orthonormal).</summary>
+        internal static double[] Invert(double[] m)
+        {
+            // R^T and -R^T t.
+            double[] o = { m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0 };
+            o[3] = -(o[0] * m[3] + o[1] * m[7] + o[2] * m[11]);
+            o[7] = -(o[4] * m[3] + o[5] * m[7] + o[6] * m[11]);
+            o[11] = -(o[8] * m[3] + o[9] * m[7] + o[10] * m[11]);
+            return o;
         }
 
         private static void Append(List<float> triangles, float[] local, double[] m)
@@ -451,6 +589,7 @@ namespace hds
                 };
                 q += 36; // min, max, size
                 info.Sid = U32(b, q + 4); // SSR, SID, SIDI, SIDG, NAV, COD
+                info.Sidi = U32(b, q + 8);
                 output[i] = info;
                 p = end;
             }
@@ -548,6 +687,115 @@ namespace hds
             }
             if (p != end) throw new InvalidDataException("sid: bytes left after EPI records");
             return output;
+        }
+
+        /// <summary>
+        /// .sidi buffer 0, interior prefab instances (web/src/formats/sidi.ts, byte-exact on every .sidi of the cities):
+        /// u32 .iprf rid, i16 pivot[3], boxMin[3], boxMax[3] (tens, sector-local), u16 rotation, u16 0, u32 .imap rid,
+        /// u16 flags; u32 n x 74-byte game objects; u32 a x 26 bytes; u32 c, u32, c prop records; u32 m x 8 bytes;
+        /// u32 k x u16; u32 r rooms (16 tokens, u8, u16, u16, u16, ISHD block); u32 b x 12 bytes (room boxes); u32 t ISHD blocks.
+        /// </summary>
+        internal static List<PrefabPlacement> ParseInteriorPlacements(ArraySegment<byte> segment)
+        {
+            byte[] b = segment.Array;
+            int p = segment.Offset, end = segment.Offset + segment.Count;
+            var output = new List<PrefabPlacement>();
+            if (segment.Count == 0) return output;
+            uint count = U32(b, p);
+            p += 4;
+            for (int i = 0; i < count; i++)
+            {
+                var placement = new PrefabPlacement
+                {
+                    Rid = U32(b, p),
+                    PivotX = I16(b, p + 4) * 10f, PivotY = I16(b, p + 6) * 10f, PivotZ = I16(b, p + 8) * 10f,
+                    Rotation = U16(b, p + 22),
+                    Props = new List<PropPlacement>(),
+                };
+                p += 32;
+                p += 4 + (int)U32(b, p) * 74;
+                p += 4 + (int)U32(b, p) * 26;
+                uint props = U32(b, p);
+                p += 8;
+                for (int k = 0; k < props; k++) p += 80 + (int)U32(b, p + 76) * 72;
+                p += 4 + (int)U32(b, p) * 8;
+                p += 4 + (int)U32(b, p) * 2;
+                uint rooms = U32(b, p);
+                p += 4;
+                for (int k = 0; k < rooms; k++) p = SkipIshd(b, p + 64 + 7, i);
+                p += 4 + (int)U32(b, p) * 12;
+                uint trailing = U32(b, p);
+                p += 4;
+                for (int k = 0; k < trailing; k++) p = SkipIshd(b, p, i);
+                if (p > end) throw new InvalidDataException("sidi: IPI " + i + " overruns buffer 0");
+                output.Add(placement);
+            }
+            if (p != end) throw new InvalidDataException("sidi: bytes left after IPI records");
+            return output;
+        }
+
+        private static int SkipIshd(byte[] b, int p, int record)
+        {
+            if (b[p] != (byte)'I' || b[p + 1] != (byte)'S' || b[p + 2] != (byte)'H' || b[p + 3] != (byte)'D')
+                throw new InvalidDataException("sidi: IPI " + record + ": expected ISHD");
+            return p + 16 + (int)U32(b, p + 8);
+        }
+
+        /// <summary>
+        /// Every room's RMSH (vertex format 0x33, 40 bytes) and GSRF (0x13, 32 bytes) mesh triangles of an .iprf, prefab-local.
+        /// Container: a 0x800-byte table of (u32 offset, u32 size), entry 0 (0, 0), ending at the next (0, 0); entry 1 is the
+        /// IPRF chunk file (boxes, portals, nav), entries 2+ one chunk file per room (web/src/formats/iprf.ts).
+        /// </summary>
+        internal static float[] IprfTriangles(byte[] b)
+        {
+            if (b.Length < 0x800) throw new InvalidDataException("iprf: short table");
+            var triangles = new List<float>();
+            for (int i = 2; i < 0x100; i++)
+            {
+                uint offset = U32(b, 8 * i), size = U32(b, 8 * i + 4);
+                if (offset == 0 && size == 0) break;
+                if (offset + (long)size > b.Length) throw new InvalidDataException("iprf: entry " + i + " overruns file");
+                var room = new byte[size];
+                Buffer.BlockCopy(b, (int)offset, room, 0, (int)size);
+                CollectRoomMeshes(room, ChunkRoot(room), room.Length, triangles, false, 0);
+            }
+            return triangles.ToArray();
+        }
+
+        private static void CollectRoomMeshes(byte[] b, int start, int end, List<float> triangles, bool inMeshGroup, int depth)
+        {
+            if (depth > 32) throw new InvalidDataException("iprf: chunk tree too deep");
+            for (int p = start; p + 12 <= end;)
+            {
+                string tag = Encoding.ASCII.GetString(b, p, 4);
+                int size = (int)U32(b, p + 4);
+                uint word = U32(b, p + 8);
+                int payload = p + 12;
+                if (payload + size > end) throw new InvalidDataException("iprf: chunk overruns parent");
+                if ((word & 0x80000000) == 0)
+                    CollectRoomMeshes(b, payload, payload + size, triangles, inMeshGroup || tag == "RMSH" || tag == "GSRF", depth + 1);
+                else if (inMeshGroup && tag == "MESH") AddInteriorMesh(b, payload, size, triangles);
+                p = payload + size;
+            }
+        }
+
+        private static void AddInteriorMesh(byte[] b, int p, int size, List<float> triangles)
+        {
+            if (size < 28 || U16(b, p) == 0x7fff) return;
+            int nv = (int)U32(b, p + 16), nt = (int)U32(b, p + 20), format = (int)U32(b, p + 24);
+            int stride = format == 0x33 ? 40 : format == 0x13 ? 32 : 0;
+            if (stride == 0) throw new InvalidDataException("iprf: vertex format 0x" + format.ToString("x"));
+            if (28 + (long)nv * stride + nt * 6L + 64 != size) throw new InvalidDataException("iprf: MESH size mismatch");
+            int vertices = p + 28, indices = vertices + nv * stride;
+            for (int t = 0; t < nt * 3; t++)
+            {
+                int v = U16(b, indices + t * 2);
+                if (v >= nv) throw new InvalidDataException("iprf: index out of range");
+                int at = vertices + v * stride;
+                triangles.Add(F32(b, at));
+                triangles.Add(F32(b, at + 4));
+                triangles.Add(F32(b, at + 8));
+            }
         }
 
         /// <summary>The most detailed PLOD's triangles of an .eprf, as x,y,z triples (three per triangle), prefab-local.</summary>
@@ -698,6 +946,8 @@ namespace hds
         {
             public long LastUse;
             public bool Failed;
+            /// <summary>Interior prefabs placed in this sector (empty for an interior prefab's own hierarchy).</summary>
+            public readonly List<InteriorPlacement> Interiors = new List<InteriorPlacement>();
             private float[] tris = Array.Empty<float>();   // 9 floats a triangle
             private Node[] nodes = Array.Empty<Node>();
             private int[] order = Array.Empty<int>();
@@ -709,6 +959,14 @@ namespace hds
             }
 
             public int TriangleCount => tris.Length / 9;
+
+            /// <summary>The hierarchy's bounds (all zero when empty).</summary>
+            public void Bounds(out double minX, out double minY, out double minZ, out double maxX, out double maxY, out double maxZ)
+            {
+                if (nodes.Length == 0) { minX = minY = minZ = maxX = maxY = maxZ = 0; return; }
+                Node n = nodes[0];
+                minX = n.MinX; minY = n.MinY; minZ = n.MinZ; maxX = n.MaxX; maxY = n.MaxY; maxZ = n.MaxZ;
+            }
 
             public static SectorMesh Empty() => new SectorMesh();
             public static SectorMesh FailedMesh() => new SectorMesh { Failed = true };

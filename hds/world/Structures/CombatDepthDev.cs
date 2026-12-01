@@ -121,6 +121,28 @@ namespace hds
                 return "Combat depth " + command + ": face north/yaw0; level0 Sneak bot starts in 3 seconds. " + EyeLineState(23828.3,1295,13984.9,
                     command == "sightgap" ? 23540.7 : 23828.3,1295,command == "sightgap" ? 15548.3 : 14184.9);
             }
+            if (command == "roomwall" || command == "roomopen")
+            {
+                // research probe of the installed client (docs/COMBAT-DEPTH.md): one mission building (mission_safe_anchors.csv,
+                // Slums sector 311, interior region 15, floor 2400), the same standing point for both. roomwall: 6.6 m to a
+                // point behind an interior wall; roomopen: 8.4 m across the room, nothing loaded from 35 to 215 units above
+                // the floor or 0.5-1 m to either side.
+                bool open = command == "roomopen";
+                const double fromX = 66136.8, fromY = 2495, fromZ = -86868.5;
+                double toX = open ? 66333.1 : 65697.6, toY = 2495, toZ = open ? -87682.5 : -87364.3;
+                if (caller.playerData.getDistrictId() != 1) return "Interior sight fixture requires Slums district1.";
+                if (caller.playerInstance.OrganizationID.getValue()[0] == 0) return "Interior sight fixture requires an organisation (use ?org 1).";
+                CombatManager.GetHandler(caller).LeaveOtherFights();
+                MissionStaging.Teleport(caller,fromX,fromY,fromZ);
+                byte yaw = MobAggro.YawTowards(fromX,fromZ,toX,toZ);
+                caller.playerInstance.YawInterval.setValue(yaw);
+                caller.messageQueue.addObjectMessage(ServerPackets.BuildSelfPositionHandoff(yaw,(float)fromX,(float)fromY,(float)fromZ,CombatHandler.CombatStartTime()),false);
+                var bot = DuelBot.Summon(caller,DuelBot.Mode.Pvp);
+                bot.playerInstance.Position.setValue(NumericalUtils.doublesToLtVector3d(toX,toY,toZ));
+                DelayedActions.AfterFor(bot,3,()=>Stealth.Begin(bot,Stealth.Defs[Stealth.SneakGrantAbility],0));
+                return "Combat depth " + command + ": facing the bot (yaw" + yaw + "); level0 Sneak bot starts in 3 seconds. " +
+                    EyeLineState(fromX,fromY,fromZ,toX,toY,toZ);
+            }
             if (command == "eyeblock" || command == "eyegap")
             {
                 // research probes against the installed client (docs/COMBAT-DEPTH.md), both ends outdoors in Slums sector 328.
@@ -200,7 +222,7 @@ namespace hds
                 TimedEffects.RemoveParent(TimedEffects.ForPlayer(caller),1102); DuelBot.Dismiss(caller);
                 return "Combat depth fixture removed.";
             }
-            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | wound [1..99] | shieldstatus | specialdefense | sightgap | sightclear | eyeblock | eyegap | off";
+            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | wound [1..99] | shieldstatus | specialdefense | sightgap | sightclear | eyeblock | eyegap | roomwall | roomopen | off";
         }
 
         /// <summary>
@@ -216,9 +238,12 @@ namespace hds
             {
                 bool? eye = ClientGeometry.Clear(1, x, y + CombatSight.EyeAbovePosition, z, tx, ty + CombatSight.EyeAbovePosition, tz, wait: true);
                 bool indoors = CombatSight.Indoors(1, x, y, z) || CombatSight.Indoors(1, tx, ty, tz);
+                bool uncovered = !CombatSight.Covered(1, x, y, z) || !CombatSight.Covered(1, tx, ty, tz);
                 string decided = CombatSight.Check(1, x, y, z, tx, ty, tz) == CombatSight.Result.Clear ? "clear" : "blocked";
                 state = "Sight " + decided + ": eye line " + (eye == true ? "clear" : eye == false ? "blocked" : "unknown") +
-                    ", floor path " + floor + (indoors && eye != false ? "; an end is indoors, where client geometry is not loaded, so the floor path decides." : ".");
+                    ", floor path " + floor + (uncovered && eye != false
+                        ? "; an end is indoors where no interior geometry is loaded, so the floor path decides."
+                        : indoors ? "; interior geometry loaded." : ".");
             }
             Output.WriteDebugLog("[SIGHT] fixture " + state);
             return state;
