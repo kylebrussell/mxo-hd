@@ -362,3 +362,65 @@ on the worker's entity copy, creations, clear/reset with the reset hooks, `info(
 handlers, drawn props, clips and refresh, and the backend's routing. `tests/worker-e2e.test.ts` covers the e2e's
 steps and failures. `tests/avatars-remote.test.ts` covers clip events after the start, ending, replacement and
 stop.
+
+## Step 3c: combat FX and the nameplate occlusion test in the render worker; no renderer on the page (2026-12-01)
+
+With the render worker on, everything that draws into the game's canvas now draws in the worker. The page has no
+`Renderer` any more (it kept a headless one for the entities until now). What stays on the page: input, HUD, net,
+the gameplay state and index, and the character preview's own small canvases.
+
+- **Combat FX** (`src/render/fx-remote.ts`): combat and items hold an `FxApi`. That's `FxRenderer` on the page, or
+  `FxRemote`, which forwards `play`, `stop` and `preload` in call order.
+  - **Anchors** are page functions (a fighter's interlock spot, a character's position). Combat's per-frame
+    `fx.update` evaluates them and sends `[handle, x, y, z]` for every anchored effect, just before the frame
+    message. The worker's effects read those positions as their anchors.
+  - **The worker** creates its own `FxLibrary` and `FxRenderer` (`fxInit`) and advances the effects each frame.
+  - **Every 8th frame** it reports back: the numbers, the effects that finished (the page stops following their
+    anchors) and the ids that failed to load (`play` then answers `undefined` on the page, as `FxRenderer` does).
+  - `FxRenderer.stats.framesDrawn` counts the frames that drew any effect, for the checks.
+- **Combat's scene** (`CombatScene` in `src/combat/mount.ts`): combat takes an FX-layer factory and `viewProj()`
+  instead of the renderer. **Fixed with this:** in worker mode, click-targeting and the combat UI's anchors (damage
+  numbers) read the headless renderer's `lastViewProj`, which was never set. They now use the backend's matrices.
+- **The nameplate occlusion test** (`PlateOcclusion`) runs where the frame is drawn. Each frame message carries
+  that frame's plate anchors `[id, x, y, z]`, unless `&plates=all` turned the test off. The worker tests them
+  against its depth buffer after the render and sends the hidden ids when a new answer comes. The page's
+  `OcclusionRemote` answers `occluded(id)` and `last`.
+- **No page renderer:** play.ts keeps a small `gfx` record (the settings store, BC support) in place of the
+  renderer's.
+  - The character preview and the first-run GPU probe get a WebGPU device of the page's own (`pageGpu()`, asked
+    for on first use).
+  - Unloading a world waits for the worker (`backend.idle()`), which releases its textures and lighting itself.
+  - With the worker off, nothing changes: the renderer is created on the page as before.
+- **`worker.entities`** (was `worker.avatars`): the frame part for the avatars', doors' and effects' updates in the
+  worker.
+
+### Checks: `?e2e=worker`
+
+Two new steps:
+- **plates:** the occlusion test answers and the page has the camera matrices.
+- **combat FX:** the fight's effects were played and drew in some frames; a fight that passes with no effect drawn
+  now fails the step.
+
+Results at this branch (desktop, vsync; machine 90–93% loaded by other agents):
+
+| Check | `worker=1` | `worker=0` |
+|---|---|---|
+| Backend | worker | main |
+| Character select, `avatarCheck` | pass, 28/28 | pass, 26/26 |
+| Doors drawn open (opening clip); gate blocks / passes | 2/2; 20 / 6 | 2/2; 20 / 6 |
+| Emote, Status / Inventory preview, props near us | pass, pass / pass, 51 | pass, pass / pass, 51 |
+| Plates: occlusion answers (tested / hidden of shown); camera matrices | 5 / 2 of 28; yes | 2 / 0 of 28; yes |
+| Fight: clips played / requested, none without a character; `.ana` events | 27/27; 70 | 10/10; 15 |
+| Fight FX: played; frames drawn; load failures | 69; 1,434; 0 | 16; 277; 0 |
+| Overall | pass | pass |
+
+`avatarCheck`'s plate numbers in worker mode now come from the worker's test (6 tested, 3 hidden in this run). Through
+step 3b they were 0, because the test didn't run in worker mode.
+
+A first page-mode run failed only on the fight's gun phase (`gunOk`: no shots after a long melee of 130 clips). Its
+clips, damage, melee and FX all passed, and the rerun above was clean. It's fight flow under load, not drawing.
+
+Tests: `tests/fx-remote.test.ts` covers anchored and fixed effects, the anchors sent each frame, finished effects
+and failed ids, stop and dispose, and the backend's FX routing, plate anchors on frames (and none with
+`&plates=all`) and the occlusion answers. `tests/worker-e2e.test.ts` covers the plates step and a fight with no
+effect drawn.
