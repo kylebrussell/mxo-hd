@@ -25,6 +25,10 @@ namespace hds.databases
                     "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,charId INT UNSIGNED NOT NULL,handle VARCHAR(128) NOT NULL," +
                     "body TEXT NOT NULL,created INT UNSIGNED NOT NULL,modified INT UNSIGNED NOT NULL,cancelled TINYINT NOT NULL DEFAULT 0," +
                     "INDEX owner_idx(charId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                // CS Assist's bug reports (81 ae with IsBug): kept apart, never listed as tickets.
+                NonQuery("CREATE TABLE IF NOT EXISTS local_bug_reports (" +
+                    "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,charId INT UNSIGNED NOT NULL,handle VARCHAR(128) NOT NULL," +
+                    "body TEXT NOT NULL,created INT UNSIGNED NOT NULL,INDEX owner_idx(charId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
                 localSupportTableEnsured = true;
             }
         }
@@ -46,6 +50,15 @@ namespace hds.databases
                 }),
                 P("@charId", character));
             return tickets;
+        }
+
+        public uint SaveBugReport(uint character, string handle, string text)
+        {
+            EnsureLocalSupport();
+            NonQuery("INSERT INTO local_bug_reports(charId,handle,body,created) VALUES(@char,@handle,@body,@now)",
+                P("@char", character), P("@handle", handle), P("@body", text), P("@now", TimeUtils.getUnixTimeUint32()));
+            object id = ScalarQuery("SELECT MAX(id) FROM local_bug_reports WHERE charId=@char", P("@char", character));
+            return id == null || id == DBNull.Value ? 0 : Convert.ToUInt32(id);
         }
 
         public uint SaveSupportTicket(uint character, string handle, uint ticket, string text, bool cancel)

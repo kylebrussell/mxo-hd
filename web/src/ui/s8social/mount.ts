@@ -39,6 +39,7 @@ export interface SocialOptions {
   openMail?(): void;
   /** [parity] Player Info and backgrounds (/details, /setbackground, /getbackground). */
   playerInfo?(cmd: 'details' | 'set' | 'get', arg: string): void;
+  support?(bug: boolean): void;
   hud: Hud;
   store?: AssetStore;
   input?: InputManager;
@@ -122,7 +123,7 @@ export function mountSocial(o: SocialOptions) {
     selfName: () => state.self.name || 'You', position: o.position,
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, jackOut: o.jackOut, logout: o.logout,
-    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo,
+    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
   };
   const onLine = (text: string) => runCommand(text, cmd);
   hud.core.commands.unshift(onLine);

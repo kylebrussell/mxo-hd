@@ -33,7 +33,7 @@ L = several windows, long records or new install parsing.
 | 14 | **Chat options and colours** | Chat | The chat's options button opens `Chat_Options.uia`: Colors (a row per channel but Admin, `ColorPick.uia`), Streams (with the active-channel dropdown), Options (eight checks bound to client settings, the chat font size). client.dll never loads `Chat_Streams.uia` or `ColorOptions.uia`; there is no `/chatcolor` command | Done: the window and its three tabs (`ui/parity/chat-options*.ts`, `ui/uia/hud.ts`): colours, font size and active channel saved per browser and applied to the chat; the eight option checks are listed but disabled (no web counterpart yet) | L | M | client-only |
 | 15 | **Elevator panel** | Travel | `ElevatorPanel.uia`: floor buttons cloned into a 5-row grid (1–4 columns), Previous / Next pages with their ranges, the floor display, Lobby, Mission, Cancel; `81 40 <floor>` | Done: the panel as client.dll draws it (`ui/parity/elevator-panel.ts`); the HTML list is the fallback. Mission is off (the web has no mission floor) | L | S | ready |
 | 16 | **Simulacra / constructs windows** | Abilities | `Simulacra.uia` opened by the server's `81 76` (updates `81 78`, closed by `81 77`), orders `81 7a`–`81 7c`; `HackConstructs.uia` only for a faction at war | Done: the Simulacra window (`ui/parity/simulacra.ts`): name, level, health, the lit command and stance, every button's order. HackConstructs stays unbound: the stock client offers Hack Construct only to a faction at war, and the server has no faction wars (docs/UTILITY-ABILITIES.md) | L | M | ready (Simulacra); none (constructs) |
-| 17 | **Help / CCR petition** | Support | `HELP_CS_*.uia`, `CCRPetition_Dialog.uia` (`81 b0`…`81 bd`) | Not bound | L | M | ready (`ClientActionsHandler.Support`) |
+| 17 | **Help / CCR petition (CS Assist)** | Support | The Options tab's Support, `/ccr` and `/report` call 0x6223ce60(0), `/bug` calls it with 1. With the default cvars (UseCSAssist 1, UseRNT 1) Support / `/ccr` / `/report` open `CCRPetition_Dialog.uia`, whose only action is "Go To Support Web Page" (SOE's RightNow site, gone); CS Assist (`HELP_CS_Common.uia` + one page layout each: Instructions `HELP_CS_topics`, Knowledge Base `HELP_CS_KB`, New Ticket `HELP_CS_new_ticket`, CS Tickets `HELP_CS_tickets`, Add Comment `HELP_CS_ticket_comments`) opens for `/bug`, and for all of them with UseRNT 0: `81 b2`/`81 b7` on opening, policy `81 bd`, search `81 b9`, article `81 bb`, new ticket or bug **`81 ae`** (answer `81 af`), ticket `81 b4`, comment / Delete `81 b0` | Done: CS Assist as the stock client runs it with UseRNT 0 (`ui/parity/support-*.ts`, `net/support.ts`): every page, the one-ticket rule, the bug box, `/bug` `/ccr` `/report` (`/ccr` was wrongly crew chat). Display Help (SOE's online manual) is off | L | M | added: `81 ae` / `81 af` (tickets and bug reports), chunked `81 b0` / `81 ae` text, deleted tickets leave the list; comments still replace the ticket's text (no `81 b6`) |
 
 Small text parity items, done with the nearest feature PR:
 - **Unknown slash commands.** The stock client prints "Unrecognized command." (e.g. for `/c` and `/f`; crew chat is
@@ -67,6 +67,9 @@ Small text parity items, done with the nearest feature PR:
 None block the items above: every ranked gap has its server handler on `master`. Noted while auditing:
 - Faction war status, alignment and transaction history are never sent (also STAGE8-SOCIAL server proposal 5).
 - Hotbar shortcuts aren't persisted (STAGE8-ITEMS server proposal 1).
+- CS Assist comments: the stock client shows a ticket's comments from `81 b6` records (client.dll 0x621b2fa0, "[%s:Your
+  comment]" / ":CSR Comment"); the server answers a comment (`81 b0` with text) by replacing the ticket's text and sends
+  no `81 b6`. The retail ticket list's one-ticket rule (0x62093c40) now works because deleted tickets leave the list.
 
 ## Progress
 
@@ -88,4 +91,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 13 faction windows | #1519 | merged: `?e2e=social&steps=peer,faction` (WebScout) |
 | 14 chat options | #1522 | merged: `?e2e=parity&steps=chatoptions` |
 | 15 elevator panel | #1525 | merged: `?e2e=parity&steps=elevator` |
-| 16 Simulacra window | `opus/web-parity-16-simulacra` | open: `?e2e=parity&steps=simulacra` (`?pet`) |
+| 16 Simulacra window | #1532 | merged: `?e2e=parity&steps=simulacra` (`?pet`) |
+| 17 CS Assist | `opus/web-parity-17-help` | open: `?e2e=parity&steps=support` |

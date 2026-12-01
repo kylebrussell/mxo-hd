@@ -38,6 +38,8 @@ export interface CommandHost {
   demeanor?(): number | undefined;
   /** [parity] Player Info and backgrounds (src/ui/parity/player-info.ts). */
   playerInfo?(cmd: 'details' | 'set' | 'get', arg: string): void;
+  /** [parity] CS Assist (src/ui/parity/support-*.ts): true for /bug. */
+  support?(bug: boolean): void;
 }
 
 type Run = (args: string, h: CommandHost, word: string) => void;
@@ -58,7 +60,7 @@ export const COMMANDS: Command[] = [
   { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
   { ids: [0x2e000005, 0x600000ca, 0x600000cb, 0x2e000006, 0xaa0000ed], words: ['s', 'say', 'area', 'shout'], help: 'area chat (the server sends area and shout lines to everyone)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
   { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (need(a, h, '/tc <text>')) h.chat(a.trim(), G.CHANNEL.team); } },
-  { ids: [0x600000c8, 0x0200012a, 0x2e000011], words: ['cc', 'crew', 'ccr'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
+  { ids: [0x600000c8, 0x0200012a], words: ['cc', 'crew'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
   { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (need(a, h, '/fc <text>')) h.chat(a.trim(), G.CHANNEL.faction); } },
   { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (28 type 0x20, relayed to the others like area chat)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(a.trim(), G.CHANNEL.emote); } },
   // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
@@ -136,6 +138,10 @@ export const COMMANDS: Command[] = [
   } },
   // ---- windows (web additions, the client opened these from its menus)
   { ids: [0x02000191], words: ['mail'], help: 'your mail (Phone > Email)', run: (_a, h) => h.open('mail') },
+  // CS Assist (client.dll's command switch 0x62256838 / 0x62257870 → 0x6223ce60): /bug at New Ticket with Bug checked,
+  // /ccr and /report (and the Options tab's Support) at the page last chosen. /ccr is not crew chat (that is /cc).
+  { ids: [0x3e000006], words: ['bug'], help: 'CS Assist: report a bug', run: (_a, h) => (h.support ? h.support(true) : h.sys('CS Assist is not available.')) },
+  { ids: [0x2e000011, 0x02000133], words: ['ccr', 'report'], help: 'CS Assist: help, the knowledge base and your tickets', run: (_a, h) => (h.support ? h.support(false) : h.sys('CS Assist is not available.')) },
   // Player Info (the radial's Info): /details [handle], else your player target: 81 92 → InfoPanel_Player.uia.
   { ids: [0xc60027c5], words: ['details'], help: '/details [handle]: Info on a player (your target when no handle)', run: (a, h) => {
     const t = h.target(); const who = a.trim() || (t?.kind === 'player' ? t.name : '');

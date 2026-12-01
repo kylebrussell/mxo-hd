@@ -273,8 +273,9 @@ None of these are in the captures and the server has no help desk.
 
 | Request | Name / purpose | Evidence | Server today | Impact |
 |---|---|---|---|---|
-| `81 b0` | Petition: create or cancel (TicketID, ChunkString, IsChunked, CancelTicket) | D | partial: persistent owner-bound local create/edit/cancel, bounded nonchunked UTF-8; no retail support backend | low |
-| `81 b2` | No fields. Guess: list my petitions | D | partial: native owner-only local ticket headers, newest100; no retail support backend | low |
+| `81 ae` | CS Assist's New Ticket Submit (Category, Subcategory, Details, IsChunked, IsBug, four embedded client-detail records to 0x82; client.dll 0x621b0720) | D | partial: local category only; a ticket joins the owner's list, a bug report goes to `local_bug_reports`; answer `81 af` Result TicketID; details over 300 bytes come as long-string field 0 | low |
+| `81 b0` | Petition comment or Delete (TicketID, ChunkString, IsChunked, CancelTicket): Add Comment (0x621ae2d0), Delete (0x621adb90) | D | partial: persistent owner-bound local edit/cancel (a comment replaces the text; no `81 b6` comments), chunked or nonchunked UTF-8 up to 3500 bytes; no retail support backend | low |
+| `81 b2` | No fields: list my tickets (0x621b27c0, on opening CS Assist and Refresh) | D | partial: native owner-only local open ticket headers, newest 100 (deleted tickets leave the list, as CS Assist's one-ticket rule 0x62093c40 needs); no retail support backend | low |
 | `81 b4` | TicketID. Guess: get one petition | D | partial: owner-only local ticket detail; no retail staff comments | low |
 | `81 b7` | No fields | D | partial: native local category/subcategory records; local taxonomy | low |
 | `81 b9` | Knowledge base search (SearchString) | D | partial: native search of bundled local knowledge articles; no retail knowledge service | low |

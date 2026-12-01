@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using hds.shared;
 
 namespace hds
@@ -348,6 +349,56 @@ namespace hds
             return transfer.Result;
         }
 
+        /// <summary>The long-string field 0 (81 ab / 81 ac, kept by the mail upload) a chunked 81 ae or 81 b0 refers to.</summary>
+        private static bool TakeLongText(WorldClient client, out string text)
+        {
+            text = null;
+            var player = client.playerData;
+            var draft = player.PendingMailDraft;
+            player.PendingMailDraft = null;
+            if (draft == null || !draft.IsCurrent(player.worldGeneration) || !draft.TryRead(0, out text)) return false;
+            if (Encoding.UTF8.GetByteCount(text) <= 3500 && !string.IsNullOrWhiteSpace(text)) return true;
+            text = null;
+            return false;
+        }
+
+        /// <summary>
+        /// 81 ae: CS Assist's new ticket or bug report. The answer is 81 af (Result u32 at2, zero success; TicketID at6;
+        /// client.dll 0x62147c09 lays it out, 0x621b1350 consumes it). Only the local category and subcategory (81 b8) are
+        /// accepted. A ticket joins the owner's list (at most ten open); a bug report goes to its own table and, as the
+        /// stock client tells the player (string 0x0200018b), never appears in the ticket list.
+        /// </summary>
+        private static void NewTicket(WorldClient client, uint character, hds.databases.interfaces.IWorldDBHandler db, ClientActionRequests.NewTicket request)
+        {
+            string text = request?.Text;
+            if (request != null && request.Chunked && !TakeLongText(client, out text)) request = null;
+            bool known = request != null && request.Category == LocalSupport.CategoryId && request.Subcategory == LocalSupport.SubcategoryId;
+            uint id = 0;
+            bool saved = false, dbError = false;
+            if (known && !string.IsNullOrWhiteSpace(text) && db != null)
+            {
+                try
+                {
+                    lock (SupportSync)
+                    {
+                        if (request.Bug) { id = db.SaveBugReport(character, SocialHandler.HandleOf(client), text); saved = id != 0; id = 0; }
+                        else { id = db.SaveSupportTicket(character, SocialHandler.HandleOf(client), 0, text, false); saved = id != 0; }
+                    }
+                }
+                catch (System.Data.Common.DbException error)
+                {
+                    Output.WriteDebugLog($"[SUPPORT] New {(request.Bug ? "bug" : "ticket")} failed char={character}: {error.Message}");
+                    dbError = true;
+                }
+            }
+            client.messageQueue.addRpcMessage(LocalSupport.NewTicketResult(saved ? 0u : 1u, id));
+            Notice(client, dbError ? "Your report could not be saved right now. Please try again."
+                : !saved ? (request?.Bug == true ? "Bug report not saved." : "Ticket not saved.") +
+                    " Choose the listed category, write the details (at most 3500 UTF-8 bytes) and keep at most ten tickets open."
+                : request.Bug ? "Bug report saved for this server's administrators. No external support service is contacted."
+                : "Local ticket #" + id + " saved for this server's administrators. No external support service is contacted.");
+        }
+
         public static void Support(WorldClient client, int opcode, byte[] body)
         {
             if (client?.playerData == null || client.playerData.worldChangePending) return;
@@ -355,8 +406,12 @@ namespace hds
             var db = Store.dbManager?.WorldDbHandler;
             switch (opcode)
             {
+                case 0x1ae:
+                    NewTicket(client, character, db, ClientActionRequests.ParseNewTicket(body));
+                    break;
                 case 0x1b0:
                     var request = ClientActionRequests.ParsePetition(body);
+                    if (request != null && request.Chunked && !TakeLongText(client, out request.Text)) request = null;
                     uint ticket = 0;
                     bool dbError = false;
                     if (request != null && (request.Cancel || !string.IsNullOrWhiteSpace(request.Text)) && db != null)
@@ -389,6 +444,9 @@ namespace hds
                             Output.WriteDebugLog($"[SUPPORT] Ticket list failed char={character}: {error.Message}");
                         }
                     }
+                    // A deleted (cancelled) ticket leaves the list, as CS Assist's Delete expects: the stock client allows a
+                    // new ticket only while its list is empty (0x62093c40 tests the cached count against 1).
+                    tickets = tickets.Where(t => !t.Cancelled).ToList();
                     client.messageQueue.addRpcMessage(LocalSupport.Header(null, tickets.Count > 0));
                     for (int i = 0; i < tickets.Count; i++) client.messageQueue.addRpcMessage(LocalSupport.Header(tickets[i], i + 1 < tickets.Count));
                     break;

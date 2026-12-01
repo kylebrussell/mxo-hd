@@ -29,6 +29,9 @@
  *            again, the next floor's button (81 40 → 81 42), one floor's step (play.ts elevatorCheck).
  *   simulacra — `?pet summon 616`: Simulacra.uia on 81 76; Passive / Stay / Follow / Defensive (81 7a / 81 7c) lit and
  *            confirmed by 81 78; a `?pet dummy` selected and Attack (81 7b); Deactivate closes it (./simulacra-e2e.ts).
+ *   support — CS Assist: /bug (New Ticket, Bug, the bug box answered No), Instructions (81 be), the Knowledge Base
+ *            (81 b9 / 81 bb), a ticket (81 ae → 81 af), /ccr and its list (81 b3 / 81 b5), Add Comment (81 b0), Delete
+ *            (./support-e2e.ts).
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
  *            the Sell dialog at 1000 (fee 30): 81 2b → 5f, the fee, 81 2c; Buying > Code Fragments > Code Bit finds it
  *            (81 24 → 81 25); Selling lists it (81 29 → 81 2a); De-list (81 26 → 5e, the fee again, 81 27).
@@ -44,6 +47,7 @@ import { teamFindE2e, type TeamFindE2eHooks } from './team-find-e2e';
 import { splitE2e } from './split-e2e';
 import { chatOptionsE2e } from './chat-options-e2e';
 import { simulacraE2e } from './simulacra-e2e';
+import { supportE2e } from './support-e2e';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
@@ -461,6 +465,7 @@ export async function parityE2e(o: ParityE2eOptions) {
   await step('chatoptions', () => chatOptionsE2e(hud));
   // ---------------------------------------------------------------- the Simulacra window (PARITY-GAPS #16)
   await step('simulacra', () => simulacraE2e(() => o.parity()!, hud, client, chat));
+  await step('support', () => supportE2e(() => o.parity()!, hud, client, chat));
 
   out.pass = Object.values(out.steps).every((s: any) => s.pass);
   return out;
