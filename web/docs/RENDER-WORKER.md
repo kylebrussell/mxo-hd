@@ -442,3 +442,90 @@ Tests: `tests/fx-remote.test.ts` covers anchored and fixed effects, the anchors 
 and failed ids, stop and dispose, and the backend's FX routing, plate anchors on frames (and none with
 `&plates=all`) and the occlusion answers. `tests/worker-e2e.test.ts` covers the plates step and a fight with no
 effect drawn.
+
+## Step 4: measured; the default stays off (2026-12-01)
+
+Worker mode (`&worker=1`) against page mode (`&worker=0`) on one build, master `5d8a001b` (steps 2–3c). The perf
+e2e (load, 20 s standing at the Mara spawn, the fixed run), high preset, at vsync (the display's 120 Hz), three
+rounds per condition, the order flipped every other round, 45 s apart on one disposable server:
+
+- **Desktop:** this machine as it is.
+- **Laptop model:** `--cpu 4` on the page, plus `&workerslow=4` for the render worker (CDP's throttling doesn't
+  reach workers, "Measuring" above).
+
+Every run passed. Machine CPU was 68–98% (other agents' work, plus our own threads: worker mode runs more in parallel
+and read 92–98% against 70–98% for page mode).
+
+Since `5d8a001b`, master changed the page side only: #1470 (the select screen) and #1472 (the HUD's compass ring
+turns every frame). Both apply to both modes; the numbers below stand.
+
+Medians of 3 runs (fps = presented frames per second; latency = the page's frame to the worker's submit):
+
+| | Page mode | Worker mode |
+|---|---:|---:|
+| **Desktop, standing:** fps / 1 % low | 111.8 / 59.9 | 97.4 / 28.2 |
+| frame p95 / p99 (ms); hitches per minute | 16.6 / 16.7; 0 | 22.8 / 35.4; 12 |
+| page `frame()` CPU p50 / p95 (ms); page busy (s of 20) | 3.4 / 5.4; 8.3 | 0.5 / 1.0; 0.7 |
+| draw CPU p50 / p95 (ms; the worker's in worker mode); latency p50 / p95 (ms) | 1.9 / 3.2; — | 4.0 / 10.3; 5.0 / 14.9 |
+| **Desktop, running:** fps / 1 % low; hitches per minute | 97.6 / 40.0; 1.9 | 90.2 / 26.3; 17 |
+| **Desktop:** load to controllable (ms) | 3,172 | 2,066 |
+| **Laptop model, standing:** fps / 1 % low | 25.8 / 9.3 | 28.3 / 9.3 |
+| page `frame()` CPU p50 (ms); page busy (s of 20) | 23.5; 12.2 | 2.6; 6.7 |
+| latency p50 / p95 (ms) | (in the frame: ~23) | 28.1 / 58.1 |
+| **Laptop model, running:** fps / 1 % low; hitches per minute | 12.7 / 4.3; 483 | 19.8 / 5.2; 451 |
+| **Laptop model:** load to controllable (ms) | 9,061 | 4,686 |
+
+What it says:
+
+- **On a CPU-bound machine (the laptop model) the worker wins.**
+  - Running presents 56% more frames; standing is level to slightly better.
+  - The page's own work per frame drops by about 9x.
+  - The world is controllable in about half the time, because the page thread is free while the world loads.
+  - Latency to the screen is about what page mode spends inside its own frame (~23–31 ms there, 28–35 ms here).
+- **On a fast desktop at vsync the worker is worse for smoothness.** Page mode sits on the refresh: 16.6 ms p95, no
+  hitches; even its run at 98% machine load had a 1% low of 40 and no hitches. Every worker run had a 1% low of
+  19–33 fps and 3–61 hitches a minute.
+  - **Likely cause:** pacing. The worker draws when the page's frame message arrives, one frame in flight. It isn't
+    driven by its own display clock, so a late message or a busy worker misses the vblank. The worker's whole frame
+    (world update, entities, render) is 4.0 / 10.3 ms p50 / p95. Page mode's 1.9 / 3.2 ms is its render alone, so
+    the two aren't directly comparable; where the worker's p95 goes is part of the pacing work.
+  - The page-side win is still there: 0.5 ms a frame, and 92% less busy.
+
+### NOTE: recommendation
+
+**Don't switch worker mode on by default yet.** Keep `renderWorker: 'off'`, and use the `&worker=1` and settings
+opt-in for testing.
+
+1. **Next (its own PR):** frame pacing in the worker. Drive frames from the worker's own `requestAnimationFrame`
+   (Chrome has it on `DedicatedWorkerGlobalScope`) with the newest camera the page sent, instead of from the page's
+   message. Trim the worker's per-frame extras: the world, objects and props reports are already every 4th or 8th
+   frame; check what else is per frame.
+2. **Then re-measure this table.** Flip when the desktop at vsync matches page mode on the 1% low and hitches
+   (within noise) and the laptop model keeps its gain.
+3. **Flip to `'auto'`, not `'on'`.** The worker when `renderWorkerSupport()` says yes, the page otherwise. A
+   device-class gate (worker only on CPU-bound machines) is the fallback if pacing can't be fixed. The laptop
+   model's gain is large enough to want it there even then.
+
+### Failure modes to watch, during the pacing work and after a flip
+
+- **Pacing and smoothness:** the 1% low and hitches at vsync on fast machines (above), and on 144/240 Hz displays,
+  where one frame in flight caps the presented rate (step 2: about 165 fps standing uncapped against 242 on the
+  page).
+- **Latency to the screen:** the page-to-submit time (`presented.toSubmitMs`). On the laptop model it's already
+  20–35 ms p50 with p95 up to 115 ms running. Mouse-look feel is what would show it.
+- **One-frame mismatch:** nameplates and picking use the page's matrices for the frame it sends. The image on screen
+  is the worker's last submitted frame, so plates can lead the world by a frame when turning fast. The occlusion
+  answers come a frame later too.
+- **Resources:** worker mode has a second install reader, the render worker's own asset pool next to the page's
+  2-worker pool, its own WASM and FX libraries, and a second GPU device on the page for the character preview. Watch
+  memory and the thread count on 4-core laptops: the render worker competes with asset workers for cores.
+- **Coverage drift:** anything a later PR draws on the page (a new drawable, a renderer call in play.ts) silently
+  doesn't appear in worker mode, because the page has no renderer there. `?e2e=worker` covers today's set (select,
+  avatars, doors and props, emote, previews, plates, combat clips and FX). New drawables need a step in it, and the
+  e2e should run in CI or nightly in both modes.
+- **Support and recovery:** browsers without WebGPU in workers fall back through `renderWorkerSupport()`. A worker
+  that dies after the canvas was handed over can only recover by turning the setting off and reloading. Device loss
+  in the worker is reported as fatal and takes the same path. Watch for reload loops (the setting is turned off
+  first, so a loop needs `&worker=1` forced).
+- **Measurement:** CDP's `--cpu` doesn't reach workers. Laptop-model numbers for the worker rely on `&workerslow=N`,
+  which slows only its frames, not its message handling. Confirm on a real laptop before relying on the flip.
