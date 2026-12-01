@@ -275,7 +275,7 @@ namespace hds
         {
             if (DefenderMob != null)
             {
-                DefenderMob.HitEnemyWithDamage(damage, fxId);
+                DefenderMob.HitEnemyWithDamage(damage, fxId, Attacker);
                 return DefenderMob.getHealthC() <= 0;
             }
             return false;

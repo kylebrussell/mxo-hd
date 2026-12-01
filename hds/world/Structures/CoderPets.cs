@@ -1252,7 +1252,7 @@ namespace hds
             ClientView view = pet.Owner.viewMan.FindViewForEntity(target.getEntityId());
             if (view == null || !view.viewCreated)
             {
-                target.HitEnemyWithDamage(damage, fx);
+                target.HitEnemyWithDamage(damage, fx, pet.Owner);
                 return;
             }
             CombatManager.GetHandler(pet.Owner).ApplyAbilityToNpc(target, view.ViewID, damage, fx);

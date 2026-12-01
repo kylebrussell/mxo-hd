@@ -637,7 +637,7 @@ namespace hds
         {
             if (mob == null || mob.getIsDead()) return false;
             if (ApplyAbilityToTarget(viewId, damage, fxId)) return true;
-            mob.HitEnemyWithDamage(damage, fxId);
+            mob.HitEnemyWithDamage(damage, fxId, client);
             if (mob.getHealthC() == 0 && mob.TryClaimDeath())
             {
                 mob.setIsLootable(true);
@@ -1112,7 +1112,7 @@ namespace hds
             if (!inTutorial)
             {
                 if(ownedMission)mob.MissionRewardExperience=expGained;
-                else if(missionOwner==null)PlayerRewards.GrantExperience(attacker, expGained);
+                else if(missionOwner==null)expGained=KillShares.Reward(attacker, mob); // damage share and team bonus
             }
 
             Output.WriteDebugLog(ownedMission?$"[COMBAT] Mission kill quoted {expGained} experience (checkpoint applies signed INT cap)":$"[COMBAT] Awarded {expGained} experience");
