@@ -58,7 +58,7 @@ export interface WorldOptions {
   log?: (s: string) => void;
 }
 
-interface GpuBatch extends BundleBatch {
+export interface GpuBatch extends BundleBatch {
   /** Undefined while the pipeline compiles (the bundle stays staged until then). */
   pipeline?: GPURenderPipeline;
   blended: boolean;
@@ -98,6 +98,8 @@ interface GpuBundle {
   /** [lod] First GPU-culling record of its batches (one per batch, in batch order), when culling is on. */
   slot0?: number;
   cullCount?: number;
+  /** When its load was asked for (ms; the request -> visible latency). */
+  requestedAt?: number;
 }
 
 interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
@@ -169,6 +171,21 @@ export function layerSettled(L: { pending?: unknown; staged?: unknown; shown?: {
 
 /** Exterior tier variants ('0', '1', …) without a string per sector per plan. */
 const TIER_NAMES = ['0', '1', '2', '3', '4', '5'];
+
+/**
+ * docs/PERF.md frame round 11: a GPU batch with every field it gets later already there, in one order (one object
+ * shape for all batches: the per-frame loops read them monomorphically).
+ */
+export function newGpuBatch(x: BundleBatch, style: StyleDesc, blended: boolean): GpuBatch {
+  return {
+    layout: x.layout, texture: x.texture, env: x.env, bump: x.bump, lightmap: x.lightmap, style: x.style,
+    firstIndex: x.firstIndex, indexCount: x.indexCount, baseVertex: x.baseVertex, min: x.min, max: x.max,
+    pipeline: undefined, blended, desc: style,
+    centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
+    caster: undefined, mg: undefined, mgOk: undefined, mgEpoch: undefined, mgVer: undefined,
+    lg: undefined, lgOk: undefined, lgEpoch: undefined, lgVer: undefined,
+  };
+}
 
 const TEX_BATCH = 12;
 /** Interior streaming cell (world units) and storey height, and the vertical window around the camera. */
@@ -801,7 +818,7 @@ export class World implements Drawable {
       const g = this.createGpu(b, variant);
       if (L.staged) this.destroy(L.staged);
       g.stagedAt = performance.now();
-      (g as any).requestedAt = at;
+      g.requestedAt = at;
       L.staged = g;
     }
     while (this.readyTextures.length && budget > 0) {
@@ -831,7 +848,7 @@ export class World implements Drawable {
         this.extVersion++;
         if (this.inReach(g)) this.shownVersion++;
         if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
-        const req = (g as any).requestedAt as number | undefined;
+        const req = g.requestedAt;
         if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
       }
     }
@@ -870,20 +887,21 @@ export class World implements Drawable {
       d.queue.writeBuffer(x, 0, data.buffer, data.byteOffset, data.byteLength);
       return x;
     };
+    // docs/PERF.md frame round 11: every field a bundle or batch gets later is there from the start, in one order, so
+    // all of them share one object shape and the per-frame loops (draw, shadows, upload) read them monomorphically
     const g: GpuBundle = {
       layer: b.layer, tier: b.tier, variant,
       vbuf: buf(b.vertices, GPUBufferUsage.VERTEX), ibuf: buf(b.indices, GPUBufferUsage.INDEX),
       lvbuf: buf(b.lmVertices, GPUBufferUsage.VERTEX), libuf: buf(b.lmIndices, GPUBufferUsage.INDEX),
       batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,
+      stagedAt: undefined, compiling: undefined, rb: undefined, sb: undefined, special: undefined, fadeIn: undefined,
+      fadeBuf: undefined, fadeGroup: undefined, slot0: undefined, cullCount: undefined, requestedAt: undefined,
     };
     this.r.bufferBytes += g.bytes;
     for (const x of b.batches) {
       const style = b.styles[x.style];
       const blended = style.blend !== 'opaque' && style.blend !== 'alphaTest';
-      g.batches.push({
-        ...x, blended, desc: style,
-        centre: [(x.min[0] + x.max[0]) / 2, (x.min[1] + x.max[1]) / 2, (x.min[2] + x.max[2]) / 2],
-      });
+      g.batches.push(newGpuBatch(x, style, blended));
       const gb = g.batches[g.batches.length - 1];
       const p = this.r.worldPipelineAsync(x.layout, style);
       if (p instanceof Promise) { g.compiling = (g.compiling ?? 0) + 1; p.then((pl) => { gb.pipeline = pl; g.compiling!--; }); }
@@ -991,6 +1009,10 @@ export class World implements Drawable {
   // ------------------------------------------------------------ drawing
 
   /** Opaque and alpha-tested geometry; collects blended batches for drawTransparent. */
+  /** docs/PERF.md frame round 11: draw's per-frame lists, reused. */
+  private drawScratch: GpuBundle[] = [];
+  private recordedScratch: GPURenderBundle[] = [];
+
   draw(f: FrameContext): void {
     const pass = f.pass;
     const maxD = Math.max(this.q.far, this.q.slod) * this.q.lodBias * 1.2;
@@ -1001,8 +1023,13 @@ export class World implements Drawable {
     let curPipe: GPURenderPipeline | undefined;
     pass.setBindGroup(0, f.frameGroup);
     const eye = f.eye;
-    const recorded: GPURenderBundle[] = [];
-    const lists: GpuBundle[][] = [];
+    const recorded = this.recordedScratch;
+    recorded.length = 0;
+    // docs/PERF.md frame round 11: one reused list of the bundles to draw (it was an array per sector per frame), and
+    // the scene bundles' key made once per frame (it was a string per shown sector)
+    const list = this.drawScratch;
+    list.length = 0;
+    const baseKey = this.r.sceneBundleKey(), cullKey = this.culling && this.culler ? baseKey + '|c' + this.culler.generation : baseKey;
     const now = performance.now();
     const fading: { g: GpuBundle; t: number; incoming: boolean }[] = [];
     for (const s of this.sectors) {
@@ -1017,7 +1044,6 @@ export class World implements Drawable {
       }
       if (s.d > maxD && !this.horizon) continue;
       const ext = s.ext.shown;
-      const list: GpuBundle[] = [];
       const vis = ext ?? s.slod.shown;
       if (vis) {
         const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
@@ -1025,16 +1051,15 @@ export class World implements Drawable {
         else list.push(vis);
       }
       if (s.int.shown) list.push(s.int.shown);
-      lists.push(list);
     }
     // [lod] the district's far clusters and the other districts' silhouettes
-    if (this.horizon) lists.push(this.clusters.filter((cl) => cl.active && cl.g).map((cl) => cl.g!));
-    if (this.scenery.length) lists.push(this.scenery.filter((g) => !g.compiling));
-    for (const list of lists) {
+    if (this.horizon) for (const cl of this.clusters) if (cl.active && cl.g) list.push(cl.g);
+    for (const g of this.scenery) if (!g.compiling) list.push(g);
+    {
       for (const g of list) {
         if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
         const many = g.batches.length > 4;
-        const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f) : null;
+        const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f, this.culling && g.slot0 !== undefined ? cullKey : baseKey) : null;
         if (rb) {
           // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
           recorded.push(rb.bundle); draws += rb.draws; tris += rb.tris;
@@ -1215,11 +1240,12 @@ export class World implements Drawable {
   }
 
   /** Record (or reuse) a bundle's opaque batches for the scene pass. Null while it can't be recorded. */
-  private sceneBundle(g: GpuBundle, f: FrameContext): RecordedBundle | null {
+  /** `key`: this frame's sceneBundleKey, with the culler's generation when the bundle is GPU-culled (draw makes both once). */
+  private sceneBundle(g: GpuBundle, f: FrameContext, key: string): RecordedBundle | null {
     // records are made in encodeCompute (before the pass: a buffer growth must not happen mid-frame); a bundle without
     // them yet draws without GPU culling this frame
     const cull = this.culling && g.slot0 !== undefined ? this.culler : null;
-    const t = this.r.textures, key = this.r.sceneBundleKey() + (cull ? '|c' + cull.generation : '');
+    const t = this.r.textures;
     const c = g.rb;
     if (c && c.key === key && c.group === f.frameGroup && c.epoch === t.epoch && (c.complete || c.ver === t.version)) return c;
     g.special ??= g.batches.filter((b) => b.blended || b.desc.decal);
