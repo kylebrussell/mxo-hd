@@ -518,6 +518,7 @@ namespace hds
             if (def.Ability == EscapeAndEvasionAbility || def.Ability == ConcealmentGrantAbility ||
                 def.Ability == InvisibilityImpartedAbility || def.Ability == MasterShadowAbility)
                 StopStealthAuras(client);
+            AbilityBuffBuffer.Publish(client); // Evade Combat's BufferSize 1: retail's meter 0/200 -> 1/200
             Output.WriteDebugLog("[STEALTH] " + TimedEffects.PlayerName(client) + " " + def.Ability + " on (bits " + def.Bits +
                 ", SL " + state.StealthLevel + (state.Seconds > 0 ? ", " + state.Seconds + " s" : "") + ")" + HiddenFromList(client));
 
@@ -691,6 +692,7 @@ namespace hds
                     !client.playerData.isDead && !client.playerData.duelDeath)
                     ServerPackets.SendPlayerAbilityEffect(client, (uint)FXList.FX_CHARACTER_SHADOW_OBJECT_RAMP_DOWN);
             }
+            AbilityBuffBuffer.Publish(client);
             Output.WriteDebugLog("[STEALTH] " + TimedEffects.PlayerName(client) + " " + state.Def.Ability + " off (" + why + ")");
             if (flush) client.FlushQueue();
             return true;

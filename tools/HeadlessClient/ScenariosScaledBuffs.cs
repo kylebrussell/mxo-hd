@@ -166,6 +166,27 @@ public static partial class Scenarios
         Check.Equal(0,hacker.World.Problems.Count+target.World.Problems.Count,"Buffer death release and resurrection protocol");
     }
 
+    /// <summary>80 c1 CurVal/MaxVal, the toolbar's buffer meter: shown at world entry, filled by an upgrade's BufferSize
+    /// (Consistent Technique 12; entilsar lastday2 showed 80 c1 0c 00 8c 01), emptied when it ends.</summary>
+    private static async Task AbilityBufferMeter(ScenarioContext context)
+    {
+        var p=await context.AddPlayerAsync(new CharacterSeed("BufferMeter") {Level=50,InnerStrength=1000,MaxInnerStrength=1000});
+        await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={p.CharId}");
+        await LoadAbilitiesAsync(context,p,2,1099,6);
+        await p.EnterWorldAsync();
+        string max=Le((ushort)BufferMeterMaximum(50));
+        await p.WaitForRpcAsync($"80 c1 00 00 {max}",TimeSpan.FromSeconds(10));
+        Cast(p,6);
+        await p.WaitForRpcAsync(ModPattern(6,180),TimeSpan.FromSeconds(8));
+        await p.WaitForRpcAsync($"80 c1 0c 00 {max}",TimeSpan.FromSeconds(5));
+        await p.WaitForRpcAsync(ModPattern(6,180,true),TimeSpan.FromSeconds(25));
+        await p.WaitForRpcAsync($"80 c1 00 00 {max}",TimeSpan.FromSeconds(5));
+        Check.Equal(0,p.World.Problems.Count,"Buffer meter protocol");
+    }
+
+    // The server's capacity at a level with no stat 162 bonus (AbilityBuffBuffer.Maximum).
+    private static int BufferMeterMaximum(int level) => 100 + 4 * level;
+
     private static async Task AbilityDrainFirewalls(ScenarioContext context)
     {
         var strong=await context.AddPlayerAsync(new CharacterSeed("StrengthDrainer") {Level=20,InnerStrength=25,MaxInnerStrength=25});

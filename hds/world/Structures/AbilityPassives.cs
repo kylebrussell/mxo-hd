@@ -41,6 +41,22 @@ namespace hds
             }
         }
 
+        /// <summary>Refresh's own gate for its records: a presentable world, and either no presentation yet or a live
+        /// avatar in the current world and transport. The stamp binds what is queued to that world.</summary>
+        internal static bool CanPublish(WorldClient client, out (int World, long Transport)? stamp)
+        {
+            var owner = client.playerData;
+            stamp = null;
+            if (!DeathPenalty.CanPresent(owner)) return false;
+            var state = owner.passives;
+            lock (state)
+            {
+                stamp = state.Presentation;
+                return !stamp.HasValue || state.AvatarReady && stamp.Value.World == owner.worldGeneration &&
+                    client.TransportFence.IsCurrent(stamp.Value.Transport);
+            }
+        }
+
         internal static void LoadingComplete(WorldClient client, byte[] body)
         {
             if (body?.Length != 1 || body[0] != 1) return;
@@ -269,6 +285,8 @@ namespace hds
                 if (stamp is { } expected) client.messageQueue.AddWorldBoundRpc(message, expected.World, expected.Transport);
                 else client.messageQueue.addRpcMessage(message);
             AbilityBuffs.RefreshVitals(client, sendVitals);
+            // World entry, level, loadout and style changes move the buffer's maximum or its occupants.
+            if (sendVitals) AbilityBuffBuffer.Publish(client);
         }
 
         // Style records are kind 0x15 in the same capture; loaded passives keep 0x45

@@ -270,6 +270,7 @@ public static partial class Scenarios
         new Scenario("ability-weapon-proficiencies", AbilityWeaponProficiencies, StillNpcs),
         new Scenario("ability-disguise-tools", AbilityDisguiseTools, StillNpcs),
         new Scenario("ability-buff-buffer-death", AbilityBuffBufferDeath, FreeCastViralLandingEnvironment(StillNpcs)),
+        new Scenario("ability-buffer-meter", AbilityBufferMeter, StillNpcs),
         new Scenario("ability-beneficial-groups", AbilityBeneficialGroups, StillNpcs),
         new Scenario("ability-tactical-blur", AbilityTacticalBlur, StillNpcs),
         new Scenario("ability-scaled-buffs", AbilityScaledBuffs, StillNpcs),
