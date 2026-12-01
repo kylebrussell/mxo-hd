@@ -37,7 +37,7 @@ public static partial class Scenarios
     public static async Task ProveCrewFoundingLifecycleParityAsync(HeadlessPlayer founder, HeadlessPlayer friend,
         HeadlessPlayer peerCaptain, ThrowawayDatabase db)
     {
-        // 1. Active Secure Trade refuses Crew Founding (80 84) with 80 85 status=1 + notice, zero 80 88 popup to friend.
+        // 1. Active Secure Trade refuses Crew Founding (80 84) with neutral 80 85 status=0x0d00001f + notice, zero 80 88 popup to friend.
         founder.SkipReceived();
         await HelperOpenTradeAsync(friend, founder.Handle, 50u);
         await founder.WaitForRpcAsync("81 84");
@@ -45,7 +45,7 @@ public static partial class Scenarios
         int friendInvitesBefore = friend.Received("80 88").Count;
         founder.SkipReceived();
         founder.SendRpc(CrewCreate(CrewFoundingLifeCrewName, friend.Handle, 1));
-        await founder.WaitForRpcAsync("80 85 00 00 00 00 0d 00 01 01 00 00 00");
+        await founder.WaitForRpcAsync("80 85 00 00 00 00 0d 00 01 1f 00 00 0d");
         await founder.WaitForTextAsync("You cannot create a crew while trading.");
         Check.Equal(friendInvitesBefore, friend.Received("80 88").Count, "Trading founder sends no 80 88 crew invite");
         Check.Equal(0L, await db.LongAsync($"SELECT COUNT(*) FROM crews WHERE crew_name='{CrewFoundingLifeCrewName}'"),

@@ -32,7 +32,7 @@ public sealed class CrewFoundingRosterParityMode : NativeQaMode
         readyMessages: new[]
         {
             $"Mara Central ({CsrX},{Y},{Z}): CSR and {Friend} ({FriendX},{Y},{Z}) are unaffiliated (repZion=100).",
-            $"Step 1 (Crew Founding roster has no duplicate founder row): Open People -> Crew -> Modify {Scenarios.CrewFoundingRosterName}, tick Zion, /target {Friend}, click Recruit -> submit {{\"actor\":\"{Friend}\",\"action\":\"crew-founding-roster\",\"step\":\"accept-crew\"}}. Expect the auto-opened stock Crew window to list exactly 2 rows: 'CSR_Tester - C' once and '{Friend}' once (no duplicate 'CSR_Tester - C'), chat shows 'Crew created.' and '{Friend} has joined your crew.' (no 'CSR_Tester has joined your crew.'), and '/cc hello' delivers on crew chat.",
+            $"Step 1 (Crew Founding roster has no duplicate founder row): Open People -> Crew -> Modify {Scenarios.CrewFoundingRosterName}, tick Zion, /target {Friend}, click Recruit -> submit {{\"actor\":\"{Friend}\",\"action\":\"crew-founding-roster\",\"step\":\"accept-crew\"}}. Expect the auto-opened stock Crew window to list exactly 2 rows: 'CSR_Tester - C' once and '{Friend}' once (no duplicate 'CSR_Tester - C'), chat shows retail's client-side 80 85 lines ('CSR_Tester has joined the crew.', 'You are now the captain of your crew.', 'Crew created.') plus '{Friend} has joined the crew.' from 70 02, and '/cc hello' delivers on crew chat.",
             $"Step 2 (Relog persistence): Relog CSR and open People -> Crew -> verify {Scenarios.CrewFoundingRosterName} still shows exactly 2 rows ('CSR_Tester - C' once and '{Friend}' once); 0 CRC."
         });
 

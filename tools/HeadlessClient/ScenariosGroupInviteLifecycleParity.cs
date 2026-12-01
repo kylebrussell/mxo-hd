@@ -30,7 +30,7 @@ public static partial class Scenarios
         int friendInvitesBefore = friend.Received("80 88").Count;
         leader.SkipReceived();
         leader.SendRpc(GroupInvite(Crew, friend.Handle, GroupInviteLifeOwnerCrewName));
-        await leader.WaitForRpcAsync("6f 02 08 00 01 00 00 00");
+        await leader.WaitForRpcAsync("6f 02 08 00 1f 00 00 0d");
         await leader.WaitForTextAsync("You cannot invite players to a crew while trading.");
         Check.Equal(friendInvitesBefore, friend.Received("80 88").Count,
             "Trading crew captain sends no 80 88 invite popup");
@@ -51,7 +51,7 @@ public static partial class Scenarios
         leader.SkipReceived();
         friend.SkipReceived();
         friend.SendRpc(InviteAnswer(Crew, 0, leader.Handle));
-        await leader.WaitForRpcAsync("6f 02 08 00 01 00 00 00");
+        await leader.WaitForRpcAsync("6f 02 08 00 1f 00 00 0d");
         await friend.WaitForTextAsync("You cannot join a crew while trading.");
         Check.Equal(0L, await db.LongAsync($"SELECT crewId FROM characters WHERE charId={friend.CharId}"),
             "Mid-flight trading crew invite accept leaves friend unaffiliated");
@@ -71,7 +71,7 @@ public static partial class Scenarios
             await db.LongAsync($"SELECT crewId FROM characters WHERE charId={friend.CharId}"),
             "Crew invite succeeds cleanly after trade cancellation");
 
-        // 2. Active Secure Trade blocks Faction Invite (6e 01) -> 6f 01 error + notice, zero 6e 01 on peerCaptain.
+        // 2. Active Secure Trade blocks Faction Invite (6e 01) -> neutral 6f 01 status=0x0d00000c + notice, zero 6e 01 on peerCaptain.
         leader.SkipReceived();
         peerCaptain.SkipReceived();
         await HelperOpenTradeAsync(friend, leader.Handle, 50u);
@@ -80,7 +80,7 @@ public static partial class Scenarios
         int peerInvitesBefore = peerCaptain.Received("6e 01").Count;
         leader.SkipReceived();
         leader.SendRpc(GroupInvite(1, peerCaptain.Handle, GroupInviteLifeFactionName));
-        await leader.WaitForRpcAsync("6f 01 08 00 01 00 00 00");
+        await leader.WaitForRpcAsync("6f 01 08 00 0c 00 00 0d");
         await leader.WaitForTextAsync("You cannot invite players to a faction while trading.");
         Check.Equal(peerInvitesBefore, peerCaptain.Received("6e 01").Count,
             "Trading faction leader sends no 6e 01 invite popup");
@@ -101,7 +101,7 @@ public static partial class Scenarios
         leader.SkipReceived();
         peerCaptain.SkipReceived();
         peerCaptain.SendRpc(InviteAnswer(1, 0, leader.Handle));
-        await leader.WaitForRpcAsync("6f 01 08 00 01 00 00 00");
+        await leader.WaitForRpcAsync("6f 01 08 00 0c 00 00 0d");
         await peerCaptain.WaitForTextAsync("The faction invitation cannot be accepted right now.");
         Check.Equal(0L, await db.LongAsync($"SELECT faction_id FROM crews WHERE id={GroupInviteLifePeerCrewId}"),
             "Mid-flight trading faction invite accept leaves peer crew unaffiliated");

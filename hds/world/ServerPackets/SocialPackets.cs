@@ -40,6 +40,7 @@ namespace hds
         public const uint ResultOk = 0;
         public const uint FactionInviteDeclined = 0x0d00000a;
         public const uint FactionInviteeNotFound = 0x0d00000b;
+        public const uint FactionPreviousRequestInProgress = 0x0d00000c;
         public const uint FactionCurrentMember = 0x0d00000d;
         public const uint FactionInvalidCharacterName = 0x0d00000e;
         public const uint FactionInvalidFounder = 0x0d00000f;
