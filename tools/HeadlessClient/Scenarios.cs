@@ -119,6 +119,7 @@ public static partial class Scenarios
         new Scenario("faction-join-notice-parity", FactionJoinNoticeParity, StillNpcs),
         new Scenario("group-bank-authority-parity", GroupBankAuthorityParity, StillNpcs),
         new Scenario("faction-captain-sync-parity", FactionCaptainSyncParity, StillNpcs),
+        new Scenario("crew-first-mate-sync-parity", CrewFirstMateSyncParity, StillNpcs),
         new Scenario("mission-open-floor-box", MissionOpenFloorBoxScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-standing-interior", MissionStandingInteriorScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
         new Scenario("mission-leave-transition", MissionLeaveTransitionScenario, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="201202"}),
