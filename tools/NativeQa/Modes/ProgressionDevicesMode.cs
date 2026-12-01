@@ -19,8 +19,8 @@ public sealed class ProgressionDevicesMode : NativeQaMode
         readyMessages: new[]
         {
             "CSR110 is level 10 with Open Locks and Disable Security Devices loaded, a lockpick and a disable tool in the bag. "
-            + "Type ?progression lock: a locked Wall Safe appears at your feet. Pick Lock it: expect 'Lock Picked Successfully!' and "
-            + "+3015 XP. Pick Lock is then gone from its menu. Type ?progression panel and use Disable on the Security Panel: expect "
+            + "Type ?progression lock: a locked Wall Safe appears at your feet, under the camera, so step back a couple of metres first. Pick Lock it: expect 'Lock Picked Successfully!' and "
+            + "+3015 XP. Pick Lock is then gone from its menu. Type ?progression panel (step back again) and use Disable on the Security Panel: expect "
             + "ACCESS GRANTED or ALARM TRIGGERED and +3015 XP either way; using it again pays nothing."
         });
 }

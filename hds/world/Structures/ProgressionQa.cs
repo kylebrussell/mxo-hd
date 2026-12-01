@@ -162,7 +162,7 @@ namespace hds
                     if (words.Length != 2) break;
                     ObjectStates.DevCommand(client, verb == "lock" ? new[] { "?objstate", "1416", "836" } : new[] { "?objstate", "466" });
                     Notice(client, (verb == "lock" ? "Pick Lock (Open Locks loaded, a lockpick carried)" : "Disable (Disable Security Devices loaded, a disable tool carried)") +
-                        " pays " + UtilityAbilities.DeviceExperience(level) + " XP at level " + level + ".");
+                        " pays " + UtilityAbilities.DeviceExperience(level) + " XP at level " + level + ". It is at your feet: step back a couple of metres to see it.");
                     return true;
 
                 case "info":

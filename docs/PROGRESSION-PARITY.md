@@ -151,6 +151,7 @@ The amount is the fit described above, an OURS policy: C = 202/3, task level 19 
 - `rshooks.GoUpALevel` recalculates MaxHealth and InnerStrengthMax and raises the current values by the same amount. It sends `ID_LEVEL_UP_FEEDBACK` as a system message and plays `FX_CHARACTER_LEVEL_UP` (0x280005b9).
 - It opens advice windows at levels 3, 8, 9, 10 and 15. The level 3 window was captured as `81 8c ... 2e 00 00 80 ...`.
 - Captured own views show MaxHealth 200, 250, 300 and 350 and InnerStrengthMax 103 to 112 at levels 2 to 5.
+- Every captured level-50 own view, unbuffed, shows MaxHealth 2,600 and InnerStrengthMax 247. That covers Rajko NearTheEnd (Zombies, Jump, Agents and others), crashover2k afterwhoruneo old_world (959 records) and proxy, Vector, and actions_combat. The higher values seen (2,655 and 2,737) are buffed. Both ends fit one step per level whatever the attributes: 100 + 50 x level and 97 + 3 x level.
 
 **Server.**
 
@@ -158,14 +159,14 @@ The amount is the fit described above, an OURS policy: C = 202/3, task level 19 
 - Line 66 `ApplyLevelUps` sends the own-view level, maxima, current values and effect, the feedback line and the advice windows (line 130). It also updates other players' views and saves the level.
 - Lines 49 and 55 hold the HP and IS steps.
 
-Above level 5 the 50 HP and 3 IS steps are extrapolated. The client's own max-health recalculation, which uses Vitality and level, has not been recovered.
+The same steps hold to level 50, matching the captured level-50 own views exactly. Several level-ups in one gain present once, with each crossed level's advice window in order.
 
 **Tests.**
 
 - Unit: `PlayerProgressionTests`, `LevelUpAdviceTests`.
-- Headless: `open-world-first-level`, `earned-level-three` (level 3 advice), `earned-level-four`, `other-view-level-up-and-equipment`, `level-fifty-seed-moves`.
+- Headless: `open-world-first-level`, `earned-level-three` (level 3 advice), `earned-level-four`, `other-view-level-up-and-equipment`, `level-fifty-seed-moves`, `level-curve-to-fifty` (level 1 to 49 in one gain with all five advice windows, then a kill to 50 at 2,600 and 247, then XP without a level).
 
-**Status: done** for levels 2 to 5. **Partial** above level 5 (the HP and IS steps are extrapolated).
+**Status: done.** Captures cover levels 1 to 5 and 50. No level 6 to 49 own view was captured, but the linear steps meet the level-50 values exactly.
 
 ## 3. Attribute points
 
@@ -299,7 +300,7 @@ See [ABILITY-ACQUISITION.md](ABILITY-ACQUISITION.md) and [ABILITY-LOAD-PREREQUIS
 | Crafting XP | gap | none |
 | Data node XP | gap (no formula) | none |
 | Golden-ticket XP boosts | gap (low priority) | none |
-| XP curve and level-up presentation | done (2-5), partial (6-50 HP/IS) | `earned-level-*`, `other-view-level-up-and-equipment` |
+| XP curve and level-up presentation | done (captured 1-5 and 50) | `earned-level-*`, `level-curve-to-fifty` |
 | Attribute points | done | `attribute-allocation-authority` |
 | Ability (Info) training | done | `ability-training-authority` |
 | Memory cap | done | `ability-memory-admission` |
