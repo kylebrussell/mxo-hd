@@ -30,6 +30,7 @@ import { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import type { LayoutFrame } from '../layout-editor';
 export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import { levelProgress, MAX_LEVEL } from '../social';
+import { vitalsText } from './player-vitals';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
@@ -463,9 +464,15 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   // ================================================================ vitals (Player.uia)
   const player = mount('player', ['Player_Window'])!;
+  /** A client string with its %-parameters filled. */
+  const str = (id: number, ...args: (string | number)[]) => { const t = data.str(id); return t === undefined ? undefined : args.length ? fillParams(t, ...args) : t; };
+  /** A widget's tooltip (the client's SetToolTip, 0x62434560). */
+  const tip = (name: string, t: string) => { const el = player.node(name)?.el; if (el && el.title !== t) el.title = t; };
   player.show('Player_PVP_Flag', false);
-  // The numbers over the bars show while the pointer is over the window (retail shows the bars alone).
-  player.node('Player_Window')!.el.classList.add('uia-hovernums');
+  // The numbers over the bars follow the client's PlayerProgressBarText option, off by default (./player-vitals.ts);
+  // the bars' backgrounds carry the client's tooltips.
+  for (const n of ['Player_Image_Health_BG', 'Player_Image_InnerStrength_BG']) player.node(n)?.el.classList.add('uia-tip');
+  cleanups.push(reading.subscribe(() => renderVitals()));
   const respawn = artButton('Respawn', () => send.respawn());
   respawn.classList.add('uia-respawn');
   player.node('Player_Window')!.el.append(respawn);
@@ -509,21 +516,27 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const s = state.self;
     renderConditions(player, 'BuffHud_CondFlag_List', s.conditions);
     // every value this render reads must be an input (a value left out stops updating: the PvP flag did)
-    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info, state.stockRelease)) return;
+    if (!inputs.changed('vitals', s.name, s.level, s.health, s.maxHealth, s.is, s.isMax, s.isDead, s.pvp, state.exp, state.info, state.stockRelease, reading.prefs.playerBarText)) return;
     player.text('Player_Label_Name', s.name || '—');
     player.text('Player_Label_Level', s.level ? String(s.level) : '');
     player.show('Player_PVP_Flag', s.pvp); // the own PvP flag (ConditionStateFlags 0x01000000, HudState.setConditions)
     split(player, 'Player_Image_Health_Filled', 'Player_Image_Health_Empty', s.maxHealth ? s.health / s.maxHealth : 0);
     split(player, 'Player_Image_InnerStrength', 'Player_Image_InnerStrength_Committed', s.isMax ? s.is / s.isMax : 0);
-    player.text('Player_Label_Health', s.maxHealth ? `${s.health} / ${s.maxHealth}` : '');
-    player.text('Player_Label_InnerStrength', s.isMax ? `${s.is} / ${s.isMax}` : '');
+    const vt = vitalsText(str, s, reading.prefs.playerBarText);
+    player.text('Player_Label_Health', vt.healthLabel ?? '');
+    player.text('Player_Label_InnerStrength', vt.innerStrengthLabel ?? '');
+    // only the labels' text: in Player.uia the bars' images are the labels' children
+    player.node('Player_Label_Health')?.el.classList.toggle('uia-notext', vt.healthLabel === null);
+    player.node('Player_Label_InnerStrength')?.el.classList.toggle('uia-notext', vt.innerStrengthLabel === null);
+    tip('Player_Image_Health_BG', vt.healthTip);
+    tip('Player_Image_InnerStrength_BG', vt.innerStrengthTip);
     // Experience: the ten pips count tenths of the level (PlayerProgression.cs thresholds), the thin bar fills within one.
     const frac = s.level ? levelProgress(state.exp, s.level) : 0;
     const pips = s.level >= MAX_LEVEL ? 10 : Math.floor(frac * 10);
     for (let i = 1; i <= 10; i++) player.show('Exp_' + i, i <= pips);
     player.progress('Player_Progress_Experience', s.level >= MAX_LEVEL ? 1 : frac * 10 - pips);
     const hp = player.node('Player_Window')!.el;
-    hp.title = `Health ${s.health} / ${s.maxHealth} · Inner Strength ${s.is} / ${s.isMax} · Info ${state.info.toLocaleString()} · Exp ${state.exp.toLocaleString()} (${Math.round(frac * 100)}% of level ${s.level || '?'})`;
+    hp.title = `Info ${state.info.toLocaleString()} · Exp ${state.exp.toLocaleString()} (${Math.round(frac * 100)}% of level ${s.level || '?'})`;
     respawn.classList.toggle('uia-hidden', state.stockRelease || !(s.isDead || (s.maxHealth > 0 && !s.health)));
   }
 
@@ -1460,8 +1473,8 @@ const HUD_UIA_CSS = `
 .uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
 .uia-artbtn .uia-text { position: absolute; justify-content: center; align-items: center; }
-.uia-hovernums [data-name="Player_Label_Health"] > .uia-text, .uia-hovernums [data-name="Player_Label_InnerStrength"] > .uia-text { opacity: 0; transition: opacity .15s; }
-.uia-hovernums:hover [data-name="Player_Label_Health"] > .uia-text, .uia-hovernums:hover [data-name="Player_Label_InnerStrength"] > .uia-text { opacity: 1; }
+.uia-w.uia-tip { pointer-events: auto; }
+.uia-notext > .uia-text { display: none; }
 .uia-prompt { position: absolute; left: 3px; top: 3px; pointer-events: none; z-index: 1; }
 .uia-popup-btns { position: absolute; right: 8px; bottom: 4px; pointer-events: auto; }
 .uia-listitem { position: relative !important; transform: none !important; display: block; }
