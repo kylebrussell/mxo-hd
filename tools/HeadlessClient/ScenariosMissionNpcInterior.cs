@@ -24,7 +24,7 @@ public static partial class Scenarios
         Check.Equal(plan.Raw,afterPlan.Raw,"Exact actual NPC witness survives ordinary carry relog without migration");Check.Equal(before.Identity,restored.Identity,"Accepted mission owner retained");Check.Equal(before.Started,restored.Started,"Original acceptance time retained");Check.Equal(before.Instance,restored.Instance,"Mission instance retained");
         Check.Equal(JsonSerializer.Serialize(before.OpenFloorSites,fields),JsonSerializer.Serialize(restored.OpenFloorSites,fields),"Exact raw site history retained");Check.Equal(JsonSerializer.Serialize(before.Items,fields),JsonSerializer.Serialize(restored.Items,fields),"Owned item slots retained");Check.Equal(diskBefore.Value,diskAfter.Value,"Actual inventory owner/item/slot/rawcount retained");
         proof.Add(new{Step="npc-v2-carry-restored",WaitSeconds=wait.Elapsed.TotalSeconds,RawCheckpointHex=await context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={id}"),Inventory=diskAfter.Raw,InventoryProof=diskAfter.Value,Plan=afterPlan});
-        await ride(true,restored);var entered=await saved();Check.That(entered.Flags.GetValueOrDefault("entered"),"Current NPC interior entry recorded");Check.Equal(plan.Raw,MissionNpcInteriorProof.Require(entered).Raw,"Ride retains immutable actor/door/source proof");
+        await ride(true,restored);var rode=await saved();Check.Equal(plan.Raw,MissionNpcInteriorProof.Require(rode).Raw,"Ride retains immutable actor/door/source proof");
         var route=MissionNpcInteriorProof.Route(context.RepositoryRoot,plan);var doors=MissionNpcInteriorProof.RequiredDoors(plan);var opened=new HashSet<uint>();
         foreach(var step in route.Skip(1))
         {
@@ -39,7 +39,10 @@ public static partial class Scenarios
             }
             await MoveForMissionTest(p,step.Standing[0],step.Standing[1],step.Standing[2]);
         }
-        var scope=NpcInteriorCurrentNpc.Capture(await saved(),6);NpcInteriorCurrentNpc.CurrentView? npc=null;
+        // The entry is recorded by the mission tick once the player is inside the site; the ride's standing point is outside it.
+        MissionProgress.SavedState entered=null!;
+        await p.WaitUntilAsync(()=>(entered=saved().GetAwaiter().GetResult()).Flags.GetValueOrDefault("entered"),"Current NPC interior entry recorded",TimeSpan.FromSeconds(15));
+        var scope=NpcInteriorCurrentNpc.Capture(entered,6);NpcInteriorCurrentNpc.CurrentView? npc=null;
         await p.WaitUntilAsync(()=>{var current=saved().GetAwaiter().GetResult();Check.Equal(plan.Raw,MissionNpcInteriorProof.Require(current).Raw,"Current role6 witness remains exact while approaching");try{npc=NpcInteriorCurrentNpc.Require(p.World.CurrentOwnViewLife(),scope,current);return true;}catch(InvalidDataException){return false;}},"actual current Ophiuchi6 own-life/UUID/fullXYZ",TimeSpan.FromSeconds(15));
         Check.That(npc!.View.Attributes.TryGetValue("TakerActiveTracker",out var tracker)&&tracker.Any(x=>x!=0),"Actual current Ophiuchi6 offers Give");
         int giveCursor=p.World.RpcSnapshot().Count;p.SkipReceived();p.SendRpc($"80 c7 {MissionNpcId(npc.View)} 0e 00");await p.WaitForRpcAsync("80 a0 01 06 00 01");
