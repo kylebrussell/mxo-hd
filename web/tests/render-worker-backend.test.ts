@@ -16,7 +16,7 @@ function setup() {
   const report = (seq: number, extra: Partial<FrameReport> = {}): FrameReport => ({
     seq, cpuMs: 3, renderCpuMs: 2, updateMs: 1, lastGpuMs: 1.5, parts: { World: 1 }, passes: { scene: 0.5 },
     chain: { renderWidth: 1600, renderHeight: 900, outputWidth: 1600, outputHeight: 900, scale: 1, gpuMs: 1.5, passes: null, aa: 'taa', sampleCount: 1 },
-    sampleCount: 1, drawCalls: 10, triangles: 100, submittedAt: 1000, sentAt: 990, ...extra,
+    sampleCount: 1, drawCalls: 10, triangles: 100, submittedAt: 1000, sentAt: 990, fresh: true, ...extra,
   });
   return { b, sent, receive, report, setSize: (s: [number, number]) => { size = s; }, settings };
 }
@@ -24,6 +24,21 @@ const cam = (x: number) => ({ pos: [x, 0, 0] as [number, number, number], yaw: 0
 const parts = () => ({ objects: 0, streaming: 0, combat: 0, render: 0, occlusion: 0 });
 
 describe('render worker backend (page side)', () => {
+  it("with 'raf' pacing every frame's camera goes at once (the worker draws the newest on its own clock)", () => {
+    const { b, sent, receive, report } = setup();
+    receive({ type: 'ready', supportsBC: true, adapter: { vendor: '', architecture: '', description: '', fallback: false }, pace: 'raf' });
+    expect(b.pace).toBe('raf');
+    b.frame({ cam: cam(1), now: 0, dt: 0.016 }, parts());
+    b.frame({ cam: cam(2), now: 1, dt: 0.016 }, parts());
+    b.frame({ cam: cam(3), now: 2, dt: 0.016 }, parts());
+    const frames = sent.filter((m): m is Extract<ToWorker, { type: 'frame' }> => m.type === 'frame');
+    expect(frames.map((f) => f.cam.pos[0])).toEqual([1, 2, 3]); // no gate, no waiting for a report
+    receive({ type: 'frame', report: report(3, { fresh: false }) });
+    b.frame({ cam: cam(4), now: 3, dt: 0.016 }, parts());
+    expect(sent.filter((m) => m.type === 'frame').length).toBe(4);
+  });
+
+
   it('sends the size once, then one frame at a time: the newest waiting frame replaces an older one', () => {
     const { b, sent, receive, report } = setup();
     b.frame({ cam: cam(1), now: 0, dt: 0.016 }, parts());

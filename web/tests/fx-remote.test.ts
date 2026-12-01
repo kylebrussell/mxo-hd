@@ -99,7 +99,7 @@ describe('combat FX drawn in the render worker (page side)', () => {
     const report = {
       seq: 1, cpuMs: 1, renderCpuMs: 1, updateMs: 0, lastGpuMs: null, parts: {}, passes: null,
       chain: { renderWidth: 800, renderHeight: 600, outputWidth: 800, outputHeight: 600, scale: 1, gpuMs: null, passes: null, aa: 'off', sampleCount: 1 },
-      sampleCount: 1, drawCalls: 0, triangles: 0, submittedAt: 0, sentAt: 0,
+      sampleCount: 1, drawCalls: 0, triangles: 0, submittedAt: 0, sentAt: 0, fresh: true,
       fx: { stats: { active: 1, sprites: 4, particles: 0, textures: 1, drawn: 4, failures: 0, framesDrawn: 1 }, done: [], failed: [] },
       plates: { occluded: [41], last: { tested: 2, occluded: 1, at: 0, ms: 0.3 } },
     };
