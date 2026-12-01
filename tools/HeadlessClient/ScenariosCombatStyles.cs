@@ -230,7 +230,23 @@ public static partial class Scenarios
 
         SelectStyle(caster, 132);
         await caster.WaitForRpcAsync(ModPattern(132, 522));
-        Cast(caster, 535, victimView.ViewId);
+        // Berserker Attack is a close-combat special on the live interlock opponent (shipped CastValidTarget 3,
+        // CombatSpecialMove 1; BerserkerAttackAdmission since 55fce1e21): outside a fight it is refused (24 InvalidTarget).
+        // In the fight it becomes the next move and lands when its round's roll wins, so a lost roll presses it again.
+        var casterView = await victim.WaitForViewNamedAsync(caster.Handle);
+        caster.SendRpc($"40 {HandleOf(victimView)} 01 6b");
+        await caster.WaitForRpcAsync($"46 {HandleOf(victimView)} 01");
+        await victim.WaitForRpcAsync($"46 {HandleOf(casterView)} 01");
+        DateTime berserkDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (caster.Received(ModPattern(535, 159)).Count == 0)
+        {
+            Check.That(DateTime.UtcNow < berserkDeadline, "Berserker Attack lands within 60 s of interlock rounds");
+            int rounds = caster.Received("45").Count;
+            Cast(caster, 535, victimView.ViewId);
+            await caster.WaitUntilAsync(() => caster.Received(ModPattern(535, 159)).Count > 0 || caster.Received("45").Count >= rounds + 2,
+                "Berserker Attack resolves within two rounds", TimeSpan.FromSeconds(15));
+        }
+        Check.That(!context.Server.DebugLog().Contains("Denied 535"), "Berserker Attack is admitted on the interlock opponent");
         await caster.WaitForRpcAsync(ModPattern(535, 159)); // Berserker: Melee Damage +11 on the caster
         await caster.WaitForRpcAsync(ModPattern(535, 180));
         Check.Equal(0, victim.Received(ModPattern(535, 159)).Count, "Berserker's buff goes to the caster, not the target");
