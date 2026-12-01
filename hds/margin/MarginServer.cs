@@ -22,6 +22,10 @@ namespace hds
         List<MarginClient> clientList;
         List<Thread> threadList;
         private Func<UInt32, bool> activeWorldCharacterCheck;
+        // A world client that ended cleanly (80 fe 00) but whose reap pass has not run yet (docs/SESSION-RELEASE.md).
+        private Func<UInt32, bool> releasingWorldCharacterCheck = WorldServer.IsReleasingCharacter;
+        /// <summary>How long a select waits for that reap before answering in use; the view thread runs every 0.5 s.</summary>
+        internal const int ReleaseWaitMilliseconds = 3000;
         private Func<UInt32, int?> accountStatusCheck;
         private int maxActiveClients;
 
@@ -67,6 +71,11 @@ namespace hds
         internal void SetActiveWorldCharacterCheckForTesting(Func<UInt32, bool> check)
         {
             activeWorldCharacterCheck = check ?? WorldServer.HasActiveCharacter;
+        }
+
+        internal void SetReleasingWorldCharacterCheckForTesting(Func<UInt32, bool> check)
+        {
+            releasingWorldCharacterCheck = check ?? WorldServer.IsReleasingCharacter;
         }
 
         internal void SetAccountStatusCheckForTesting(Func<UInt32, int?> check)
@@ -305,6 +314,7 @@ namespace hds
         internal bool TryClaimCharacter(MarginClient claimant, UInt32 charId)
         {
             if (claimant == null || charId == 0 || !claimant.isWorking()) return false;
+            WaitForCleanRelease(charId);
             lock (listLock)
             {
                 if (!claimant.isWorking()) return false;
@@ -328,6 +338,19 @@ namespace hds
                 claimant.SetClaimedCharId(charId);
                 return true;
             }
+        }
+
+        /// <summary>
+        /// A character whose world session ended cleanly is released by the view thread's next pass (about 0.5 s). A
+        /// relog in that gap waits for it instead of being refused; a session that just went silent is not waited for
+        /// and keeps the 30 s reap.
+        /// </summary>
+        internal void WaitForCleanRelease(UInt32 charId)
+        {
+            Func<UInt32, bool> active = activeWorldCharacterCheck, releasing = releasingWorldCharacterCheck;
+            if (active == null || releasing == null || !releasing(charId)) return;
+            long deadline = Environment.TickCount64 + ReleaseWaitMilliseconds;
+            while (active(charId) && releasing(charId) && Environment.TickCount64 < deadline) Thread.Sleep(25);
         }
 
         // <summary>

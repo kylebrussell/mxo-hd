@@ -165,6 +165,26 @@ namespace hds
             return false;
         }
 
+        /// <summary>True when every world client still holding the character ended cleanly (80 fe 00) and only waits
+        /// for the reap pass. A client that merely went silent is not included until its 30 s idle timeout.</summary>
+        internal static bool IsReleasingCharacter(UInt32 charId)
+        {
+            if (charId == 0) return false;
+            Dictionary<string, WorldClient> clients = Clients;
+            if (clients == null) return false;
+            bool any = false;
+            lock (clients)
+            {
+                foreach (WorldClient client in clients.Values)
+                {
+                    if (client?.playerData == null || client.playerData.getCharID() != charId) continue;
+                    if (!client.EndedCleanly) return false;
+                    any = true;
+                }
+            }
+            return any;
+        }
+
         internal void PruneStaleEndpointCache()
         {
             if (clientsByEndpoint != null && staleEndpointScratch != null)
