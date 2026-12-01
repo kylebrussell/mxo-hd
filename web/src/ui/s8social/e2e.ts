@@ -384,10 +384,12 @@ export async function socialE2e(o: SocialE2eOptions) {
     // Crew: founded with WebScout as its first recruit (80 84 → 80 88 → 6f → 80 85 / 80 86).
     const crewName = `Web${tag}`.slice(0, 20);
     await social.crew.toggle(true);
+    const crewMark = client.rpcs.length;
     social.crew.found(crewName, 'WebScout');
     await until(() => pm.invites.find((i) => i.kind === 'crew'), 'the crew invite (80 88)');
     P.social.invites.answer('crew', 'WebRunner', true);
-    await until(() => m.crew && m.crew.members.length === 2 && pm.crew && pm.crew.members.length === 2, 'the crew on both (80 86)', 10000);
+    await until(() => m.crew && m.crew.members.length === 2 && pm.crew && pm.crew.members.length === 2, 'the crew on both (80 86)', 10000)
+      .catch((e) => { throw new Error(`${(e as Error).message}; ours ${JSON.stringify(m.crew && { n: m.crew.name, members: m.crew.members.map((x) => x.handle) })}, peer's ${JSON.stringify(pm.crew && { n: pm.crew.name, members: pm.crew.members.map((x) => x.handle) })}; our rpcs ${client.rpcs.slice(crewMark).filter((r) => r.src !== 'observer').map((r) => [...r.bytes.slice(0, 6)].map((b) => b.toString(16).padStart(2, '0')).join('')).join(' ')}`); });
     r.crew = { name: m.crew!.name, captain: m.crew!.captain === me, members: m.crew!.members.map((x) => x.handle) };
     chat(`/cc crew ${tag}`);
     chatResults.crew = !!(await peerLine((l) => l.channel === 'crew' && l.text === `crew ${tag}`, 'the crew line').catch(() => null));
