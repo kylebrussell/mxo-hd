@@ -13,6 +13,9 @@ public sealed class LootAnnouncementsMode : NativeQaMode
     private const int Level = 50, X = 17000, Y = 495, Z = 2300;
     internal const uint Filler = 2568, Ticket = 45877, Revolver = 2565;
     internal const string LoadCommand = "?lootitems 7332 2504 45877 2565 2565 2565";
+    internal const string CorpseSeconds = "300";
+    /// <summary>Longer than the default 30 s corpse lifetime, as the stock tester's typing was (native PR1509 run).</summary>
+    internal static readonly TimeSpan HumanPause = TimeSpan.FromSeconds(35);
 
     public override string Name => "loot-announcements";
     public override NativeQaModePlan Plan { get; } = new(new ushort[] { 2, 17 }, X, Z, Array.Empty<string>(), Array.Empty<string>(),
@@ -27,10 +30,16 @@ public sealed class LootAnnouncementsMode : NativeQaMode
             INSERT INTO inventory(charId,goid,slot,count,purity) VALUES (110,{Ticket},93,1,0);
             """
         }, DevCommands: true, testMobFixture: "loot-gear-roll.csv",
-        environmentOverrides: new() { ["MXO_AGGRO"] = "0", ["MXO_MOB_WANDER"] = "0", [CombatFixtureWeapons.DisengageMode] = "1" },
+        // A corpse normally unspawns 30 s after death (MobLifecycle), and Take All on a gone corpse takes nothing. Typing the
+        // ?lootitems line and reading the window takes longer than that, so this fixture keeps corpses for five minutes.
+        environmentOverrides: new()
+        {
+            ["MXO_AGGRO"] = "0", ["MXO_MOB_WANDER"] = "0", [CombatFixtureWeapons.DisengageMode] = "1",
+            ["MXO_MOB_CORPSE_SECONDS"] = CorpseSeconds, ["MXO_MOB_RESPAWN_SECONDS"] = "600"
+        },
         readyMessages: new[]
         {
-            $"Level {Level}. Bag: Automatic Rifles in slots 1-92, a Training Mission Ticket (a Singleton) in slot 93, slots 94-96 empty. CSR ({X},{Y},{Z}) faces three passive level-50 Loot Gear Targets at x 17200, z 2150/2300/2450. The loot lines print in the chat window's loot/system channel.",
+            $"Level {Level}. Corpses stay for {CorpseSeconds} s (default 30), so there is time to type. Bag: Automatic Rifles in slots 1-92, a Training Mission Ticket (a Singleton) in slot 93, slots 94-96 empty. CSR ({X},{Y},{Z}) faces three passive level-50 Loot Gear Targets at x 17200, z 2150/2300/2450. The loot lines print in the chat window's loot/system channel.",
             $"1. Kill a Loot Gear Target with ordinary close combat; its corpse window opens. With the window open type {LoadCommand}. The window closes and reopens with six rows: Code Bit 1, Wooden Stake, Training Mission Ticket and three Revolvers.",
             "2. Click Take All. Expect exactly these six chat lines: 'You would have received <ticket> but you have one and it is a singleton.', then 'You would have received <Revolver> but you did not have room in your inventory.' twice, then 'You received <Code Bit 1>.', 'You received <Wooden Stake>.' and 'You received <Revolver>.' (item names as the client spells them). No 'inventory is full' or 'Singleton item' system line. The window keeps the ticket and two Revolvers; the bag has Code Bit 1, the stake and a Revolver in slots 94-96, and still one ticket.",
             "3. Click Take All again (if the client closed the window after step 2, reopen the corpse with its ordinary loot action first). Expect only the three 'You would have received ...' lines (singleton, then two no-room), nothing received, and the same three rows in the window. Close the window.",
@@ -63,6 +72,10 @@ public sealed class LootAnnouncementsMode : NativeQaMode
         probe.SendRpc("81 1a");
         var window = await probe.WaitForRpcAsync("81 19", TimeSpan.FromSeconds(10));
         Check.Equal((ushort)6, BitConverter.ToUInt16(window.Bytes, 16), "?lootitems put six rows into the corpse window");
+        // The stock client's sequence from the native run: the 81 1a echo, a target clear (81 51 00 00 00 00), then a
+        // human pause past the default corpse lifetime, then Take All.
+        probe.SendRpc("81 51 00 00 00 00");
+        await Task.Delay(HumanPause);
         probe.SendRpc("81 1f");
         await probe.WaitForRpcAsync("81 20");
         string id = WireFormat.ToHex(BitConverter.GetBytes(probe.CharId));

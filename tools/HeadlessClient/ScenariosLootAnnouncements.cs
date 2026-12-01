@@ -5,6 +5,9 @@ namespace HeadlessClient;
 public static partial class Scenarios
 {
     private const uint AnnouncementFiller = 2568, TrainingTicket = 45877, Revolver0 = 2565;
+    /// <summary>The NativeQa loot-announcements fixture's corpse lifetime; the default 30 s ran out while the native tester
+    /// typed ?lootitems, and Take All on the unspawned corpse answered an empty 81 20 (PR1509 native run).</summary>
+    private const string LootAnnouncementsCorpseSeconds = "300";
 
     /// <summary>
     /// Take All's loot lines (docs/LOOT-ANNOUNCEMENTS.md). The bag holds 92 rifles and a Training Mission Ticket (a
@@ -37,6 +40,10 @@ public static partial class Scenarios
         var window = p.World.RpcSnapshot().Skip(cursor).Last(r => r.Bytes.Length >= 18 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x19);
         Check.Equal((ushort)6, BitConverter.ToUInt16(window.Bytes, 16), "The corpse window lists the six loaded rows");
 
+        // The stock client's own sequence from the native run: after the 81 1a echo it clears its target (0x151,
+        // 81 51 00 00 00 00), and the tester's Take All came over 30 s after the kill, past the default corpse lifetime.
+        p.SendRpc("81 51 00 00 00 00");
+        await Task.Delay(TimeSpan.FromSeconds(35));
         cursor = p.World.RpcSnapshot().Count;
         p.SendRpc("81 1f");
         await p.WaitForRpcAsync("81 20");
