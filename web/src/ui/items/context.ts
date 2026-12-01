@@ -3,8 +3,6 @@
  * record from src/net/items.ts) and a selection that moves between the inventory, paper doll and other windows.
  */
 import type { HudCore } from '../core';
-import { GOB_PACK } from '../install/gob';
-import { AbilityFields } from '../install/gob-fields';
 import * as I from '../../net/items';
 import { abilityLoadRecord } from '../../net/game';
 import { ItemsModel } from './model';
@@ -59,14 +57,10 @@ export function createItemsContext(core: HudCore, rerender: () => void): ItemsCo
     log.push({ at: performance.now(), text: what, rpc: hex(b) });
     if (log.length > 200) log.shift();
   };
-  let af: AbilityFields | null = null;
   const ready = new Map<number, Record<string, number>>();
   const fields = async (id: number) => {
-    await core.data.ready;
-    const store = core.game.store, gob = core.data.gob;
-    if (!store || !gob) return {};
-    af ??= new AbilityFields(await store.fs.open(GOB_PACK), gob);
-    const f = await af.of(id);
+    // the page's one GOB field reader (GameData.abilityFields; the buff bar reads it too)
+    const f = await core.data.abilityFields(id);
     if (!ready.has(id)) { ready.set(id, f); rerender(); }
     return f;
   };

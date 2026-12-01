@@ -6,16 +6,20 @@
  *   2. target: ?socialbot summons a server-played player next to us; targeting it, ?socialbot sit sets its sitting bit
  *              in its view -> the "Sitting" icon in Target_CondFlag_List; ?socialbot stand clears it; ?socialbot off.
  * Each icon must also have its art (a background image from the install's state icon). While sitting, the buff bar
- * (src/ui/combat.ts) must list the sitting effect (ability 671, six stat records) once, as the stock BuffsHud does.
+ * (src/ui/combat.ts) must not list the sitting effect (ability 671, six stat records, AbilityClass 4), as the stock
+ * BuffsHud doesn't; a Health Bolster pill's buff (ability 187) must be one entry.
  */
 import type { Hud } from '../index';
 import type { CombatHud } from '../combat';
+import { itemCastRecord } from '../../net/items';
 
 export interface ConditionsE2eOptions { hud: Hud; log(s: string): void; combat?: Pick<CombatHud, 'activeBuffs'> }
 
 const SITTING = 0x00200000;
-/** The sitting stance's effect (hds AbilityBuffs.SittingEffect, GOB 671) and its stat records. */
+/** The sitting stance's effect (hds AbilityBuffs.SittingEffect, GOB 671, AbilityClass 4) and its stat records. */
 const SIT_EFFECT = 671, SIT_EFFECT_RECORDS = 6;
+/** A Health Bolster pill (item 2407, src/net/items.ts PILLS) casts PillBolsterHealthAbility 187: AbilityClass 0. */
+const PILL = 2407, PILL_ABILITY = 187;
 /** The buff bar's (src/ui/combat.ts) icons for an ability. */
 const buffBarEntries = (ability: number) => document.querySelectorAll(`.mxo-cp.buffs .buff[data-ability="${ability}"]`).length;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -53,17 +57,31 @@ export async function conditionsE2e(o: ConditionsE2eOptions) {
     chat('/sit');
     await until(() => ((st.self.conditions ?? 0) & SITTING) !== 0, 'the own sitting bit (ConditionStateFlags 0x00200000)');
     const shown = await until(() => sitting(list), 'the Sitting icon (with its art) in BuffHud_CondFlag_List', 5000);
-    // The buff bar: sitting's effect (ability 671) arrives as six `80 bc` stat records; the stock BuffsHud lists it once
-    // (src/ui/combat.ts buffEntries). Wait for all six, then count the bar's entries for 671.
+    // The buff bar: sitting's effect (ability 671) arrives as six `80 bc` stat records. The stock BuffsHud lists an
+    // ability once (src/ui/combat.ts buffEntries) and leaves class-4 abilities out (hiddenFromBuffBar): none for 671,
+    // the condition icon above stands for it. Wait for all six records and the ability's GOB fields, then count.
     const records = await until(() => { const n = sitEffect().length; return n >= SIT_EFFECT_RECORDS && n; }, `the ${SIT_EFFECT_RECORDS} records of the sitting effect (ability ${SIT_EFFECT})`, 5000);
-    await sleep(300);
+    await sleep(1500);
     const entries = buffBarEntries(SIT_EFFECT);
-    if (entries !== 1) throw new Error(`the buff bar shows ${entries} entries for the sitting effect, not 1 (${records} records)`);
+    if (entries !== 0) throw new Error(`the buff bar shows ${entries} entries for the sitting effect (AbilityClass 4), not 0 (${records} records)`);
     chat('/stand');
     await until(() => ((st.self.conditions ?? 0) & SITTING) === 0, 'the own sitting bit cleared');
     await until(() => !sitting(list), 'the Sitting icon gone', 5000);
-    await until(() => buffBarEntries(SIT_EFFECT) === 0, 'the sitting effect gone from the buff bar', 5000);
+    await until(() => sitEffect().length === 0, 'the sitting effect records gone', 5000);
     return { pass: true, title: shown.title, sitEffect: { records, entries } };
+  });
+
+  // A buff the stock bar does show: one entry, with its art, for the pill's ability (several records or one).
+  await step('buffBar', async () => {
+    if (!o.combat) throw new Error('no combat HUD');
+    chat(`?additem ${PILL}`);
+    const pill = await until(() => [...st.inventory.values()].find((i) => i.goid === PILL), `item ${PILL} in the inventory`, 10000);
+    hud.core.client.rpc(itemCastRecord(PILL_ABILITY, pill.slot));
+    const records = await until(() => { const n = o.combat!.activeBuffs().filter((b) => b.ability === PILL_ABILITY).length; return n > 0 && n; }, `the pill's buff records (ability ${PILL_ABILITY})`, 10000);
+    const el = await until(() => document.querySelector<HTMLElement>(`.mxo-cp.buffs .buff[data-ability="${PILL_ABILITY}"]`), `the pill's buff bar entry`, 5000);
+    const entries = buffBarEntries(PILL_ABILITY);
+    await until(() => !!el.style.backgroundImage, "the entry's icon", 5000).catch(() => undefined);
+    return { pass: entries === 1, records, entries, art: !!el.style.backgroundImage, title: el.title.split('\n')[0] };
   });
 
   await step('target', async () => {

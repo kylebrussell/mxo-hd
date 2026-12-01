@@ -5,6 +5,7 @@
 import type { AssetStore } from '../assets';
 import { parseTxa } from '../formats/txa';
 import { Gob, GOB_PACK, abilityKey, type GobRecordInfo } from './install/gob';
+import { AbilityFields } from './install/gob-fields';
 import { gobTables } from './install/gob-tables';
 import { parseSta, STA } from './install/sta';
 import { parseAtlas, ATLAS_ROOT, pageContains, type AtlasPage } from './install/atlas';
@@ -23,6 +24,7 @@ export class GameData {
   private started = false;
   private icons = new Map<number, Promise<string | undefined>>();
   private images = new Map<number, Promise<HTMLCanvasElement | undefined>>();
+  private fields: Promise<AbilityFields | null> | null = null;
 
   constructor(private getStore: () => AssetStore | undefined, private onReady: () => void) { this.ensure(); }
 
@@ -64,6 +66,18 @@ export class GameData {
     this.ensure();
     await this.ready;
     return this.named(this.gob ? await this.gob.record(abilityKey(id)) : null, `ability ${id}`);
+  }
+
+  /**
+   * An ability's named GOB fields (install/gob-fields.ts ABILITY_FIELDS), empty without an install. One reader for the
+   * page: its attribute tables are walked once.
+   */
+  async abilityFields(id: number): Promise<Record<string, number>> {
+    this.ensure();
+    await this.ready;
+    this.fields ??= this.store && this.gob ? this.store.fs.open(GOB_PACK).then((src) => new AbilityFields(src, this.gob!)) : null;
+    const f = await this.fields;
+    return f ? f.of(id) : {};
   }
 
   async item(goid: number): Promise<Named> {
