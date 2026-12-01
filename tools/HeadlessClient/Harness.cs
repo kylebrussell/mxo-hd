@@ -301,7 +301,9 @@ public sealed class ServerInstance : IDisposable
             string target=Path.GetFullPath(Path.Combine(workingDirectory,"WorldConfig.xml"));
             if(!target.StartsWith(Path.GetFullPath(workingDirectory)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase) || File.Exists(target))
                 throw new InvalidOperationException("Unsafe fixture config target");
+            // A NativeQa snapshot root holds only the server's bin, which carries the same linked WorldConfig.xml.dist.
             string source=Path.Combine(repositoryRoot,"WorldConfig.xml.dist");
+            if(!File.Exists(source))source=Path.Combine(Path.GetDirectoryName(serverDll)!,"WorldConfig.xml.dist");
             File.Copy(source,target);
             var xml=new System.Xml.XmlDocument();xml.Load(target);
             var node=xml.SelectSingleNode("//HardlineUploadRequired");
