@@ -330,11 +330,15 @@ public static partial class Scenarios
         // leave still needs them out of the lobby: follow the fresh waypoint (now the public way out) once.
         string door = WireFormat.ToHex(Convert.FromHexString(site.Groups[1].Value));
         bool walkedOut = false;
+        int rodeAt = -1;
         for (int attempt = 0; ; attempt++)
         {
             if (Rides() == ridesBefore) { waypointsBefore = player.Received("80 9e 00").Count; player.SendRpc($"80 c8 {door} 03 00"); }
-            // After the ride the lobby's own waypoint (the public way out) follows; the one before it pointed back upstairs.
-            else if (!walkedOut && player.Received("80 9e 00").Count > waypointsBefore) { walkedOut = true; await LeaveMissionArea(player); }
+            else if (rodeAt < 0) rodeAt = attempt;
+            // An escort or briefing usually lands with the ride. If the phase is still waiting a few seconds later, the
+            // lobby's own waypoint (the public way out) has followed the one that pointed back upstairs: walk out by it.
+            else if (!walkedOut && attempt - rodeAt >= 2 && player.Received("80 9e 00").Count > waypointsBefore)
+            { walkedOut = true; await LeaveMissionArea(player); }
             try
             {
                 await arrived();
