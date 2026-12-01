@@ -1697,7 +1697,7 @@ namespace hds
             return amount;
         }
 
-        /// <summary>Inner Strength cost of abilities without a retail measurement; see AbilityCosts.</summary>
+        /// <summary>Inner Strength cost of an id with no catalog template; see AbilityCosts.</summary>
         public const UInt16 DefaultAbilityCost = AbilityCosts.Default;
 
         /// <summary>Inner Strength regained per timer tick (2 s); retail regenerated about 4 a second.</summary>

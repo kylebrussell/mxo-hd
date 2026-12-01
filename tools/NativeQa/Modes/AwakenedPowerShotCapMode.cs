@@ -28,7 +28,7 @@ public sealed class AwakenedPowerShotCapMode : NativeQaMode
         readyMessages: new[]
         {
             "Awakened rank 18. CSR (17000,495,2300) faces Melee Dummy (17200,495,2300) on the clear street. Page 2 slots 1–3 are Power Shot, Cheap Shot and Head Butt. IS starts 140/140 and does not regenerate. The unarmed stock Close Combat control uses Self Defense.",
-            "Enter Close Combat on Melee Dummy. Use slot 1 Power Shot first. Keep the damage and 60 s own reuse. It pays 20 IS. On a hit, [POWER-SHOT] reports an independent rolledIS of 10–100, restoredIS=min(rolledIS,20), and currentIS=120 + restoredIS, at most 140. The boost line gives actual restoredIS. On a miss there is no [POWER-SHOT] line or refund. If retrying after reuse, use the observed IS after the new debit to calculate the smaller headroom.",
+            "Enter Close Combat on Melee Dummy. Use slot 1 Power Shot first. Keep the damage and 60 s own reuse. It pays 0 IS (no stored cost: docs/ABILITY-ZERO-FILLED-COSTS.md). On a hit, [POWER-SHOT] reports an independent rolledIS of 10–100, restoredIS=min(rolledIS,20), and currentIS=120 + restoredIS, at most 140. The boost line gives actual restoredIS. On a miss there is no [POWER-SHOT] line or refund. If retrying after reuse, use the observed IS after the new debit to calculate the smaller headroom.",
             "In the same interlock use Cheap Shot in slot 2. Then type ?cd daze 30 on the current selected dummy and use Head Butt in slot 3. Record their normal cost and landed results. Neither can publish source 14's refund. No maximum [VITALS] changes. [COMBAT] rounds should continue with the same dummy."
         });
 
