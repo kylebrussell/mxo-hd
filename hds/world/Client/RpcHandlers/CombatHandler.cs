@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Timers;
 using hds.shared;
 
@@ -1142,14 +1143,16 @@ namespace hds
             Random rand = new Random();
             UInt32 lootMoney = inTutorial ? 0 : KillExperience.PocketChange(rand, mobLevel);
 
-            List<UInt32> drops = mob.missionInstance == 0
-                ? NpcLoot.Roll(mobLevel, rand)
-                : TutorialMission.Of(attacker)?.DropsFor(mob) ?? new List<UInt32>();
+            List<(UInt32 Goid, byte Instance)> rolled = mob.missionInstance == 0
+                ? NpcLoot.RollDrops(mobLevel, rand)
+                : (TutorialMission.Of(attacker)?.DropsFor(mob) ?? new List<UInt32>()).Select(goid => (goid, (byte)0)).ToList();
             if (CollectorHandler.DropsFunctionData(mob))
             {
-                drops.Insert(0, CollectorHandler.FunctionData);
+                rolled.Insert(0, (CollectorHandler.FunctionData, (byte)0));
             }
-            dropped = NpcLoot.DropAndRegister(missionActor, mob, lootMoney, missionItem, drops, deferPresentation: true);
+            List<UInt32> drops = rolled.Select(drop => drop.Goid).ToList();
+            dropped = NpcLoot.DropAndRegister(missionActor, mob, lootMoney, missionItem, drops, deferPresentation: true,
+                instances: rolled.Select(drop => drop.Instance).ToList());
             Output.WriteDebugLog($"[COMBAT] Loot window scheduled with {lootMoney} info and {drops.Count + (missionItem == 0 ? 0 : 1)} items");
             // The client doesn't show a corpse window during a fight: leave time to loot before the next NPC attacks.
             // Our choice, using aggro's own retry delay; nothing in the logs says what retail did.

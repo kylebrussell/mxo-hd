@@ -9,7 +9,7 @@ namespace hds
 
         private UInt32 itemID;
         private UInt16 amount;
-        private UInt16 purity;
+        private UInt32 purity;
         private UInt16 slot;
         public MarginInventoryItem()
         {
@@ -36,12 +36,12 @@ namespace hds
             return this.amount;
         }
 
-        public void setPurity(UInt16 purity)
+        public void setPurity(UInt32 purity)
         {
             this.purity = purity;
         }
 
-        public UInt16 getPurity()
+        public UInt32 getPurity()
         {
             return this.purity;
         }

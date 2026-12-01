@@ -574,6 +574,16 @@ namespace hds
                     }
                 }
 
+                if (command.Equals("?lootroll") && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
+                {
+                    // Dev command: ?lootroll [corpses] [level] rolls ordinary corpse loot with the live rules, prints the
+                    // tally and puts sample gear into the open corpse window (NpcLootTally, docs/NPC-LOOT.md).
+                    int corpses = commands.Length > 1 && int.TryParse(commands[1], out int n) ? Math.Clamp(n, 1, 500) : 20;
+                    ushort level = commands.Length > 2 && ushort.TryParse(commands[2], out ushort l) ? l
+                        : Store.currentClient.playerInstance.Level.getValue()[0];
+                    NpcLootTally.Run(Store.currentClient, corpses, level);
+                }
+
                 if (command.Equals("?exileweakness") && commands.Length >= 2 && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
                 {
                     // Dev command: the nearest live NPC (within 20 m, optionally of that name) gets an Exile weakness

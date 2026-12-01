@@ -8,7 +8,7 @@ namespace hds.databases
     public partial class MyWorldDbAccess
     {
         public (uint Cash, (int Index, ushort Slot, int Count, bool Added)[] Items) ClaimCorpseLoot(
-            uint character, uint information, IReadOnlyList<uint> items)
+            uint character, uint information, IReadOnlyList<uint> items, IReadOnlyList<byte> instances = null)
         {
             using var connection = new MySqlConnection(connectionString);
             connection.Open();
@@ -35,7 +35,9 @@ namespace hds.databases
             for (int i = 0; i < items.Count; i++)
             {
                 uint goid = items[i];
-                ushort stackSlot = ItemStacks.IsStackable(goid) ? bag
+                byte instance = instances != null && i < instances.Count ? instances[i] : (byte)0;
+                // An item with its own purity/stability never joins a plain stack.
+                ushort stackSlot = instance == 0 && ItemStacks.IsStackable(goid) ? bag
                     .Where(row => row.Key > 0 && row.Value.Item.Goid == goid && row.Value.Item.Count < ItemStacks.MaxStack)
                     .Select(row => (ushort)row.Key).DefaultIfEmpty().Min() : (ushort)0;
                 using var write = new MySqlCommand(null, connection, tx);
@@ -51,7 +53,7 @@ namespace hds.databases
                 {
                     ushort slot = TradeRules.FreeBagSlots(bag.Keys).FirstOrDefault();
                     if (slot == 0) continue;
-                    if (!InsertBagStack(write, character, slot, goid, 1, 0)) return default;
+                    if (!InsertBagStack(write, character, slot, goid, 1, (uint)instance << 24)) return default;
                     bag.Add(slot, (checked((uint)write.LastInsertedId), new StackMoves.Stack { Goid = goid, Count = 1 }));
                     granted.Add((i, slot, 1, true));
                 }

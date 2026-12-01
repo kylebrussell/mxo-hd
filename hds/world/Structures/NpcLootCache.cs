@@ -13,15 +13,30 @@ namespace hds
             public UInt32 Info;
             public UInt32 MissionItem;
             public readonly List<UInt32> Items;
+            /// <summary>Each item's instance byte (the descriptor's top byte: purity and stability), aligned with
+            /// <see cref="Items"/>; 0 for Code Bits, pills and other plain items (docs/NPC-LOOT.md).</summary>
+            public readonly List<byte> Instances;
             internal bool Presented;
 
-            public Corpse(Mob source, UInt32 info, UInt32 missionItem, IEnumerable<UInt32> items)
+            public Corpse(Mob source, UInt32 info, UInt32 missionItem, IEnumerable<UInt32> items, IEnumerable<byte> instances = null)
             {
                 Source = source;
                 deathGeneration = source.DeathGeneration;
                 Info = info;
                 MissionItem = missionItem;
                 Items = new List<UInt32>(items);
+                Instances = new List<byte>(instances ?? Array.Empty<byte>());
+                while (Instances.Count < Items.Count) Instances.Add(0);
+                if (Instances.Count > Items.Count) Instances.RemoveRange(Items.Count, Instances.Count - Items.Count);
+            }
+
+            public byte InstanceAt(int index) => index >= 0 && index < Instances.Count ? Instances[index] : (byte)0;
+
+            /// <summary>Removes one item and its instance byte together.</summary>
+            public void RemoveItemAt(int index)
+            {
+                Items.RemoveAt(index);
+                if (index < Instances.Count) Instances.RemoveAt(index);
             }
 
             public bool Available => Source.getIsDead() && Source.getIsSpawned() &&
@@ -51,7 +66,7 @@ namespace hds
         // Callers hold this cache's lock while changing the selected corpse or granting its contents.
         public Corpse Current => current != null && current.Available ? current : null;
 
-        public Corpse Add(Mob source, UInt32 info, UInt32 missionItem, IEnumerable<UInt32> items)
+        public Corpse Add(Mob source, UInt32 info, UInt32 missionItem, IEnumerable<UInt32> items, IEnumerable<byte> instances = null)
         {
             foreach (UInt64 entity in new List<UInt64>(corpses.Keys))
             {
@@ -60,7 +75,7 @@ namespace hds
                     corpses.Remove(entity);
                 }
             }
-            current = new Corpse(source, info, missionItem, items);
+            current = new Corpse(source, info, missionItem, items, instances);
             corpses[source.getEntityId()] = current;
             WindowOpen = true;
             return current;

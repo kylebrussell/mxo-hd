@@ -168,7 +168,7 @@ namespace hds.databases{
 				        {
 					        MarginInventoryItem item = new MarginInventoryItem();
 					        item.setItemID(unchecked((uint)reader.GetInt64(0)));
-					        item.setPurity(unchecked((UInt16)reader.GetInt32(1)));
+					        item.setPurity(unchecked((UInt32)reader.GetInt32(1)));
 					        item.setAmount(unchecked((UInt16)reader.GetInt32(2)));
 					        item.setSlot(reader.GetByte(3));
 					        inventory.Add(item);

@@ -555,7 +555,9 @@ namespace hds{
                 din.append(0x00);
                 // Stack size as (count - 1) * 4, the same amount byte as the 5e item add (see ItemStacks).
                 din.append(ItemStacks.AmountByte(ItemStacks.CountFromDb(item.getAmount())));
-                din.append(0x0c); // ToDo : purity
+                // The stored descriptor's top byte: purity and stability (loot gear), else the plain-item 0c.
+                byte instance = (byte)(item.getPurity() >> 24);
+                din.append(instance != 0 ? instance : (byte)0x0c);
                 
             }
             return din.getBytes();

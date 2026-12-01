@@ -27,28 +27,69 @@ Not counting event items, a corpse held 0 items 20% of the time, 1 item 53% and 
 - **Health Pill tier is unclear.** The samples are 1.0 at level 1, 2.0 at level 10, and 5.0 at levels 13 and 79.
 - **Gear carries a descriptor byte.** Each item entry starts `00 00 00 <descriptor byte>`. Code Bits, pills and exile weapons carry 0. Weapons, clothing and tools carry 0x14 to 0x44: the top byte of the item's instance descriptor, which also encodes purity.
 
+## Item quality
+
+Each loot row starts `00 00 00 <instance byte>`. That byte is the top byte of the item's instance descriptor. The 7.6005 client packs two values into it:
+
+- **Stability** in bits 28–30: `getInstDataFromStability`, `0x62691650`, computes `(min(s, 7) & 7) << 28`.
+- **Purity** in bits 26–27: `getInstDataFromPurity`, `0x626916b0`, computes `(min(p, 3) & 3) << 26`.
+
+The shipped `crafting_server` reads both when decompiling. The retail gear rows decode to purity 1 or 2 and stability 1 to 4:
+
+| Byte | Purity | Stability |
+|---|---|---|
+| 0x14 | 1 | 1 |
+| 0x18 | 2 | 1 |
+| 0x24 | 1 | 2 |
+| 0x28 | 2 | 2 |
+| 0x34 | 1 | 3 |
+| 0x38 | 2 | 3 |
+| 0x44 | 1 | 4 |
+
+Code Bits, pills, exile weapons and fragments carry 0. A plain inventory row is `0x0c`, purity 3 and stability 0.
+
 ## The server
 
-`NpcLoot.Roll(level, random)` rolls each family independently, with the share of retail corpses that held it:
+Every family is rolled independently at its share of the retail corpses. **All chances, pools and quality weights are a server choice, fitted to the 55 retail corpses.**
 
-| Family | Chance | What drops |
-|---|---|---|
-| Code Bit | 47% | Uniform tier 1–8 |
-| Health Pill | 11% | One tier per ten levels, up to 5.0 (`HealthPillFor`; a server choice) |
-| Exile weapon | 7% | Wooden Stake, Silver Bullet or Holy Water, uniformly |
+| Family | Chance | What drops | Quality byte |
+|---|---|---|---|
+| Code Bit | 47% | Uniform tier 1–8 | 0 |
+| Health Pill | 11% | One tier per ten levels, up to 5.0 | 0 |
+| Exile weapon | 7% | Wooden Stake, Silver Bullet or Holy Water | 0 |
+| Weapon | 16% | The base gun series (Revolver, AutomaticRifle, SemiAutoPistol, Shotgun, Submachinegun), limited to guns a player of the NPC's level can wield, from the top ten levels of that range. Retail showed Revolver0 (level 0) from a level-1 NPC and level-45 guns from level-79 NPCs. | Rolled |
+| Clothing | 15% | Any of the 2,543 plain `Fclothing_` / `Mclothing_` items | Rolled |
+| Tool | 5% | Any of the 869 ability tools in `data/ability_tools.json` | Rolled |
+| Fragment | 4% | `VariableFrag_R`, at one tier per ten levels | 0 |
 
-The chances live in one place (`NpcLoot.CodeBitChance`, `HealthPillChance`, `ExileWeaponChance`).
+- **Rolled quality.** Purity is 2 55% of the time and 1 otherwise. Stability is 1, 2, 3 or 4 at 40/40/15/5%. These come from the 20 retail gear rows.
+- **The resulting spread.** About 27% of corpses come up empty (retail 20%), and the average is about 1.05 items per corpse (retail 1.07).
+- **Where the constants live.** All of them are in `NpcLoot` and `LootGear`.
 
-Rolling families independently also reproduces retail's mean of about 1.07 non-event items per corpse. What's missing are the 0x14–0x44 families, so empty corpses are about 44% instead of retail's 20%.
+### The quality byte end to end
 
-## Not yet dropped
+- **Corpse.** `NpcLootCache.Corpse.Instances` stays aligned with `Items`.
+- **Loot window.** The row's leading byte is the item's instance byte.
+- **Take All and take-one.** The item is written with `purity = byte << 24` and is sent in the `5e` with that descriptor byte. An item with its own quality never joins a plain stack.
+- **Relog.** The margin inventory (`05`) now sends the stored descriptor's top byte, or `0x0c` for a plain row. It used to send `0x0c` for every row.
 
-- **Weapons, clothing, tools and fragments (together about 36% of corpses).** They need two things first:
-  - the descriptor byte carried through the corpse cache, the loot window and Take into the inventory's purity;
-  - a level-appropriate item pool, since the retail samples don't show how gear was chosen.
-- **Event items.** These belonged to live events and are left out.
+### Not dropped
+
+- Event items, which belonged to live events.
+- The stat-bearing `Armor_` / `Shield_` clothing variants and named or `E1_` / `E2_` guns, which have no level data to place them.
+- Mission corpses keep their scripted drops.
+
+## QA
+
+- **`?lootroll [corpses] [level]`.** Needs `MXO_DEV_COMMANDS=1`; the defaults are 20 corpses at the player's level. It rolls corpses with the live rules and prints the tally in chat: families, Code Bit tiers, gear purity and stability, and a few gear lines. If a corpse window is open, it also loads up to four sample gear items into it.
+- **NativeQa mode `loot-gear-roll`.** Kill the Melee Dummy, run `?lootroll 20` with its window open, check the tooltips, Take All, and check the bag.
+- **Headless `loot-gear-roll`.**
+  1. Kill an NPC and run `?lootroll 200`. Every sample row carries a purity 1–2 / stability 1–4 byte.
+  2. Take All. Each `5e` and inventory row stores that byte.
+  3. Relog. The margin inventory carries it again.
 
 ## Tests
 
-- `NpcLootTests` checks that Code Bit tiers cover 1–8 regardless of level, that pill tiers follow the level band, and that over 20,000 rolls the family shares land within ±2 points of the fit.
-- The headless `loot-lifecycle-parity`, `corpse-loot-ui-reopen` and `corpse-loot-replacement-close` scenarios pass.
+- `LootGearTests` covers the bit layout against the seven retail bytes, the quality weights, the weapon level band, the pools, the combined family shares over 20,000 corpses, and corpse alignment.
+- `NpcLootTests` covers the plain families.
+- The headless `loot-gear-roll`, `loot-lifecycle-parity`, `corpse-loot-ui-reopen` and `corpse-loot-replacement-close` scenarios pass.
