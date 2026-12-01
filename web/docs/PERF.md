@@ -2192,3 +2192,28 @@ machine 79–95% loaded):
 - One untraced pair went the other way (this 6.5 s against master 4.8 s on the select screen, the machine at 95%); the
   traced pairs show the main thread's share directly.
 - **What a player sees:** the same HUD art (42 textures from the workers on a cold load, 42 cache hits on the next).
+
+## HUD round 8: the select screen drawn at 10 fps while its lineup loads (2026-12-01)
+
+**Where it went.** After HUD round 7, a cold load's character-select screen on the laptop model (page slowed 4x,
+`workers=3`, high) still took ~5 s with the main thread 99% busy until the lineup's characters were in (traced:
+5.2 s). Drawing the select scene was the largest single piece: 92 frames (~18 a second, 11.6 ms each, the full post
+chain for a row of two characters), 1.07 s; the rest is the lineup's own loads (the RSI library, each character), the
+HUD's layouts (read and parsed there for after control), the combat data's preload and unattributed native work.
+
+**What changed** (`play.ts` `frame()`): while the select screen shows and its lineup is still loading
+(`avatars.stats.loading > 0`), the scene is drawn at most 10 times a second; at full rate again once every character is
+in. `&selectfps=N` sets the rate (`0`: every frame, as before).
+
+**Measured** (alternating cold loads with fresh profiles, `&selectfps=0` against the default, same build; laptop model,
+`--delay 35`, high; 6 pairs; machine 63–93% loaded, recorded per run):
+
+| | Every frame | 10 fps while loading |
+|---|---:|---:|
+| Select screen until the lineup is in (median) | 4,092 ms (2,412–5,704) | **2,766 ms** (2,121–3,972) |
+| Login → controllable (median) | 7,511 ms (4,943–10,232) | **6,020 ms** (4,525–9,033) |
+
+- Lower in 5 of 6 pairs on the select screen (the one the other way had its every-frame run at 63% machine load against
+  83%), and in 4 of 6 to controllable.
+- **What a player sees:** while the characters appear the lineup scene updates 10 times a second instead of ~18 on a
+  slow machine (it's a still row of characters; the camera doesn't move); full rate as soon as they're in.
