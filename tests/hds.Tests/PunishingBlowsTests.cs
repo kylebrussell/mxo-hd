@@ -1,4 +1,5 @@
 using hds;
+using hds.shared;
 namespace hds.Tests;
 
 [Collection("DelayedActions")]
@@ -60,8 +61,10 @@ public class PunishingBlowsTests
     [Fact]
     public void Real16ToggleDrainsAndPublishes212WithoutChangingDamageAgainstAnyState()
     {
-        // Ending the target's state publishes its flags to watchers.
-        WorldServer.Clients ??= new Dictionary<string, WorldClient>();
+        // Ending the target's state publishes its flags to watchers; keep that broadcast out of shared test state.
+        var previousWorld=Store.world;Store.world=null!;
+        try
+        {
         var source=Client();var target=Client();
         using var owner=new BuffDrainTestOwner(source);
         AbilityPassives.SetLoaded(source,new[]{((ushort)16,(ushort)50)},true);
@@ -77,6 +80,8 @@ public class PunishingBlowsTests
         Assert.False(source.playerData.activeBuffs.ContainsKey(16));
         Assert.Equal(0,AbilityStats.Player(source,212));
         TimedEffects.Clear(TimedEffects.ForPlayer(source));TimedEffects.Clear(TimedEffects.ForPlayer(target));
+        }
+        finally{Store.world=previousWorld;}
     }
 
     [Fact]
