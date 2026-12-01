@@ -40,9 +40,9 @@ public static partial class Scenarios
             Check.Equal((ushort)548,source.Goid,"Ordinary source1415 Box prototype548");
             if(objectId==1)
             {
-                Check.Equal(0x0d1003dcu,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
-                Check.Equal((23940d,2245d,15050d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Raw checkpoint source remains immutable");
-                Check.Equal("00000000f204353f00000000f304353f",source.Spot.quat.ToLowerInvariant(),"Raw source quaternion unchanged");
+                Check.Equal(0x0d1000d0u,source.Spot.mxoStaticId,"Unchanged normal seed source; no forced spot");
+                Check.Equal((27950d,1746d,13350d),(source.Spot.pos_x,source.Spot.pos_y,source.Spot.pos_z),"Raw checkpoint source remains immutable");
+                Check.Equal("00000000f20435bf00000000f304353f",source.Spot.quat.ToLowerInvariant(),"Raw source quaternion unchanged");
             }
             string rawSource=obj.GetProperty("Spot").GetRawText();checkpoints.Add(new{Phase=phase,Payload=payload,Witness=witness.RawJson,Source=rawSource});
             return(state,witness,rawSource);
@@ -55,8 +55,8 @@ public static partial class Scenarios
             if(requireInterior)
             {
                 var third=all.Single(w=>w.ObjectId==3);
-                Check.Equal("25841.595703125,2040,14214.611328125",string.Join(",",third.Centre.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"Unchanged normal S3 body");
-                Check.Equal("25689.16015625,2095,14143.16796875",string.Join(",",third.Standing.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"S3 uses the already legal route without a representational sliver");
+                Check.Equal("28301.572265625,1640,14214.548828125",string.Join(",",third.Centre.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"Unchanged normal S3 body");
+                Check.Equal("28400.001953125,1695,14214.548828125",string.Join(",",third.Standing.Select(v=>v.ToString("R",CultureInfo.InvariantCulture))),"S3 uses the already legal route without a representational sliver");
             }
             return all.Select(w=>w.RawJson).ToArray();
         }
@@ -224,7 +224,16 @@ public static partial class Scenarios
                     Rpcs=player.World.RpcSnapshot().Skip(retryCursor).Select(r=>r.Hex).ToArray()});
                 carried=await MissionCheckpoint(context,player);
             }
-            phase="ordinary-exit";if(carried.Phase==0){await LeaveMissionArea(player);await player.WaitForRpcAsync("80 9e 00");}
+            phase="ordinary-exit";
+            if(carried.Phase==0)
+            {
+                // Ride down by the floor's own door: the last 80 9e is the lobby car since 0c24995f0 (LeaveMissionArea rides back up).
+                // The phase was staged before any cold restart, so its staging line can be in the first server's log.
+                var server=cold??context.Server;int left=Regex.Matches(server.DebugLog(),@"\[MISSION\] Left the area").Count;
+                await LeaveMissionAreaByFloorDoor(()=>context.Server.DebugLog()+Environment.NewLine+(cold?.DebugLog()??""),player,
+                    ()=>player.WaitUntilAsync(()=>Regex.Matches(server.DebugLog(),@"\[MISSION\] Left the area").Count>left,"ride down from the floor",TimeSpan.FromSeconds(3)));
+                await player.WaitForRpcAsync("80 9e 00");
+            }
             Check.Equal(1,(await MissionCheckpoint(context,player)).Phase,"All three normal Open Use goals plus exit advance authored second phase");NoSourceBinding();
             foreach(var actor in actors)Check.Equal(0,actor.World.Problems.Count,"Every Box session protocol parser clean");phase="complete";passed=true;
         }

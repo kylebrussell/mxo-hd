@@ -113,15 +113,31 @@ public static partial class Scenarios
         await p.WaitUntilAsync(()=>p.World.CreationSnapshot().Any(v=>v.Name==name && (v.Attributes.ContainsKey("TalkDefaultable")==friendly)),name+" side-specific view",TimeSpan.FromSeconds(10));
         return p.World.CreationSnapshot().Last(v=>v.Name==name && (v.Attributes.ContainsKey("TalkDefaultable")==friendly));
     }
-    private static Task<ViewCreation> ZionObject(ScenarioContext context,HeadlessPlayer p,int id)=>ZionObject(context.Server,p,id);
+    /// <summary>
+    /// An open-floor object whose source is a different prototype is a deferred proxy: the server introduces it only while
+    /// the player stands inside the generated room (MissionProxyIntroduction.Ready). Its logged centre is the object's
+    /// height, below the walkable floor, so teleporting beside it leaves the player outside the room and the creation never
+    /// comes. Walk the published route to its Standing point instead, as a player would; other objects keep the old approach.
+    /// </summary>
+    private static async Task<ViewCreation> ZionObject(ScenarioContext context,HeadlessPlayer p,int id)
+    {
+        var saved=await MervFollowupCurrent(context,p);
+        var owned=saved?.Objects.FirstOrDefault(o=>o.Id==id);
+        if(owned?.OpenFloor!=null)
+        {
+            var w=MissionOpenFloorWitness.Read(System.Text.Json.JsonSerializer.SerializeToElement(owned.OpenFloor,MervFollowupFields));
+            for(int i=0;i+2<w.Route.Count;i+=3)await MoveForMissionTest(p,w.Route[i],w.Route[i+1],w.Route[i+2]);
+        }
+        return await ZionObject(context.Server,p,id,0,approach:owned?.OpenFloor==null);
+    }
 
-    private static async Task<ViewCreation> ZionObject(ServerInstance server,HeadlessPlayer p,int id,int creationStart=0)
+    private static async Task<ViewCreation> ZionObject(ServerInstance server,HeadlessPlayer p,int id,int creationStart=0,bool approach=true)
     {
         string pattern=@"\[MISSION\] Object "+id+@" \([^)]+\) is a (\d+) at ([^,\r\n]+),([^,\r\n]+),([^\r\n]+)";
         var matches=Regex.Matches(server.DebugLog(),pattern);Check.That(matches.Count>0,"Object placement "+id);
         var match=matches.Last();double D(int i)=>double.Parse(match.Groups[i].Value,CultureInfo.InvariantCulture);
         ushort goid=ushort.Parse(match.Groups[1].Value);double x=D(2),y=D(3),z=D(4);
-        await MoveForMissionTest(p,x+100,y,z);
+        if(approach)await MoveForMissionTest(p,x+100,y,z);
         bool At(ViewCreation v)=>v.Goid==goid && v.Attributes.TryGetValue("Position",out var pos) && Math.Abs(BitConverter.ToDouble(pos)-x)<1 && Math.Abs(BitConverter.ToDouble(pos,16)-z)<1;
         await p.WaitUntilAsync(()=>p.World.CreationSnapshot().Skip(creationStart).Any(At),"correct placed object view",TimeSpan.FromSeconds(10));
         return p.World.CreationSnapshot().Skip(creationStart).Last(At);
