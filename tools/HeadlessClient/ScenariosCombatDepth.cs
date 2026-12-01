@@ -69,7 +69,8 @@ public static partial class Scenarios
         ushort fv=await WaitForCombatView(fighter),ov=await WaitForCombatView(observer);
         await WaitForEntry(observer,ov);
         second.SendRpc($"40 {HandleOf(b)} 00 6b");
-        await SpecialFiresAsync(context,()=>Cast(fighter,197,a.ViewId),"Own special choreography");
+        fighter.SendRpc($"81 51 {Le(a.ViewId)} {a.SpawnId:x2}");
+        await EarlySpecialFiresAsync(context,fighter,()=>Cast(fighter,197,a.ViewId),"Own special choreography");
         await WaitForEntry(observer,ov,3); VerifySharedEntry(fighter,fv,observer,ov);
         await Task.Delay(5000);
         string log=context.Server.DebugLog();
@@ -85,27 +86,38 @@ public static partial class Scenarios
         Check.Equal(0,fighter.World.Problems.Count+second.World.Problems.Count+observer.World.Problems.Count,"Shared special protocol");
     }
     /// <summary>
-    /// Waits for HeadButt (197) to fire, on the fight's own events rather than a fixed time. A special cast before the
-    /// fight's first tick sets its current move is refused, and one whose round roll loses is dropped (CombatHandler:
-    /// ResolveCloseCombatRound), so after three combat ticks with no choreography the cast is repeated.
+    /// HeadButt (197) pressed right after entry must become the next move at once and fire. Its shipped CastRequiredStates
+    /// (2) needs the opponent Dazed, which a won Speed opening only sometimes inflicts, so the selected NPC is dazed first
+    /// (?combatdepth daze); without that the cast is refused (AbilityRefusals.TargetStateRequired, logged "Denied 197").
+    /// The first cast must queue; a queued special whose round roll loses is dropped, and only then is it pressed again.
     /// </summary>
-    private static async Task SpecialFiresAsync(ScenarioContext context, Action cast, string label, bool castFirst = true)
+    private static async Task EarlySpecialFiresAsync(ScenarioContext context, HeadlessPlayer player, Action cast, string label)
     {
-        const string Fired = "animation 284 (HeadButt)", Tick = "[COMBAT] Tick - Round";
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-        int attempts = 0, cursor = context.Server.DebugLog().Length;
-        if (castFirst) { cast(); attempts++; }
-        else attempts++;
+        const string Queued = "HeadButtAbility is the next move", Fired = "animation 284 (HeadButt)", Tick = "[COMBAT] Tick - Round";
+        int cursor = context.Server.DebugLog().Length;
+        byte[] dazed = System.Text.Encoding.Latin1.GetBytes("Daze fixture applied");
+        int Dazes() => player.World.RpcSnapshot().Count(r => BytePattern.IndexOf(r.Bytes, dazed, 0) >= 0);
+        int before = Dazes();
+        player.SendChat("?combatdepth daze 2");
+        await player.WaitUntilAsync(() => Dazes() > before, label + ": daze applied to the selected NPC", TimeSpan.FromSeconds(5));
+        cast();
+        await player.WaitUntilAsync(() => context.Server.DebugLog()[cursor..].Contains(Queued) || context.Server.DebugLog()[cursor..].Contains("Denied 197") ||
+            context.Server.DebugLog()[cursor..].Contains("not queued"), label + ": early special answered", TimeSpan.FromSeconds(5));
+        string answer = context.Server.DebugLog()[cursor..];
+        Check.That(answer.Contains(Queued), label + ": the special pressed right after entry is the next move (" +
+            string.Join(" | ", answer.Split('\n').Where(l => l.Contains("Denied 197") || l.Contains("not queued")).Take(2)) + ")");
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+        int presses = 1;
         while (true)
         {
             string since = context.Server.DebugLog()[cursor..];
             if (since.Contains(Fired)) return;
-            if (DateTime.UtcNow > deadline)
-                throw new TimeoutException($"{label}: HeadButt did not fire after {attempts} casts in 60 s");
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"{label}: HeadButt queued but did not fire after {presses} presses");
             if (System.Text.RegularExpressions.Regex.Matches(since, System.Text.RegularExpressions.Regex.Escape(Tick)).Count >= 3)
             {
                 cursor = context.Server.DebugLog().Length;
-                cast(); attempts++;
+                player.SendChat("?combatdepth daze 2");
+                cast(); presses++;
             }
             await Task.Delay(100);
         }
@@ -120,8 +132,7 @@ public static partial class Scenarios
         player.SendRpc($"40 {HandleOf(mob)} 00 6b");await WaitForCombatView(player);
         player.SendChat("?combatdepth join");await player.WaitForTextAsync("joins selected NPC");
         await Task.Delay(4000);player.SendChat("?combatdepth status");await player.WaitForTextAsync("combatants 2");
-        player.SendChat("?combatdepth cast 197");await player.WaitForTextAsync("cast requested 197");
-        await SpecialFiresAsync(context,()=>player.SendChat("?combatdepth cast 197"),"Fixture uses real ability queue",castFirst:false);
+        await EarlySpecialFiresAsync(context,player,()=>player.SendChat("?combatdepth cast 197"),"Fixture uses real ability queue");
         player.SendChat("?combatdepth off");await player.WaitForTextAsync("fixture removed");
         player.SkipReceived();player.SendChat("?combatdepth status");await player.WaitForTextAsync("combatants 1");
         player.SendRpc("44 00");

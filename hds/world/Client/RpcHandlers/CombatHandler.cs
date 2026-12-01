@@ -290,6 +290,22 @@ namespace hds
             return HasOpponentState(holder, state, TimeUtils.GetSimTimeSeconds());
         }
 
+        /// <summary>
+        /// Why an ability can't become the next close-combat move, or null when it can. The fight's opening move is set
+        /// and resolved as soon as close combat starts (<see cref="ResolveCloseCombatRound"/> with opening), so a special
+        /// pressed right after entry already has a next move to replace, as in retail (53 of 151 captured fights queued
+        /// one before their first new round).
+        /// </summary>
+        internal static string QueueRefusal(CombatSession session, UInt16 targetViewId, uint? requiredOpponent)
+        {
+            if (session == null || !session.IsActive) return "no close combat";
+            if (session.Type != CombatSession.CombatType.Melee || session.DefenderMob == null) return "not a close-combat fight with an NPC";
+            if (session.CurrentMove == null) return "the fight has no next move yet";
+            if (session.GetDefenderViewId() != targetViewId) return $"view {targetViewId} is not the close-combat opponent (view {session.GetDefenderViewId()})";
+            if (requiredOpponent.HasValue && session.TargetViewSpawnId != requiredOpponent.Value) return "the interlock opponent changed";
+            return null;
+        }
+
         public bool QueueRoundAbility(AbilityItem ability, UInt16 targetViewId, bool sneakOpener = false,
             uint? requiredOpponent = null)
         {
@@ -298,10 +314,10 @@ namespace hds
                 return pvpFight.QueueAbility(client, ability, targetViewId, sneakOpener, requiredOpponent);
             }
             CombatSession session = currentSession;
-            if (session == null || !session.IsActive || session.Type != CombatSession.CombatType.Melee ||
-                session.DefenderMob == null || session.CurrentMove == null || session.GetDefenderViewId() != targetViewId ||
-                (requiredOpponent.HasValue && session.TargetViewSpawnId != requiredOpponent.Value))
+            string refusal = QueueRefusal(session, targetViewId, requiredOpponent);
+            if (refusal != null)
             {
+                Output.WriteDebugLog($"[COMBAT] {ability.getAbilityName()} not queued: {refusal}");
                 return false;
             }
 

@@ -696,6 +696,7 @@ namespace hds
                     Store.currentClient.messageQueue.addRpcMessage(AbilityRefusals.Encode(
                         new AbilityRefusals.Record(AbilityID, AbilityRefusals.TargetStateRequired, states: stateMask)));
                     Store.currentClient.FlushQueue();
+                    Output.WriteDebugLog($"[ABILITY] Denied {AbilityID}: the opponent needs state {requiredState} (CastRequiredStates {stateMask})");
                     return;
                 }
             }
