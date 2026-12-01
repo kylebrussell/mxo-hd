@@ -418,11 +418,51 @@ namespace hds
             for(int i=0;i<cells.Count;i++)cells[i].Index=i;
             var start=cells.FirstOrDefault(c=>c.Surface.Identity.Equals(root.Surface)&&Inside(c.Polygon,root.Standing.Xz));if(start==null)return null;
             var previous=new Dictionary<int,int?>{{start.Index,null}};var portals=new Dictionary<int,Point>();var queue=new Queue<Cell>();queue.Enqueue(start);
+            // A portal needs an edge of one cell within Epsilon of an edge of the other, so cells whose boxes are further
+            // apart than that have none: skip them without the edge-pair scan. Same visiting order, same portals.
+            var boxes=cells.Select(c=>CellBox.Of(c.Polygon)).ToArray();
             while(queue.Count>0)
             {
-                var current=queue.Dequeue();foreach(var other in cells){if(previous.ContainsKey(other.Index))continue;var p=CellPortal(current,other);if(p.HasValue){previous[other.Index]=current.Index;portals[other.Index]=p.Value;queue.Enqueue(other);}}
+                var current=queue.Dequeue();var near=boxes[current.Index];
+                foreach(var other in cells){if(previous.ContainsKey(other.Index)||!near.Touches(boxes[other.Index]))continue;var p=CellPortal(current,other);if(p.HasValue){previous[other.Index]=current.Index;portals[other.Index]=p.Value;queue.Enqueue(other);}}
             }
             return new StandingGraph{Obstacles=obstacles,Cells=cells,Previous=previous,Portals=portals};
+        }
+        private readonly struct CellBox
+        {
+            // Far wider than Epsilon (a portal edge lies within Epsilon of the other cell's edge), so no portal pair is skipped.
+            private const double Margin=1e-3;
+            private readonly double minX,maxX,minZ,maxZ;
+            private CellBox(double minX,double maxX,double minZ,double maxZ){this.minX=minX;this.maxX=maxX;this.minZ=minZ;this.maxZ=maxZ;}
+            internal static CellBox Of(IReadOnlyList<Point> polygon)
+            {
+                double minX=double.PositiveInfinity,maxX=double.NegativeInfinity,minZ=double.PositiveInfinity,maxZ=double.NegativeInfinity;
+                foreach(var p in polygon){minX=Math.Min(minX,p.X);maxX=Math.Max(maxX,p.X);minZ=Math.Min(minZ,p.Z);maxZ=Math.Max(maxZ,p.Z);}
+                return new CellBox(minX,maxX,minZ,maxZ);
+            }
+            internal bool Touches(CellBox o)=>!(minX>o.maxX+Margin||o.minX>maxX+Margin||minZ>o.maxZ+Margin||o.minZ>maxZ+Margin);
+        }
+        // The body-free graph depends only on the root, scene, component and guard, and every Context of a site's requests
+        // (each object, and each whole-phase route check with its reservations) asked for the same one: 55 of a 6-Box
+        // layout's 66 graph builds. Built once per key and shared read-only (nothing mutates a built graph); the most
+        // recent StaticGraphsKept are kept, enough for a layout and the site choice running beside it.
+        internal const int StaticGraphsKept=32;
+        private static readonly ConcurrentDictionary<(StaticScene Scene,Surface[] Component,double X,double Y,double Z,Id Surface,double Guard),Lazy<StandingGraph>> staticGraphs=
+            new ConcurrentDictionary<(StaticScene Scene,Surface[] Component,double X,double Y,double Z,Id Surface,double Guard),Lazy<StandingGraph>>();
+        private static readonly ConcurrentQueue<(StaticScene Scene,Surface[] Component,double X,double Y,double Z,Id Surface,double Guard)> staticGraphOrder=
+            new ConcurrentQueue<(StaticScene Scene,Surface[] Component,double X,double Y,double Z,Id Surface,double Guard)>();
+        private static StandingGraph StaticStandingGraph(Request r,Surface[] component,double guard)
+        {
+            var root=r.Entry;var scene=r.Scene;var key=(scene,component,root.Standing.X,root.Standing.Y,root.Standing.Z,root.Surface,guard);
+            if(staticGraphs.TryGetValue(key,out var known))return known.Value;
+            var made=new Lazy<StandingGraph>(()=>BuildStandingGraph(root,scene,component,Array.Empty<Point[]>(),guard));
+            var graph=staticGraphs.GetOrAdd(key,made);
+            if(ReferenceEquals(graph,made))
+            {
+                staticGraphOrder.Enqueue(key);
+                while(staticGraphOrder.Count>StaticGraphsKept&&staticGraphOrder.TryDequeue(out var oldest))staticGraphs.TryRemove(oldest,out _);
+            }
+            return graph.Value;
         }
         // In-range standing points alone can use a prop through a closed wall. Keep both the
         // full body and site NPC spots in the entry's static-open region. This proves NAV/static
@@ -676,7 +716,7 @@ namespace hds
             {
                 if(c.StaticGraphAttempted)return false;
                 c.StaticGraphAttempted=true;
-                c.StaticGraph=BuildStandingGraph(r,c.Component,Array.Empty<Point[]>(),c.Guard);
+                c.StaticGraph=StaticStandingGraph(r,c.Component,c.Guard);
                 if(c.StaticGraph==null)return false;
                 c.Reachable=new ReachableRegion(c.Start,c.StaticGraph.Cells.Where(cell=>c.StaticGraph.Previous.ContainsKey(cell.Index)).Select(cell=>cell.Polygon));
             }
@@ -871,7 +911,7 @@ namespace hds
                 staticRootGraphBuilt=context.StaticGraphAttempted;
                 refusal=context.StaticGraphAttempted&&context.StaticGraph==null?"BlockedStaticRoot":"NoGeometricBodyCandidates";return false;
             }
-            staticRootGraphBuilt=true;var graph=context.StaticGraph??BuildStandingGraph(r,context.Component,Array.Empty<Point[]>(),context.Guard);
+            staticRootGraphBuilt=true;var graph=context.StaticGraph??StaticStandingGraph(r,context.Component,context.Guard);
             if(graph==null){refusal="BlockedStaticRoot";return false;}
             var reachable=graph.Cells.Where(c=>graph.Previous.ContainsKey(c.Index)).Select(c=>c.Polygon).ToArray();
             foreach(var candidate in proposals)candidate.RootReachable=reachable.Any(polygon=>Inside(polygon,candidate.Centre));

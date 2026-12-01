@@ -65,10 +65,23 @@ namespace hds
                 if(measured.RouteGraphs>=limits.RouteGraphs){refusal="SearchExhausted:RouteGraphs";return false;}
             }
             var candidates=new Dictionary<ushort,G.ReplayableBodies>();
-            foreach(var input in inputs)
+            // Each object's body sequence reads only its own request and the shared read-only scene, so they are prepared at
+            // once (0.5-1 s each for an Office floor's Boxes). Taken in input order, so the first refusal or exception and the
+            // counts are the ones the one-by-one loop gave.
+            var prepared=new (bool Available,G.ReplayableBodies Values,string Refusal,bool GraphBuilt,System.Runtime.ExceptionServices.ExceptionDispatchInfo Error)[inputs.Count];
+            System.Threading.Tasks.Parallel.For(0,inputs.Count,i=>
             {
-                bool available=G.TryBodySequence(input.Request,out var values,out refusal,out bool graphBuilt);if(graphBuilt)measured.StaticRootGraphs++;
-                if(!available){refusal=refusal??"NoGeometricBodyCandidates";return false;}candidates.Add(input.ObjectId,values);
+                try
+                {
+                    bool available=G.TryBodySequence(inputs[i].Request,out var values,out var why,out bool graphBuilt);
+                    prepared[i]=(available,values,why,graphBuilt,null);
+                }
+                catch(Exception ex){prepared[i]=(false,null,null,false,System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex));}
+            });
+            for(int i=0;i<inputs.Count;i++)
+            {
+                var (available,values,why,graphBuilt,error)=prepared[i];error?.Throw();refusal=why;if(graphBuilt)measured.StaticRootGraphs++;
+                if(!available){refusal=refusal??"NoGeometricBodyCandidates";return false;}candidates.Add(inputs[i].ObjectId,values);
             }
             string lastRefusal="NoDisjointBodySet",exhausted=null;G.Result[] accepted=null;
             var testedSets=new HashSet<string>(StringComparer.Ordinal);
