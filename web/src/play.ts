@@ -2267,6 +2267,11 @@ function frame(now: number) {
   // Character select: the camera looks at the row of characters (no world is loaded).
   if (select?.shown && !net.inWorld && !streaming) Object.assign(cam, select.camera());
   inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
+  // docs/PERF.md "HUD round 8": while the character-select lineup is still loading, the select screen (a still row of
+  // characters) is drawn SELECT_LOADING_FPS times a second, not every frame: on a laptop the main thread is the bound
+  // there, and the lineup's loads were sharing it with ~18 full frames a second. Full rate once the lineup is in.
+  if (selectLoadingFps > 0 && select?.shown && !net.inWorld && !streaming && (avatars?.stats.loading ?? 0) > 0 && now - selectDrawnAt < 1000 / selectLoadingFps) { requestAnimationFrame(frame); return; }
+  selectDrawnAt = now;
   drawFrame(now, dt);
   // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
   if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
@@ -2276,6 +2281,9 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 let hudAt = -Infinity;
+/** The select screen's frame rate while its lineup loads (`&selectfps=`, 0: every frame). */
+const selectLoadingFps = Number(params.get('selectfps') ?? 10);
+let selectDrawnAt = -Infinity;
 function hudText() {
   const f = net.feet, h = net.navHit, rel = net.relayed;
   const ents = [...world.entities.values()];
