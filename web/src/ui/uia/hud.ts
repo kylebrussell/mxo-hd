@@ -42,6 +42,7 @@ import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
 import { fontSize as chatFontSize } from '../parity/chat-options';
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
+import { toolbarSlot } from './toolbar-slots';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -636,7 +637,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       // the slot's inputs: ability, its name and icon, and the cooldown's whole seconds left
       if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, n?.description, left0 > 0 ? left0.toFixed(0) : '')) continue;
       toolbar.icon('Image_Icon' + i + sfx, n?.icon);
-      toolbar.show(row ? `Image_IconStatic_${i}_alt` : 'Image_IconStatic_' + i, !a);
+      // an empty slot shows only the strip and its number; the static animation is hidden (./toolbar-slots.ts)
+      const parts = toolbarSlot(!!a);
+      toolbar.show(row ? `Image_IconStatic_${i}_alt` : 'Image_IconStatic_' + i, parts.iconStatic);
+      toolbar.show('Button_Item' + i + sfx, parts.button);
       const btn = toolbar.node('Button_Item' + i + sfx);
       if (btn) {
         btn.el.title = n ? `${n.name} (level ${a![1].level})${n.description ? '\n' + n.description : ''}` : '';
