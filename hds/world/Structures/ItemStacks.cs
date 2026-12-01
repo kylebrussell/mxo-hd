@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using hds.shared;
 
 namespace hds
@@ -18,8 +19,11 @@ namespace hds
     /// </summary>
     public static class ItemStacks
     {
-        /// <summary>The amount byte holds (count - 1) * 4, so a stack holds at most 64.</summary>
-        public const int MaxStack = 64;
+        /// <summary>
+        /// At most 32: the client reads a stack's size as ((descriptor &gt;&gt; 18) &amp; 31) + 1 at every site that decodes it
+        /// (16 shr 0x12 / and 0x1f pairs, e.g. 621db73c), so a 33rd item would show as 1 (docs/ITEM-STACKS.md).
+        /// </summary>
+        public const int MaxStack = 32;
 
         public static int CountFromDb(int dbCount)
         {
@@ -45,7 +49,39 @@ namespace hds
         }
 
         /// <summary>Code Bits, code fragments and consumables stack; everything else takes a slot each.</summary>
+        /// <summary>
+        /// The client's own rule (isStackable 625d9f90): InvItem/IsAConsumable, a CodeFragment component, or
+        /// InvItem/IsStackable, extracted from the GOB into data/stackable_items.json (research/items/extract_stackable.py).
+        /// Without that file the older hand list below applies.
+        /// </summary>
         public static bool IsStackable(UInt32 goid)
+        {
+            var client = clientStackable.Value;
+            if (client != null) return client.Contains(goid) || ConsumableItems.Items.ContainsKey(goid);
+            return LegacyStackable(goid);
+        }
+
+        private static readonly Lazy<HashSet<UInt32>> clientStackable = new Lazy<HashSet<UInt32>>(LoadClientStackable);
+
+        private static HashSet<UInt32> LoadClientStackable()
+        {
+            try
+            {
+                string path = DataLoader.DataPath("stackable_items.json");
+                if (!System.IO.File.Exists(path)) return null;
+                using var document = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                var set = new HashSet<UInt32>();
+                foreach (var goid in document.RootElement.GetProperty("stackable").EnumerateArray()) set.Add(goid.GetUInt32());
+                return set;
+            }
+            catch (Exception error)
+            {
+                Output.WriteDebugLog("[ITEMS] stackable_items.json not loaded: " + error.Message);
+                return null;
+            }
+        }
+
+        internal static bool LegacyStackable(UInt32 goid)
         {
             if (goid >= 7332 && goid <= 7339)
             {
