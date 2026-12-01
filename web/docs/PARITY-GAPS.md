@@ -27,7 +27,7 @@ L = several windows, long records or new install parsing.
 | 8 | **Player Info** | Social | Radial > Info on a player: `81 92` → `81 93` (full name, crew, faction, trait, conquest) + `81 98` background in `InfoPanel_Player.uia`; own background edited in `EditBackground.uia` (`81 96`, long strings) | Nothing | L | M | ready |
 | 9 | **Death and reconstruct window** | Combat | `ReleaseTimer.uia` on death with the stock Reconstruct action (`81 4c`) | A plain "Respawn" art button on the Player window (works: `81 4c`, Loading Area, picker) | M | S | ready |
 | 10 | **Stock hardline windows** | Travel | Booth menu, `InGame_HardlineSelection.uia` (in world), `LoadingArea_HardlineSelection.uia` (Loading Area) | Done: the booth menu in `PopupMenu.uia`, both selection windows, the Loading Area's tabs and "Jack into the Matrix", the exit prompt in `MessageBox.uia` (`ui/parity/hardline-*.ts`); the HTML panel is the fallback without them | L | M | ready |
-| 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Buttons disabled in Team Management | L | M | ready |
+| 11 | **Team Find / Seek** | Social | `MissionTeamFind.uia` / `MissionTeamAdvancedFind.uia`: seek `80 91`, find seekers `80 92` | Done: Seek (`80 91`, the client's own lines, the button highlighted while seeking) and Find in `MissionTeamFind.uia` (own-level search on opening, rows from `MissionTeamFindListItem.uia`, Invite) and `MissionTeamAdvancedFind.uia` (`ui/parity/team-find*.ts`) | L | M | ready |
 | 12 | **Split quantity dialog** | Inventory | Shift-drag a stack asks for a count in `Quantity.uia` (`68`) | Shift-click splits half (`68`), no count | L | S | ready |
 | 13 | **Faction members / status / alignment** | Crew & faction | `FactionMembers.uia`, `FactionStatus.uia`, `FactionAlignment.uia` | Not bound | L | M | partial: no war status, alignment or transaction history are sent |
 | 14 | **Chat options and colours** | Chat | `Chat_Options.uia`, `ColorOptions.uia`, `/chatcolor` style settings | Fixed colours from `colormap.xml` | L | M | client-only |
@@ -82,4 +82,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 7 moods | #1485, #1489 | merged: `?e2e=social&steps=peer,mood` |
 | 8 player Info, backgrounds | #1492 (+ #1494 spacing) | merged: `?e2e=social&steps=peer,info` |
 | 9 death window (ReleaseTimer) | #1496 | merged: `?e2e=parity&steps=release` |
-| 10 stock hardline windows | `opus/web-parity-10-hardline` | open: `?e2e=parity&steps=hardline` |
+| 10 stock hardline windows | #1504 | merged: `?e2e=parity&steps=hardline` |
+| 11 Team Find / Seek | `opus/web-parity-11-teamfind` | open: `?e2e=parity&steps=teamfind` (SocialBot) |

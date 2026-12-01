@@ -18,6 +18,8 @@ import { SocialModel } from './model';
 import { S8_CSS, layoutLoader, ownCtx, type WinHost } from './win';
 import { CompileWindow, TradeWindow, VendorWindow, type EconCtx } from './economy-windows';
 import { CrewWindow, FactionWindow, InviteBoxes, TeamWindow, type GroupCtx } from './group-windows';
+import { TeamFindModel, TF_FALLBACK } from '../parity/team-find'; // [parity]
+import { TeamFindWindows, TEAM_FIND_CSS } from '../parity/team-find-window';
 import { EmotePlayer, EmoteWindow, type EmoteAvatars, type ParsedSource } from './emote-player';
 import { runCommand, type CommandHost } from './commands';
 import { confirmBox } from './dialogs';
@@ -62,7 +64,7 @@ let cssDone = false;
 
 export function mountSocial(o: SocialOptions) {
   const { client, hud } = o;
-  if (!cssDone && typeof document !== 'undefined') { const s = document.createElement('style'); s.textContent = S8_CSS; document.head.append(s); cssDone = true; }
+  if (!cssDone && typeof document !== 'undefined') { const s = document.createElement('style'); s.textContent = S8_CSS + TEAM_FIND_CSS; document.head.append(s); cssDone = true; }
   const state = hud.state, data = hud.data;
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
   const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }));
@@ -85,7 +87,13 @@ export function mountSocial(o: SocialOptions) {
   };
   const group: GroupCtx = { host, hud, model, rpc };
   const vendor = new VendorWindow(econ), trade = new TradeWindow(econ), compile = new CompileWindow(econ);
-  const crew = new CrewWindow(group), faction = new FactionWindow(group), team = new TeamWindow(group), invites = new InviteBoxes(group);
+  // [parity] PARITY-GAPS #11: the team window's Find (MissionTeamFind.uia, 80 92 → 80 93) and Seek (80 91)
+  const teamFind = new TeamFindWindows(host, new TeamFindModel({
+    send: (b, note) => { rpc(b); o.log?.(`team find: ${note}`); }, sys: (t) => { state.sys(t); state.changed(); },
+    str: (id) => data.str(id) ?? TF_FALLBACK[id] ?? '', level: () => state.self.level || 1, changed: () => { teamFind.render(); team.render(); },
+  }), { invite: (h) => team.invite(h), discipline: (id) => (id ? hud.core.named('ability', id).name : '') });
+  offs.push(client.on((e) => { if (e.t === 'rpc' && e.src === 'self') teamFind.m.onRpc(client.rpcs[client.rpcs.length - 1].bytes); }));
+  const crew = new CrewWindow(group), faction = new FactionWindow(group), team = new TeamWindow(group, teamFind), invites = new InviteBoxes(group);
 
   // ---- emotes
   const player = new EmotePlayer({ store: store(), str: (id) => data.str(id), avatars: o.avatars, selfId: o.selfId, world: o.world, log: o.log });
@@ -194,7 +202,7 @@ export function mountSocial(o: SocialOptions) {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.
     for (const w of [vendor, trade, compile]) { w.win?.show(false); w.win = null; }
     for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); w.win = null; w.create = null; }
-    team.win?.show(false); team.win = null;
+    team.win?.show(false); team.win = null; teamFind.reset();
     sync();
   }));
 
@@ -259,7 +267,7 @@ export function mountSocial(o: SocialOptions) {
 
   sync();
   const api = {
-    model, vendor, trade, compile, crew, faction, team, invites, emoteWin, player, commands: cmd,
+    model, vendor, trade, compile, crew, faction, team, invites, emoteWin, player, commands: cmd, teamFind,
     /** [tests only] Opens a vendor by id (80 c8 <id> 02 00) without walking to it; players use E on a drawn vendor. */
     talkToVendor(staticId: number) { rpc(useVendorRecord(staticId)); },
     emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor, duelDialogs,
@@ -269,7 +277,7 @@ export function mountSocial(o: SocialOptions) {
       for (const f of offs) f();
       for (const w of [vendor, trade, compile]) w.win?.show(false);
       for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); }
-      team.win?.show(false); emoteWin.toggle(false);
+      team.win?.show(false); teamFind.reset(); emoteWin.toggle(false);
       model.destroy();
     },
   };

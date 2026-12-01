@@ -9,6 +9,7 @@
  *  - invitations to you (80 88 crew, 6e 01 faction) in MessageBox.uia, answered with 6f.
  */
 import * as G from '../../net/game';
+import type { TeamFindWindows } from '../parity/team-find-window'; // [parity] PARITY-GAPS #11
 import * as S from '../../net/social';
 import type { Hud } from '../index';
 import type { SocialModel } from './model';
@@ -191,7 +192,8 @@ export class FactionWindow {
 export class TeamWindow {
   win: Win | null = null;
   sel: number | null = null;
-  constructor(private c: GroupCtx) {}
+  /** [parity] Find and Seek (src/ui/parity/team-find*.ts); without it the two buttons stay disabled. */
+  constructor(private c: GroupCtx, readonly finder?: TeamFindWindows) {}
   get isOpen() { return !!this.win?.isOpen; }
   invite(handle: string) { this.c.rpc(G.teamInviteRecord(handle)); this.c.hud.state.sys(`You invite ${handle} to a team.`); this.c.hud.state.changed(); }
   promote(charId: number) { this.c.rpc(S.groupLeaderRecord(S.GROUP.team, charId)); }
@@ -214,7 +216,12 @@ export class TeamWindow {
       for (const [n, m] of [['MostDamage', S.LOOT_MODE.kill], ['Alphabetical', S.LOOT_MODE.alpha], ['Random', S.LOOT_MODE.random], ['ByLooter', S.LOOT_MODE.free]] as const) {
         w.view.onClick('MissionTeam_Option_' + n, () => this.loot(m)); w.view.onClick('MissionTeam_Label_' + n, () => this.loot(m));
       }
-      for (const n of ['MissionTeam_Button_Find', 'MissionTeam_Button_Seek', 'MissionTeam_Toggle_MiniTeam', 'MissionTeam_Toggle_Loot']) w.view.disabled(n, true);
+      const f = this.finder;
+      if (f) {
+        w.view.onClick('MissionTeam_Button_Find', () => void f.toggle()); // 'MTFd': toggles MissionTeamFind.uia
+        w.view.onClick('MissionTeam_Button_Seek', () => f.m.toggleSeek()); // 'MTSk'
+      }
+      for (const n of [...(f ? [] : ['MissionTeam_Button_Find', 'MissionTeam_Button_Seek']), 'MissionTeam_Toggle_MiniTeam', 'MissionTeam_Toggle_Loot']) w.view.disabled(n, true);
     }
     this.win.show(true);
     this.render();
@@ -235,6 +242,12 @@ export class TeamWindow {
     w.view.disabled('MissionTeam_Button_ConfirmLeave', !t);
     const m = model.lootMode;
     for (const [n, v] of [['MostDamage', 1], ['Alphabetical', 2], ['Random', 3], ['ByLooter', 4]] as const) w.view.checked('MissionTeam_Option_' + n, m === v);
+    // While seeking, Seek's text is drawn in Text_Highlighted (client.dll 0x620dc700), else in its own style.
+    if (this.finder) {
+      const seek = hud.data.str(0x02000071) ?? 'Seek';
+      w.view.text('MissionTeam_Button_Seek', seek, this.finder.m.seeking ? colorOf(hud, 'Text_Highlighted', '#ff0') : colorOf(hud, 'Text_Normal', '#fff'));
+      w.view.node('MissionTeam_Button_Seek')?.el.classList.toggle('tf-seeking', this.finder.m.seeking);
+    }
   }
 }
 

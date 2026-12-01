@@ -17,6 +17,8 @@
  *            then with the timer cut to 3 s the client reconstructs by itself.
  *   Both steps rerun on one database: they count items before and after, delete their mail and recycle the item
  *   stacks they added; a send or listing refused by the client or the server fails at once with its line.
+ *   teamfind — the team window's Seek (80 91) and Find: MissionTeamFind.uia's own search, Advanced Find's level check
+ *            and 1..50 search (80 92 → 80 93), Invite SocialBot from the list (./team-find-e2e.ts).
  *   hardline — the booth menu, InGame_HardlineSelection.uia (Teleport to another city), the booth's Loading Area
  *            prompt and LoadingArea_HardlineSelection.uia back to the first hardline (./hardline-e2e.ts).
  *   market — a Code Bit from ?additem; the Marketplace (as a booth's Marketplace opens it); Possessions > the Code Bit >
@@ -30,6 +32,7 @@ import { isStation } from './subway-model';
 import { nearestUsable } from '../../world/interact';
 import { recycleRecord } from '../../net/items';
 import { hardlineE2e, type HardlineE2eHooks } from './hardline-e2e';
+import { teamFindE2e, type TeamFindE2eHooks } from './team-find-e2e';
 
 type V3 = [number, number, number];
 export interface ParityE2eOptions {
@@ -41,6 +44,8 @@ export interface ParityE2eOptions {
   log(s: string): void;
   /** The stock hardline windows' step (./hardline-e2e.ts): play.ts's booth, session phase and windows. */
   hardline?: HardlineE2eHooks;
+  /** The team window and its Find / Seek (./team-find-e2e.ts), from the social mount. */
+  teamFind?(): TeamFindE2eHooks | undefined;
   /** The logical district we are in (1 Richland, 2 Downtown, 3 International), and a hardline trip (play.ts hardlineTrip). */
   district?(): number | null;
   travel?(logical: number, hardline: number): Promise<unknown>;
@@ -143,6 +148,13 @@ export async function parityE2e(o: ParityE2eOptions) {
   await step('hardline', async () => {
     if (!o.hardline) throw new Error('no hardline hooks');
     return hardlineE2e(o.hardline, hud, client, log);
+  });
+
+  // ---------------------------------------------------------------- the team window's Seek and Find (./team-find-e2e.ts)
+  await step('teamfind', async () => {
+    const h = o.teamFind?.();
+    if (!h) throw new Error('no team window hooks');
+    return teamFindE2e(h, hud, chat, log);
   });
 
   await step('collector', async () => {
