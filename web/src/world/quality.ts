@@ -54,6 +54,34 @@ export function desiredTier(d: number, q: Quality, current: number): number {
   return t;
 }
 
+/**
+ * docs/PERF.md frame round 8: every distance at which a sector's plan can change (World.plan): the exterior tiers' edges
+ * and desiredTier's hysteresis margins either side, the silhouettes' radius (and its 10% hold), and the interiors'
+ * reach. Sorted, without duplicates.
+ */
+export function planBreaks(q: Quality, interiorReach: number): number[] {
+  const b = q.lodBias, out: number[] = [];
+  for (const e of [q.near * b, q.mid * b, q.far * b]) { const p = Math.max(500, e * 0.08); out.push(e - p, e, e + p); }
+  out.push(q.slod, q.slod * 1.1);
+  if (q.interior > 0) out.push(interiorReach);
+  return [...new Set(out)].sort((x, y) => x - y);
+}
+
+/**
+ * The open band (lo, hi) between the breaks around d: while a sector's distance stays strictly inside it, every
+ * comparison its plan makes against a break comes out the same. [-Infinity, first) below the first break; on a break,
+ * an empty band (lo === hi === d), so the next plan looks at it again.
+ */
+export function planBand(breaks: readonly number[], d: number): [number, number] {
+  let lo = -Infinity;
+  for (const x of breaks) {
+    if (x === d) return [d, d];
+    if (x > d) return [lo, x];
+    lo = x;
+  }
+  return [lo, Infinity];
+}
+
 /** XZ distance from a point to a sector box (0 inside). */
 export function boxDistanceXZ(p: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>): number {
   const dx = Math.max(min[0] - p[0], 0, p[0] - max[0]);

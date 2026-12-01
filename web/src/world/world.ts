@@ -28,7 +28,7 @@ import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
 import type { InstallSource, Job } from '../workers/protocol';
 import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
-import { Quality, boxDistanceXZ, desiredTier, quality as resolveQuality } from './quality';
+import { Quality, boxDistanceXZ, desiredTier, planBand, planBreaks, quality as resolveQuality } from './quality';
 import { DEFAULT_TIERS, TierParams, bundleTextures, tierParams } from './sector-build';
 import { Sky } from './sky';
 import { MxoWasm } from '../wasm';
@@ -135,6 +135,11 @@ interface SectorState {
   d: number;
   ext: LayerState; int: LayerState; slod: LayerState;
   extWant: number; intWant: string | null; slodWant: boolean;
+  /**
+   * docs/PERF.md frame round 8: the distance band (planBand) and plan epoch of this sector's last full plan, and its
+   * cluster's state then (-1 none, 0 not built, 1 active, 2 built and not active); plan() skips it while all hold and it is settled.
+   */
+  band?: [number, number]; planEpoch?: number; planCl?: number;
   /** [lod] Bundles fading out (cross-fade); `keep`: still the sector's (a silhouette under an exterior), not destroyed. */
   outs?: { g: GpuBundle; start: number; keep: boolean }[];
 }
@@ -153,6 +158,17 @@ export interface WorldStats {
   uploadMsLastFrame: number; updateMs: number;
   nearMissing: number;
 }
+
+/**
+ * docs/PERF.md frame round 8: a layer that needs nothing from a plan wanting `want`: no job in flight, nothing staged,
+ * and it shows `want` (or nothing, when it wants nothing). planLayer returns at once for such a layer.
+ */
+export function layerSettled(L: { pending?: unknown; staged?: unknown; shown?: { variant: string } }, want: string | null): boolean {
+  return !L.pending && !L.staged && (want === null ? !L.shown : L.shown?.variant === want);
+}
+
+/** Exterior tier variants ('0', '1', …) without a string per sector per plan. */
+const TIER_NAMES = ['0', '1', '2', '3', '4', '5'];
 
 const TEX_BATCH = 12;
 /** Interior streaming cell (world units) and storey height, and the vertical window around the camera. */
@@ -283,6 +299,7 @@ export class World implements Drawable {
     this.tiers = tierParams(this.q);
     if (this.sky) this.sky.fogDistance = this.fogFor();
     this.lastPlan = [Infinity, 0, 0];
+    this.planEpoch++;
   }
 
   /**
@@ -413,6 +430,7 @@ export class World implements Drawable {
       this.horizon = hz;
       if (!hz) for (const cl of this.clusters) cl.active = false;
       this.lastPlan = [Infinity, 0, 0];
+      this.planEpoch++;
     }
     if (this.sky) this.sky.fogDistance = this.fogFor();
     if (!this.ringLoading && (moved > 150 || t0 - this.lastPlanAt > 250)) { this.plan(); this.lastPlan = [...this.camera]; this.lastPlanAt = t0; }
@@ -433,18 +451,42 @@ export class World implements Drawable {
     this.interiorCentre = [cell[0] * INTERIOR_CELL, cell[1] * INTERIOR_STOREY, cell[2] * INTERIOR_CELL];
     const hl = this.horizonOn();
     if (hl) this.planClusters();
+    if (this.breaksFor !== q) { this.breaks = planBreaks(q, q.interior + INTERIOR_CELL); this.breaksFor = q; this.planEpoch++; }
+    const epoch = this.planEpoch, skip = this.planSkip;
+    let skipped = 0;
     for (const s of this.sectors) {
       const d = boxDistanceXZ(c, s.info.min, s.info.max);
       s.d = d;
+      const cl = hl ? this.clusterOfSector.get(s.info.index) : undefined;
+      const clState = !cl ? -1 : !cl.g ? 0 : cl.active ? 1 : 2;
+      // docs/PERF.md frame round 8: a settled sector whose distance hasn't crossed a break since its last full plan
+      // would plan the same wants, which it already shows: nothing to do (planLayer would return at once). Interiors
+      // follow the camera's cell, so a sector within their reach is always planned.
+      if (skip && s.planEpoch === epoch && s.intWant === null && s.band && d > s.band[0] && d < s.band[1] && s.planCl === clState && this.settled(s)) { skipped++; continue; }
       s.extWant = desiredTier(d, q, s.ext.shown?.tier ?? -1);
       s.intWant = q.interior > 0 && d < q.interior + INTERIOR_CELL ? cellKey : null;
       // [lod] with HLOD: every sector of a cluster that isn't drawn as one keeps its own silhouette (no gap at the edge)
-      const cl = hl ? this.clusterOfSector.get(s.info.index) : undefined;
       s.slodWant = this.slodRids.has(s.info.index) && (cl?.g ? !cl.active : d < (s.slod.shown ? q.slod * 1.1 : q.slod));
       this.planLayer(s, 'ext', s.extWant >= 0 ? String(s.extWant) : null, d * (1 + s.extWant));
       this.planLayer(s, 'int', s.intWant, d + 2000);
       this.planLayer(s, 'slod', s.slodWant ? '0' : null, 6000 + d * 0.3); // after the near detail, before mid tiers
+      s.band = planBand(this.breaks, d); s.planEpoch = epoch; s.planCl = clState;
     }
+    this.planStats.plans++; this.planStats.skipped += skipped; this.planStats.sectors += this.sectors.length;
+  }
+
+  /** docs/PERF.md frame round 8: false plans every sector every time (before that round); a test switch for A/B. */
+  planSkip = true;
+  /** Plans, sectors looked at and sectors skipped as settled (cumulative). */
+  readonly planStats = { plans: 0, sectors: 0, skipped: 0 };
+  /** Bumped when every sector must be planned again (quality, the horizon, the far atlases, a cluster built). */
+  private planEpoch = 0;
+  private breaks: number[] = [];
+  private breaksFor: Quality | null = null;
+
+  /** Nothing in flight, nothing staged, and each layer shows what the last plan wanted (or nothing, if nothing). */
+  private settled(s: SectorState): boolean {
+    return layerSettled(s.ext, s.extWant >= 0 ? TIER_NAMES[s.extWant] ?? String(s.extWant) : null) && layerSettled(s.int, s.intWant) && layerSettled(s.slod, s.slodWant ? '0' : null);
   }
   private interiorCentre: [number, number, number] = [0, 0, 0];
 
@@ -534,6 +576,7 @@ export class World implements Drawable {
       }
       for (const cl of this.clusters) { if (cl.g) this.destroy(cl.g); cl.g = undefined; cl.pending = false; cl.active = false; }
       this.lastPlan = [Infinity, 0, 0];
+      this.planEpoch++;
     }
     const far = this.far;
     if (!far) return;
@@ -690,6 +733,7 @@ export class World implements Drawable {
             cl.g = this.createGpu(res.bundle, 'h');
             this.cullScan = true;
             this.lastPlan = [Infinity, 0, 0]; // re-plan: the cluster can take over now
+            this.planEpoch++;
           }, () => { cl.pending = false; });
       }
     }
