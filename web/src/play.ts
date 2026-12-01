@@ -88,6 +88,7 @@ import { conditionsE2e } from './ui/uia/conditions-e2e';
 import { targetE2e } from './ui/uia/target-e2e';
 import { listColorsE2e } from './ui/uia/listcolors-e2e';
 import { skipTutorialE2e } from './ui/uia/skiptutorial-e2e';
+import { portraitE2e } from './ui/uia/portrait-e2e';
 import { missionsOf } from './game/missions';
 import { mapE2e } from './ui/uia/map-e2e';
 import { pdaE2e } from './ui/parity/pda-e2e';
@@ -1987,6 +1988,7 @@ async function e2e() {
         nudge: (d) => { if (!net.feet) return; net.feet = [net.feet[0] + d, net.feet[1], net.feet[2]]; nav.current = null; cam.yaw += 0.3; sendPosition(true); } });
       out.pass = out.pass && (out.skiptutorial as any).pass;
     }
+    if (params.get('e2e') === 'portrait') { out.portrait = await portraitE2e({ hud: gameHud!, preview: () => (window as any).mxoPlay.preview?.info(), log }); out.pass = out.pass && (out.portrait as any).pass; } // the player window's portrait
     if (params.get('e2e') === 'target') { out.target = await targetE2e({ hud: gameHud!, log }); out.pass = out.pass && (out.target as any).pass; } // the target window's rank chevrons
     if (params.get('e2e') === 'conditions') { out.conditions = await conditionsE2e({ hud: gameHud!, log, combat: combat?.ui }); out.pass = out.pass && (out.conditions as any).pass; } // the player's and target's condition icons
     if (params.get('e2e') === 'pvp') { out.pvp = await pvpE2e({ hud: gameHud!, phase: () => session.phase, log }); out.pass = out.pass && (out.pvp as any).pass; } // [s8social] /pvp, the flag, /stuck
