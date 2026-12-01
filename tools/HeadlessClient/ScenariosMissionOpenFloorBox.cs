@@ -235,6 +235,8 @@ public static partial class Scenarios
                     ()=>player.WaitUntilAsync(()=>Regex.Matches(server.DebugLog(),@"\[MISSION\] Left the area").Count>left,"ride down from the floor",TimeSpan.FromSeconds(3)));
                 await player.WaitForRpcAsync("80 9e 00");
             }
+            // The departure commits once the next area's layout job finishes, after its log line: read the saved phase until it lands.
+            for(var settle=System.Diagnostics.Stopwatch.StartNew();(await MissionCheckpoint(context,player)).Phase!=1&&settle.Elapsed<TimeSpan.FromSeconds(15);)await Task.Delay(250);
             Check.Equal(1,(await MissionCheckpoint(context,player)).Phase,"All three normal Open Use goals plus exit advance authored second phase");NoSourceBinding();
             foreach(var actor in actors)Check.Equal(0,actor.World.Problems.Count,"Every Box session protocol parser clean");phase="complete";passed=true;
         }
