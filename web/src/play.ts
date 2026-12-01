@@ -38,7 +38,8 @@ import { SettingsPanel } from './render/settings-panel';
 import { snapDetail, worldQuality } from './render/settings';
 import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
 import { loadSectorNav } from './world/interior-nav';
-import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
+import { WorldObjects, staticUseRecord, doorStateName, type WorldObjectsApi } from './world/objects';
+import { PropsRemote } from './world/objects-remote';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, preloadCombat, type CombatMount } from './combat/mount';
@@ -165,7 +166,7 @@ async function startRenderWorker(settings: SettingsStore): Promise<WorkerBackend
 }
 let avatars: AvatarsApi | undefined;
 /** Doors and other world objects (src/world/objects.ts, docs/WORLDOBJ.md). */
-let objects: WorldObjects | undefined;
+let objects: WorldObjectsApi | undefined;
 let occlusion: PlateOcclusion | undefined;
 /** This frame's nameplates (anchors for the occlusion test after rendering). */
 let framePlates = new Map<number, Plate>();
@@ -351,20 +352,25 @@ async function useInstall(fs: InstallFS) {
     const av = avatars;
     mp.preview = new CharacterPreview(renderer.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   }
-  if (objects) { renderer.drawables.delete(objects); objects.clear(); }
-  objects = new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+  if (objects) { if (objects instanceof WorldObjects) renderer.drawables.delete(objects); objects.clear(); }
+  // docs/RENDER-WORKER.md step 3b: with the render worker the doors, booths and props draw there; the page keeps the index
+  const remoteObjects = backend instanceof WorkerBackend ? backend.objects(store) : null;
+  objects = remoteObjects?.objects ?? new WorldObjects(renderer.device, renderer.colorFormat, store, { decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
   objects.log = log;
-  if (!noStatic) renderer.drawables.add(objects);
+  if (!noStatic && objects instanceof WorldObjects) renderer.drawables.add(objects);
   nav.gate = objects.gate;
   // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
   {
     const mp = (window as any).mxoPlay;
-    if (mp.props) { renderer.removeDrawable(mp.props); mp.props.dispose(); }
-    const { WorldProps } = await import('./world/props');
-    mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    if (mp.props) { if (!(mp.props instanceof PropsRemote)) renderer.removeDrawable(mp.props); mp.props.dispose(); }
+    if (remoteObjects) mp.props = remoteObjects.props;
+    else {
+      const { WorldProps } = await import('./world/props');
+      mp.props = new WorldProps(renderer.device, renderer.colorFormat, store, objects as WorldObjects, { settings: renderer.settings, decodeBC: renderer.supportsBC ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+      if (!noStatic) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
+    }
     mp.props.log = log;
-    if (!noStatic) renderer.addDrawable(mp.props); // docs/RENDER.md: the drawable contract
   }
   // [/world8 props]
   occlusion ??= new PlateOcclusion(renderer.device);
@@ -1802,6 +1808,17 @@ async function e2e() {
       // [input] a session on the (shim) gamepad: walk, target, fight, use a door (src/input/e2e.ts)
       out.pad = await runPadE2e();
       out.pass = out.pass && (out.pad as any).pass;
+    }
+    if (params.get('e2e') === 'worker') {
+      // docs/RENDER-WORKER.md "Checks": emote, Status / Inventory preview, props and a fight's clips, with this page's backend
+      const { workerE2e } = await import('./render/worker-e2e');
+      out.worker = await workerE2e({
+        // through the HUD's chat line: it turns /clap into the emote request, as a player typing it
+        backend: () => backend?.kind, log, sleep, chat: (t) => (gameHud ? gameHud.core.submitChat(t, 'area') : client!.chat(t)), emotes: () => social?.player.played,
+        window: (w, open) => gameHud?.toggle(w, open), preview: () => (window as any).mxoPlay.preview?.info(),
+        props: () => (window as any).mxoPlay.props, feet: () => net.feet, fight: () => (combat ? fight() : Promise.resolve({ pass: false, error: 'combat did not mount' })),
+      }, { combat: params.get('combat') !== '0' });
+      out.pass = out.pass && (out.worker as any).pass;
     }
     if (params.get('e2e') === 'mission') {
       // [missions] a real server mission to its reward (src/game/mission-e2e.ts)

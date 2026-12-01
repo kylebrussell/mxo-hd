@@ -10,6 +10,7 @@ import type { WorldStats } from '../world/world';
 import type { ChainStats } from './post/chain';
 import type { AdapterFacts } from './gpu-class';
 import type { AvatarBatch, AvatarReply, AvatarReport } from '../game/avatars-remote';
+import type { ObjectOp, ObjectsReport } from '../world/objects-remote';
 
 export interface CameraState { pos: [number, number, number]; yaw: number; pitch: number }
 
@@ -40,7 +41,10 @@ export type ToWorker =
   // step 3a: the avatars (src/game/avatars-remote.ts)
   | { type: 'avatarsInit' }
   | ({ type: 'avatars' } & AvatarBatch)
-  | { type: 'avatarsSettled'; rid: number };
+  | { type: 'avatarsSettled'; rid: number }
+  // step 3b: doors, booths and props (src/world/objects-remote.ts)
+  | { type: 'objectsInit' }
+  | { type: 'objects'; ops: ObjectOp[] };
 
 /** The last frame, as the page's perf numbers and HUD readout want it. */
 export interface FrameReport {
@@ -61,6 +65,7 @@ export interface FrameReport {
   sentAt: number;
   world?: { id: number; stats: WorldStats; readyTrace: unknown; night: boolean };
   avatars?: AvatarReport;
+  objects?: ObjectsReport;
 }
 
 export type FromWorker =

@@ -172,6 +172,28 @@ interface Shown { key: string; o: StaticObject; character?: Character; renderer?
 /** The part of WorldObjects the props layer uses (statics, the server's live views, the gob catalog, the reset hook). */
 export type PropSource = ObjectIndex & { catalog: ObjectCatalog | null; onReset?: Set<() => void> };
 
+/** What the props layer reports for checks (WorldProps.stats). */
+export type PropStats = ReturnType<WorldProps['stats']>;
+
+/**
+ * The props layer as the page uses it (checks and lane B's use hooks): `WorldProps`, or with the render worker
+ * `PropsRemote` (src/world/objects-remote.ts: picks and handlers on the page, drawing in the worker).
+ */
+export interface PropsApi {
+  log: (s: string) => void;
+  readonly failures: Map<number, string>;
+  candidates(): StaticObject[];
+  refresh(eye?: readonly number[] | null): void;
+  stats(near?: readonly number[], radius?: number): PropStats;
+  drawnNear(pos: readonly number[], radius?: number): PropInfo[];
+  pick(pos: readonly number[], radius?: number, filter?: (p: PropInfo) => boolean, height?: number): PropInfo | null;
+  onUse(match: PropMatch, handler: PropHandler): () => void;
+  use(pos: readonly number[], radius?: number, height?: number): Promise<PropInfo | null>;
+  playClip(id: string | number, n: number, loop?: boolean): boolean;
+  reset(): void;
+  dispose(): void;
+}
+
 export interface WorldPropsOptions {
   decodeBC?: (f: 1 | 2 | 3, d: Uint8Array, w: number, h: number) => Uint8Array;
   /** Graphics settings: `props` switches the layer, `drawDistance` scales drawRadius. */
@@ -186,7 +208,7 @@ export interface WorldPropsOptions {
   periodMs?: number;
 }
 
-export class WorldProps implements Drawable {
+export class WorldProps implements Drawable, PropsApi {
   readonly order = 12;
   readonly still: CharacterRenderer;
   readonly moving: CharacterRenderer;
@@ -207,6 +229,8 @@ export class WorldProps implements Drawable {
   private lastDraw = { drawCalls: 0, triangles: 0, culled: 0 };
   private lastTime = 0;
   private resetHook = () => this.reset();
+  /** docs/RENDER-WORKER.md: bumped when what is shown changes (a model loaded or failed, a prop hidden, a reset). */
+  version = 0;
 
   constructor(device: GPUDevice, format: GPUTextureFormat, readonly store: AssetStore, readonly objects: PropSource, private o: WorldPropsOptions = {}) {
     this.lib = new CharacterLibrary(store);
@@ -366,7 +390,8 @@ export class WorldProps implements Drawable {
         void c.ready.then(() => { if (it.character === c) c.player.play(idle, { loop: true, restart: true, fade: 0 }); });
       }
       it.renderer.add(c);
-    }, (e) => { it.failed = (e as Error).message; this.failures.set(o.goid, it.failed); });
+      this.version++;
+    }, (e) => { it.failed = (e as Error).message; this.failures.set(o.goid, it.failed); this.version++; });
   }
 
   private hide(key: string): void {
@@ -374,6 +399,14 @@ export class WorldProps implements Drawable {
     if (!s) return;
     if (s.character && s.renderer) s.renderer.remove(s.character);
     this.shown.delete(key);
+    this.version++;
+  }
+
+  /** docs/RENDER-WORKER.md: [static key, model, failure] of every shown prop (the render worker's report to the page). */
+  shownStates(): [string, string | null, string | null][] {
+    const out: [string, string | null, string | null][] = [];
+    for (const s of this.shown.values()) out.push([s.key, s.character?.model.name ?? null, s.failed ?? null]);
+    return out;
   }
 
   // ------------------------------------------------------------ drawing (the scene contract through CharacterRenderer)
@@ -490,6 +523,7 @@ export class WorldProps implements Drawable {
   /** A world change: nothing drawn, and the GPU buffers and textures of every prop released (model caches stay). */
   reset(): void {
     this.generation++;
+    this.version++;
     for (const k of [...this.shown.keys()]) this.hide(k);
     this.still.update(0); this.moving.update(0);
     this.still.pruneTextures(); this.moving.pruneTextures();

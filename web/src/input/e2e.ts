@@ -16,7 +16,7 @@
 import type { Hud } from '../ui';
 import type { EntityStore } from '../game/entities';
 import type { CombatMount } from '../combat/mount';
-import type { WorldObjects, StaticObject } from '../world/objects';
+import type { WorldObjectsApi, StaticObject } from '../world/objects';
 import type { NavWorld } from '../world/nav';
 import type { Camera } from '../render/math';
 import type { InputManager } from './manager';
@@ -31,7 +31,7 @@ export interface PadHost {
   input: InputManager;
   hud: Hud;
   world: EntityStore;
-  objects: WorldObjects;
+  objects: WorldObjectsApi;
   nav?: NavWorld;
   combat(): CombatMount | undefined;
   cam: Camera;

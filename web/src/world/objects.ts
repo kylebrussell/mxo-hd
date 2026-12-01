@@ -389,6 +389,37 @@ export class ObjectIndex {
     Object.assign(this.stats, { sectors: 0, statics: 0, doors: 0, drawn: 0, views: 0, gateBlocks: 0, gatePasses: 0 });
   }
 
+  /** A sector's statics from its records (once): WorldObjects.addSector, and the render worker's page-side index. */
+  protected async readSector(store: AssetStore, s: SectorInfo, reader: (rid: number) => Promise<Uint8Array>): Promise<number> {
+    if (this.bySector.has(s.index)) return 0;
+    const mark: StaticObject[] = [];
+    this.bySector.set(s.index, mark);
+    const read = async (rid: number) => (rid && store.has(rid) ? reader(rid) : null);
+    // docs/PERF.md "Hosted load": the three asked for together, not one after another
+    const [sidgP, sidP, sidiP] = [read(s.sidg), read(s.sid), read(s.sidi)];
+    sidP.catch(() => {}); sidiP.catch(() => {});
+    // [s8social vendors] the designer statics (.sidgo) too: the merchant NPCs stand there. A bad .sidgo costs only them.
+    const sidg = await sidgP.catch(() => null);
+    let list: StaticObject[];
+    try { list = sectorStatics(s, await sidP, await sidiP, sidg); } catch (e) {
+      if (!sidg) throw e;
+      this.log(`objects: sector ${s.index} .sidgo unreadable (${(e as Error).message}); without its designer statics`);
+      list = sectorStatics(s, await read(s.sid), await read(s.sidi));
+    }
+    // reset() while reading (a world change): these are the old world's statics, not the next one's.
+    if (this.bySector.get(s.index) !== mark) return 0;
+    this.addStatics(s.index, list);
+    return list.length;
+  }
+
+  /** docs/PERF.md "Hosted load": a sector's statics already read (from its nav pack, src/world/sector-nav-pack.ts). */
+  addSectorStatics(s: SectorInfo, list: StaticObject[]): number {
+    if (this.bySector.has(s.index)) return 0;
+    this.bySector.set(s.index, []);
+    this.addStatics(s.index, list);
+    return list.length;
+  }
+
   /**
    * Usable statics near a point (world x, z; feet height), nearest first: doors, hardline booths and elevator panels
    * (src/net/session.ts BOOTH_GOID / PANEL_GOID). One per server id.
@@ -562,7 +593,43 @@ export class ObjectIndex {
 
 }
 
-export class WorldObjects extends ObjectIndex implements Drawable {
+/** What the objects layer drew for a static (WorldObjects.info's drawing half; docs/RENDER-WORKER.md: the worker's report). */
+export interface ObjectDrawn { drawn: boolean; model: string | null; failed: string | null; playing: number | null; clip: string | null; clipTime: number | null; clips: string[] }
+
+/** Per-object state for checks (WorldObjects.info). */
+export interface ObjectInfo {
+  mxoId: string; key: string; goid: number; source: StaticObject['source']; pos: number[]; yaw: number;
+  view: number | null; state: string; history: string[];
+  drawn: boolean; model: string | null; failed: string | null; playing: string | null; clip: string | null; clipTime: number | null; clips: string[];
+}
+
+/** WorldObjects.info from the index's half and the drawing's half. */
+export function objectInfo(index: ObjectIndex, o: StaticObject, d: ObjectDrawn | undefined): ObjectInfo {
+  const v = index.viewOf(o);
+  return {
+    mxoId: '0x' + o.mxoId.toString(16), key: o.key, goid: o.goid, source: o.source, pos: o.pos.map((x) => +x.toFixed(1)), yaw: +o.yaw.toFixed(3),
+    view: v?.entity.view ?? null, state: doorStateName(v?.state), history: v?.history.map((h) => doorStateName(h.state)) ?? [],
+    drawn: !!d?.drawn, model: d?.model ?? null, failed: d?.failed ?? null, playing: d ? doorStateName(d.playing) : null,
+    clip: d?.clip ?? null, clipTime: d?.clipTime ?? null, clips: d?.clips ?? [],
+  };
+}
+
+/**
+ * The objects layer as the page uses it: `WorldObjects` (drawn on the page) or, with the render worker,
+ * `ObjectsRemote` (src/world/objects-remote.ts: the same index on the page, drawn in the worker).
+ */
+export interface WorldObjectsApi extends ObjectIndex {
+  catalog: ObjectCatalog | null;
+  readonly failures: Map<string, string>;
+  readonly onReset: Set<() => void>;
+  addSector(s: SectorInfo, reader?: (rid: number) => Promise<Uint8Array>): Promise<number>;
+  update(dt: number, eye: readonly number[]): void;
+  info(o: StaticObject): ObjectInfo;
+  clear(): void;
+  reset(): void;
+}
+
+export class WorldObjects extends ObjectIndex implements Drawable, WorldObjectsApi {
   readonly order = 11;
   readonly renderer: CharacterRenderer;
   readonly lib: CharacterLibrary;
@@ -580,36 +647,9 @@ export class WorldObjects extends ObjectIndex implements Drawable {
     ObjectCatalog.open(store).then((c) => { this.catalog = c; }, (e) => this.log(`objects: no gameobjects.gob (${(e as Error).message}); objects stay undrawn`));
   }
 
-  /** Reads a sector's statics (once). */
-  /** `reader`: where the sector's records come from (play.ts passes reads it has already started). */
-  async addSector(s: SectorInfo, reader: (rid: number) => Promise<Uint8Array> = (rid) => this.store.read(rid)): Promise<number> {
-    if (this.bySector.has(s.index)) return 0;
-    const mark: StaticObject[] = [];
-    this.bySector.set(s.index, mark);
-    const read = async (rid: number) => (rid && this.store.has(rid) ? reader(rid) : null);
-    // docs/PERF.md "Hosted load": the three asked for together, not one after another
-    const [sidgP, sidP, sidiP] = [read(s.sidg), read(s.sid), read(s.sidi)];
-    sidP.catch(() => {}); sidiP.catch(() => {});
-    // [s8social vendors] the designer statics (.sidgo) too: the merchant NPCs stand there. A bad .sidgo costs only them.
-    const sidg = await sidgP.catch(() => null);
-    let list: StaticObject[];
-    try { list = sectorStatics(s, await sidP, await sidiP, sidg); } catch (e) {
-      if (!sidg) throw e;
-      this.log(`objects: sector ${s.index} .sidgo unreadable (${(e as Error).message}); without its designer statics`);
-      list = sectorStatics(s, await read(s.sid), await read(s.sidi));
-    }
-    // reset() while reading (a world change): these are the old world's statics, not the next one's.
-    if (this.bySector.get(s.index) !== mark) return 0;
-    this.addStatics(s.index, list);
-    return list.length;
-  }
-
-  /** docs/PERF.md "Hosted load": a sector's statics already read (from its nav pack, src/world/sector-nav-pack.ts). */
-  addSectorStatics(s: SectorInfo, list: StaticObject[]): number {
-    if (this.bySector.has(s.index)) return 0;
-    this.bySector.set(s.index, []);
-    this.addStatics(s.index, list);
-    return list.length;
+  /** Reads a sector's statics (once). `reader`: where the sector's records come from (play.ts passes reads it has already started). */
+  addSector(s: SectorInfo, reader: (rid: number) => Promise<Uint8Array> = (rid) => this.store.read(rid)): Promise<number> {
+    return this.readSector(this.store, s, reader);
   }
 
   private async loadModel(goid: number): Promise<{ model: CharacterModel; clips: DoorClips }> {
@@ -743,16 +783,24 @@ export class WorldObjects extends ObjectIndex implements Drawable {
   }
 
   /** Per-object state for checks. */
-  info(o: StaticObject) {
-    const v = this.viewOf(o);
-    const s = this.shown.get('s' + o.key);
+  info(o: StaticObject): ObjectInfo { return objectInfo(this, o, this.drawnState('s' + o.key)); }
+
+  /** What is drawn for a shown key ('s' + static key, or 'v' + view). */
+  private drawnState(key: string): ObjectDrawn | undefined {
+    const s = this.shown.get(key);
+    if (!s) return undefined;
     return {
-      mxoId: '0x' + o.mxoId.toString(16), key: o.key, goid: o.goid, source: o.source, pos: o.pos.map((x) => +x.toFixed(1)), yaw: +o.yaw.toFixed(3),
-      view: v?.entity.view ?? null, state: doorStateName(v?.state), history: v?.history.map((h) => doorStateName(h.state)) ?? [],
-      drawn: !!s?.character, model: s?.character?.model.name ?? null, failed: s?.failed ?? null, playing: s ? doorStateName(s.playing) : null,
-      clip: s?.character?.player.current?.name ?? null, clipTime: s?.character ? +s.character.player.currentTime.toFixed(3) : null,
-      clips: s?.clips ? Object.keys(s.clips).filter((k) => (s.clips as any)[k]) : [],
+      drawn: !!s.character, model: s.character?.model.name ?? null, failed: s.failed ?? null, playing: s.playing ?? null,
+      clip: s.character?.player.current?.name ?? null, clipTime: s.character ? +s.character.player.currentTime.toFixed(3) : null,
+      clips: s.clips ? Object.keys(s.clips).filter((k) => (s.clips as any)[k]) : [],
     };
+  }
+
+  /** docs/RENDER-WORKER.md: what is drawn for every shown static (the render worker's report to the page's index). */
+  drawnStates(): [string, ObjectDrawn][] {
+    const out: [string, ObjectDrawn][] = [];
+    for (const k of this.shown.keys()) if (k[0] === 's') out.push([k.slice(1), this.drawnState(k)!]);
+    return out;
   }
 
   clear(): void {

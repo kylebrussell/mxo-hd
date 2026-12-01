@@ -97,6 +97,8 @@ describe('avatars drawn in the render worker (page side)', () => {
     r.receive({ type: 'avatarFacts', id: 7, facts: { key: 'moa:1234', model: 'm', height: 180, groundOffset: 0, failed: null } });
     const events: string[] = [];
     const ok = r.character(7)!.play('Combat_Punch', { fade: 0.1, onEvent: (e) => events.push(e.text) });
+    await tick();
+    await pump(); // the punch's event arrives before the next clip replaces it
     const missing = r.character(7)!.play('No_Such_Clip', { loop: true });
     r.prefetchClip(7, 'Combat_Kick');
     r.character(7)!.stopClip();
@@ -106,6 +108,51 @@ describe('avatars drawn in the render worker (page side)', () => {
     expect(await missing).toBe(false);
     expect(events).toEqual(['mc hit_mf']); // only the caller that asked for events gets them
     expect(calls.slice(1)).toEqual([['play', 7, 'Combat_Punch', false], ['play', 7, 'No_Such_Clip', true], ['prefetch', 7, 'Combat_Kick'], ['stop', 7]]);
+  });
+
+  it("keeps a clip's .ana events coming after it started, until it ends or another clip replaces it", async () => {
+    // a worker character whose clips fire their events later (as playback crosses them), not when they start
+    const live: { req?: number; onEvent?: (e: { text: string }) => void; onEnd?: () => void }[] = [];
+    const replies: AvatarReply[] = [];
+    const batches: AvatarBatch[] = [];
+    const r = new AvatarsRemote({} as AssetStore, (b) => batches.push(b), async () => {});
+    const t: AvatarsTarget = {
+      lod: true, set: () => {}, remove: () => {}, clear: () => {}, setHidden: () => {}, prune: () => ({ models: 0, textures: 0 }), prefetchClip: () => {}, place: () => {},
+      character: () => ({ play: async (_n, o) => { live.push({ onEvent: o?.onEvent, onEnd: o?.onEnd }); return true; }, stopClip: () => {} }),
+    };
+    const pump = async () => {
+      for (const b of batches.splice(0)) applyAvatarOps(t, b, (m) => replies.push(m), () => {});
+      await Promise.resolve(); await Promise.resolve();
+      for (const m of replies.splice(0)) r.receive(m);
+    };
+    r.set(7, { kind: 'npc', rsi: NPC_RSI });
+    r.receive({ type: 'avatarFacts', id: 7, facts: { key: 'moa:1234', model: 'm', height: 180, groundOffset: 0, failed: null } });
+    const got: string[] = [];
+    let ended = 0;
+    const p = r.character(7)!.play('Combat_Punch', { onEvent: (e) => got.push('punch:' + e.text), onEnd: () => ended++ });
+    await tick(); await pump();
+    expect(await p).toBe(true); // answered when it started
+    live[0].onEvent!({ text: 'mc hit_mf' }); // later, mid-clip
+    await pump();
+    expect(got).toEqual(['punch:mc hit_mf']);
+    live[0].onEnd!();
+    live[0].onEvent!({ text: 'too late' }); // after the end: not delivered
+    await pump();
+    expect([got.length, ended]).toEqual([1, 1]);
+    // a second clip, then a third on the same entity: the second's events stop when the third starts
+    void r.character(7)!.play('Combat_Kick', { onEvent: (e) => got.push('kick:' + e.text) });
+    await tick(); await pump();
+    void r.character(7)!.play('Combat_Block', { onEvent: (e) => got.push('block:' + e.text) });
+    await tick(); await pump();
+    live[1].onEvent!({ text: 'old' });
+    live[2].onEvent!({ text: 'new' });
+    await pump();
+    expect(got.slice(1)).toEqual(['block:new']);
+    // stopping the entity's clip stops its events too
+    r.character(7)!.stopClip();
+    live[2].onEvent!({ text: 'after stop' });
+    await pump();
+    expect(got.slice(1)).toEqual(['block:new']);
   });
 
   it('a clip for an entity the worker has no character for answers false', async () => {

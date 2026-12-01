@@ -8,8 +8,9 @@
  * - place() is called for every entity every frame: the placements are packed into one Float64Array per frame,
  *   applied after that frame's queued calls;
  * - what only the worker knows comes back: each appearance's load result (`AvatarFacts`: model, height, ground
- *   offset, failure), each clip's result and `.ana` events, and with every 4th frame report the stats and each
- *   character's locomotion state and speed.
+ *   offset, failure), each clip's result (when it starts) and its `.ana` events for as long as it plays (until the
+ *   worker says it ended, another clip replaces it on that entity, or the entity stops or goes away), and with every
+ *   4th frame report the stats and each character's locomotion state and speed.
  *
  * What the page answers itself: positions (it placed them), the head's height (placed position and the model's
  * height), the feet (where the worker puts a loaded character: the placed position minus 95), and the model for the
@@ -30,7 +31,7 @@ export type AvatarOp =
   | { o: 'hidden'; id: number; hide: boolean }
   | { o: 'lod'; on: boolean }
   | { o: 'prune' }
-  | { o: 'play'; id: number; req: number; clip: string; fade?: number; loop?: boolean; startAt?: number; restart?: boolean; speed?: number; events: boolean }
+  | { o: 'play'; id: number; req: number; clip: string; fade?: number; loop?: boolean; startAt?: number; restart?: boolean; speed?: number; events: boolean; ends?: boolean }
   | { o: 'stop'; id: number }
   | { o: 'prefetch'; id: number; clip: string };
 
@@ -44,7 +45,8 @@ export interface AvatarReport { stats: AvatarStats; live: [number, string, numbe
 export type AvatarReply =
   | { type: 'avatarFacts'; id: number; facts: AvatarFacts }
   | { type: 'avatarPlayed'; req: number; ok: boolean }
-  | { type: 'avatarEvent'; req: number; text: string };
+  | { type: 'avatarEvent'; req: number; text: string }
+  | { type: 'avatarClipEnd'; req: number };
 
 /** Clip requests are numbered across every AvatarsRemote, so a late answer for a replaced one can't match a new one. */
 let nextReq = 0;
@@ -78,7 +80,8 @@ export class AvatarsRemote implements AvatarsApi {
   private ops: AvatarOp[] = [];
   private places: number[] = [];
   private flushQueued = false;
-  private plays = new Map<number, { ok: (v: boolean) => void; onEvent?: (e: { text: string }) => void }>();
+  /** Clip requests: answered when the clip starts; with an event listener, kept while the clip plays. */
+  private plays = new Map<number, { id: number; ok: (v: boolean) => void; onEvent?: (e: { text: string }) => void; onEnd?: () => void; answered: boolean }>();
   private _stats: AvatarStats = { ...EMPTY_STATS };
   private _lod = true;
   private models = new Map<string, { p: Promise<CharacterModel>; m?: CharacterModel }>();
@@ -116,11 +119,13 @@ export class AvatarsRemote implements AvatarsApi {
 
   remove(id: number): void {
     if (!this.items.delete(id)) return;
+    this.dropListeners(id);
     this.queue({ o: 'remove', id });
   }
 
   clear(): void {
     this.items.clear();
+    this.dropListeners();
     this.queue({ o: 'clear' });
   }
 
@@ -150,7 +155,7 @@ export class AvatarsRemote implements AvatarsApi {
       const model = () => (look ? this.model(look) : undefined);
       it.handle = {
         play: (name, o = {}) => this.play(id, name, o),
-        stopClip: () => this.queue({ o: 'stop', id }),
+        stopClip: () => { this.dropListeners(id); this.queue({ o: 'stop', id }); },
         get model() { return model(); },
       };
     }
@@ -200,8 +205,17 @@ export class AvatarsRemote implements AvatarsApi {
         if (m.facts.failed) this.failures.set(m.facts.key, m.facts.failed);
         return;
       }
-      case 'avatarPlayed': { const p = this.plays.get(m.req); this.plays.delete(m.req); p?.ok(m.ok); return; }
+      case 'avatarPlayed': {
+        const p = this.plays.get(m.req);
+        if (!p) return;
+        // the answer comes when the clip starts: its events keep coming while it plays
+        p.answered = true;
+        if (!m.ok || (!p.onEvent && !p.onEnd)) this.plays.delete(m.req);
+        p.ok(m.ok);
+        return;
+      }
       case 'avatarEvent': this.plays.get(m.req)?.onEvent?.({ text: m.text }); return;
+      case 'avatarClipEnd': { const p = this.plays.get(m.req); this.plays.delete(m.req); p?.onEnd?.(); return; }
     }
   }
 
@@ -214,10 +228,24 @@ export class AvatarsRemote implements AvatarsApi {
 
   private play(id: number, clip: string, o: Parameters<AvatarCharacter['play']>[1] = {}): Promise<boolean> {
     const req = ++nextReq;
+    // a new clip on this entity replaces the one playing (as Character.play does): the old one's events stop
+    this.dropListeners(id);
     return new Promise<boolean>((ok) => {
-      this.plays.set(req, { ok, onEvent: o.onEvent });
-      this.queue({ o: 'play', id, req, clip, fade: o.fade, loop: o.loop, startAt: o.startAt, restart: o.restart, speed: o.speed, events: !!o.onEvent });
+      this.plays.set(req, { id, ok, onEvent: o.onEvent, onEnd: o.onEnd, answered: false });
+      this.queue({ o: 'play', id, req, clip, fade: o.fade, loop: o.loop, startAt: o.startAt, restart: o.restart, speed: o.speed, events: !!o.onEvent, ends: !!o.onEnd });
     });
+  }
+
+  /**
+   * Stop delivering the events of an entity's clips (every entity's without `id`). A request not yet answered stays
+   * for its answer (the worker sends one for every request); one already answered goes.
+   */
+  private dropListeners(id?: number): void {
+    for (const [req, p] of this.plays) {
+      if (id !== undefined && p.id !== id) continue;
+      p.onEvent = undefined; p.onEnd = undefined;
+      if (p.answered) this.plays.delete(req);
+    }
   }
 
   /** The model of an appearance on this side (the character preview), loaded on first use. */
@@ -267,6 +295,8 @@ export function applyAvatarOps(a: AvatarsTarget, b: AvatarBatch, reply: (m: Avat
         void c.play(op.clip, {
           fade: op.fade, loop: op.loop, startAt: op.startAt, restart: op.restart, speed: op.speed,
           onEvent: op.events ? (e) => reply({ type: 'avatarEvent', req, text: e.text }) : undefined,
+          // the page keeps listening for this clip's events until it ends (a looping clip: until replaced or stopped)
+          onEnd: op.events || op.ends ? () => reply({ type: 'avatarClipEnd', req }) : undefined,
         }).then((ok) => reply({ type: 'avatarPlayed', req, ok }), () => reply({ type: 'avatarPlayed', req, ok: false }));
         break;
       }
