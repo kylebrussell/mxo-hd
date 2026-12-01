@@ -36,10 +36,10 @@ public sealed class TeamLifecycleParityMode : NativeQaMode
         readyMessages: new[]
         {
             $"Verified outdoor Mara Central NAV: CSR ({CsrX},{Y},{CsrZ}) with {Friend}, {Other}, and {Far} online nearby.",
-            $"Step 1 (4-member team + leader leave -> 75 03 promotion + Team Chat): Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"invite-csr\"}} -> click Accept and open Team Window. Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"add-others\"}} -> 4 rows ({Friend} leader at top, CSR, {Other}, {Far}). Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"leave\"}} -> expect '{Friend} has left the mission team.' AND 'You are now the leader of your mission team.', CSR promoted with Boot/Promote/Disband enabled. Type '/t after-leader-leave' and verify {Other}/{Far} heard it while {Friend} did not (and {Friend} chat returns refused=true).",
-            $"Step 2 (New leader boots {Far} on 3->2 + Team Chat): Select {Far} in Team Window -> Boot -> Yes. Expect '{Far} has left the mission team.' and {Far} removed (CSR and {Other} remain). Type '/t after-boot-3to2' -> {Other} hears it, {Far} does not (and {Far} chat returns refused=true); submit {Other} chat -> CSR receives it in Team Chat.",
-            $"Step 3 (2->1 teammate leave auto-disbands with 77 03): Submit {{\"actor\":\"{Other}\",\"action\":\"team-lifecycle\",\"step\":\"leave\"}} -> expect '{Other} has left the mission team.' AND 'Your mission team has been disbanded!', Team Window closes automatically, and '/t after-leave-disband' prints 'You are not on a mission team.'.",
-            $"Step 4 (2->1 leader boot auto-disbands + self-leave check): Submit {Friend} invite-csr -> Accept -> submit {Friend} promote-csr -> expect 'You are now the leader of your mission team.'. Select {Friend} -> Boot -> Yes -> expect '{Friend} has left the mission team.' AND 'Your mission team has been disbanded!', Team Window closes, and '/t after-boot-disband' prints 'You are not on a mission team.'. Re-invite via {Friend} invite-csr -> Accept -> click Leave Team -> Team Window closes, CSR '/t' says not on a mission team, and {Friend} chat returns refused=true. 0 CRC drops."
+            $"Step 1 (4-member team + leader leave -> 75 03 promotion + Team Chat): Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"invite-csr\"}} -> click Accept and open Team Window. Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"add-others\"}} -> 4 rows ({Friend} leader at top, CSR, {Other}, {Far}). Submit {{\"actor\":\"{Friend}\",\"action\":\"team-lifecycle\",\"step\":\"leave\"}} -> expect '{Friend} has left the mission team.' AND 'You are now the leader of your mission team.', CSR promoted with Boot/Promote/Disband enabled. Select Team Chat from the chat-channel menu and send plain text 'after-leader-leave', then verify {Other}/{Far} heard it while {Friend} did not (and {Friend} chat returns refused=true).",
+            $"Step 2 (New leader boots {Far} on 3->2 + Team Chat): Select {Far} in Team Window -> Boot -> Yes. Expect '{Far} has left the mission team.' and {Far} removed (CSR and {Other} remain). Send plain text 'after-boot-3to2' in Team Chat -> {Other} hears it, {Far} does not (and {Far} chat returns refused=true); submit {Other} chat -> CSR receives it in Team Chat.",
+            $"Step 3 (2->1 teammate leave auto-disbands with 77 03): Submit {{\"actor\":\"{Other}\",\"action\":\"team-lifecycle\",\"step\":\"leave\"}} -> expect '{Other} has left the mission team.' AND 'Your mission team has been disbanded!', Team Window closes automatically, and sending plain text 'after-leave-disband' in Team Chat prints 'You are not on a mission team.'.",
+            $"Step 4 (2->1 leader boot auto-disbands + Team Window Leave single-line check): Submit {Friend} invite-csr -> Accept -> submit {Friend} promote-csr -> expect 'You are now the leader of your mission team.'. Select {Friend} -> Boot -> Yes -> expect '{Friend} has left the mission team.' AND 'Your mission team has been disbanded!', Team Window closes, and sending plain text 'after-boot-disband' in Team Chat prints 'You are not on a mission team.'. Re-invite via {Friend} invite-csr -> Accept -> click Team Window > Leave > Yes -> expect 'Your mission team has been disbanded!' ONCE (NO second disband line and NO 'You are no longer in a Mission Team.'), Team Window closes, Team Chat via the chat-channel menu prints 'You are not on a mission team.', and {Friend} chat returns refused=true. 0 CRC drops."
         });
 
     public override async Task<byte[]> AfterStartAsync(NativeQaBootstrapContext context)
@@ -108,11 +108,11 @@ public sealed class TeamLifecycleParityMode : NativeQaMode
             case "leave":
             {
                 int start = actor.World.RpcSnapshot().Count;
-                byte[] expected = new byte[] { 0x72, TeamGroup }.Concat(BitConverter.GetBytes(actor.CharId)).ToArray();
+                byte[] expected = new byte[] { 0x77, TeamGroup };
                 actor.SendRpc("71 03");
                 await actor.WaitUntilAsync(() => actor.World.RpcSnapshot().Skip(start)
                     .Any(r => r.Bytes.Length >= expected.Length && r.Bytes.AsSpan(0, expected.Length).SequenceEqual(expected)),
-                    $"{actor.Handle} leaves team", TimeSpan.FromSeconds(8));
+                    $"{actor.Handle} leaves team (77 03)", TimeSpan.FromSeconds(8));
                 return new { actor = actor.Handle, left = true };
             }
 

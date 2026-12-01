@@ -66,7 +66,7 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, 101, after, alpha,
-            tellDeparted: true, clearDepartedGroupId: true,
+            departedRpc: DisbandPacket(), clearDepartedGroupId: true,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Same(team, groups.FindTeamOf(102));
@@ -77,8 +77,9 @@ public class TeamLifecycleParityTests
         Assert.Equal(team.Id, OwnTeamId(bravo));
         Assert.Equal(team.Id, OwnTeamId(charlie));
 
-        // Leaver gets 72 03 <self> only (retail Rajko capture); survivors get 72 03 <oldLeader> then 75 03 <newLeader>.
-        Assert.Equal(new[] { LeftPacket(101) }, QueuedRpcs(alpha));
+        // Self-leaver gets 77 03 (no 72 03 <self>, avoiding client.dll 0x621c254c duplicate disband line);
+        // survivors get 72 03 <oldLeader> then 75 03 <newLeader>.
+        Assert.Equal(new[] { DisbandPacket() }, QueuedRpcs(alpha));
         Assert.Equal(new[] { LeftPacket(101), NewLeaderPacket(102) }, QueuedRpcs(bravo));
         Assert.Equal(new[] { LeftPacket(101), NewLeaderPacket(102) }, QueuedRpcs(charlie));
     }
@@ -102,7 +103,7 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, 203, after, charlie,
-            tellDeparted: true, clearDepartedGroupId: true,
+            departedRpc: DisbandPacket(), clearDepartedGroupId: true,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Same(team, groups.FindTeamOf(201));
@@ -112,11 +113,11 @@ public class TeamLifecycleParityTests
 
         Assert.Equal(new[] { LeftPacket(203) }, QueuedRpcs(alpha));
         Assert.Equal(new[] { LeftPacket(203) }, QueuedRpcs(bravo));
-        Assert.Equal(new[] { LeftPacket(203) }, QueuedRpcs(charlie));
+        Assert.Equal(new[] { DisbandPacket() }, QueuedRpcs(charlie));
     }
 
     [Theory]
-    [InlineData(true)]  // leader leaves a 2-person team -> survivor gets 72 03 then 77 03 (no 75 03)
+    [InlineData(true)]  // leader leaves a 2-person team -> survivor gets 72 03 then 77 03 (no 75 03); leaver gets 77 03
     [InlineData(false)] // non-leader leaves/disconnects -> leader gets 72 03 then 77 03
     public void TwoMemberTeamAutoDisbandsOnLeaveWhenNoActiveMission(bool leaderLeaves)
     {
@@ -138,7 +139,7 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, departedId, after, departed,
-            tellDeparted: leaderLeaves, clearDepartedGroupId: leaderLeaves,
+            departedRpc: leaderLeaves ? DisbandPacket() : null, clearDepartedGroupId: leaderLeaves,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Null(groups.FindTeamOf(301));
@@ -148,7 +149,7 @@ public class TeamLifecycleParityTests
         if (leaderLeaves)
         {
             Assert.Equal(0u, OwnTeamId(departed));
-            Assert.Equal(new[] { LeftPacket(departedId) }, QueuedRpcs(departed));
+            Assert.Equal(new[] { DisbandPacket() }, QueuedRpcs(departed));
         }
         else
         {
@@ -173,7 +174,7 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, 402, after, booted,
-            tellDeparted: true, clearDepartedGroupId: true,
+            departedRpc: LeftPacket(402), clearDepartedGroupId: true,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Null(groups.FindTeamOf(401));
@@ -203,12 +204,13 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, 502, after, helper,
-            tellDeparted: true, clearDepartedGroupId: true,
+            departedRpc: DisbandPacket(), clearDepartedGroupId: true,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Same(team, groups.FindTeamOf(501));
         Assert.Equal(team.Id, OwnTeamId(owner));
         Assert.Equal(new[] { LeftPacket(502) }, QueuedRpcs(owner));
+        Assert.Equal(new[] { DisbandPacket() }, QueuedRpcs(helper));
     }
 
     [Fact]
@@ -228,13 +230,14 @@ public class TeamLifecycleParityTests
 
         SocialHandler.FinalizeTeamDeparture(
             groups, before, previousLeader, 601, after, oldLeader,
-            tellDeparted: true, clearDepartedGroupId: true,
+            departedRpc: DisbandPacket(), clearDepartedGroupId: true,
             id => online.TryGetValue(id, out var c) ? c : null);
 
         Assert.Same(team, groups.FindTeamOf(602));
         Assert.Equal(602u, team.LeaderCharId);
         Assert.Equal(team.Id, OwnTeamId(survivor));
         Assert.Equal(new[] { LeftPacket(601), NewLeaderPacket(602) }, QueuedRpcs(survivor));
+        Assert.Equal(new[] { DisbandPacket() }, QueuedRpcs(oldLeader));
     }
 
     [Fact]

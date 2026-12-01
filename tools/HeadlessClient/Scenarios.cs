@@ -1221,10 +1221,10 @@ VALUES (9000,1001,1,0,NOW()),(9000,999999,0,0,NOW());");
         await Task.Delay(200);
         Check.Equal(0, alice.World.RpcSnapshot().Count(r => Contains(r.Bytes, "team hello")), "Echoes of Alice's own team chat");
 
-        // Bob leaves: both hear it, and chat stops working for him
+        // Bob leaves: Alice hears 72 03 <Bob> (and 77 03 auto-disband), Bob gets 77 03 (no duplicate-line 72 03 <self>), and chat stops working for him
         bob.SendRpc("71 03");
         await alice.WaitForRpcAsync($"72 03 {Le(bob.CharId)}");
-        await bob.WaitForRpcAsync($"72 03 {Le(bob.CharId)}");
+        await bob.WaitForRpcAsync("77 03");
         bob.SendChat("still there?", ChatTeam);
         await bob.WaitForTextAsync("not on a mission team");
     }
