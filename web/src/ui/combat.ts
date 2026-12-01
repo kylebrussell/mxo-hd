@@ -68,7 +68,39 @@ export function stackCombatText(anchorY: number, scaledHeight: number, available
   const bottom = Math.min(anchorY, availableY);
   return { bottom, nextBottom: bottom - scaledHeight - 6 };
 }
-interface Buff { record: number; ability: number; kind: number; stat: number; value: number; until: number | null; el: HTMLElement }
+/** One `80 bc` modifier record on the own player (a stat change of an ability). */
+export interface BuffRecord { record: number; ability: number; kind: number; stat: number; value: number; until: number | null }
+
+/** One icon of the buff bar: an ability and its records. */
+export interface BuffEntry {
+  ability: number;
+  records: BuffRecord[];
+  /** The latest end of its timed records (performance.now() ms), null when none is timed. */
+  until: number | null;
+  /** Every record lowers its stat. */
+  debuff: boolean;
+}
+
+/**
+ * The buff bar's entries: one per ability, as the stock BuffsHud shows them. client.dll viewbuffshud.cpp's add-entry
+ * (0x6205e6a0, called for each modifier by the refresh at 0x6205e750) looks the ability id up in the ids it already
+ * listed (this+0x68, a std::find at 0x6205de30) and adds nothing when it's there. So sitting (ability 671, six stat records)
+ * is one icon, not six. In the order the abilities first appear. The same add-entry also leaves out abilities with
+ * HideFromBuffedUI (0x62517a10) and those 0x625174e0 rejects; the web client doesn't read those GOB properties (yet).
+ */
+export function buffEntries(records: Iterable<BuffRecord>): BuffEntry[] {
+  const byAbility = new Map<number, BuffEntry>();
+  for (const r of records) {
+    let e = byAbility.get(r.ability);
+    if (!e) byAbility.set(r.ability, e = { ability: r.ability, records: [], until: null, debuff: true });
+    e.records.push(r);
+    if (r.until !== null && (e.until === null || r.until > e.until)) e.until = r.until;
+    if (!(r.value < 0)) e.debuff = false;
+  }
+  return [...byAbility.values()];
+}
+
+const signed = (v: number) => (v > 0 ? '+' : '') + v;
 
 /** `80 bc` kinds shown in the buff bar: stat buffs, states, linked records (tactic/style). Passives (0x45 ...) are counted only. */
 export const BUFF_KINDS = new Set([0x15, 0x19, 0x1d]);
@@ -82,7 +114,9 @@ export class CombatHud {
   private roundEl: HTMLElement;
   private buffsEl: HTMLElement;
   private floaters: Floater[] = [];
-  private buffs = new Map<number, Buff>();
+  /** The shown modifier records by record id, and the bar's icon per ability (./buffEntries). */
+  private buffs = new Map<number, BuffRecord>();
+  private buffIcons = new Map<number, { el: HTMLElement; until: number | null; name?: string }>();
   private health = new Map<EntityId, number>();
   private reading = readabilityPrefs();
   private tacticButtons = new Map<Tactic, HTMLButtonElement>();
@@ -253,27 +287,50 @@ export class CombatHud {
 
   private modifier(e: Extract<HudEvent, { type: 'modifier' }>) {
     if (!BUFF_KINDS.has(e.kind)) { this.shown.passives++; return; }
-    const old = this.buffs.get(e.record);
     if (!e.on) {
       this.shown.buffsOff++;
-      if (old) { old.el.remove(); this.buffs.delete(e.record); }
+      if (this.buffs.delete(e.record)) this.renderBuffs();
       return;
     }
     this.shown.buffsOn++;
-    old?.el.remove();
-    const el = h('div', { class: 'buff' + (e.value < 0 ? ' debuff' : ''), title: `ability ${e.ability} · stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value}` },
-      h('i', {}, ''), h('span', {}, ''));
-    const b: Buff = { record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value, until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null, el };
-    this.buffs.set(e.record, b);
-    this.buffsEl.append(el);
-    this.o.ability?.(e.ability).then((a) => {
-      el.title = `${a.name} · stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value}${e.seconds > 0 ? ` · ${e.seconds.toFixed(0)} s` : ''}`;
-      if (a.icon) el.style.backgroundImage = `url(${a.icon})`; else (el.firstChild as HTMLElement).textContent = a.name.slice(0, 6);
-    }, () => {});
-    this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${e.value > 0 ? '+' : ''}${e.value})`, 'buffl');
+    this.buffs.set(e.record, { record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value, until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null });
+    this.renderBuffs();
+    this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${signed(e.value)})`, 'buffl');
   }
 
-  /** Active buffs (records shown in the bar). */
+  /** The bar: one icon per ability (buffEntries), its tooltip listing the ability's stat changes. */
+  private renderBuffs() {
+    const entries = buffEntries(this.buffs.values());
+    for (const [ability, icon] of this.buffIcons) {
+      if (!entries.some((x) => x.ability === ability)) { icon.el.remove(); this.buffIcons.delete(ability); }
+    }
+    entries.forEach((x, i) => {
+      let icon = this.buffIcons.get(x.ability);
+      if (!icon) {
+        const el = h('div', { class: 'buff', 'data-ability': String(x.ability) }, h('i', {}, ''), h('span', {}, ''));
+        const made = icon = { el, until: null as number | null, name: undefined as string | undefined };
+        this.buffIcons.set(x.ability, made);
+        this.o.ability?.(x.ability).then((a) => {
+          if (this.buffIcons.get(x.ability) !== made) return;
+          made.name = a.name;
+          if (a.icon) el.style.backgroundImage = `url(${a.icon})`; else (el.firstChild as HTMLElement).textContent = a.name.slice(0, 6);
+          this.renderBuffs();
+        }, () => {});
+      }
+      icon.until = x.until;
+      icon.el.classList.toggle('debuff', x.debuff);
+      icon.el.title = [icon.name ?? `ability ${x.ability}`, ...x.records.map((r) => `stat ${r.stat} ${signed(r.value)}`)].join('\n');
+      if (this.buffsEl.children[i] !== icon.el) this.buffsEl.insertBefore(icon.el, this.buffsEl.children[i] ?? null);
+    });
+  }
+
+  /** The bar's icons: ability, how many modifier records it groups, seconds left (null when untimed). */
+  buffBar() {
+    const now = performance.now();
+    return buffEntries(this.buffs.values()).map((x) => ({ ability: x.ability, records: x.records.length, remaining: x.until === null ? null : Math.max(0, (x.until - now) / 1000) }));
+  }
+
+  /** Active buffs (the modifier records behind the bar). */
   activeBuffs() { return [...this.buffs.values()].map((b) => ({ record: b.record, ability: b.ability, kind: b.kind, stat: b.stat, value: b.value, remaining: b.until ? Math.max(0, (b.until - performance.now()) / 1000) : null })); }
 
   /** Each frame: floating numbers rise and fade over 1.4 s above their entity; buff timers count down. */
@@ -313,7 +370,7 @@ export class CombatHud {
       f.el.style.transform = `translate(${sx}px, ${bottom}px) translate(-50%, -100%) scale(${pop})`;
       f.el.style.opacity = String(t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
     }
-    for (const b of this.buffs.values()) {
+    for (const b of this.buffIcons.values()) {
       if (b.until === null) continue;
       const s = Math.max(0, (b.until - now) / 1000);
       // docs/PERF.md "HUD round 5": written on a change only (the same text every frame replaced the text node: a
