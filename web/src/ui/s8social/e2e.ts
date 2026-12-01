@@ -9,6 +9,8 @@
  *              founded and disbanded, kick, crew disbanded
  *   chat     — area, tell, team, crew, faction, broadcast (?message), a chat room, ignore (filtered client-side), /who
  *   emote    — /clap: the server's animation block on our view, the observer's view of us and the peer's view of us
+ *   mood     — /mood drunk (35 16): our own view, the observer's and the peer's views of us in the mood (Demeanor 22) and our
+ *              avatar on Stand_Idle1_Drunk; a mood above our level gets the client's line; /mood normal puts it all back
  *   duel     — WebScout challenges (51: our Dueling Challenge box), we click No (53 "declined"); WebScout asks again
  *              within the minute (53 must wait); we challenge back, WebScout clicks Yes (55 on both); /duel stop is a
  *              surrender (56 on both, the 81 9d result line)
@@ -18,6 +20,7 @@ import type { ViewParse } from '../../net/views';
 import type { Hud } from '../index';
 import { useVendorRecord, type SocialMount } from './mount';
 import { handleOf } from '../../net/economy';
+import { demeanorId, demeanorOfStance, moodChoices } from './moods';
 import { abilityLoadRecord, parseChatLine } from '../../net/game';
 
 type V3 = [number, number, number];
@@ -420,6 +423,46 @@ export async function socialE2e(o: SocialE2eOptions) {
       action: own.action, name: own.name, clip: own.clip, playedOnSelf: own.played, peer: atPeer ? { view: atPeer.view, clip: atPeer.clip, played: atPeer.played } : null,
       observer: atObserver ? { view: atObserver.view, action: atObserver.action } : null, clipCoverage: { total: cov.total, hit: cov.hit, missingSample: cov.missing.slice(0, 12) },
     };
+  });
+
+  // ---------------------------------------------------------------- moods
+  await step('mood', async () => {
+    const ov = o.observerView();
+    const myViewAtPeer = [...pst.entities.values()].find((e) => e.kind === 'player' && e.name === 'WebRunner')?.view;
+    const seen: { view: number; d: number }[] = [];
+    const f = (r: ViewParse) => { for (const e of r.events) if (e.type === 'update' && e.state?.stance !== undefined && !e.state.b10) seen.push({ view: e.view, d: demeanorOfStance(e.state.stance) }); };
+    o.watch.parsed.add(f);
+    const r: Record<string, unknown> = {};
+    try {
+      const DRUNK = demeanorId('Drunk');
+      // 1. /mood drunk: 35 16 → our own view (02 00 01 01 00 16), the observer's and WebScout's views of us.
+      let t = performance.now();
+      chat('/mood drunk');
+      await until(() => social.player.demeanors.get(2) === DRUNK, 'our own view in the Drunk mood (02 00 01 01 00 16)');
+      const own = await until(() => social.player.moodLog.find((m) => m.at >= t && m.view === 2 && m.demeanor === DRUNK && m.idle), 'our avatar on the Drunk idle', 8000);
+      const atPeer = myViewAtPeer !== undefined ? await until(() => P.social.player.demeanors.get(myViewAtPeer) === DRUNK, "WebScout's view of us in the Drunk mood (<view> 01 01 00 16)", 6000).catch(() => false) : false;
+      const atObserver = await until(() => seen.some((x) => x.view === ov && x.d === DRUNK), "the observer's view of us in the Drunk mood", 6000).catch(() => false);
+      r.drunk = { idle: own.idle, peer: atPeer, observer: atObserver };
+      // 2. A mood above our level: the client's own refusal, nothing sent.
+      const lvl = st.self.level;
+      const high = moodChoices((id) => hud.data.str(id)).find((m) => m.level > lvl);
+      if (high) {
+        t = performance.now();
+        const before = social.player.demeanors.get(2);
+        chat(`/mood ${high.word}`);
+        r.refused = await until(() => st.chat.find((c) => c.at >= t && /^You must be level \d+ before you can use that mood\.$/.test(c.line.text))?.line.text, `the level line for /mood ${high.word}`, 3000);
+        await sleep(800);
+        if (social.player.demeanors.get(2) !== before) throw new Error(`/mood ${high.word} changed the mood below level ${high.level}`);
+      } else r.refused = `level ${lvl}: every mood allowed`;
+      // 3. /mood normal: back to None everywhere.
+      t = performance.now();
+      chat('/mood normal');
+      await until(() => social.player.demeanors.get(2) === 0, 'our own view back to no mood');
+      const plain = await until(() => social.player.moodLog.find((m) => m.at >= t && m.view === 2 && m.demeanor === 0 && m.idle), 'our avatar back on the plain idle', 8000);
+      const peerPlain = myViewAtPeer !== undefined ? await until(() => P.social.player.demeanors.get(myViewAtPeer) === 0, "WebScout's view of us back to no mood", 6000).catch(() => false) : false;
+      r.normal = { idle: plain.idle, peer: peerPlain };
+      return { pass: own.idle === 'Stand_Idle1_Drunk' && !!atPeer && !!atObserver && !!r.refused && plain.idle === 'Stand_Idle1' && !!peerPlain, ...r };
+    } finally { o.watch.parsed.delete(f); }
   });
 
   // ---------------------------------------------------------------- duel

@@ -9,6 +9,7 @@ import * as G from '../../net/game';
 import * as S from '../../net/social';
 import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
 import { buddyAddRecord } from '../social';
+import { moodChoices, resolveMood } from './moods';
 
 export interface CommandHost {
   rpc(b: Uint8Array): void;
@@ -31,6 +32,8 @@ export interface CommandHost {
   afk: { on: boolean };
   jackOut?(): void;
   logout?(): void;
+  /** Your level, for the moods' minimum levels. */
+  level?(): number;
 }
 
 type Run = (args: string, h: CommandHost, word: string) => void;
@@ -87,6 +90,16 @@ export const COMMANDS: Command[] = [
   } },
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
   { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.afk.on ? 'You are now away from keyboard.' : 'You are back.'); } },
+  // /mood <word> (0x3a000077): 35 <demeanor> (./moods.ts); the stock client checks the mood's minimum level first.
+  // Alone, it lists the moods (with the level each needs).
+  { ids: [0x3a000077], words: ['mood'], help: '/mood <name>: your mood (/mood lists them)', run: (a, h) => {
+    const lvl = h.level?.() ?? 0;
+    if (!a.trim()) { h.sys(`Moods: ${moodChoices((id) => h.str(id)).map((m) => (lvl >= m.level ? m.word : `${m.word} (L ${m.level})`)).join(', ')}`); return; }
+    const r = resolveMood(a, lvl, (id) => h.str(id));
+    if (!r) { h.sys(`Unknown mood: ${a.trim()}. Type /mood for the list.`); return; }
+    if ('refused' in r) { h.sys(r.refused); return; }
+    h.rpc(S.moodRecord(r.mood.demeanor));
+  } },
   { ids: [0x600000c4], words: ['duel'], help: '/duel: challenge your target (/duel stop)', run: (a, h) => {
     if (/^stop/i.test(a.trim())) { h.rpc(S.duelRecord(0)); return; }
     const t = h.target(); if (!t || t.kind !== 'player') { h.sys(h.str(0x3a0000a0) ?? 'You must target another player before issuing a duel challenge.'); return; }

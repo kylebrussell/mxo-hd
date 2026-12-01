@@ -32,6 +32,10 @@ export class Character {
   private locomotion?: Locomotion;
   private speed = 0;
   private override?: Clip;
+  /** The mood the idle and walk play (src/ui/s8social/moods.ts), null for the plain ones. */
+  demeanor: string | null = null;
+  private demeanorToken = 0;
+  private pendingLocomotion?: ConstructorParameters<typeof Locomotion>[1];
   /** Resolves once idle/walk/run are loaded (the character shows its bind pose until then). */
   readonly ready: Promise<void>;
 
@@ -47,6 +51,28 @@ export class Character {
     if (!idle) return;
     this.locomotion = new Locomotion(this.player, { idle, walk, run });
     this.locomotion.setSpeed(this.speed);
+  }
+
+  /**
+   * A mood's posture: `Stand_Idle1_<Name>` and `Stand_WalkF_<Name>` replace the idle and walk (each only when the
+   * model has it); null or 'None' goes back to the plain ones. Run stays the same.
+   */
+  async setDemeanor(name: string | null): Promise<{ idle: string; walk: string } | null> {
+    const want = name && name !== 'None' ? name : null;
+    if (want === this.demeanor) return null;
+    const token = ++this.demeanorToken;
+    this.demeanor = want;
+    const first = async (names: string[]) => { for (const n of names) { const c = await this.model.loadClip(n); if (c) return c; } return undefined; };
+    const idle = await first(want ? [`Stand_Idle1_${want}`, ...LOCOMOTION_CLIPS.idle] : LOCOMOTION_CLIPS.idle);
+    const walk = await first(want ? [`Stand_WalkF_${want}`, ...LOCOMOTION_CLIPS.walk] : LOCOMOTION_CLIPS.walk);
+    const run = await first(LOCOMOTION_CLIPS.run);
+    await this.ready;
+    if (token !== this.demeanorToken || !idle) return null;
+    // A Locomotion starts its idle at once: while a clip plays (an emote), swap when it ends.
+    const clips = { idle, walk, run };
+    if (this.override) this.pendingLocomotion = clips;
+    else { this.locomotion = new Locomotion(this.player, clips); this.locomotion.setSpeed(this.speed); }
+    return { idle: idle.name, walk: walk?.name ?? '' };
   }
 
   setTransform(t: CharacterTransform): void {
@@ -86,6 +112,7 @@ export class Character {
   /** Leave a one-shot or looping override and go back to idle/walk/run. */
   stopClip(): void {
     this.override = undefined;
+    if (this.pendingLocomotion) { this.locomotion = new Locomotion(this.player, this.pendingLocomotion); this.pendingLocomotion = undefined; }
     this.locomotion?.setSpeed(this.speed);
   }
 

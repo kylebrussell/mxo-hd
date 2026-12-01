@@ -154,6 +154,8 @@ export interface AvatarCharacter {
   play(name: string, o?: Omit<PlayOptions, 'onEvent'> & { onEvent?: (e: { text: string }) => void }): Promise<boolean>;
   stopClip(): void;
   readonly model?: CharacterModel;
+  /** [s8social moods] A mood's idle and walk (Character.setDemeanor); the render worker's avatars don't have it yet. */
+  setDemeanor?(name: string | null): Promise<{ idle: string; walk: string } | null>;
 }
 
 /**
