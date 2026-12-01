@@ -185,7 +185,7 @@ public static partial class Scenarios
     }
 
     // The server's capacity at a level with no stat 162 bonus (AbilityBuffBuffer.Maximum).
-    private static int BufferMeterMaximum(int level) => 100 + 4 * level;
+    private static int BufferMeterMaximum(int level) => 4 * level;
 
     private static async Task AbilityDrainFirewalls(ScenarioContext context)
     {

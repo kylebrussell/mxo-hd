@@ -690,13 +690,13 @@ public class AbilityScaledBuffTests
     public void ReceiverCapsTheDirectHealthBuffWithoutChangingItsEffectRecord()
     {
         var caster = Client(50);
-        var target = Client(10);
+        var target = Client(12); // the lowest level whose buffer (4 x 12 = 48) holds Upgrade Health's 47
 
         Assert.Equal(500, PvpCombat.HealthOf(target));
         Assert.True(AbilityBuffs.Apply(target, 417, caster));
         Assert.Equal(500, AbilityBuffs.Total(target, 106)); // Source magnitude stays on the modifier record.
-        Assert.Equal(250, AbilityStats.Player(target, 106));
-        Assert.Equal(750, NumericalUtils.ByteArrayToUint16(target.playerInstance.MaxHealth.getValue(), 1));
+        Assert.Equal(300, AbilityStats.Player(target, 106));
+        Assert.Equal(800, NumericalUtils.ByteArrayToUint16(target.playerInstance.MaxHealth.getValue(), 1));
         Assert.Equal(500, PvpCombat.HealthOf(target));
 
         Assert.True(AbilityBuffs.Remove(target, 417));
@@ -1176,8 +1176,8 @@ public class AbilityScaledBuffTests
     [Fact]
     public void OverflowReservesFreeCapacityAndKeepsExistingFamilyReplacements()
     {
-        var c=Client(20);
-        Assert.Equal(180,AbilityBuffBuffer.Maximum(c)); // chosen baseline, not recovered native getter
+        var c=Client(45);
+        Assert.Equal(180,AbilityBuffBuffer.Maximum(c)); // native getBuffBufferMax: 4 x level
         Assert.True(AbilityBuffs.Apply(c,327));
         int used=AbilityBuffBuffer.Used(c);
         Assert.True(TempMods.TryGet(481,out var overflow));
@@ -1209,7 +1209,7 @@ public class AbilityScaledBuffTests
     [Fact]
     public void BufferOverflow395BlocksAFreshFirewallUntilItsOwnExpiry()
     {
-        var recipient = Client(1);
+        var recipient = Client(26); // buffer 4 x 26 = 104
         var support = Client(30);
         Assert.True(AbilityBuffs.Apply(recipient, 173, support));
         Assert.Equal(104, AbilityBuffBuffer.Maximum(recipient));
@@ -1296,7 +1296,7 @@ public class AbilityScaledBuffTests
     [Fact]
     public void BufferMultipleReservationsStayBoundedAndDeathClearsThem()
     {
-        var c=Client(20);
+        var c=Client(45); // buffer 4 x 45 = 180
         foreach(ushort id in new ushort[]{395,481,488})
         {
             Assert.True(TempMods.TryGet(id,out var effect));

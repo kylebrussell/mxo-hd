@@ -233,7 +233,7 @@ public class FreeCastViralLandingTests : IDisposable
         var enemy = Client(111);
         caster.playerData.setEntityId(85000110);
         enemy.playerData.setEntityId(85000111);
-        enemy.playerInstance.Level.setValue((byte)1);
+        enemy.playerInstance.Level.setValue((byte)26); // native buffer 4 x 26 = 104
         caster.playerData.pvpFlag = enemy.playerData.pvpFlag = true;
         caster.playerInstance.OrganizationID.setValue((byte)1);
         enemy.playerInstance.OrganizationID.setValue((byte)2);

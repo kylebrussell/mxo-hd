@@ -5,11 +5,16 @@ using hds.shared;
 
 namespace hds
 {
-    /// <summary>Upgrade-buffer accounting. Script mechanics are sourced; the baseline100+4*character level is OURS,
-    /// pending native getBuffBufferMax recovery (the catalog supplies only stat162's bonus cap, not its baseline).</summary>
+    /// <summary>Upgrade-buffer accounting, as the client's scripts and client.dll do it.</summary>
     public static class AbilityBuffBuffer
     {
-        public static int Maximum(WorldClient client) => Math.Max(0,100 + 4 * client.playerInstance.Level.getValue()[0] + AbilityStats.Player(client,162));
+        /// <summary>
+        /// Native getBuffBufferMax (client.dll 625c67e0): the character's level byte shifted left 2 (4 x level), plus
+        /// stat 162 (MaxBuffBuffer) as base and modifiers; only a character with no level component gets the flat 100
+        /// (625c68bf). Retail's 80 c1 MaxVal agrees: AfterWhoruNeo 200 at level 50 (July 29) and 276 at level 69
+        /// (July 31), and every level-99 capture 396. Stat 162's bonus keeps its own 4 x level cap (BuffBonusCapScale).
+        /// </summary>
+        public static int Maximum(WorldClient client) => Math.Max(0,4 * client.playerInstance.Level.getValue()[0] + AbilityStats.Player(client,162));
         public static int Size(ushort id) => AbilityHostile.IsBuff(id) ? Math.Max(0,(int)(AbilityCatalog.Find(id)?.Number("Ability/BufferSize") ?? 0)) : 0;
         private static HashSet<ushort> Parents(WorldClient client)
         {

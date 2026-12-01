@@ -73,7 +73,8 @@ public class AbilityDesperationTests
     [Fact]
     public void UnloadExpiryAndBufferCapacityUseExistingLifecycle()
     {
-        var c=Client();c.playerInstance.Level.setValue((byte)1);
+        // Level 3: the lowest whose native buffer (4 x level = 12) holds Desperation's BufferSize 10.
+        var c=Client();c.playerInstance.Level.setValue((byte)3);
         try
         {
             AbilityPassives.SetLoaded(c,new[]{((ushort)1149,(ushort)1)});
@@ -93,10 +94,11 @@ public class AbilityDesperationTests
     [Fact]
     public void ExistingStatCapRemainsAuthoritativeAndTerminalCleanupRemovesSnapshot()
     {
-        var c=Client(1);c.playerInstance.Level.setValue((byte)1);
+        // Level 3 (buffer 12 holds BufferSize 10): Initiative's 12-per-level cap is 36, under the snapshot's 50.
+        var c=Client(1);c.playerInstance.Level.setValue((byte)3);
         try
         {
-            AbilityBuffs.Apply(c,1149);Assert.Equal(12,AbilityStats.Player(c,1044));
+            Assert.True(AbilityBuffs.Apply(c,1149));Assert.Equal(36,AbilityStats.Player(c,1044));
             AbilityBuffs.RemoveAll(c);Assert.Empty(c.playerData.activeBuffs);Assert.Equal(0,AbilityStats.Player(c,1044));
             Assert.Equal(10,AbilityCosts.Cost(1149));
         }

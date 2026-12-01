@@ -15,7 +15,7 @@ public sealed class HackerBufferOverflowMode : NativeQaMode
     private const string StockFirewall = "80b93f010400020000000000000000000000000000000000000000001060c30001000000086b0000000000";
     private static readonly (string Name, int Id, int X, int Z, int Team, int Level)[] Stands =
     {
-        ("QAEnemy", 6114, X, TargetZ, 2, 1),
+        ("QAEnemy", 6114, X, TargetZ, 2, 26) /* native buffer 4 x 26 = 104 */,
         ("QAFriend", 6111, X + 100, Z, 1, Level),
         ("QAFar", 6112, X, TargetZ - 200, 2, SupportLevel)
     };

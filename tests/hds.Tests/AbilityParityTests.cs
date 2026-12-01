@@ -10,12 +10,14 @@ public class AbilityParityWorldCollection { }
 [Collection("AbilityParityWorld")]
 public class AbilityParityTests
 {
-    private static WorldClient Client()
+    // level 0 leaves the fixture's historical level-free values; a buffer holder needs 4 x level >= its BufferSize.
+    private static WorldClient Client(byte level = 0)
     {
         var client = (WorldClient)RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));
         client.playerData = new ClientData();
         client.playerData.setDistrictId(1);
         client.playerInstance = new PlayerCharacter();
+        if (level > 0) client.playerInstance.Level.setValue(level);
         client.playerInstance.MaxHealth.setValue((ushort)500);
         client.playerInstance.Health.setValue((ushort)100);
         client.playerInstance.InnerStrengthMax.setValue((ushort)500);
@@ -368,7 +370,7 @@ public class AbilityParityTests
     [Fact]
     public void HotTicksAtTheScriptIntervalAndDoesNotTickAtExpiry()
     {
-        var client = Client();
+        var client = Client(50);
         AbilitySupport.Land(client, 169, 2);
         var hot = Assert.Single(TimedEffects.ForPlayer(client).Effects.Snapshot());
         Assert.Equal(TempMods.Proc.Hot, hot.Proc);
@@ -386,7 +388,7 @@ public class AbilityParityTests
     [Fact]
     public void EmergencyRepairsClampsTheRuntimeTickAndLeavesFullHealthUntouched()
     {
-        var client = Client();
+        var client = Client(50);
         client.playerInstance.Health.setValue((ushort)499);
         AbilitySupport.Land(client, 169, 2);
         var hot = Assert.Single(TimedEffects.ForPlayer(client).Effects.Snapshot());
@@ -443,7 +445,7 @@ public class AbilityParityTests
     [Fact]
     public void EmergencyRepairsTwoUsesTheSelectedTargetStoredTotalAndExpiresBeforeTwentiethTick()
     {
-        var caster = Client();
+        var caster = Client(50);
         AbilitySupport.Land(caster, 332, 2);
         var target = TimedEffects.ForPlayer(caster);
         var effect = Assert.Single(target.Effects.Snapshot());
@@ -542,7 +544,7 @@ public class AbilityParityTests
     [Fact]
     public void NegativeVitalBuffRestoresTheUnbuffedMaximumAfterClampingAndLevelGain()
     {
-        var client = Client();
+        var client = Client(50);
         client.playerInstance.InnerStrengthMax.setValue((ushort)200);
         client.playerInstance.InnerStrengthAvailable.setValue((ushort)200);
         AbilityBuffs.Apply(client, 383); // captured Force Enhancer: -317 maximum IS

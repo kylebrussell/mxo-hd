@@ -78,6 +78,7 @@ public class AbilityBuffTests
     public void AwakenedToggleChangesRealDamageAndContestUntilRemoval(ushort ability, ushort other, CombatTacticType type)
     {
         var client = NewClient();
+        client.playerInstance.Level.setValue((byte)50); // a buffer (4 x level) for the toggle's BufferSize 8
         int FreeDamage() => FreeAttacks.Damage(new Random(171), 100, 0, 0, 0, 1,
             CombatTactic.Speed, CombatTactics.Type(client));
         int CloseDamage() => CombatCalculator.CloseCombatDamage(new Random(171), 50, 50,
@@ -227,7 +228,8 @@ public class AbilityBuffTests
     public void ReusedBuffRefreshesAndOldExpiryDoesNothing()
     {
         WorldClient client = NewClient();
-        AbilityBuffs.Apply(client, 6);
+        client.playerInstance.Level.setValue((byte)50); // a buffer (4 x level) for Consistent Technique's 12
+        Assert.True(AbilityBuffs.Apply(client, 6));
         double now = TimeUtils.GetSimTimeSeconds();
         AbilityBuffs.Apply(client, 6);
         Rpcs(client);

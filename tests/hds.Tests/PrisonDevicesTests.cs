@@ -133,7 +133,8 @@ public class PrisonDevicesTests
     [Fact]
     public void UnequipClearsBothParentsButNotUnrelatedBuffAndOldExpiryCannotRefundNewGeneration()
     {
-        var c=Client();Assert.True(AbilityBuffs.Apply(c,949,c));Assert.True(AbilityBuffs.Apply(c,957,c));
+        var c=Client();c.playerInstance.Level.setValue((byte)50); // a buffer (4 x level) for Resist Combat's 12
+        Assert.True(AbilityBuffs.Apply(c,949,c));Assert.True(AbilityBuffs.Apply(c,957,c));
         var old=c.playerData.activeBuffs[957];PrisonDevices.Damage(c,1);
         Assert.True(AbilityBuffs.Apply(c,72,c));
         PrisonDevices.Unequipped(c);Assert.Equal(26,Inner(c));
