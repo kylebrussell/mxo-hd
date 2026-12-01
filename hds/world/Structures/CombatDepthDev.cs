@@ -155,6 +155,9 @@ namespace hds
                 Mob selected=AbilityTargets.FindMob(caller,caller.playerData.currentSelectedTargetViewId,out _);
                 return selected == null ? "No selected NPC." : "Combat depth combatants " + selected.CombatantCount + ", HP " + selected.getHealthC() + ".";
             }
+            if (command == "wound" && (args.Length == 1 || args.Length == 2 && int.TryParse(args[1], out int woundPercent) &&
+                woundPercent >= 1 && woundPercent <= 99))
+                return MobHealthRegen.Wound(caller, args.Length == 2 ? int.Parse(args[1]) : 50);
             if (command == "join")
             {
                 Mob mob = AbilityTargets.FindMob(caller, caller.playerData.currentSelectedTargetViewId, out _);
@@ -174,7 +177,7 @@ namespace hds
                 TimedEffects.RemoveParent(TimedEffects.ForPlayer(caller),1102); DuelBot.Dismiss(caller);
                 return "Combat depth fixture removed.";
             }
-            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | shieldstatus | specialdefense | sightgap | sightclear | off";
+            return "?combatdepth determination <0..1000> | stun | daze [1..60 seconds] | cast <ability> | join | status | wound [1..99] | shieldstatus | specialdefense | sightgap | sightclear | off";
         }
     }
 }
