@@ -5,7 +5,7 @@
  *   const parity = mountParity({ client, hud, store, metr: () => net.metr, log });
  *   parity.destroy();   // with the HUD
  *
- * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts).
+ * Features: the subway map (./subway-*.ts), collectors (./collector-*.ts), email (./mail-*.ts).
  */
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
@@ -22,6 +22,8 @@ import { SubwayWindow, SUBWAY_LAYOUT } from './subway-window';
 import * as C from '../../net/collector';
 import { CollectorModel } from './collector-model';
 import { CollectorWindow, COLLECTOR_LAYOUT } from './collector-window';
+import { MailModel } from './mail-model';
+import { MailWindow, MAIL_LAYOUTS } from './mail-window';
 
 type V3 = [number, number, number];
 /** A designer static (src/world/objects.ts StaticObject): its server id, GO and floor position. */
@@ -37,6 +39,8 @@ export interface ParityOptions {
   statics?(): readonly ParityStatic[];
   /** Our position (the server's coordinates), for the collector's range. */
   feet?(): readonly number[] | null | undefined;
+  /** In the Loading Area or near a hardline booth (the stock client sends mail items only from there). */
+  nearHardline?(): boolean;
   log?(s: string): void;
 }
 export type ParityMount = ReturnType<typeof mountParity>;
@@ -118,6 +122,17 @@ export function mountParity(o: ParityOptions) {
   offs.push(() => clearInterval(rangeTimer));
   offs.push(hud.core.onChange(() => collectorWin.render()));
 
+  // ---- email: /mail (Phone > Email) opens the inbox; the server's 81 eb … 81 fd records drive it
+  const mail = new MailModel({ send: (b, note) => rpc(b, note), sys, changed: () => mailWin.render() });
+  const mailLayouts = { frame: layoutByRid(store, MAIL_LAYOUTS.frame), inbox: layoutByRid(store, MAIL_LAYOUTS.inbox), compose: layoutByRid(store, MAIL_LAYOUTS.compose) };
+  const mailWin = new MailWindow(host, mail, {
+    layout: (k) => mailLayouts[k](), named: (goid) => hud.core.named('item', goid), str: (id) => data.str(id), me: () => state.self.name,
+    bag: () => [...state.inventory.values()].filter((i) => i.slot >= 1 && i.slot <= 96).sort((a, b) => a.slot - b.slot),
+    info: () => state.info, dead: () => state.self.isDead, nearHardline: () => o.nearHardline?.() ?? true,
+    ignores: (h) => state.ignored.has(h.toLowerCase()),
+  });
+  offs.push(hud.core.onChange(() => mailWin.render()));
+
   // E on a subway car (goid 6568, a server view): 80 c7 <view> <spawn> 02 00, and the server opens the map.
   offs.push(registerUsables(() => [...state.entities.values()]
     .filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
@@ -125,22 +140,24 @@ export function mountParity(o: ParityOptions) {
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
 
   // ---- server records
-  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b)) subway.onRpc(b); };
+  const onRpc = (b: Uint8Array) => { if (!collector.onRpc(b) && !mail.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
     onRpc(client.rpcs[client.rpcs.length - 1].bytes);
   }));
-  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); }));
+  offs.push(hud.onViewChange(() => { subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); }));
 
   const api = {
-    subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors,
+    subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin,
+    /** /mail: Phone > Email. */
+    openMail() { void mailWin.open(); },
     /** Subway cars the server shows near a point, nearest first (for tests). */
     subwayCars(near: readonly number[]) {
       return [...state.entities.values()].filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
         .map((e) => ({ view: e.view, spawn: e.spawn, pos: e.pos!, d: Math.hypot(e.pos![0] - near[0], e.pos![2] - near[2]) }))
         .sort((a, b) => a.d - b.d);
     },
-    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); },
+    destroy() { for (const f of offs) f(); subwayWin.win?.show(false); collectorWin.reset(); mailWin.reset(); },
   };
   (window as any).mxoParity = api;
   return api;

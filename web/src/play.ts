@@ -950,15 +950,21 @@ async function serverLog(q: string): Promise<string[]> {
 // ---------------------------------------------------------------- [s8social] economy and social (src/ui/s8social, docs/STAGE8-SOCIAL.md)
 let social: SocialMount | undefined;
 let parity: ParityMount | undefined; // [parity] docs/PARITY-GAPS.md
+/** [parity] The Loading Area, or a hardline booth within 20 m: where the stock client lets mail carry items. */
+function nearHardline() {
+  const f = net.feet;
+  return session.phase === 'loadingArea' || !!(f && objects?.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 2000, 600).some((u) => u.kind === 'booth'));
+}
 function startSocial() {
   social?.destroy(); social = undefined;
   if (!client || !gameHud) return;
   social = mountSocial({
+    openMail: () => parity?.openMail(), // [parity]
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),
   });
-  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, statics: () => objects?.statics ?? [], feet: () => net.feet, log }); // [parity]
+  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, statics: () => objects?.statics ?? [], feet: () => net.feet, nearHardline, log }); // [parity]
 }
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,

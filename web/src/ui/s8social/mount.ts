@@ -32,6 +32,8 @@ import type { Win } from './win';
 type V3 = [number, number, number];
 export interface SocialOptions {
   client: ProxyClient;
+  /** [parity] Phone > Email (src/ui/parity/mail-window.ts), for /mail. */
+  openMail?(): void;
   hud: Hud;
   store?: AssetStore;
   input?: InputManager;
@@ -118,7 +120,8 @@ export function mountSocial(o: SocialOptions) {
     trade.request(t.view, t.spawn);
     return true;
   }
-  async function openWindow(w: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade') {
+  async function openWindow(w: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade' | 'mail') {
+    if (w === 'mail') { if (o.openMail) o.openMail(); else { state.sys('Email is not available.'); state.changed(); } return; }
     if (w === 'crew') await crew.toggle(true);
     else if (w === 'faction') await faction.toggle(true);
     else if (w === 'team') await team.toggle(true);
