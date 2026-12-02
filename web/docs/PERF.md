@@ -2674,3 +2674,81 @@ run-phase starts and discards (`mergeStarted = 0`, `mergeDiscarded = 0` during t
 - **What a player sees:** the same frames. Tests: `tests/draw-memo.test.ts` (pipeline/material deduplication, group-2
   reset across `LAYOUT_PNT`/`LAYOUT_PNTL`, GPU-cull indirect slot preservation, chunked-vs-single parity, decal
   recording, settle timer).
+
+## Frame round 15: per-cascade shadow memo and frustum-culled merged shadow recordings (2026-12-02)
+
+**Where it went.** After round 14 cut standing `World.draw` to ~0.10 ms, `World.drawShadow` was the largest remaining
+world draw cost on the laptop model: 0.64–0.89 ms standing and 0.76 ms running (`host.shadows` 2.55 / 2.45 ms). On
+every drawn cascade (cascades 0 and 1 every frame, cascade 2 every other frame on high), `drawShadow` walked all
+`shownExt` bundles, tested `ctx.visible(g.min, g.max)`, checked each bundle's `shadowBundle`, and executed ~50–150
+per-sector recordings. Round 5's experimental `worldBundles` stayed off because it merged every sector in shadow reach
+without frustum culling, adding off-frustum vertex work.
+
+**Why exact matrix equality isn't enough:** `Sky.update` advances `sunDir` continuously from `gameClock`, so each
+cascade's orthographic `ctx.viewProj` changes slightly every frame even while standing still.
+
+**What changed** (`world/world.ts` `drawShadow`, `stepShadowMerge`, `orthoFrustumInside`, `recordShadowRange`):
+
+- Each shadow cascade keeps a memo of the `shownExt` bundles visible in its frustum padded by `SHADOW_CULL_PAD` (0.05
+  in clip space), along with its dependencies (`extVersion`, `ctx.group`, texture `epoch` and `version`, and the cached
+  `ctx.viewProj`).
+- On later draws of that cascade, `orthoFrustumInside(cached, current, SHADOW_CULL_PAD)` checks in O(1) whether the
+  entire current orthographic frustum lies inside the cached padded frustum. While it holds, every caster visible in
+  `current` is conservatively guaranteed to be in the cached list — skipping the `shownExt` walk and per-bundle frustum
+  tests while standing (despite slow sun drift) and across consecutive frames of far cascades even while running.
+- Once both the cascade memo and the camera (`shadowStillSince`, reset whenever `camera` moves >1 unit) have held
+  settled for `SHADOW_MERGE_SETTLE_MS` (500 ms), `stepShadowMerge` incrementally encodes that cascade's frustum-culled
+  `visible` casters into one depth-only `GPURenderBundle` (`SHADOW_MERGE_STEP` = 12 bundles per cascade draw,
+  `enc.finish()` on its own final step), deduplicating caster pipelines and material bind groups across bundles. Unlike
+  round 5's `worldBundles`, only the cascade's frustum-culled casters are included (no off-frustum vertex work).
+- `World.reuseShadow = false` (`&shadowmemo=0`) is the pre-round-15 path, for A/B (`World.mergeShadow = false` isolates
+  memo-only); `World.shadowReuse` / `WorldStats.shadowReuse` counts `reused`, `walked`, `merged`, `mergeRecords`,
+  `mergeStarted`, `mergeDiscarded`, `mergeMs` and `mergeMaxMs`.
+
+**Measured:**
+
+- **Same page, laptop model** (page slowed 4x, high, standing at Mara; 8 alternating blocks of 60 frames):
+  - `World.shadow`: 1.241 [0.788–1.403] → memo-only 0.289 [0.223–0.368] → **merged 0.258** [0.202–0.392] ms (−79%).
+  - `host.shadows`: 4.132 [2.758–5.103] → **2.891** [2.437–3.293] ms (−1.24 ms).
+- **Same frames:** with AA off and the characters hidden, at four headings (`yaw = 0, ±π/2, π`), merged shadow frames
+  differ from `&shadowmemo=0` no more than two frames of the same mode do: `px > 3/255` 10–306 against 445–1,863.
+- **Stand → walk → stand** (`1024x768`, high, unthrottled, 3 s stand → 3-leg walk → 3 s stand):
+  - `stand1`: p50/p95/p99/max 8.3/8.4/8.5/8.5 ms; 900/900 cascade draws merged, `mergeStarted = 0`, `mergeDiscarded = 0`.
+  - `walk`: 2,645 cascade draws reused / 528 walked (83% of walks skipped during motion); `mergeStarted = 0`,
+    `mergeDiscarded = 0`, `mergeRecords = 0`, `mergeMs = 0`.
+  - `stand2`: p50/p95/p99/max 8.3/8.5/8.5/8.6 ms (zero dropped 120 Hz frames while building); `mergeRecords = 5`,
+    `mergeDiscarded = 0`, `mergeMs = 2.2 ms`.
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&shadowmemo=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU). Median [min–max]:
+
+| | `&shadowmemo=0` | Per-cascade memo + merge (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `render:World.shadow` standing (ms) | 0.64 [0.56–0.89] | **0.18** [0.14–0.21] | **5 / 5** |
+| `host.shadows` standing (ms) | 2.55 [2.33–3.34] | **2.16** [1.88–2.38] | **5 / 5** |
+| `render` standing (ms) | 6.50 [5.73–8.63] | **6.16** [5.27–6.90] | 4 / 5 |
+| `stand` CPU p95 (ms) | 18.30 [14.80–25.30] | **17.70** [13.90–21.00] | 4 / 5 |
+| `stand` GPU p95 (ms) | 1.57 [0.82–5.78] | **1.15** [0.88–4.92] | 4 / 5 |
+| `stand` longest frame (ms) | 108.4 [83.3–125.0] | **75.0** [58.3–133.4] | 4 / 5 |
+| `render:World.shadow` running (ms) | 0.76 [0.70–0.83] | **0.44** [0.42–0.50] | **5 / 5** |
+| `host.shadows` running (ms) | 2.45 [2.38–2.71] | **1.99** [1.91–2.15] | **5 / 5** |
+| `run` frame p99 (ms) | 83.3 [74.9–108.4] | **75.0** [66.8–75.0] | 4 / 5 |
+| machine CPU (mean of the runs) | 45.8% [25.3–58.8] | 42.9% [25.0–46.9] | — |
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&shadowmemo=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU 22.4% vs 22.3%). Median [min–max]:
+
+| | `&shadowmemo=0` | Per-cascade memo + merge (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `render:World.shadow` standing (ms) | 0.12 [0.11–0.13] | **0.03** [0.02–0.06] | **5 / 5** |
+| `host.shadows` standing (ms) | 0.43 [0.41–0.43] | **0.32** [0.30–0.35] | **5 / 5** |
+| `render` standing (ms) | 1.04 [0.95–1.06] | **0.93** [0.91–0.96] | **5 / 5** |
+| `render:World.shadow` running (ms) | 0.13 [0.13–0.16] | **0.06** [0.06–0.07] | **5 / 5** |
+| `host.shadows` running (ms) | 0.40 [0.39–0.44] | **0.32** [0.32–0.33] | **5 / 5** |
+| `run` frame p99 (ms) | 9.00 [8.90–9.00] | 9.00 [8.90–9.00] | — |
+| `run` longest frame (ms) | 16.70 [16.50–17.00] | **9.90** [9.10–16.80] | **4 / 5** |
+| `run` merges started / discarded / records | — | **0 / 0 / 0** (all 5 rounds) | — |
+| `mergeMaxMs` (ms) | — | 0.4–0.6 | — |
+
+- **What a player sees:** the same shadows. Tests: `tests/shadow-memo.test.ts` (`orthoFrustumInside` drift/move/bounds,
+  conservative AABB visibility soundness across all 3 cascades, `recordShadowRange` pipeline/material deduplication,
+  non-caster filtering, and chunked-vs-single parity).
