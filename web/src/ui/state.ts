@@ -16,6 +16,8 @@ export interface Entity {
   level?: number; health?: number; maxHealth?: number; isDead?: boolean; pos: V3 | null; seen: number; moved?: number;
   /** The view's ConditionStateFlags (the target window's condition icons, src/ui/uia/conditions.ts). */
   conditions?: number;
+  /** Remote player group affiliations (Object12 creation & OtherViewUpdate attributes). */
+  crewId?: number; factionId?: number; teamId?: number;
   attrs: Record<string, string>;
 }
 export interface ChatEntry { at: number; line: G.ChatLine; mine?: boolean }
@@ -71,6 +73,8 @@ export class HudState {
   chatFilters: ((l: G.ChatLine) => boolean)[] = [];
   /** [parity] The stock ReleaseTimer.uia is up on death (src/ui/parity/release-timer.ts): no plain Respawn button. */
   stockRelease = false;
+  /** [s8social] True once SocialModel is mounted and owns group refusal notices/dialogs (6f). */
+  socialHandlesGroupReplies = false;
   private listeners = new Set<() => void>();
   private pvpListeners = new Set<(on: boolean) => void>();
   private pendingInfo: { txn: number; index: number; org: number } | null = null;
@@ -144,6 +148,7 @@ export class HudState {
       view: e.view, spawn: e.spawn, goid: e.goid, kind, name: e.name ?? hexAttrText(a.CharacterName) ?? `goid ${e.goid}`,
       level: hexAttrUint(a.Level), health: hexAttrUint(a.Health), maxHealth: hexAttrUint(a.MaxHealth), isDead: hexAttrUint(a.IsDead) === 1,
       conditions: hexAttrUint(a.ConditionStateFlags),
+      crewId: hexAttrUint(a.CrewID), factionId: hexAttrUint(a.FactionID), teamId: hexAttrUint(a.MissionTeamID),
       pos: parsePosition(a.Position), seen: performance.now(), attrs: a,
     });
   }
@@ -198,6 +203,9 @@ export class HudState {
         const dead = attrUint(u.values.get('IsDead'));
         if (dead !== undefined) en.isDead = dead === 1;
         en.conditions = attrUint(u.values.get('ConditionStateFlags')) ?? en.conditions;
+        en.crewId = attrUint(u.values.get('CrewID')) ?? en.crewId;
+        en.factionId = attrUint(u.values.get('FactionID')) ?? en.factionId;
+        en.teamId = attrUint(u.values.get('MissionTeamID')) ?? en.teamId;
       }
       const moves = findStateUpdates(section, view);
       const last = moves[moves.length - 1];
@@ -263,8 +271,40 @@ export class HudState {
       case 0x808f: { const i = G.parseTeamInvite(b); if (i) { this.invites.push({ ...i, at }); this.sys(`${i.inviter} invites you to join a team.`, at); } break; }
       case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.team = { teamId: j.teamId, name: j.name, leader: j.leader, members: new Map(j.members.map((m) => [m.charId, m.handle])) }; break; }
       case 0x70: { const j = G.parseGroupJoin(b); if (j && j.type === 3) { this.team ??= { teamId: this.self.teamId, name: '', leader: this.self.charId, members: new Map([[this.self.charId, this.self.name]]) }; this.team.members.set(j.charId, j.handle); this.sys(`${j.handle} joined your team.`, at); } break; }
-      case 0x72: { const l = G.parseGroupLeave(b); if (l && l.type === 3 && this.team) { const h = this.team.members.get(l.charId); this.team.members.delete(l.charId); if (l.charId === this.self.charId) this.team = null; this.sys(`${h ?? 'A member'} left the team.`, at); } break; }
-      case 0x6f: { const h = G.readSized(b, 8); this.sys(`${h?.text ?? 'The player'} declined your invitation.`, at); break; }
+      case 0x72: {
+        const l = G.parseGroupLeave(b);
+        if (!l || l.charId === 0) break; // 0 = ReleaseTeamRosterInput / ReleaseCrewRosterInput
+        if (l.type === 3 && this.team) {
+          const h = this.team.members.get(l.charId);
+          this.team.members.delete(l.charId);
+          if (l.charId === this.self.charId) { this.team = null; this.self.teamId = 0; this.sys('You have been booted from your team.', at); }
+          else this.sys(`${h ?? 'A member'} left the team.`, at);
+        } else if (l.type === 2 && l.charId === this.self.charId) {
+          this.crew = null; this.self.crewId = 0; this.self.factionId = 0;
+        }
+        break;
+      }
+      case 0x75: {
+        if (b.length >= 6 && b[1] === 3 && this.team) {
+          this.team.leader = new DataView(b.buffer, b.byteOffset).getUint32(2, true);
+        }
+        break;
+      }
+      case 0x77: {
+        if (b.length >= 2) {
+          if (b[1] === 3) { this.team = null; this.self.teamId = 0; }
+          else if (b[1] === 2) { this.crew = null; this.self.crewId = 0; this.self.factionId = 0; }
+          else if (b[1] === 1) { this.self.factionId = 0; }
+        }
+        break;
+      }
+      case 0x6f: {
+        if (!this.socialHandlesGroupReplies) {
+          const h = G.readSized(b, 8);
+          this.sys(`${h?.text ?? 'The player'} declined your invitation.`, at);
+        }
+        break;
+      }
       case 0x8086: { const c = G.parseCrew(b); if (c) this.crew = c; break; }
       case 0x8154: { const p = G.parseWhereAmI(b); if (p) this.serverPos = { pos: p, at }; break; }
       case 0x80d7: case 0x80de: case 0x80df: case 0x80db: {

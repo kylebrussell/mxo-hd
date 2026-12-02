@@ -28,20 +28,136 @@ export type GroupType = 1 | 2 | 3;
 export const GROUP_NAME: Record<number, string> = { 1: 'faction', 2: 'crew', 3: 'team' };
 
 /**
- * Result codes (SocialPackets 36-56): the client shows 0x0d0000NN as its LTTRGS_ entry NN-1; these are the meanings
+ * Result codes (SocialPackets 36-72): the client shows 0x0d0000NN as its LTTRGS_ entry NN-1; these are the meanings
  * the server's handlers give them.
  */
 export const GROUP_RESULT: Record<number, string> = {
   0: 'ok',
   0x0d00000a: 'declined the faction invitation', 0x0d00000b: 'not found', 0x0d00000c: 'a request is already in progress',
   0x0d00000d: 'is already in a faction', 0x0d00000e: 'invalid character name', 0x0d00000f: 'only the captain of a crew without a faction can found one',
-  0x0d000010: 'must be a crew captain', 0x0d000011: 'that faction name is not valid', 0x0d000014: 'not authorized',
-  0x0d000015: 'illegal rank', 0x0d00001d: 'the crew is full', 0x0d00001e: 'declined the crew invitation',
+  0x0d000010: 'must be a crew captain of the same alignment', 0x0d000011: 'that faction name is not valid',
+  0x0d000013: 'is in combat and can not be invited now', 0x0d000014: 'not authorized',
+  0x0d000015: 'illegal rank configuration', 0x0d00001d: 'the crew is full', 0x0d00001e: 'declined the crew invitation',
   0x0d00001f: 'a request is already in progress', 0x0d000020: 'is already in a crew', 0x0d000021: 'invalid name',
-  0x0d000022: 'that crew name is not valid', 0x0d00002d: 'the team is full', 0x0d00002e: 'declined the team invitation',
+  0x0d000022: 'that crew name is not valid', 0x0d000028: 'does not have enough reputation in that organization',
+  0x0d00002d: 'the team is full', 0x0d00002e: 'declined the team invitation',
   0x0d00002f: 'a request is already in progress', 0x0d000030: 'is already on a team', 0x0d000031: 'invalid character name',
-  0x0d000039: 'only the team leader can do that',
+  0x0d000038: 'cannot be invited to the team', 0x0d000039: 'only the team leader can do that', 0x0d00003f: 'cannot invite a hostile player',
+  0x0d000046: 'the selected organization does not exist',
+  0x1800000b: 'you do not have enough reputation with that organization',
 };
+
+/** Stock client.dll 7.6005 stringtable IDs for Crew / Faction / Team notices and refusal dialogs. */
+export const SOCIAL_STR = {
+  crewJoined: 0x02000119,
+  crewLeft: 0x02000118,
+  crewCleared: 0xb2000053,
+  factionCleared: 0xb2000054,
+  teamDisbanded: 0xb2000055,
+  teamBooted: 0x80000077,
+  factionCrewJoined: 0x0200011c,
+  factionBusy: 0x5a000016,
+  factionAlreadyMember: 0x5a000018,
+  factionInCombat: 0x5a000019,
+  factionInvalidMember: 0x5a00001c,
+  crewInviteTargetLowRep: 0xc60027a4,
+  crewCreateTargetLowRep: 0xc60027a5,
+  crewCreateFounderLowRep: 0x2e000072,
+  crewFull: 0x2e000073,
+  crewCreateInvalidOrg: 0x2e000077,
+} as const;
+
+const SOCIAL_FALLBACK: Record<number, string> = {
+  [SOCIAL_STR.crewJoined]: '%s has joined the crew.',
+  [SOCIAL_STR.crewLeft]: '%s has left the crew.',
+  [SOCIAL_STR.crewCleared]: 'You are no longer a member of the crew!',
+  [SOCIAL_STR.factionCleared]: 'You are no longer a member of the faction!',
+  [SOCIAL_STR.teamDisbanded]: 'Your mission team has been disbanded!',
+  [SOCIAL_STR.teamBooted]: 'You have been booted from your team.',
+  [SOCIAL_STR.factionCrewJoined]: '%s has joined the faction.',
+  [SOCIAL_STR.factionBusy]: '%s is currently considering another faction invitation.',
+  [SOCIAL_STR.factionAlreadyMember]: '%s is already a member of a faction.',
+  [SOCIAL_STR.factionInCombat]: '%s is in combat and can not be invited now.',
+  [SOCIAL_STR.factionInvalidMember]: 'You cannot invite %s to your faction. You may only invite captains of crews with the same alignment as your faction.',
+  [SOCIAL_STR.crewInviteTargetLowRep]: '%s does not have enough reputation in your organization to join your crew.',
+  [SOCIAL_STR.crewCreateTargetLowRep]: 'Your target does not have enough reputation to join a crew in that organization.',
+  [SOCIAL_STR.crewCreateFounderLowRep]: 'You do not have enough reputation with that organization to create a crew.',
+  [SOCIAL_STR.crewFull]: 'Your crew is full.',
+  [SOCIAL_STR.crewCreateInvalidOrg]: 'The selected organization does not exist.',
+};
+
+function fmtStr(template: string, arg?: string): string {
+  if (!arg) return template;
+  return template.replace(/%(?:1)?s/i, arg);
+}
+
+/** Resolves a stock client.dll stringtable ID with an English fallback and optional %s substitution. */
+export function socialText(id: number, str?: (id: number) => string | undefined, arg?: string): string {
+  const raw = str?.(id) ?? SOCIAL_FALLBACK[id] ?? '';
+  return fmtStr(raw, arg);
+}
+
+/**
+ * Formats a stock refusal message matching client.dll 7.6005:
+ *  - FactionManager::GetInviteError (0x621b63c0) for 6f 01
+ *  - CrewManager::OnInviteAnswer (0x621a3ad0) for 6f 02 and OnCrewCreated (0x621a96e8) for 80 85
+ *  - FactionManager::OnRankRefused (0x621ba610) for 80 81
+ *  - MissionTeam invite refusals for 6f 03
+ */
+export function groupRefusalText(
+  type: number,
+  status: number,
+  handle = '',
+  str?: (id: number) => string | undefined,
+  context: 'invite' | 'create' | 'rank' | 'remove' = 'invite',
+): string {
+  const who = handle || 'That player';
+  if (context === 'rank') {
+    if (status === 0x0d000015) return 'That rank change would create an illegal rank configuration.';
+    if (status === 0x0d000014) return 'You are not authorized to change that crew\'s rank.';
+    if (status === 0x0d00000b || status === 0x0d000010) return 'That crew could not be found in your faction.';
+    return `Rank change refused (${GROUP_RESULT[status] ?? '0x' + status.toString(16)}).`;
+  }
+  if (context === 'remove') return 'Failed to remove that crew from the faction.';
+  if (context === 'create' && type === GROUP.crew) {
+    if (status === 0x0d000028) return socialText(SOCIAL_STR.crewCreateTargetLowRep, str);
+    if (status === 0x1800000b) return socialText(SOCIAL_STR.crewCreateFounderLowRep, str);
+    if (status === 0x0d000046) return socialText(SOCIAL_STR.crewCreateInvalidOrg, str);
+    if (status === 0x0d00001e) return `${who} declined your crew creation invitation.`;
+    if (status === 0x0d00001f) return 'A crew creation or invitation request is already in progress.';
+    if (status === 0x0d000020) return 'Either you or your target is already a member of a crew.';
+    if (status === 0x0d000021 || status === 0x0d000022) return 'That crew name or character name is not valid.';
+    return `The crew could not be created: ${GROUP_RESULT[status] ?? '0x' + status.toString(16)}.`;
+  }
+  if (type === GROUP.faction) {
+    if (status === 0x0d00000c) return socialText(SOCIAL_STR.factionBusy, str, who);
+    if (status === 0x0d00000d) return socialText(SOCIAL_STR.factionAlreadyMember, str, who);
+    if (status === 0x0d000013) return socialText(SOCIAL_STR.factionInCombat, str, who);
+    if (status === 0x0d000010) return socialText(SOCIAL_STR.factionInvalidMember, str, who);
+    if (status === 0x0d00000a) return `${who} declined your faction invitation.`;
+    if (status === 0x0d000014) return 'Only the faction leader can invite crews to the faction.';
+    if (status === 0x0d00000e || status === 0x0d00000b) return `No player named ${who} could be found.`;
+  }
+  if (type === GROUP.crew) {
+    if (status === 0x0d000028) return socialText(SOCIAL_STR.crewInviteTargetLowRep, str, who);
+    if (status === 0x0d00001d) return socialText(SOCIAL_STR.crewFull, str);
+    if (status === 0x0d00001e) return `${who} declined your crew invitation.`;
+    if (status === 0x0d00001f) return `${who} is already considering another invitation.`;
+    if (status === 0x0d000020) return `${who} is already a member of a crew.`;
+    if (status === 0x0d000021) return `No player named ${who} could be found.`;
+  }
+  if (type === GROUP.team) {
+    if (status === 0x0d00002d) return 'Your mission team is full.';
+    if (status === 0x0d00002e) return `${who} declined your mission team invitation.`;
+    if (status === 0x0d00002f) return `${who} is currently busy or considering another invitation.`;
+    if (status === 0x0d000030) return `${who} is already on a mission team.`;
+    if (status === 0x0d000031) return `No player named ${who} could be found.`;
+    if (status === 0x0d000038) return `${who} cannot be invited to your mission team.`;
+    if (status === 0x0d000039) return 'Only the mission team leader can do that.';
+    if (status === 0x0d00003f) return 'You cannot invite a hostile player to your mission team.';
+  }
+  return `${GROUP_NAME[type] ?? 'group'}: ${handle ? handle + ' — ' : ''}${GROUP_RESULT[status] ?? 'refused (0x' + status.toString(16) + ')'}.`;
+}
 
 // ---------------------------------------------------------------- client → server
 
@@ -259,14 +375,38 @@ export function parseFaction(rec: Uint8Array): FactionRecord | null {
   }
   return null;
 }
+/** Server 7d incremental crew added to faction (SocialPackets.FactionCrewAdded, 82 bytes): `7d <crewId u32> <name 39> <master u32> <handle 32> <online u8> <rank u8>`. */
+export function parseFactionCrewAdded(rec: Uint8Array): { crewId: number; name: string; master: number; masterHandle: string; online: boolean; rank: number } | null {
+  if (rec[0] !== 0x7d || rec.length < 82) return null;
+  const v = dv(rec);
+  return { crewId: v.getUint32(1, true), name: fixed(rec, 5, 39), master: v.getUint32(44, true), masterHandle: fixed(rec, 48, 32), online: rec[80] === 1, rank: rec[81] };
+}
+/** Server 7e faction crew captain changed (SocialPackets.FactionCrewCaptain, 42 bytes): `7e <crewId u32> <captainCharId u32> <handle 32> <online u8>`. */
+export function parseFactionCrewCaptain(rec: Uint8Array): { crewId: number; master: number; masterHandle: string; online: boolean } | null {
+  if (rec[0] !== 0x7e || rec.length < 42) return null;
+  const v = dv(rec);
+  return { crewId: v.getUint32(1, true), master: v.getUint32(5, true), masterHandle: fixed(rec, 9, 32), online: rec[41] === 1 };
+}
+/** Server 7b faction create error (FCPackets.BuildFactionCreateError): `7b <name off u16=7> <status u32> <sized name>`. */
+export function parseFactionCreateError(rec: Uint8Array): { status: number; name: string } | null {
+  if (rec[0] !== 0x7b || rec.length < 7) return null;
+  const v = dv(rec);
+  return { status: v.getUint32(3, true), name: readSized(rec, v.getUint16(1, true))?.text ?? '' };
+}
 /** Server 7f faction rank: `7f <crew id u32> <rank u8>`. */
 export const parseFactionRank = (rec: Uint8Array) => (rec[0] === 0x7f && rec.length >= 6 ? { crewId: dv(rec).getUint32(1, true), rank: rec[5] } : null);
 /** Server 76 group member online/offline (SocialPackets.GroupMemberOnline, client.dll 0x621368dc / 0x621c09f0): `76 <type u8> <memberId u32> <online u8>`. */
 export const parseGroupMemberOnline = (rec: Uint8Array) => (rec[0] === 0x76 && rec.length >= 7 ? { type: rec[1], memberId: dv(rec).getUint32(2, true), online: rec[6] !== 0 } : null);
 /** Server 73 crew removed from the faction / 74 refused: `73 <crew id u32>`, `74 <crew id u32> <status u32>`. */
 export const parseCrewRemoved = (rec: Uint8Array) => (rec[0] === 0x73 && rec.length >= 5 ? dv(rec).getUint32(1, true) : null);
+export const parseFactionRemoveFailed = (rec: Uint8Array) => (rec[0] === 0x74 && rec.length >= 9 ? { crewId: dv(rec).getUint32(1, true), status: dv(rec).getUint32(5, true) } : null);
 /** Server 80 81 rank refused: `80 81 <crew id u32> <promote u8> <status u32>`. */
-export const parseRankRefused = (rec: Uint8Array) => (rec[0] === 0x80 && rec[1] === 0x81 && rec.length >= 11 ? { crewId: dv(rec).getUint32(2, true), status: dv(rec).getUint32(7, true) } : null);
+export const parseRankRefused = (rec: Uint8Array) => (rec[0] === 0x80 && rec[1] === 0x81 && rec.length >= 11 ? { crewId: dv(rec).getUint32(2, true), promote: rec[6] !== 0, status: dv(rec).getUint32(7, true) } : null);
+/** Server 80 f5 faction name reply (FCPackets.BuildFactionNamePacket): `80 f5 <faction id u32> <name 42+1>`. */
+export function parseFactionName(rec: Uint8Array): { factionId: number; name: string } | null {
+  if (rec[0] !== 0x80 || rec[1] !== 0xf5 || rec.length < 7) return null;
+  return { factionId: dv(rec).getUint32(2, true), name: fixed(rec, 6, Math.min(43, rec.length - 6)) };
+}
 
 /**
  * Server 80 e1 ignore-add answer and login entries / 80 e3 remove answer (IgnoreListHandler 146-189):

@@ -259,7 +259,7 @@ const net = {
   release: null as null | { ms: number; tries: number },
 };
 const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] as MemorySnapshot[], trace: null as unknown, traces: [] as unknown[], renderWorker: null as unknown, gpuProbe: null as unknown };
-(window as any).mxoPlay = { state, cam, plates, get renderer() { return renderer; }, get streaming() { return streaming; }, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, get elevatorUi() { return elevatorUi; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
+(window as any).mxoPlay = { state, cam, plates, get framePlates() { return framePlates; }, get renderer() { return renderer; }, get streaming() { return streaming; }, get client() { return client; }, get avatars() { return avatars; }, get objects() { return objects; }, useDoor, indoorCheck: runIndoorCheck, get occlusion() { return occlusion; }, get combat() { return combat; }, fight, get session() { return session; }, get select() { return select; }, get panel() { return panel; }, get elevatorUi() { return elevatorUi; }, actions: { use: () => useDoor(), travel: () => travelFromNearestBooth(), jackOut: () => jackOut(), logout: () => logout() }, memory: () => memNote('now'), startLeakTrace, leakTrace, hardlinesOf, travelE2e, jackoutE2e, elevatorCheck, respawnCheck, hardlineTrip, snap, setPlateOcclusion: (v: boolean) => { occludePlates = v; }, walkTo, askServer, saveAndCheck, e2e, navCheck, navSamples, npcCheck, avatarCheck, perf, tick, setThirdPerson: (v: boolean) => { thirdPerson = v; }, get input() { return input; }, get pad() { return pad; }, get focusRing() { return focusRing; }, get touch() { return touch; }, get keyPanel() { return keyPanel; }, padE2e: () => runPadE2e(), throws: () => throwsRun(), openers: () => openers(), get fly() { return fly; }, get thirdPerson() { return thirdPerson; },
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
 
@@ -2305,15 +2305,21 @@ function drawEntities(now: number, dt: number) {
     // Nameplates sit just above the head: Plate positions are lifted by plates.lift, so subtract it here.
     const top = avatars.headTop(e.view);
     if (e.kind !== 'object' || e.name) {
-      const teamId = hudState?.self.teamId || hudState?.team?.teamId;
-      const factionId = hudState?.self.factionId;
-      const mate = e.kind === 'player' && (!!teamId && teamId === attrUint(e.attrs.MissionTeamID)
-        || !!factionId && factionId === attrUint(e.attrs.FactionID));
+      const teamId = hudState?.self.teamId || hudState?.team?.teamId || 0;
+      const crewId = hudState?.self.crewId || social?.model.crew?.crewId || 0;
+      const factionId = hudState?.self.factionId || social?.model.faction?.factionId || 0;
+      const remoteTeamId = attrUint(e.attrs.MissionTeamID) ?? 0;
+      const remoteCrewId = attrUint(e.attrs.CrewID) ?? 0;
+      const remoteFactionId = attrUint(e.attrs.FactionID) ?? 0;
+      const mate = e.kind === 'player' && ((!!crewId && crewId === remoteCrewId)
+        || (!!teamId && teamId === remoteTeamId)
+        || (!!factionId && factionId === remoteFactionId));
       const relation = opponent === e.view || !!attrUint(e.attrs.IsEnemy) ? 'hostile'
         : mate || !!attrUint(e.attrs.IsFriendly) ? 'friendly' : 'neutral';
       const level = attrUint(e.attrs.Level);
+      const tag = e.kind === 'player' && remoteFactionId ? social?.factionTag(remoteFactionId) : null;
       const p = platePool.take(e.view);
-      p.text = label(e); p.kind = e.kind; p.relation = relation;
+      p.text = tag ? `${label(e)} <${tag}>` : label(e); p.kind = e.kind; p.relation = relation;
       p.pos[0] = pos[0]; p.pos[1] = top !== null ? top + PLATE_GAP - plates.lift : pos[1]; p.pos[2] = pos[2];
       p.levelDifference = level !== undefined && hudState?.self.level ? level - hudState.self.level : undefined;
       p.health = attrUint(e.attrs.Health); p.maxHealth = attrUint(e.attrs.MaxHealth);

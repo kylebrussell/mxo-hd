@@ -132,12 +132,16 @@ public sealed class DevServer : IDisposable
         foreach (var s in Seeds)
         {
             int userId = Seeds.First(x => x.User == s.User).Id;
+            // WebRunner & WebScout start Zion-aligned with repZion=100 (stock crew threshold >= 16); WebWatcher stays
+            // repZion=0 so live crew-reputation refusal tests (0x0d000028) can target WebWatcher directly.
+            int alignment = s.Handle == "WebWatcher" ? 0 : 1;
+            int repZion = s.Handle == "WebWatcher" ? 0 : 100;
             sql += FormattableString.Invariant($@"
 INSERT INTO characters (charId, userId, worldId, status, handle, firstName, lastName, background, x, y, z, rotation,
-    healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash,
+    healthC, healthM, innerStrC, innerStrM, level, profession, alignment, pvpflag, conquest_points, exp, cash, repZion,
     district, districtId, factionId, crewId, is_deleted, is_online, created)
   VALUES ({s.Id}, {userId}, 1, 0, '{s.Handle}', 'Web', 'Client', '', {s.X}, {s.Y}, {s.Z}, 0,
-    500, 500, 200, 200, 10, 2, 0, 0, 0, {Level10Experience}, 1000, 'slums', 1, 0, 0, 0, 0, NOW());
+    500, 500, 200, 200, 10, 2, {alignment}, 0, 0, {Level10Experience}, 1000, {repZion}, 'slums', 1, 0, 0, 0, 0, NOW());
 CREATE TEMPORARY TABLE rsi_copy AS SELECT * FROM rsivalues WHERE charid = {TemplateCharacter};
 UPDATE rsi_copy SET charid = {s.Id};
 INSERT INTO rsivalues SELECT * FROM rsi_copy;

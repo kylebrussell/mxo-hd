@@ -71,8 +71,9 @@ export function mountSocial(o: SocialOptions) {
   if (!cssDone && typeof document !== 'undefined') { const s = document.createElement('style'); s.textContent = S8_CSS + TEAM_FIND_CSS; document.head.append(s); cssDone = true; }
   const state = hud.state, data = hud.data;
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
-  const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }));
-  const offs: (() => void)[] = [];
+  const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }), (id) => data.str(id));
+  state.socialHandlesGroupReplies = true;
+  const offs: (() => void)[] = [() => { state.socialHandlesGroupReplies = false; }];
 
   // ---- windows over the client's layouts
   let own: UiaCtx | null = null;
@@ -210,12 +211,34 @@ export function mountSocial(o: SocialOptions) {
 
   // ---- model → windows and chat
   let notices = model.notices.length;
+  let seenDialogs = model.dialogs.length;
   let seenCrewStatuses = model.crewStatuses.length;
   let seenRequests = model.emoteRequests.length;
+  /** Open/shown stock OK refusal dialogs (6f, 80 85, 80 81, 74, 7b), for inspection and e2e checks. */
+  const refusalDialogs: { at: number; kind: 'crew' | 'faction' | 'team'; title: string; text: string; status: number; win?: Win; dismissed?: boolean }[] = [];
+  const requestedFactionNames = new Set<number>();
+  /** Live faction tag for a remote player's FactionID: returns cached name or requests it via 80 f4 -> 80 f5. */
+  function factionTag(factionId: number): string | null {
+    if (!factionId) return null;
+    if (model.faction?.factionId === factionId && model.faction.name) return model.faction.name;
+    const cached = model.factionNames.get(factionId);
+    if (cached !== undefined) return cached || null;
+    if (!requestedFactionNames.has(factionId) && client.open) {
+      requestedFactionNames.add(factionId);
+      rpc(S.factionNameRequest(factionId));
+    }
+    return null;
+  }
   const sync = () => {
     // The ignore list for the HUD (Buddy List > Ignore, and core.send.tell's local block).
     if (state.ignored.size !== model.ignored.size || [...model.ignored.keys()].some((k) => !state.ignored.has(k))) state.ignored = new Map(model.ignored);
     for (; notices < model.notices.length; notices++) state.sys(model.notices[notices].text, model.notices[notices].at);
+    for (; seenDialogs < model.dialogs.length; seenDialogs++) {
+      const d = model.dialogs[seenDialogs];
+      const rec: (typeof refusalDialogs)[number] = { ...d };
+      refusalDialogs.push(rec);
+      void confirmBox(host, d.title, d.text, true, { onOpen: (w) => { rec.win = w; } }).then(() => { rec.dismissed = true; });
+    }
     // [parity] CrewStatusChangeNotifications (client.dll 0x621a9d10): 0x76 crew online/offline chat notices.
     for (; seenCrewStatuses < model.crewStatuses.length; seenCrewStatuses++) {
       const ev = model.crewStatuses[seenCrewStatuses];
@@ -249,6 +272,7 @@ export function mountSocial(o: SocialOptions) {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.
     for (const w of [vendor, trade, compile]) { w.win?.show(false); w.win = null; }
     for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); w.win = null; w.create = null; }
+    crew.closeMenu(); crew.menu = null;
     team.win?.show(false); team.win = null; teamFind.reset(); factionPanels.reset();
     sync();
   }));
@@ -320,7 +344,7 @@ export function mountSocial(o: SocialOptions) {
     model, vendor, trade, compile, crew, faction, team, invites, emoteWin, player, commands: cmd, teamFind,
     /** [tests only] Opens a vendor by id (80 c8 <id> 02 00) without walking to it; players use E on a drawn vendor. */
     talkToVendor(staticId: number) { rpc(useVendorRecord(staticId)); },
-    emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor, duelDialogs,
+    emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor, duelDialogs, refusalDialogs, factionTag,
     /** [parity] AFK state & idle helpers (client.dll AFK_Auto_cancel / AFK_Auto_On / cl_idleAFKTime). */
     afk, setAfk, recordActivity, checkIdle,
     setIdleAfkMs(ms: number) { idleAfkMs = ms; },
@@ -330,6 +354,7 @@ export function mountSocial(o: SocialOptions) {
       for (const f of offs) f();
       for (const w of [vendor, trade, compile]) w.win?.show(false);
       for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); }
+      crew.closeMenu();
       team.win?.show(false); teamFind.reset(); factionPanels.reset(); emoteWin.toggle(false);
       model.destroy();
     },
