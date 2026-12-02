@@ -26,6 +26,8 @@ public sealed record CharacterSeed(string Handle)
     /// <summary>OrganizationID (the alignment column): 0 none, 1 Zion, 2 Machines, 3 Merovingian.</summary>
     public int Organization { get; init; }
     public int MerovingianReputation { get; init; }
+    public int ZionReputation { get; init; }
+    public int MachineReputation { get; init; }
 
     /// <summary>Bag or worn items: slot, goid, and a stack count where it matters.</summary>
     public IReadOnlyList<(int Slot, uint Goid, int Count)> Items { get; init; } = Array.Empty<(int, uint, int)>();
@@ -137,6 +139,10 @@ INSERT INTO char_abilities (char_id, slot, ability_id, level, is_loaded, ability
         }
         if(seed.MerovingianReputation!=0)
             sql += $"UPDATE characters SET repMero={seed.MerovingianReputation} WHERE charId={id};\n";
+        if(seed.ZionReputation!=0)
+            sql += $"UPDATE characters SET repZion={seed.ZionReputation} WHERE charId={id};\n";
+        if(seed.MachineReputation!=0)
+            sql += $"UPDATE characters SET repMachine={seed.MachineReputation} WHERE charId={id};\n";
         if (seed.CompletedMissions != null)
         {
             if (seed.CompletedMissions.Any(id=>id<=0)) throw new ArgumentException("Invalid prior mission receipt");

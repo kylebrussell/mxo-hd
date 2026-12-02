@@ -135,16 +135,16 @@ public static partial class Scenarios
         var leader = await context.AddPlayerAsync(new CharacterSeed("GrpLifeCsr")
         {
             X = GroupInviteLifeOwnerX, Y = GroupInviteLifeY, Z = GroupInviteLifeZ,
-            CrewId = GroupInviteLifeOwnerCrewId, FactionId = GroupInviteLifeFactionId, Info = 500
+            CrewId = GroupInviteLifeOwnerCrewId, FactionId = GroupInviteLifeFactionId, Info = 500, ZionReputation = 100
         });
         var friend = await context.AddPlayerAsync(new CharacterSeed("QAFriend")
         {
-            X = GroupInviteLifeFriendX, Y = GroupInviteLifeY, Z = GroupInviteLifeZ, Info = 500
+            X = GroupInviteLifeFriendX, Y = GroupInviteLifeY, Z = GroupInviteLifeZ, Info = 500, ZionReputation = 100
         });
         var peer = await context.AddPlayerAsync(new CharacterSeed("QAOther")
         {
             X = GroupInviteLifePeerX, Y = GroupInviteLifeY, Z = GroupInviteLifePeerZ,
-            CrewId = GroupInviteLifePeerCrewId, Info = 500
+            CrewId = GroupInviteLifePeerCrewId, Info = 500, ZionReputation = 100
         });
         await db.ExecuteAsync($"""
             INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at)

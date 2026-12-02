@@ -18,14 +18,16 @@ public static partial class Scenarios
                 X = CrewFoundingRosterOwnerX,
                 Y = CrewFoundingRosterY,
                 Z = CrewFoundingRosterZ,
-                Info = 500
+                Info = 500,
+                ZionReputation = 100
             },
             new CharacterSeed("QAFriend")
             {
                 X = CrewFoundingRosterFriendX,
                 Y = CrewFoundingRosterY,
                 Z = CrewFoundingRosterZ,
-                Info = 500
+                Info = 500,
+                ZionReputation = 100
             });
         await context.Database.ExecuteAsync(
             $"UPDATE characters SET repZion=100,crewId=0,factionId=0 WHERE charId IN ({players[0].CharId},{players[1].CharId});");

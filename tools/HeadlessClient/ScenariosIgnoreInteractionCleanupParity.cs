@@ -80,11 +80,11 @@ public static partial class Scenarios
         var players = await context.AddPlayersInWorldAsync(
             new CharacterSeed("IgnCleanCsr")
             {
-                X = IgnoreCleanOwnerX, Y = IgnoreCleanY, Z = IgnoreCleanZ, Info = 500
+                X = IgnoreCleanOwnerX, Y = IgnoreCleanY, Z = IgnoreCleanZ, Info = 500, ZionReputation = 100
             },
             new CharacterSeed("QAFriend")
             {
-                X = IgnoreCleanFriendX, Y = IgnoreCleanY, Z = IgnoreCleanZ, Info = 500
+                X = IgnoreCleanFriendX, Y = IgnoreCleanY, Z = IgnoreCleanZ, Info = 500, ZionReputation = 100
             });
         await context.Database.ExecuteAsync($"""
             CREATE TABLE IF NOT EXISTS ignorelist (

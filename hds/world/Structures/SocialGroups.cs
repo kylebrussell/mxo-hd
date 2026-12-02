@@ -175,6 +175,15 @@ namespace hds.world.Structures
         /// <summary>Stock MxO mission team roster limit.</summary>
         public const int MaxTeamMembers = 8;
 
+        /// <summary>Stock MxO crew roster limit (client.dll ViewCrew 0x6208ea3d and world menu 0x62633be3: cmp eax, 0Ch).</summary>
+        public const int MaxCrewMembers = 12;
+
+        /// <summary>Minimum standing required with a crew's organization to create or join it (client.dll ViewCrewCreation 0x62090204 / 0x62090535: cmp rep, 10h).</summary>
+        public const int MinCrewOrgReputation = 16;
+
+        /// <summary>Valid organization ids selectable in ViewCrewCreation (client.dll 0x62090264..0x62090295: 1..7).</summary>
+        public static bool IsValidCrewOrg(byte org) => org >= 1 && org <= 7;
+
         private readonly object sync = new object();
         private readonly Dictionary<UInt32, LiveTeam> teams = new Dictionary<UInt32, LiveTeam>();
         private readonly Dictionary<string, PendingInvite> invites = new Dictionary<string, PendingInvite>(StringComparer.OrdinalIgnoreCase);

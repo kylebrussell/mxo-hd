@@ -1,4 +1,5 @@
 using System;
+using hds.world.Structures;
 using MySqlConnector;
 
 namespace hds.databases
@@ -47,6 +48,9 @@ namespace hds.databases
             // SocialBot's membership is held in memory. It has no character or roster row to write.
             if (!inviteeIsBot)
             {
+                command.CommandText = "SELECT COUNT(*) FROM crew_members WHERE crew_id=@crew FOR UPDATE";
+                if (Convert.ToInt32(command.ExecuteScalar()) >= SocialGroups.MaxCrewMembers)
+                    return (0, SocialPackets.CrewFull);
                 command.CommandText = "SELECT charId FROM characters WHERE charId=@invitee " +
                     "AND crewId=0 AND factionId=0 AND is_deleted=0 FOR UPDATE";
                 if (command.ExecuteScalar() == null) return (0, SocialPackets.CrewCurrentMember);

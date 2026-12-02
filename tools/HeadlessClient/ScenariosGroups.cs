@@ -76,8 +76,10 @@ public static partial class Scenarios
     /// <summary>The crew creation window (80 84 / 80 85), then first mate (80 87), captain (75 02) and removal (72 02).</summary>
     private static async Task CrewCreateFirstMateCaptainAndRemove(ScenarioContext context)
     {
-        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(new CharacterSeed("Alice"), new CharacterSeed("Bob") { X = 17120 },
-            new CharacterSeed("Carol") { X = 17220 });
+        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("Alice") { ZionReputation = 100 },
+            new CharacterSeed("Bob") { X = 17120, ZionReputation = 100 },
+            new CharacterSeed("Carol") { X = 17220, ZionReputation = 100 });
         HeadlessPlayer alice = players[0], bob = players[1], carol = players[2];
 
         // A declined creation invite: "Crew could not be created.  Invitation was declined."

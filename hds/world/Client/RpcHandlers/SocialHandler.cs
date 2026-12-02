@@ -570,8 +570,20 @@ namespace hds
                                 "Only the crew captain or first mate can invite new members.", "BROADCAST"));
                             return;
                         }
+                        if (members.Count >= SocialGroups.MaxCrewMembers)
+                        {
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewFull, inviteeHandle));
+                            Notice(inviter, "Your crew is full.");
+                            return;
+                        }
                         pending.GroupName = crew.crewName;
                         org = NormalizeCrewOrg((byte) crew.org, inviter.playerInstance.OrganizationID.getValue()[0]);
+                        if (!HasCrewOrgReputation(invitee, org))
+                        {
+                            // client.dll 0x621a3aee -> 0xc60027a4: "%s does not have enough reputation in your organization to join your crew."
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewTargetInsufficientReputation, inviteeHandle));
+                            return;
+                        }
                     }
                     else
                     {
@@ -585,8 +597,14 @@ namespace hds
 
                         pending.GroupName = name;
                         org = NormalizeCrewOrg(inviter.playerInstance.OrganizationID.getValue()[0], 1);
+                        if (!HasCrewOrgReputation(invitee, org))
+                        {
+                            Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.CrewTargetInsufficientReputation, inviteeHandle));
+                            return;
+                        }
                     }
 
+                    pending.Org = org;
                     invitePacket = SocialPackets.CrewInvite(inviterHandle, pending.GroupName, org);
                     break;
                 }
@@ -861,7 +879,15 @@ namespace hds
                     return;
                 }
 
-                byte org = invite.FromCrewCreation ? invite.Org : inviter.playerInstance.OrganizationID.getValue()[0];
+                byte org = invite.FromCrewCreation ? invite.Org : NormalizeCrewOrg(inviter.playerInstance.OrganizationID.getValue()[0], 1);
+                uint repStatus = invite.FromCrewCreation
+                    ? ValidateCrewCreateOrgAndReputation(org, inviter, invitee)
+                    : (HasCrewOrgReputation(invitee, org) ? SocialPackets.ResultOk : SocialPackets.CrewTargetInsufficientReputation);
+                if (repStatus != SocialPackets.ResultOk)
+                {
+                    RefuseCrewInvitation(invitee, inviter, invite, repStatus, refused);
+                    return;
+                }
                 try
                 {
                     var result = db.FoundCrew(invite.InviterCharId, charId, inviteeIsBot, invite.GroupName, org);
@@ -948,6 +974,12 @@ namespace hds
             if (CrewIdOf(invitee) != 0 || (inviterIsBot && CrewIdOf(inviter) != crew))
             {
                 RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewRequestError, refused);
+                return null;
+            }
+
+            if (invite.Org != 0 && !HasCrewOrgReputation(invitee, invite.Org))
+            {
+                RefuseCrewInvitation(invitee, inviter, invite, SocialPackets.CrewTargetInsufficientReputation, refused);
                 return null;
             }
 
@@ -1960,6 +1992,36 @@ namespace hds
             return null;
         }
 
+        internal static bool HasCrewOrgReputation(WorldClient client, byte org)
+        {
+            if (client == null || SocialBot.IsBot(client))
+            {
+                return true;
+            }
+
+            return MissionContacts.Reputation(client, org) >= SocialGroups.MinCrewOrgReputation;
+        }
+
+        internal static uint ValidateCrewCreateOrgAndReputation(byte rawOrg, WorldClient founder, WorldClient invitee)
+        {
+            if (!SocialGroups.IsValidCrewOrg(rawOrg))
+            {
+                return SocialPackets.CrewCreateInvalidOrg;
+            }
+
+            if (!HasCrewOrgReputation(founder, rawOrg))
+            {
+                return SocialPackets.CrewCreateInsufficientReputation;
+            }
+
+            if (!HasCrewOrgReputation(invitee, rawOrg))
+            {
+                return SocialPackets.CrewTargetInsufficientReputation;
+            }
+
+            return SocialPackets.ResultOk;
+        }
+
         public static void ProcessCreateCrew(WorldClient client, byte[] rpcData)
         {
             if (rpcData == null || rpcData.Length < 5)
@@ -1980,7 +2042,10 @@ namespace hds
                 return;
             }
 
-            byte org = NormalizeCrewOrg(rpcData[4], client.playerInstance.OrganizationID.getValue()[0]);
+            byte rawOrg = rpcData[4];
+            byte org = SocialGroups.IsValidCrewOrg(rawOrg)
+                ? rawOrg
+                : NormalizeCrewOrg(rawOrg, client.playerInstance.OrganizationID.getValue()[0]);
             crewName = crewName.Trim();
             if (lifecycleRefusal != null)
             {
@@ -1997,6 +2062,10 @@ namespace hds
             if (CrewIdOf(client) != 0)
             {
                 status = SocialPackets.CrewCreateAlreadyMember;
+            }
+            else if (!SocialGroups.IsValidCrewOrg(rawOrg))
+            {
+                status = SocialPackets.CrewCreateInvalidOrg;
             }
             else if (crewName.Length == 0 || crewName.Length > 31 || db.CrewNameExists(crewName))
             {
@@ -2020,6 +2089,10 @@ namespace hds
             else if (CrewIdOf(other) != 0)
             {
                 status = SocialPackets.CrewCreateAlreadyMember;
+            }
+            else
+            {
+                status = ValidateCrewCreateOrgAndReputation(rawOrg, client, other);
             }
 
             if (status != SocialPackets.ResultOk)

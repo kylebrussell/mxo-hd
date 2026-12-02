@@ -29,11 +29,11 @@ public static partial class Scenarios
         await db.ExecuteAsync(CrewDisbandSeedSql(captain));
         var leader = await context.AddPlayerAsync(new CharacterSeed(captain)
         {
-            X = 17000, Y = 495, Z = 6400, CrewId = (int)CrewDisbandTarget, FactionId = (int)CrewDisbandFaction
+            X = 17000, Y = 495, Z = 6400, CrewId = (int)CrewDisbandTarget, FactionId = (int)CrewDisbandFaction, ZionReputation = 100
         });
         var member = await context.AddPlayerAsync(new CharacterSeed("QAFriend")
         {
-            X = 17120, Y = 495, Z = 6400, CrewId = (int)CrewDisbandTarget, FactionId = (int)CrewDisbandFaction, Info = 1000
+            X = 17120, Y = 495, Z = 6400, CrewId = (int)CrewDisbandTarget, FactionId = (int)CrewDisbandFaction, Info = 1000, ZionReputation = 100
         });
         await db.ExecuteAsync($"""
             INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at)
