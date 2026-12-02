@@ -1426,8 +1426,8 @@ namespace hds
                     List<WorldClient> members = OnlineWhere(c => FactionIdOf(c) == factionId);
                     foreach (WorldClient member in members)
                     {
-                        Send(member, SocialPackets.GroupDisbanded(type));
                         SetOwnGroupIds(member, 0, null, null);
+                        Send(member, SocialPackets.GroupDisbanded(type));
                     }
                     Output.WriteDebugLog($"[SOCIAL] {handle} disbanded faction {factionId}");
 
@@ -1919,12 +1919,12 @@ namespace hds
                 return;
             }
 
-            List<WorldClient> everyone = OnlineWhere(c => FactionIdOf(c) == factionId);
-            SendToAll(everyone, SocialPackets.FactionCrewRemoved(targetCrewId));
+            List<WorldClient> everyone = OnlineWhere(c => FactionIdOf(c) == factionId || CrewIdOf(c) == targetCrewId);
             foreach (WorldClient member in everyone.Where(c => CrewIdOf(c) == targetCrewId))
             {
                 SetOwnGroupIds(member, 0, null, null);
             }
+            SendToAll(everyone, SocialPackets.FactionCrewRemoved(targetCrewId));
 
             Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " removed crew " + targetCrewId + " from faction " + factionId);
         }

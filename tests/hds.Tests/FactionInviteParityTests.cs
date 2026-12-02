@@ -34,6 +34,11 @@ public class FactionInviteParityTests
                 case nameof(IWorldDBHandler.AdmitCrewToFaction):
                     AdmitCalls++;
                     return AdmitResult;
+                case nameof(IWorldDBHandler.LeaveFaction):
+                    return null;
+                case nameof(IWorldDBHandler.EjectCrewFromFaction):
+                case nameof(IWorldDBHandler.DisbandFaction):
+                    return true;
                 default:
                     return targetMethod?.ReturnType.IsValueType == true
                         ? Activator.CreateInstance(targetMethod.ReturnType)
@@ -273,6 +278,142 @@ public class FactionInviteParityTests
             {
                 foreach (string k in keys) WorldServer.Clients.Remove(k);
             }
+            Store.dbManager = previousDb;
+            Store.currentClient = previousClient;
+        }
+    }
+
+    private static List<byte[]> DrainObjects(WorldClient client)
+    {
+        var list = client.messageQueue.ObjectMessagesQueue.Cast<SequencedMessage>()
+            .Select(m => m.content)
+            .Where(b => b != null)
+            .ToList();
+        client.messageQueue.ObjectMessagesQueue.Clear();
+        return list;
+    }
+
+    private static ClientView AddCreatedView(WorldClient observer, WorldClient target)
+    {
+        ClientView view = observer.viewMan.addView(target.playerData.getEntityId(),
+            NumericalUtils.ByteArrayToUint16(target.playerInstance.GetGoid(), 1));
+        view.viewCreated = true;
+        return view;
+    }
+
+    private static string ExpectedOtherFactionViewHex(ushort viewId, uint factionId)
+    {
+        byte[] prefix = BitConverter.GetBytes(viewId);
+        byte[] value = BitConverter.GetBytes(factionId);
+        return Convert.ToHexString(prefix) + "02808040" + Convert.ToHexString(value);
+    }
+
+    [Fact]
+    public void FactionTransitions_BroadcastObserverFactionIdViewUpdatesOnJoinLeaveEjectAndDisband()
+    {
+        var previousClient = Store.currentClient;
+        var previousDb = Store.dbManager;
+        var previousWorld = Store.world;
+        WorldServer.Clients ??= new Dictionary<string, WorldClient>();
+
+        var (db, state) = CreateStubDb();
+        var zionCrew = new Crew { crewId = 9354, crewName = "QAZionCrew", characterMasterName = "FZionCap3", masterPlayerCharId = 98522, org = 1, factionId = 9351, factionRank = 5 };
+        state.Crews[9354] = zionCrew;
+        state.Factions[9351] = new Faction
+        {
+            factionId = 9351,
+            name = "QARecruitFaction",
+            masterPlayerHandle = "FLeader3",
+            alignment = 1,
+            crews = new List<Crew>
+            {
+                new Crew { crewId = 9352, crewName = "QALeadCrew", characterMasterName = "FLeader3", org = 1, factionId = 9351, factionRank = 1 },
+                zionCrew
+            }
+        };
+
+        var leader = MakeClient(98521, "FLeader3", 1, 9352, 9351);
+        var zionCap = MakeClient(98522, "FZionCap3", 1, 9354, 0);
+        var zionMember = MakeClient(98523, "FPlain3", 1, 9354, 0);
+        var bystander = MakeClient(98524, "FBystander3", 2, 9353, 0);
+
+        ClientView capViewOnLeader = AddCreatedView(leader, zionCap);
+        ClientView memberViewOnLeader = AddCreatedView(leader, zionMember);
+        ClientView leaderViewOnBystander = AddCreatedView(bystander, leader);
+        ClientView capViewOnBystander = AddCreatedView(bystander, zionCap);
+
+        var keys = new List<string>();
+        try
+        {
+            Store.dbManager = new DatabaseManager { WorldDbHandler = db };
+            Store.world = (WorldServer)RuntimeHelpers.GetUninitializedObject(typeof(WorldServer));
+            lock (WorldServer.Clients)
+            {
+                foreach (var c in new[] { leader, zionCap, zionMember, bystander })
+                {
+                    string key = $"test-fobs-{c.playerData.getCharID()}";
+                    WorldServer.Clients[key] = c;
+                    keys.Add(key);
+                }
+            }
+
+            // 1. Join: observers see FactionID = 9351 on both crew members.
+            SocialHandler.NotifyFactionCrewJoined(
+                zionCap, 9351, 9354, zionCrew,
+                new[] { zionCap, zionMember }, new[] { leader }, (_, _) => { });
+            var leaderJoinObjs = DrainObjects(leader).Select(Convert.ToHexString).ToList();
+            Assert.Contains(ExpectedOtherFactionViewHex(capViewOnLeader.ViewID, 9351), leaderJoinObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(memberViewOnLeader.ViewID, 9351), leaderJoinObjs);
+            DrainObjects(bystander);
+            DrainRpcs(leader);
+
+            // 2. Leave: observers see FactionID = 0 on both crew members.
+            Store.currentClient = zionCap;
+            byte[] leaveFaction = new byte[] { SocialPackets.GroupFaction };
+            new SocialHandler().ProcessLeaveGroup(ref leaveFaction);
+            var leaderLeaveObjs = DrainObjects(leader).Select(Convert.ToHexString).ToList();
+            Assert.Contains(ExpectedOtherFactionViewHex(capViewOnLeader.ViewID, 0), leaderLeaveObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(memberViewOnLeader.ViewID, 0), leaderLeaveObjs);
+            DrainObjects(bystander);
+            DrainRpcs(leader);
+
+            // 3. Re-join then kick/eject: observers see FactionID = 0 on both crew members.
+            SocialHandler.NotifyFactionCrewJoined(
+                zionCap, 9351, 9354, zionCrew,
+                new[] { zionCap, zionMember }, new[] { leader }, (_, _) => { });
+            DrainObjects(leader);
+            DrainObjects(bystander);
+            Store.currentClient = leader;
+            byte[] ejectCrew = BitConverter.GetBytes(9354u);
+            SocialHandler.ProcessFactionRemoveCrew(leader, ejectCrew);
+            var leaderEjectObjs = DrainObjects(leader).Select(Convert.ToHexString).ToList();
+            Assert.Contains(ExpectedOtherFactionViewHex(capViewOnLeader.ViewID, 0), leaderEjectObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(memberViewOnLeader.ViewID, 0), leaderEjectObjs);
+            DrainObjects(bystander);
+
+            // 4. Re-join then disband: observers see FactionID = 0 on leader and crew members.
+            SocialHandler.NotifyFactionCrewJoined(
+                zionCap, 9351, 9354, zionCrew,
+                new[] { zionCap, zionMember }, new[] { leader }, (_, _) => { });
+            DrainObjects(leader);
+            DrainObjects(bystander);
+            Store.currentClient = leader;
+            byte[] disbandFaction = new byte[] { SocialPackets.GroupFaction };
+            new SocialHandler().ProcessDisbandGroup(ref disbandFaction);
+            var leaderDisbandObjs = DrainObjects(leader).Select(Convert.ToHexString).ToList();
+            var bystanderDisbandObjs = DrainObjects(bystander).Select(Convert.ToHexString).ToList();
+            Assert.Contains(ExpectedOtherFactionViewHex(capViewOnLeader.ViewID, 0), leaderDisbandObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(memberViewOnLeader.ViewID, 0), leaderDisbandObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(leaderViewOnBystander.ViewID, 0), bystanderDisbandObjs);
+            Assert.Contains(ExpectedOtherFactionViewHex(capViewOnBystander.ViewID, 0), bystanderDisbandObjs);
+        }
+        finally
+        {
+            lock (WorldServer.Clients)
+            {
+                foreach (string k in keys) WorldServer.Clients.Remove(k);
+            }
+            Store.world = previousWorld;
             Store.dbManager = previousDb;
             Store.currentClient = previousClient;
         }

@@ -93,6 +93,13 @@ public static partial class Scenarios
             label, TimeSpan.FromSeconds(8));
     }
 
+    private static Task WaitForFreshViewUpdateAsync(HeadlessPlayer observer, int fromViewIndex, ushort viewId, string pattern, string label)
+    {
+        BytePattern parsed = BytePattern.Parse($"{viewId & 0xff:x2} {viewId >> 8:x2} {pattern}");
+        return observer.WaitUntilAsync(() => observer.World.ViewSnapshot().Skip(fromViewIndex).Any(parsed.Occurs),
+            label, TimeSpan.FromSeconds(8));
+    }
+
     public static async Task ProveFactionInviteParityAsync(
         HeadlessPlayer csr, HeadlessPlayer friend, HeadlessPlayer other, HeadlessPlayer far, ThrowawayDatabase db, bool resetCrewAfter = false)
     {
@@ -140,8 +147,11 @@ public static partial class Scenarios
             "QAZionCrew stays outside faction when org drifted to 2");
         await db.ExecuteAsync($"UPDATE crews SET org=1 WHERE id={FactionInviteZionCrewId}");
 
-        // 5. Re-invite eligible same-alignment QAFar -> accepts -> live 7d on CSR + 7c on QAFar & QAOther + DB committed.
+        // 5. Re-invite eligible same-alignment QAFar -> accepts -> live 7d on CSR + 7c on QAFar & QAOther + observer view FactionID updates on CSR + DB committed.
+        var farViewOnCsr = await csr.WaitForViewNamedAsync(far.Handle);
+        var otherViewOnCsr = await csr.WaitForViewNamedAsync(other.Handle);
         csrStart = csr.World.RpcSnapshot().Count;
+        int csrViewStart = csr.World.ViewSnapshot().Count;
         farStart = far.World.RpcSnapshot().Count;
         int otherStart = other.World.RpcSnapshot().Count;
         csr.SendRpc(BuildFactionInviteRpc(far.Handle));
@@ -152,6 +162,10 @@ public static partial class Scenarios
         await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(csrStart)
             .Any(r => r.Bytes.Length >= 5 && r.Bytes[0] == 0x7d && BitConverter.ToUInt32(r.Bytes, 1) == FactionInviteZionCrewId),
             "CSR receives 7d live crew-added for QAZionCrew", TimeSpan.FromSeconds(8));
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewOnCsr.ViewId, $"02 80 80 40 {Le(FactionInviteFactionId)}",
+            "CSR view of QAFar carries new FactionID on join");
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewOnCsr.ViewId, $"02 80 80 40 {Le(FactionInviteFactionId)}",
+            "CSR view of QAOther carries new FactionID on join");
         await far.WaitUntilAsync(() => far.World.RpcSnapshot().Skip(farStart)
             .Any(r => r.Bytes.Length >= 10 && r.Bytes[0] == 0x7c && BitConverter.ToUInt32(r.Bytes, 5) == FactionInviteFactionId),
             "QAFar receives 7c faction info", TimeSpan.FromSeconds(8));
@@ -166,17 +180,41 @@ public static partial class Scenarios
         csr.SendRpc(BuildFactionInviteRpc(far.Handle));
         await WaitForFactionInviteAnswerAsync(csr, csrStart, 0x0d00000du, "Already-in-faction captain refused with 0x0d00000d");
 
-        // Optional probe cleanup: leave QAZionCrew out of faction so native QA starts clean.
+        // Optional probe cleanup: leave QAZionCrew out of faction so native QA starts clean, and verify observer FactionID clears to 0.
         if (resetCrewAfter)
         {
             int leaveStart = csr.World.RpcSnapshot().Count;
+            csrViewStart = csr.World.ViewSnapshot().Count;
             far.SendRpc("71 01");
             await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(leaveStart)
                 .Any(r => r.Bytes.Length >= 5 && r.Bytes[0] == 0x73 && BitConverter.ToUInt32(r.Bytes, 1) == FactionInviteZionCrewId),
                 "Probe cleanup: QAZionCrew leaves faction", TimeSpan.FromSeconds(8));
+            await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+                "Probe cleanup: CSR view of QAFar clears FactionID");
+            await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+                "Probe cleanup: CSR view of QAOther clears FactionID");
             Check.Equal(0L, await db.LongAsync($"SELECT faction_id FROM crews WHERE id={FactionInviteZionCrewId}"),
                 "Probe cleanup left QAZionCrew unaffiliated");
         }
+    }
+
+    private static async Task RejoinZionCrewAsync(HeadlessPlayer csr, HeadlessPlayer far, ushort farViewId, ushort otherViewId)
+    {
+        int csrStart = csr.World.RpcSnapshot().Count;
+        int csrViewStart = csr.World.ViewSnapshot().Count;
+        int farStart = far.World.RpcSnapshot().Count;
+        csr.SendRpc(BuildFactionInviteRpc(far.Handle));
+        await far.WaitUntilAsync(() => far.World.RpcSnapshot().Skip(farStart)
+            .Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x6e && r.Bytes[1] == 1),
+            "QAFar receives 6e 01 faction invite for rejoin", TimeSpan.FromSeconds(8));
+        far.SendRpc(BuildFactionReplyRpc(0, csr.Handle));
+        await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(csrStart)
+            .Any(r => r.Bytes.Length >= 5 && r.Bytes[0] == 0x7d && BitConverter.ToUInt32(r.Bytes, 1) == FactionInviteZionCrewId),
+            "CSR receives 7d live crew-added on rejoin", TimeSpan.FromSeconds(8));
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewId, $"02 80 80 40 {Le(FactionInviteFactionId)}",
+            "CSR view of QAFar carries new FactionID on rejoin");
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewId, $"02 80 80 40 {Le(FactionInviteFactionId)}",
+            "CSR view of QAOther carries new FactionID on rejoin");
     }
 
     private static async Task FactionInviteParity(ScenarioContext context)
@@ -206,6 +244,55 @@ public static partial class Scenarios
                 ({FactionInviteZionCrewId},{players[3].CharId},1,0,NOW());
             """);
 
-        await ProveFactionInviteParityAsync(players[0], players[1], players[2], players[3], context.Database);
+        HeadlessPlayer csr = players[0], friend = players[1], other = players[2], far = players[3];
+        await ProveFactionInviteParityAsync(csr, friend, other, far, context.Database);
+
+        var farViewOnCsr = await csr.WaitForViewNamedAsync(far.Handle);
+        var otherViewOnCsr = await csr.WaitForViewNamedAsync(other.Handle);
+        var csrViewOnFriend = await friend.WaitForViewNamedAsync(csr.Handle);
+        var farViewOnFriend = await friend.WaitForViewNamedAsync(far.Handle);
+
+        // 7. Leave faction -> observers receive FactionID = 0 (02 80 80 40 00 00 00 00) for QAFar & QAOther.
+        int csrStart = csr.World.RpcSnapshot().Count;
+        int csrViewStart = csr.World.ViewSnapshot().Count;
+        far.SendRpc("71 01");
+        await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(csrStart)
+            .Any(r => r.Bytes.Length >= 5 && r.Bytes[0] == 0x73 && BitConverter.ToUInt32(r.Bytes, 1) == FactionInviteZionCrewId),
+            "CSR receives 73 when QAZionCrew leaves faction", TimeSpan.FromSeconds(8));
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAFar clears FactionID on leave");
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAOther clears FactionID on leave");
+
+        // 8. Re-join then kick/eject QAZionCrew -> observers receive FactionID = 0 for QAFar & QAOther.
+        await RejoinZionCrewAsync(csr, far, farViewOnCsr.ViewId, otherViewOnCsr.ViewId);
+        csrStart = csr.World.RpcSnapshot().Count;
+        csrViewStart = csr.World.ViewSnapshot().Count;
+        csr.SendRpc($"73 {Le(FactionInviteZionCrewId)}");
+        await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(csrStart)
+            .Any(r => r.Bytes.Length >= 5 && r.Bytes[0] == 0x73 && BitConverter.ToUInt32(r.Bytes, 1) == FactionInviteZionCrewId),
+            "CSR receives 73 when ejecting QAZionCrew", TimeSpan.FromSeconds(8));
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAFar clears FactionID on eject");
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAOther clears FactionID on eject");
+
+        // 9. Re-join then disband faction -> observers receive FactionID = 0 for all faction members.
+        await RejoinZionCrewAsync(csr, far, farViewOnCsr.ViewId, otherViewOnCsr.ViewId);
+        csrStart = csr.World.RpcSnapshot().Count;
+        csrViewStart = csr.World.ViewSnapshot().Count;
+        int friendViewStart = friend.World.ViewSnapshot().Count;
+        csr.SendRpc("77 01");
+        await csr.WaitUntilAsync(() => csr.World.RpcSnapshot().Skip(csrStart)
+            .Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x77 && r.Bytes[1] == 1),
+            "CSR receives 77 01 on faction disband", TimeSpan.FromSeconds(8));
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, farViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAFar clears FactionID on disband");
+        await WaitForFreshViewUpdateAsync(csr, csrViewStart, otherViewOnCsr.ViewId, "02 80 80 40 00 00 00 00",
+            "CSR view of QAOther clears FactionID on disband");
+        await WaitForFreshViewUpdateAsync(friend, friendViewStart, csrViewOnFriend.ViewId, "02 80 80 40 00 00 00 00",
+            "QAFriend view of CSR clears FactionID on disband");
+        await WaitForFreshViewUpdateAsync(friend, friendViewStart, farViewOnFriend.ViewId, "02 80 80 40 00 00 00 00",
+            "QAFriend view of QAFar clears FactionID on disband");
     }
 }
