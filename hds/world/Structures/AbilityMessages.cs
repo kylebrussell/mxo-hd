@@ -58,6 +58,11 @@ namespace hds
         public const UInt32 CantDisguiseNearEnemies = 0x7a00014a;  // ID_CLIENT_ABILITY_CANT_DISGUISE_NEAR_ENEMIES "You cannot assume a disguise while enemies are watching you."
         public const UInt32 CantInvisibleNearEnemies = 0x5e0000b0; // ID_CLIENT_ABILITY_CANT_INVISIBLE_NEAR_ENEMIES "You can not become Invisible near enemies."
         public const UInt32 ImpartInvisibilitySelfFail = 0xc6001e19; // ID_CLIENT_ABILITY_IMPART_INVIS_FAIL "You may not use Impart Invisibility on yourself."
+        public const UInt32 ImpartInvisibilityTargetInInterlock = 0xc6001e1a; // ID_CLIENT_ABILITY_FAIL_TARGET_IN_INTERLOCK "%1z can not be used on %3s while they are in interlock."
+        public const UInt32 ImpartInvisibilityAlreadyInvisible = 0xc60020c1;  // ID_CLIENT_ABILITY_IMPART_INVISIBILITY_STACK_CASTER "%3s is already invisible."
+        public const UInt32 ImpartInvisibilityCaster = 0xc60001a8;            // ID_CLIENT_ABILITY_IMPART_INVISIBILITY_CASTER "You turn %3s invisible!"
+        public const UInt32 ImpartInvisibilityTarget = 0xc60002bd;            // ID_CLIENT_ABILITY_IMPART_INVISIBILITY_TARGET "%2s's %1z turns you invisible!"
+        public const UInt32 SmokeBombMissingBelt = 0xc60027fc;                // ID_CLIENT_ABILITY_SMOKE_BOMB_MISSING_ITEM "You need an Invisibility Belt for %1z to trigger your invisibility."
         public const UInt32 SneakerRevealedCaster = 0x7a00012e;    // ID_CLIENT_ABILITY_REVEALER_SNEAKER_REVEALED "You have caught %3s sneaking!"
         public const UInt32 SneakerRevealedTarget = 0x5e00005f;    // ID_CLIENT_ABILITY_SNEAKER_SNEAKER_REVEALED "You have been detected by %2s!"
 
@@ -347,6 +352,30 @@ namespace hds
             if (sneaker?.messageQueue != null)
             {
                 sneaker.messageQueue.addRpcMessage(AboutAbility(SneakerRevealedTarget, false, 0, who, sneakerName, 0));
+            }
+        }
+
+        /// <summary>
+        /// Queues and flushes the stock <c>81 67</c> Impart Invisibility success lines from
+        /// <c>tempmods.py ImpartInvisibilityInit</c>: <c>0xc60001a8</c> ("You turn %3s invisible!") to the caster and
+        /// <c>0xc60002bd</c> ("%2s's %1z turns you invisible!") to the recipient, both naming ability <c>629</c>.
+        /// </summary>
+        public static void TellImpartInvisibility(WorldClient caster, WorldClient target)
+        {
+            if (caster == null || target == null) return;
+            string casterName = TimedEffects.PlayerName(caster);
+            string targetName = TimedEffects.PlayerName(target);
+            if (caster.messageQueue != null)
+            {
+                caster.messageQueue.addRpcMessage(AboutAbility(ImpartInvisibilityCaster, true,
+                    Stealth.InvisibilityImpartedAbility, casterName, targetName, 0));
+                caster.FlushQueue();
+            }
+            if (target.messageQueue != null)
+            {
+                target.messageQueue.addRpcMessage(AboutAbility(ImpartInvisibilityTarget, false,
+                    Stealth.InvisibilityImpartedAbility, casterName, targetName, 0));
+                target.FlushQueue();
             }
         }
 

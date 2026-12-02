@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using hds;
 using hds.shared;
+using hds.world.Structures;
 using NativeQa;
 using Xunit;
 
@@ -160,10 +161,16 @@ public class SneakAttackOpenerAdmissionTests
         WorldServer.Clients.Clear();
         WorldServer.Clients["c"] = caster;
         WorldServer.Clients["f"] = friend;
+        LiveTeam? team = null;
         try
         {
             Track(caster, friend, 5, 11);
             Assert.NotNull(Stealth.Refusal(caster, impart, 2, out _));
+            Assert.NotNull(Stealth.Refusal(caster, impart, 5, out uint nonTeam));
+            Assert.Equal(AbilityRefusals.NotGroupTarget, nonTeam);
+
+            team = SocialGroups.Instance.CreateTeam(110, "Caster");
+            SocialGroups.Instance.AddTeamMember(team.Id, 6111, "Friend");
             Assert.Null(Stealth.Refusal(caster, impart, 5, out _));
 
             friend.playerInstance.Position.setValue(Pos(21550, 1095, 16150 + 900));
@@ -190,6 +197,7 @@ public class SneakAttackOpenerAdmissionTests
         }
         finally
         {
+            if (team != null) SocialGroups.Instance.DisbandTeam(team.Id);
             WorldServer.Clients.Clear();
         }
     }
