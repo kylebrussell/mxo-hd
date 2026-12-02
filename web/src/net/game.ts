@@ -56,6 +56,8 @@ export interface ChatLine {
   stringId?: number;
   /** Chat-room lines (0x18): the room's name. */
   room?: string;
+  /** Raw sender address from 0x2e before stripping '+' network prefixes (e.g. SOE+MXO+Recursion+Handle vs AIM+User). */
+  rawFrom?: string;
 }
 
 const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'room', 0x20: 'emote' };
@@ -101,7 +103,7 @@ export function parseChatLine(rec: Uint8Array): ChatLine | null {
   if (!handle || !msg) return null;
   const from = handle.text.includes('+') ? handle.text.slice(handle.text.lastIndexOf('+') + 1) : handle.text;
   const room = roomOff >= 15 ? readSized(rec, roomOff) : null;
-  const line: ChatLine = { kind: 'player', type, channel: (type & 0x0f) === 8 ? 'room' : PLAYER_CHANNELS[type] ?? `0x${type.toString(16)}`, charId, from, text: msg.text };
+  const line: ChatLine = { kind: 'player', type, channel: (type & 0x0f) === 8 ? 'room' : PLAYER_CHANNELS[type] ?? `0x${type.toString(16)}`, charId, from, text: msg.text, rawFrom: handle.text };
   if (room) line.room = room.text.slice(room.text.lastIndexOf('+') + 1);
   return line;
 }

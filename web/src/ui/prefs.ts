@@ -7,6 +7,8 @@
  * `onUiScaleChange()` reports changes of it, of the window size and of the device pixel ratio.
  */
 
+import { cleanChatOptions, DEFAULT_CHAT_OPTIONS, type ChatOptions } from './parity/chat-options';
+
 /**
  * A window placed by the user: which screen point it keeps its distance to (a .uia SnapTo value, as the client saves
  * `<SnapTo loc="%i"/>` with each window's `<Rect>`) and its top-left in 800×600 design space relative to that.
@@ -35,6 +37,8 @@ export interface HudPrefs extends HudLayout {
   chatFont: number;
   /** [parity] Chat Options' "Panel" dropdown: the chat's active channel (area, team, crew, faction). */
   chatChannel: string;
+  /** [parity] Chat Options' eight option checks (client.dll 0x6206dc10). */
+  chatOptions: ChatOptions;
   profiles: LayoutProfile[];
 }
 
@@ -89,11 +93,12 @@ function sanitizeLayout(o: unknown): HudLayout {
 }
 
 export function sanitizePrefs(o: unknown): HudPrefs {
-  const p: HudPrefs = { ...DEFAULTS, ...sanitizeLayout(o), chatStreams: defaultStreams(), chatColors: {}, chatFont: 0, chatChannel: 'area', profiles: [] };
+  const p: HudPrefs = { ...DEFAULTS, ...sanitizeLayout(o), chatStreams: defaultStreams(), chatColors: {}, chatFont: 0, chatChannel: 'area', chatOptions: { ...DEFAULT_CHAT_OPTIONS }, profiles: [] };
   if (!record(o)) return p;
   if (record(o.chatColors)) for (const [k, v] of Object.entries(o.chatColors)) if (/^Text_[A-Za-z_]{1,60}$/.test(k) && typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) p.chatColors[k] = v.toLowerCase();
   if (o.chatFont === 0 || o.chatFont === 1 || o.chatFont === 2 || o.chatFont === 3) p.chatFont = o.chatFont;
   if (o.chatChannel === 'area' || o.chatChannel === 'team' || o.chatChannel === 'crew' || o.chatChannel === 'faction') p.chatChannel = o.chatChannel;
+  if (record(o.chatOptions)) p.chatOptions = cleanChatOptions(o.chatOptions);
   if (o.chatStreams && typeof o.chatStreams === 'object') {
     for (const st of CHAT_STREAMS) {
       const v = o.chatStreams[st.id];

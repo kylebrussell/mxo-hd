@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_CHANNELS, COLOR_ROWS, FONT_SIZES, LIST_RECT, OPTION_ROWS, TABS, cleanColor, fontSize, hexColor, parseColor } from '../src/ui/parity/chat-options';
+import {
+  ACTIVE_CHANNELS,
+  COLOR_ROWS,
+  DEFAULT_CHAT_OPTIONS,
+  FONT_SIZES,
+  IDLE_AFK_MS,
+  LIST_RECT,
+  OPTION_ROWS,
+  TABS,
+  allowIncomingTell,
+  cleanChatOptions,
+  cleanColor,
+  crewStatusNotice,
+  filterProfanity,
+  fontSize,
+  hexColor,
+  isExternalImSender,
+  parseColor,
+  parseFilterWords,
+  stickyChannelAfterSend,
+} from '../src/ui/parity/chat-options';
+import { parseGroupMemberOnline } from '../src/net/social';
 import { sanitizePrefs } from '../src/ui/prefs';
 
 describe('Chat_Options.uia as client.dll fills it (viewchatoptions.cpp)', () => {
@@ -41,5 +62,84 @@ describe('colours', () => {
     expect(p.chatChannel).toBe('crew');
     const d = sanitizePrefs({ chatFont: 7, chatChannel: 'tell' });
     expect([d.chatFont, d.chatChannel, d.chatColors]).toEqual([0, 'area', {}]);
+  });
+});
+
+describe('the eight chat option checks (client.dll 0x6206dc10)', () => {
+  it('matches client.dll defaults and sanitizes persisted chatOptions', () => {
+    expect(DEFAULT_CHAT_OPTIONS).toEqual({
+      modal: false,
+      classic: true,
+      blockMatrixIms: false,
+      blockExternalIms: false,
+      safeChat: true,
+      crewNotices: true,
+      moveCancelsAfk: true,
+      autoAfk: true,
+    });
+    expect(IDLE_AFK_MS).toBe(600_000);
+    expect(cleanChatOptions({ modal: true, safeChat: false, classic: 'nope' })).toEqual({
+      ...DEFAULT_CHAT_OPTIONS,
+      modal: true,
+      safeChat: false,
+    });
+    const p = sanitizePrefs({ chatOptions: { blockMatrixIms: true, autoAfk: false } });
+    expect(p.chatOptions.blockMatrixIms).toBe(true);
+    expect(p.chatOptions.autoAfk).toBe(false);
+    expect(p.chatOptions.classic).toBe(true);
+  });
+
+  it('switches active channel on channel-prefixed sends only when Classic Chat Mode is off (0x62069726)', () => {
+    // Classic ON (default): bare channel command switches, prefixed message does not.
+    expect(stickyChannelAfterSend('/crew', 'area', true)).toBe('crew');
+    expect(stickyChannelAfterSend('/cc hello crew', 'area', true)).toBe('area');
+    expect(stickyChannelAfterSend('/team hello team', 'area', true)).toBe('area');
+    // Classic OFF: prefixed channel sends switch the active channel too.
+    expect(stickyChannelAfterSend('/cc hello crew', 'area', false)).toBe('crew');
+    expect(stickyChannelAfterSend('/tc hello team', 'area', false)).toBe('team');
+    expect(stickyChannelAfterSend('/fc hello faction', 'area', false)).toBe('faction');
+    expect(stickyChannelAfterSend('/say back to area', 'crew', false)).toBe('area');
+    expect(stickyChannelAfterSend('plain message', 'crew', false)).toBe('crew');
+  });
+
+  it('blocks non-buddy Matrix IMs and External IMs per client.dll 0x62253420', () => {
+    const buddies = ['Morpheus', 'AIM+Trinity'];
+    expect(isExternalImSender('AgentSmith')).toBe(false);
+    expect(isExternalImSender('SOE+MXO+Recursion+AgentSmith')).toBe(false);
+    expect(isExternalImSender('AIM+AgentSmith')).toBe(true);
+    expect(isExternalImSender('SOE+EQ2+AntoniaBayle+AgentSmith')).toBe(true);
+    // Default (both off): all tells allowed.
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: false, blockExternalIms: false }, 'SOE+MXO+Recursion+AgentSmith')).toBe(true);
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: false, blockExternalIms: false }, 'AIM+AgentSmith')).toBe(true);
+    // blockMatrixIms ON: non-buddy in-game tell blocked; buddy allowed (case-insensitive); external unaffected.
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: true, blockExternalIms: false }, 'SOE+MXO+Recursion+AgentSmith')).toBe(false);
+    expect(allowIncomingTell('morpheus', buddies, { blockMatrixIms: true, blockExternalIms: false }, 'SOE+MXO+Recursion+morpheus')).toBe(true);
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: true, blockExternalIms: false }, 'AIM+AgentSmith')).toBe(true);
+    // blockExternalIms ON: non-buddy external '+' IM blocked; external buddy allowed; in-game unaffected.
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: false, blockExternalIms: true }, 'AIM+AgentSmith')).toBe(false);
+    expect(allowIncomingTell('Trinity', buddies, { blockMatrixIms: false, blockExternalIms: true }, 'aim+trinity')).toBe(true);
+    expect(allowIncomingTell('AgentSmith', buddies, { blockMatrixIms: false, blockExternalIms: true }, 'SOE+MXO+Recursion+AgentSmith')).toBe(true);
+  });
+
+  it('parses filterwords.txt and masks matched words with asterisks (CDirtyWordFilter 0x623cdde0)', () => {
+    const words = parseFilterWords('# header comment\n\nBADWORD\n  otherword \nBADWORD\n');
+    expect(words).toEqual(['BADWORD', 'OTHERWORD']);
+    expect(filterProfanity('Hello badword world!', words)).toBe('Hello ******* world!');
+    expect(filterProfanity('Try b4dw0rd and 0th3rword.', words)).toBe('Try ******* and *********.');
+    // Whole-token match does not corrupt unrelated words containing a substring.
+    expect(filterProfanity('Notbadwordhere stays intact.', words)).toBe('Notbadwordhere stays intact.');
+    expect(filterProfanity('Clean text', words)).toBe('Clean text');
+  });
+
+  it('formats stock crew status notifications and parses 0x76 GroupMemberOnline', () => {
+    expect(crewStatusNotice('Neo', 1)).toBe('Crew member [Neo] has come online.');
+    expect(crewStatusNotice('Neo', 2)).toBe('Crew member [Neo] has gone offline.');
+    expect(crewStatusNotice('Neo', 3)).toBe('Crew member [Neo] is now AFK.');
+    expect(crewStatusNotice('Neo', 1, () => '[%s] logged in')).toBe('[Neo] logged in');
+    // 76 <type=2> <charId=0x11223344 LE> <online=1>
+    const pkt = new Uint8Array([0x76, 0x02, 0x44, 0x33, 0x22, 0x11, 0x01]);
+    expect(parseGroupMemberOnline(pkt)).toEqual({ type: 2, memberId: 0x11223344, online: true });
+    expect(parseGroupMemberOnline(new Uint8Array([0x76, 0x02, 1, 0, 0, 0, 0]))).toEqual({ type: 2, memberId: 1, online: false });
+    expect(parseGroupMemberOnline(new Uint8Array([0x75, 0x02, 1, 0, 0, 0, 1]))).toBeNull();
   });
 });

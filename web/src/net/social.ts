@@ -261,6 +261,8 @@ export function parseFaction(rec: Uint8Array): FactionRecord | null {
 }
 /** Server 7f faction rank: `7f <crew id u32> <rank u8>`. */
 export const parseFactionRank = (rec: Uint8Array) => (rec[0] === 0x7f && rec.length >= 6 ? { crewId: dv(rec).getUint32(1, true), rank: rec[5] } : null);
+/** Server 76 group member online/offline (SocialPackets.GroupMemberOnline, client.dll 0x621368dc / 0x621c09f0): `76 <type u8> <memberId u32> <online u8>`. */
+export const parseGroupMemberOnline = (rec: Uint8Array) => (rec[0] === 0x76 && rec.length >= 7 ? { type: rec[1], memberId: dv(rec).getUint32(2, true), online: rec[6] !== 0 } : null);
 /** Server 73 crew removed from the faction / 74 refused: `73 <crew id u32>`, `74 <crew id u32> <status u32>`. */
 export const parseCrewRemoved = (rec: Uint8Array) => (rec[0] === 0x73 && rec.length >= 5 ? dv(rec).getUint32(1, true) : null);
 /** Server 80 81 rank refused: `80 81 <crew id u32> <promote u8> <status u32>`. */
