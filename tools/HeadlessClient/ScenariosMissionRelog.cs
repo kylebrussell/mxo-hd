@@ -32,7 +32,7 @@ public static partial class Scenarios
         HeadlessPlayer original=await StartRelogMission(context,true);
         // Invoke the real checkpoint repository against this owned disposable DB, with an already occupied same-GOID slot.
         // Config parsing opens no connection; replace and validate the DB name before constructing the repository.
-        var config=new ServerConfig(Path.Combine(context.RepositoryRoot,"hds","bin","Debug","net8.0","Config.xml.dist"));config.LoadDbParams();
+        var config=new ServerConfig(Path.Combine(Path.GetDirectoryName(context.Server.SourceAssembly)!,"Config.xml.dist"));config.LoadDbParams();
         Check.That(context.Database.Name.StartsWith("mxotest_",StringComparison.Ordinal),"Owned disposable collision fixture");
         config.dbParams.DatabaseName=context.Database.Name;
         var previousConfig=hds.shared.Store.config;hds.shared.Store.config=config;
@@ -56,6 +56,7 @@ public static partial class Scenarios
         finally{hds.shared.Store.config=previousConfig;}
 
         ViewCreation herschel=await VisitMissionNpc(context,original,"Herschel");
+        int herschelSeen=original.World.CreationSnapshot().Count;
         await context.Database.InstallMissionRollbackTriggerAsync(false);
         original.SendRpc($"80 c7 {MissionNpcId(herschel)} 0d 00");
         await original.WaitForTextAsync("Mission progress could not be saved");
@@ -64,7 +65,7 @@ public static partial class Scenarios
         Check.That(!(await MissionCheckpoint(context,original)).Done.Contains(1),"Cached durable phase restored before retry");
         Check.Equal(1,original.Received("5e ?? ?? a9 1a 00 00").Count,"Discarded grant output resynchronized from durable ownership");
         await context.Database.RemoveMissionRollbackTriggerAsync();
-        herschel=await original.WaitForViewNamedAsync("Herschel");
+        herschel=await WaitForNewNpc(original,"Herschel",herschelSeen);
 
         original.SendRpc($"80 c7 {MissionNpcId(herschel)} 0d 00");
         await original.WaitForRpcAsync("80 a0 01 06 00 01");
@@ -144,7 +145,9 @@ public static partial class Scenarios
         try
         {
 
-        var original=await context.AddPlayerAsync(new CharacterSeed("Checkpoint"){Level=50,Experience=int.MaxValue-10,Info=int.MaxValue-5,Items=new[]{(20,48125u,1),(21,4u,1)}});
+        // Pick Lock on the Safe now pays UtilityAbilities.DeviceExperience(50) (16415 XP since #1431 / 3d88d838d, capped at signed INT by #1436 / 3f9c2b089),
+        // so start that much further below int.MaxValue - 10 to preserve the exact 10-XP capped completion-rollback proof.
+        var original=await context.AddPlayerAsync(new CharacterSeed("Checkpoint"){Level=50,Experience=int.MaxValue-10-(int)UtilityAbilities.DeviceExperience(50),Info=int.MaxValue-5,Items=new[]{(20,48125u,1),(21,4u,1)}});
         proofActors.Add(original);character=original.CharId;
         await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={original.CharId}; INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({original.CharId},300,{AbilityGoid(142)},10,1)");
         await original.EnterWorldAsync();

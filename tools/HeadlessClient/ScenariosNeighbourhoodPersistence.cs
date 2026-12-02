@@ -145,7 +145,7 @@ public static partial class Scenarios
                 }
                 Check.Equal(expectedQuaternion.ToUpperInvariant(),Convert.ToHexString(computer.Attributes["Orientation"]),"Full committed quaternion bytes");
             }
-            else computer=await ZionObject(server,p,1,creationStart);
+            else computer=await ZionObject(context,server,p,1,creationStart);
             byte use=ObjectStates.UseNumber(computer.Goid,"Take")??throw new ScenarioFailure("No native Take action on the actual mission computer");
             uint State()
             {
@@ -195,14 +195,15 @@ public static partial class Scenarios
             Check.Equal((long)run,await context.Database.LongAsync($"SELECT completions FROM char_missions WHERE charId={p.CharId} AND missionId={missionId}"),"Earned repeated completion count");
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={p.CharId} AND goid=6831 AND slot=90"),"Unrelated identical item survives owned cleanup");
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={p.CharId} AND goid=6831"),"Only actual quest item removed");
-            string receipt=await context.Database.ScalarAsync($"SELECT receipt FROM char_active_missions WHERE charId={p.CharId} AND payload IS NULL");
+            // Exact bytes: mysql CLI text output doubles backslashes in embedded witness JSON (same as ScenariosMissionRelog).
+            string receipt=MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(receipt) FROM char_active_missions WHERE charId={p.CharId} AND payload IS NULL"));
             completions.Add(new{Run=run,Receipt=receipt,Summary=Convert.ToHexString(endBytes)});return receipt;
         }
         void Replay(string receipt,bool active)
         {
             // Invoke only the existing repository against this owned disposable DB, never a client reward command.
             Check.That(context.Database.Name.StartsWith("mxotest_",StringComparison.Ordinal),"Owned disposable replay repository");
-            var config=new ServerConfig(Path.Combine(context.RepositoryRoot,"hds","bin","Debug","net8.0","Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
+            var config=new ServerConfig(Path.Combine(Path.GetDirectoryName(server.SourceAssembly)!,"Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
             var old=hds.shared.Store.config;hds.shared.Store.config=config;
             try
             {

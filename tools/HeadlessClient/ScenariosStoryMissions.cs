@@ -194,8 +194,7 @@ public static partial class Scenarios
         await UseMissionObject(context, player, "Mainframe", "04");
         await player.WaitForTextAsync("Some kind of program just merged");
         await player.WaitForRpcAsync(GoalsCompleteLeaveLine);
-        await LeaveMissionArea(player);
-        await player.WaitForTextAsync("Of all the idiotic");
+        await LeaveMissionAreaByFloorDoor(context, player, "Of all the idiotic");
         await player.WaitForRpcAsync("80 9e 00");
 
         // Phase 2: Silver
@@ -203,8 +202,7 @@ public static partial class Scenarios
         await TalkToMissionNpc(player, "Silver");
         await player.WaitForTextAsync("Any discomfort?");
         await player.WaitForRpcAsync(GoalsCompleteLeaveLine);
-        await LeaveMissionArea(player);
-        await player.WaitForTextAsync("rendezvous with an operative of ours named Tarka");
+        await LeaveMissionAreaByFloorDoor(context, player, "rendezvous with an operative of ours named Tarka");
         await player.WaitForRpcAsync("80 9e 00");
 
         // Phase 3: nobody hostile until Tarka has been talked to. On a small floor Tarka stands near enough the elevator
@@ -233,23 +231,28 @@ public static partial class Scenarios
 
         // Leading Tarka out ends the phase without a "find the exit", and phase 4's briefing follows at once. Phase 4's
         // mainframe is spawned as the phase starts.
-        await LeaveMissionArea(player);
-        await player.WaitUntilAsync(() => player.Received(GoalsCompleteLine).Count == 1, "Goals for this mission phase are complete!",
-            TimeSpan.FromSeconds(15));
+        await LeaveMissionAreaByFloorDoor(context, player, () => player.Received(GoalsCompleteLine).Count == 1);
         await player.WaitForTextAsync("one more part to this experiment");
         Check.Equal(2, player.Received(GoalsCompleteLeaveLine).Count, "Area lines before phase 4");
         await player.WaitForRpcAsync("80 9e 00");
 
         // Phase 4: lead Tarka to the mainframe. Tarka follows the player up and to it.
         await EnterMissionArea(context, player);
+        int phase4Rpc = player.World.RpcSnapshot().Count;
+        int leaveLinesBeforePhase4 = player.Received(GoalsCompleteLeaveLine).Count;
         ViewCreation mainframe = await MissionObjectView(context, player, "Mainframe", seen);
-        byte[] position = mainframe.Attributes["Position"];
-        await MoveForMissionTest(player, BitConverter.ToDouble(position, 0) + 100, BitConverter.ToDouble(position, 8),
-            BitConverter.ToDouble(position, 16));
-        await player.WaitForTextAsync("tucked back into a mainframe", TimeSpan.FromSeconds(15));
-        await player.WaitForRpcAsync(GoalsCompleteLeaveLine);
-        await LeaveMissionArea(player);
-        await player.WaitForRpcAsync("80 a2 00", TimeSpan.FromSeconds(15));
+        byte[] tuckedLine = System.Text.Encoding.Latin1.GetBytes("tucked back into a mainframe");
+        bool Phase4Tucked() => player.World.RpcSnapshot().Skip(phase4Rpc).Any(r => BytePattern.IndexOf(r.Bytes, tuckedLine, 0) >= 0);
+        if (!Phase4Tucked())
+        {
+            byte[] position = mainframe.Attributes["Position"];
+            await MoveForMissionTest(player, BitConverter.ToDouble(position, 0) + 100, BitConverter.ToDouble(position, 8),
+                BitConverter.ToDouble(position, 16));
+        }
+        await player.WaitUntilAsync(Phase4Tucked, "tucked back into a mainframe", TimeSpan.FromSeconds(15));
+        await player.WaitUntilAsync(() => player.Received(GoalsCompleteLeaveLine).Count > leaveLinesBeforePhase4,
+            "Phase 4 goals complete leave line", TimeSpan.FromSeconds(10));
+        await LeaveMissionAreaByFloorDoor(context, player, () => player.Received("80 a2 00").Count >= 1);
         Check.Equal(1, player.Received(GoalsCompleteLine).Count, "One mission-phase line");
         Check.Equal(1L, await context.Database.LongAsync($"SELECT completions FROM char_missions " +
             $"WHERE charId={player.CharId} AND missionId=311104"), "Zoochemy completion recorded");
@@ -263,6 +266,19 @@ public static partial class Scenarios
         await player.WaitUntilAsync(() => Regex.IsMatch(context.Server.DebugLog(), placement), kind + " placement", TimeSpan.FromSeconds(15));
         ushort goid = ushort.Parse(Regex.Matches(context.Server.DebugLog(), placement).Last().Groups[1].Value);
         List<ViewCreation> Fresh() => player.World.CreationSnapshot().Skip(seen).Where(view => view.Goid == goid).ToList();
+        if (Fresh().Count == 0)
+        {
+            // Open-floor proxies are deferred until the player stands inside the generated interior (#1482 / 0a9e189a6);
+            // walk the committed route to the object's Standing point (same as ZionObject).
+            var saved = await MervFollowupCurrent(context, player);
+            var owned = saved?.Objects.FirstOrDefault(o => o.Id == 1);
+            if (owned?.OpenFloor != null)
+            {
+                var w = MissionOpenFloorWitness.Read(System.Text.Json.JsonSerializer.SerializeToElement(owned.OpenFloor, MervFollowupFields));
+                for (int i = 0; i + 2 < w.Route.Count; i += 3)
+                    await MoveForMissionTest(player, w.Route[i], w.Route[i + 1], w.Route[i + 2]);
+            }
+        }
         await player.WaitUntilAsync(() => Fresh().Count > 0, kind + " view", TimeSpan.FromSeconds(10));
         return Fresh().Last();
     }

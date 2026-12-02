@@ -119,7 +119,10 @@ public static partial class Scenarios
     /// height, below the walkable floor, so teleporting beside it leaves the player outside the room and the creation never
     /// comes. Walk the published route to its Standing point instead, as a player would; other objects keep the old approach.
     /// </summary>
-    private static async Task<ViewCreation> ZionObject(ScenarioContext context,HeadlessPlayer p,int id)
+    private static Task<ViewCreation> ZionObject(ScenarioContext context,HeadlessPlayer p,int id) =>
+        ZionObject(context,context.Server,p,id,0);
+
+    private static async Task<ViewCreation> ZionObject(ScenarioContext context,ServerInstance server,HeadlessPlayer p,int id,int creationStart)
     {
         var saved=await MervFollowupCurrent(context,p);
         var owned=saved?.Objects.FirstOrDefault(o=>o.Id==id);
@@ -128,7 +131,7 @@ public static partial class Scenarios
             var w=MissionOpenFloorWitness.Read(System.Text.Json.JsonSerializer.SerializeToElement(owned.OpenFloor,MervFollowupFields));
             for(int i=0;i+2<w.Route.Count;i+=3)await MoveForMissionTest(p,w.Route[i],w.Route[i+1],w.Route[i+2]);
         }
-        return await ZionObject(context.Server,p,id,0,approach:owned?.OpenFloor==null);
+        return await ZionObject(server,p,id,creationStart,approach:owned?.OpenFloor==null);
     }
 
     private static async Task<ViewCreation> ZionObject(ServerInstance server,HeadlessPlayer p,int id,int creationStart=0,bool approach=true)
