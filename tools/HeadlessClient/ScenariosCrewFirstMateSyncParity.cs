@@ -83,10 +83,10 @@ public static partial class Scenarios
         csr.SendRpc($"72 02 {Le(other.CharId)}");
         await csr.WaitForRpcAsync($"72 02 {Le(other.CharId)}");
         await csr.WaitForRpcAsync(clearFirstMate);
-        await other.WaitForRpcAsync($"72 02 {Le(other.CharId)}");
+        await other.WaitForRpcAsync("77 02");
         await Task.Delay(150);
         Check.Equal(other8087BeforeRemove, other.Received("80 87").Count,
-            "Removed First Mate does not receive redundant 80 87 after 72 02 clears their CrewManager");
+            "Removed First Mate does not receive redundant 80 87 after 77 02 clears their CrewManager");
 
         // Re-invite QAOther and confirm clean non-FM admission.
         csr.SkipReceived();

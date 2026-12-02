@@ -138,6 +138,7 @@ public static partial class Scenarios
         new Scenario("faction-invite-parity", FactionInviteParity, StillNpcs),
         new Scenario("faction-rank-parity", FactionRankParity, StillNpcs),
         new Scenario("crew-rep-capacity-parity", CrewRepCapacityParity, StillNpcs),
+        new Scenario("crew-lifecycle-notices-parity", CrewLifecycleNoticesParity, StillNpcs),
         new Scenario("group-bank-authority-parity", GroupBankAuthorityParity, StillNpcs),
         new Scenario("faction-captain-sync-parity", FactionCaptainSyncParity, StillNpcs),
         new Scenario("crew-first-mate-sync-parity", CrewFirstMateSyncParity, StillNpcs),

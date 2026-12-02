@@ -59,7 +59,7 @@ public static partial class Scenarios
         int memberRefusals = member.Received(CrewEjectionRefused).Count;
         leader.SendRpc(remove);
         await ExpectCrewRemovalRefusalAsync(leader, "The crew member could not be removed. The roster was kept.");
-        Check.Equal(0, leader.Received(remove).Count + member.Received(remove).Count,
+        Check.Equal(0, leader.Received(remove).Count + member.Received(remove).Count + member.Received("77 02").Count,
             "A rollback publishes no removal with the member's ID");
         Check.Equal(memberRefusals, member.Received(CrewEjectionRefused).Count, "The zero-ID reply goes only to the requester");
         Check.Equal(1L, await Membership(), "A failed character write restores the deleted crew roster row");
@@ -69,7 +69,7 @@ public static partial class Scenarios
         await DepositOneCrewInfoAsync(member);
         leader.SendRpc(remove);
         await leader.WaitForRpcAsync(remove);
-        await member.WaitForRpcAsync(remove);
+        await member.WaitForRpcAsync("77 02");
         Check.Equal(0L, await Membership(), "The retry removes the crew roster row");
         Check.Equal(1L, await Affiliation(0, 0), "The retry clears both affiliations");
         Check.Equal(201L, await db.LongAsync($"SELECT money FROM crews WHERE id={CrewEjectionCrew} " +

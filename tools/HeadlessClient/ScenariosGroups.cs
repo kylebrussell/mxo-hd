@@ -129,12 +129,13 @@ public static partial class Scenarios
         Check.Equal("Bob", await context.Database.ScalarAsync($"SELECT master_player_handle FROM crews WHERE id={crewId}"), "The captain in the database");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT is_first_mate FROM crew_members WHERE char_id={bob.CharId}"), "The captain isn't first mate");
 
-        // The old captain can't remove anyone now; the new one removes Alice and everyone hears it
+        // The old captain can't remove anyone now; the new one removes Alice: remaining members hear 72 02 <Alice>, Alice hears 77 02
         alice.SendRpc(GroupMemberRecord(0x72, Crew, carol.CharId));
         bob.SendRpc(GroupMemberRecord(0x72, Crew, alice.CharId));
-        await alice.WaitForRpcAsync($"72 02 {Le(alice.CharId)}");
+        await alice.WaitForRpcAsync("77 02");
         await bob.WaitForRpcAsync($"72 02 {Le(alice.CharId)}");
         await carol.WaitForRpcAsync($"72 02 {Le(alice.CharId)}");
+        Check.Equal(0, alice.Received($"72 02 {Le(alice.CharId)}").Count, "Alice receives 77 02, not 72 02 <self>");
         Check.Equal(0, carol.Received($"72 02 {Le(carol.CharId)}").Count, "Carol was not removed by Alice");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT crewId FROM characters WHERE charId={alice.CharId}"), "Alice's crew in the database");
         Check.Equal(2L, await context.Database.LongAsync($"SELECT COUNT(*) FROM crew_members WHERE crew_id={crewId}"), "Members left");

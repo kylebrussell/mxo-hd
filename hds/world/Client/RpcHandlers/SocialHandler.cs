@@ -1408,7 +1408,9 @@ namespace hds
                         var result = db.DisbandCrew(crewId, client.playerData.getCharID());
                         if (result.Refusal != null)
                         {
-                            Send(client, ServerPackets.BuildSystemChatMessage(result.Refusal, "BROADCAST"));
+                            // client.dll GroupManager::DisbandGroup (0x621C04C0) locks group-roster input via
+                            // 0x62019FC0 before sending 77 02; release it with 72 02 00 00 00 00 on refusal.
+                            RefuseCrewRosterAction(client, result.Refusal);
                             return;
                         }
                         factionId = result.FactionId;
@@ -1416,21 +1418,17 @@ namespace hds
                     catch (DbException error)
                     {
                         Output.WriteDebugLog($"[SOCIAL] Crew disband rolled back crew={crewId}: {error.Message}");
-                        Send(client, ServerPackets.BuildSystemChatMessage(
-                            "The crew could not be disbanded. The roster and bank were kept.", "BROADCAST"));
+                        RefuseCrewRosterAction(client,
+                            "The crew could not be disbanded. The roster and bank were kept.");
                         return;
                     }
 
                     List<WorldClient> members = OnlineWhere(c => CrewIdOf(c) == crewId);
-                    foreach (WorldClient member in members)
-                    {
-                        Send(member, SocialPackets.GroupDisbanded(type));
-                        SetOwnGroupIds(member, 0, 0, null);
-                        SocialBot.SetCrew(member, 0);
-                    }
-                    if (factionId != 0)
-                        SendToAll(OnlineWhere(c => FactionIdOf(c) == factionId),
-                            SocialPackets.FactionCrewRemoved(crewId));
+                    PublishCrewDisbanded(
+                        crewId,
+                        factionId,
+                        members,
+                        factionId != 0 ? OnlineWhere(c => FactionIdOf(c) == factionId && CrewIdOf(c) != crewId) : Enumerable.Empty<WorldClient>());
                     Output.WriteDebugLog($"[SOCIAL] {handle} disbanded crew {crewId}");
 
                     break;
@@ -1583,9 +1581,80 @@ namespace hds
             RefuseCrewRosterAction(client, message);
 
         /// <summary>
+        /// Publishes a committed crew disband: clears FactionID and CrewID on each member's self view and all
+        /// nearby observers' views FIRST (02 80 80 c0 00 00 00 00 80 02 00 00 00 00), then sends 77 02 to each
+        /// disbanded member, and finally notifies remaining faction members via 73 &lt;crewId&gt;.
+        /// </summary>
+        internal static void PublishCrewDisbanded(
+            UInt32 crewId,
+            UInt32 factionId,
+            IEnumerable<WorldClient> disbandedMembers,
+            IEnumerable<WorldClient> remainingFactionMembers)
+        {
+            List<WorldClient> members = disbandedMembers.Where(m => m != null).ToList();
+            foreach (WorldClient member in members)
+            {
+                SetOwnGroupIds(member, 0, 0, null);
+                SocialBot.SetCrew(member, 0);
+            }
+
+            byte[] disbanded = SocialPackets.GroupDisbanded(SocialPackets.GroupCrew);
+            foreach (WorldClient member in members)
+            {
+                Send(member, disbanded);
+            }
+
+            if (factionId != 0)
+            {
+                SendToAll(remainingFactionMembers, SocialPackets.FactionCrewRemoved(crewId));
+            }
+        }
+
+        /// <summary>
+        /// Publishes a committed crew member removal (72 02):
+        /// 1. Clears FactionID and CrewID on the removed member's self view and all nearby observers' views FIRST
+        ///    so remote nameplates and right-click "Recruit to Crew" (client.dll 0x625A84E9 / 0x62633BC6) update live.
+        /// 2. Sends 72 02 &lt;target&gt; ONLY to remaining crewmates (client.dll 0x621C255F -> 0x621A9930 prints
+        ///    "%s has left the crew." and removes their ViewCrew row).
+        /// 3. Sends 77 02 (GroupDisbanded(GroupCrew)) to the removed member instead of 72 02 &lt;self&gt;, because
+        ///    client.dll GroupManager::OnMemberRemoved (0x621C2527) hardcodes Mission Team string 0x80000077
+        ///    ("You have been booted from your team.") when targetCharId == myCharId, whereas 77 02 (0x621BF8F0)
+        ///    calls CrewManager::Clear (0x621A74D0) cleanly ("You are no longer a member of the crew!").
+        /// 4. Clears First Mate on remaining crewmates (80 87 00 00 00 00) when the removed member was First Mate.
+        /// </summary>
+        internal static void PublishCrewMemberRemoved(
+            UInt32 crewId,
+            UInt32 targetCharId,
+            bool clearedFirstMate,
+            IEnumerable<WorldClient> remainingCrewMembers,
+            WorldClient removedMember)
+        {
+            if (removedMember != null)
+            {
+                SetOwnGroupIds(removedMember, 0, 0, null);
+            }
+
+            List<WorldClient> remaining = remainingCrewMembers.Where(m => m != null).ToList();
+            byte[] removed = SocialPackets.LeftGroup(SocialPackets.GroupCrew, targetCharId);
+            SendToAll(remaining, removed);
+
+            if (removedMember != null)
+            {
+                Send(removedMember, SocialPackets.GroupDisbanded(SocialPackets.GroupCrew));
+            }
+
+            if (clearedFirstMate)
+            {
+                SocialBot.SetFirstMate(crewId, 0);
+                NotifyCrewFirstMateCleared(remaining);
+            }
+        }
+
+        /// <summary>
         /// Client 72 &lt;type&gt; &lt;charId&gt;: the team leader boots a member (team window Boot, 0x621c0c40), or the crew
-        /// captain removes one (crew window "Remove"). Everyone, the removed player included, gets 72 with that id; the
-        /// removed player's client says "You have been booted from your team." and drops the group.
+        /// captain removes one (crew window "Remove"). For Mission Teams, the booted player gets 72 03 &lt;self&gt;
+        /// ("You have been booted from your team."). For Crews, remaining crewmates get 72 02 &lt;target&gt; while the
+        /// removed player gets 77 02 (clean CrewManager::Clear without the hardcoded Mission Team boot string).
         /// </summary>
         public static void ProcessRemoveMember(WorldClient client, byte[] rpcData)
         {
@@ -1686,24 +1755,12 @@ namespace hds
                         return;
                     }
 
-                    byte[] removed = SocialPackets.LeftGroup(type, target);
-                    foreach (CrewMember member in members)
-                    {
-                        Send(FindOnlineByCharId(member.charId), removed);
-                    }
-
-                    if (gone != null)
-                    {
-                        SetOwnGroupIds(gone, 0, 0, null);
-                    }
-
-                    if (clearedFirstMate)
-                    {
-                        SocialBot.SetFirstMate(crewId, 0);
-                        NotifyCrewFirstMateCleared(members
-                            .Where(m => m.charId != target)
-                            .Select(m => FindOnlineByCharId(m.charId)));
-                    }
+                    PublishCrewMemberRemoved(
+                        crewId,
+                        target,
+                        clearedFirstMate,
+                        members.Where(m => m.charId != target).Select(m => FindOnlineByCharId(m.charId)),
+                        gone);
 
                     Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " removes " + target + " from crew " + crewId);
                     break;
