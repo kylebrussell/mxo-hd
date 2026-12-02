@@ -36,6 +36,7 @@ import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
 import { RenderInputs } from './dirty';
 import { conditionsOf } from './conditions';
 import { CHEVRONS, RANK_NAMES, chevronsShown } from './target-rank';
+import { targetNameColor } from './target-con';
 import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabel } from './map-labels';
 import { CHAT_CHANNEL_COLORS } from './chat-colors';
 import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
@@ -574,7 +575,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
     const enPos = en ? game.entityPos?.(en.view) ?? en.pos : null;
     const metres = f && enPos ? (Math.hypot(enPos[0] - f[0], enPos[2] - f[2]) / 100).toFixed(1) : '';
-    if (inputs.changed('target', en, en?.name, en?.kind, en?.level, en?.health, en?.maxHealth, en?.attrs, stat, stat?.name, opponentName, metres)) renderTargetWindow(en, stat, opponentName, metres);
+    if (inputs.changed('target', state.self.level, en, en?.name, en?.kind, en?.level, en?.health, en?.maxHealth, en?.attrs, stat, stat?.name, opponentName, metres)) renderTargetWindow(en, stat, opponentName, metres);
     renderConditions(target, 'Target_CondFlag_List', en ? game.conditions?.(en.view) ?? en.conditions : undefined);
     renderNearby();
   }
@@ -584,7 +585,12 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     target.node('Target_Window')!.el.classList.toggle('uia-target-clear', !targetWindowShown(!!(en || stat)));
     opposingEl.hidden = !opponentName;
     if (opponentName && opposingEl.textContent !== 'Targeting ' + opponentName) opposingEl.textContent = 'Targeting ' + opponentName;
-    target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', en || stat ? color(en?.kind === 'npc' || stat ? 'Text_Chat_System_Combat_Dmg_Other' : 'Text_Normal') : color('Text_Disabled'));
+    // Con-level colour from client.dll viewtarget.cpp 0x621014d3 -> 0x625a81d0 -> 0x6258dfa0 (./target-con.ts).
+    const conStyle = targetNameColor(en ? { kind: en.kind, level: en.level } : stat ? { kind: 'object' } : null, state.self.level);
+    const conCss = color(conStyle);
+    target.text('Target_Label_Name', en ? en.name : stat ? stat.name : 'No target', conCss);
+    const nameEl = target.node('Target_Label_Name')?.el;
+    if (nameEl) { nameEl.dataset.conStyle = conStyle; nameEl.dataset.color = conCss; }
     target.text('Target_Label_Level', en?.level != null ? String(en.level) : '');
     target.progress('Target_Progress_Health', en?.maxHealth ? (en.health ?? 0) / en.maxHealth : 0);
     // NPCRank (view attribute; 1 boss, 2 tough, 3 weakling): three, two or one chevrons, as client.dll (./target-rank.ts).
