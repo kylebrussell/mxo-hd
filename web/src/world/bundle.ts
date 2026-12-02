@@ -91,6 +91,8 @@ export interface BundleStats {
    * bundles of a sector with the same picks are the same geometry, so a new camera cell needn't upload it again.
    */
   picks?: string;
+  /** docs/PERF.md frame round 18: 64-bit content fingerprint of an exterior bundle (computed off-thread). */
+  hash?: string;
 }
 
 export interface SectorBundle {
@@ -118,6 +120,52 @@ export function bundleTransfer(b: SectorBundle): ArrayBuffer[] {
 
 export function bundleBytes(b: SectorBundle): number {
   return b.vertices.byteLength + b.indices.byteLength + b.lmVertices.byteLength + b.lmIndices.byteLength;
+}
+
+/**
+ * docs/PERF.md frame round 18: fast deterministic 64-bit (two 32-bit FNV-1a lanes) content fingerprint over a bundle's
+ * geometry, batches, and styles. Computed on the asset worker so the main thread checks equality in O(1).
+ */
+export function bundleContentHash(b: SectorBundle): string {
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  const mix = (v: number) => {
+    const x = v | 0;
+    h1 ^= x; h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (x + 0x9e3779b9) | 0; h2 = Math.imul(h2, 0x85ebca6b);
+  };
+  const mixStr = (str: string) => {
+    mix(str.length);
+    for (let i = 0; i < str.length; i++) mix(str.charCodeAt(i));
+  };
+  mix(b.batches.length);
+  mix(b.styles.length);
+  for (let i = 0; i < b.styles.length; i++) {
+    const st = b.styles[i];
+    mixStr(st.blend);
+    mix(st.src); mix(st.dst); mixStr(st.cull);
+    mix((st.depthWrite ? 1 : 0) | (st.depthTest ? 2 : 0) | (st.alphaTest ? 4 : 0) | (st.env ? 8 : 0)
+      | (st.fullbright ? 16 : 0) | (st.flat ? 32 : 0) | (st.glow ? 64 : 0) | (st.far ? 128 : 0)
+      | (st.farGlow ? 256 : 0) | (st.decal ? 512 : 0) | (st.bumpEnv ? 1024 : 0));
+    mix(Math.round(st.alphaRef * 10000));
+  }
+  for (let i = 0; i < b.batches.length; i++) {
+    const x = b.batches[i];
+    mix(x.layout); mix(x.texture); mix(x.env); mix(x.bump ?? 0); mix(x.style);
+    mix(x.firstIndex); mix(x.indexCount); mix(x.baseVertex);
+    if (x.lightmap) mixStr(x.lightmap);
+  }
+  for (const a of [b.vertices, b.indices, b.lmVertices, b.lmIndices]) {
+    mix(a.byteLength);
+    if (a.byteLength >= 4) {
+      const u = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >>> 2);
+      for (let i = 0; i < u.length; i++) {
+        const w = u[i];
+        h1 ^= w; h1 = Math.imul(h1, 0x01000193);
+        h2 ^= w ^ (i * 0x45d9f3b); h2 = Math.imul(h2, 0x85ebca6b);
+      }
+    }
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
 }
 
 // ---------------------------------------------------------------- serialisation (local cache)
@@ -184,7 +232,7 @@ export function textureTransfer(t: DecodedTexture): ArrayBuffer[] {
 
 const TEX_MAGIC = 0x58455454; // 'TTEX'
 
-/** [u32 magic][u32 json bytes][json][pad 4][mip data...] — for the local cache. */
+/** [u32 magic][u32 json bytes][json][pad 4][mip data...] ï¿½ for the local cache. */
 export function encodeTexture(t: DecodedTexture): Uint8Array {
   const head = { key: t.key, format: t.format, width: t.width, height: t.height, bytes: t.bytes,
     mips: t.mips.map((m) => ({ n: m.data.byteLength, bytesPerRow: m.bytesPerRow, rowsPerImage: m.rowsPerImage, width: m.width, height: m.height })) };

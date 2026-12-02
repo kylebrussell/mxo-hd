@@ -736,6 +736,7 @@ async function loadInto(w: LoadWorld) {
   streaming.reuseShadow = params.get('shadowmemo') !== '0'; // docs/PERF.md frame round 15: &shadowmemo=0 walks shownExt every cascade draw (A/B)
   streaming.perPlacementInteriors = params.get('intparts') !== '0'; // docs/PERF.md frame round 16: &intparts=0 uses legacy per-sector combined interior bundles (A/B)
   streaming.clusterCull = params.get('clustercull') !== '0'; // docs/PERF.md frame round 17: &clustercull=0 walks all sectors without cluster culling (A/B)
+  streaming.reuseExteriors = params.get('extreuse') !== '0'; // docs/PERF.md frame round 18: &extreuse=0 disables identical-tier exterior reuse and exterior GPU LRU (A/B)
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)

@@ -12,7 +12,7 @@ import { DEFAULT_TSEC_RID, SKY_MESH_PATHS, parseRezEvents, parseSkyMesh, parseTs
 import type { InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
 import { DerivedStore, bundleCacheKey } from '../cache/opfs';
-import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
+import { SectorBundle, bundleContentHash, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
 import { BuildContext, buildExterior, buildInterior, buildInteriorIndex, buildInteriorPart, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import { mergeSilhouettes } from '../world/hlod';
@@ -77,7 +77,10 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
     if (cache) void cache.put(key, encodeBundle(b));
     return b;
   };
-  const reply = (b: SectorBundle) => ({ result: { type: 'bundle', bundle: b } as JobResult, transfer: bundleTransfer(b) });
+  const reply = (b: SectorBundle) => {
+    if (b.layer === 'ext' && !b.stats.hash) b.stats.hash = bundleContentHash(b);
+    return { result: { type: 'bundle', bundle: b } as JobResult, transfer: bundleTransfer(b) };
+  };
 
   return {
     get ctx() { if (!built) throw new Error('handler: install not opened yet'); return built; },
@@ -239,7 +242,7 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
             try {
               for (const [k, part] of unpackRing(pack)) {
                 if (k.startsWith('tex-')) textures.push(decodeTextureBlob(part));
-                else { const b = decodeBundle(part); b.stats = { ...b.stats, cached: true }; bundles.push(b); }
+                else { const b = decodeBundle(part); b.stats = { ...b.stats, cached: true, ...(b.layer === 'ext' && !b.stats.hash ? { hash: bundleContentHash(b) } : {}) }; bundles.push(b); }
               }
             } catch { bundles.length = 0; textures.length = 0; }
           }

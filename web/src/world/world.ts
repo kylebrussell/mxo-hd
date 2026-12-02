@@ -102,6 +102,8 @@ interface GpuBundle {
   requestedAt?: number;
   /** Interiors: the placements it holds (BundleStats.picks). */
   picks?: string;
+  /** docs/PERF.md frame round 18: 64-bit content fingerprint of an exterior bundle. */
+  hash?: string;
 }
 
 interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
@@ -394,6 +396,9 @@ export interface WorldStats {
   built: number; cached: number; buildMsAvg: number;
   /** docs/PERF.md frame round 12: interior bundles kept instead of uploaded (same placements). */
   interiorsKept?: number;
+  /** docs/PERF.md frame round 18: exterior re-uploads avoided via identical-tier reuse or GPU LRU cache. */
+  exteriorsKept?: number;
+  extReuse?: { tierSame: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; bytesSaved: number };
   /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
   uploads?: { extCount: number; extBytes: number; intCount: number; intBytes: number; slodCount: number; slodBytes: number };
   /** docs/PERF.md frame round 16: per-placement interior streaming counters. */
@@ -427,6 +432,25 @@ export function sameInterior<G extends { picks?: string }>(L: { shown?: G; stage
   if (L.staged) return L.staged.picks === picks ? L.staged : undefined;
   return L.shown?.picks === picks ? L.shown : undefined;
 }
+
+/**
+ * docs/PERF.md frame round 18: the exterior layer's bundle that holds the exact same geometry as an incoming tier
+ * bundle (identical 64-bit content hash, byte size, and batch count), so a tier flip needn't re-upload it.
+ */
+export function sameExterior<G extends { hash?: string; bytes: number; batches: readonly unknown[] }>(
+  L: { shown?: G; staged?: G },
+  hash: string | undefined,
+  bytes: number,
+  batchCount: number,
+): G | undefined {
+  if (!hash) return undefined;
+  if (L.staged) return L.staged.hash === hash && L.staged.bytes === bytes && L.staged.batches.length === batchCount ? L.staged : undefined;
+  return L.shown && L.shown.hash === hash && L.shown.bytes === bytes && L.shown.batches.length === batchCount ? L.shown : undefined;
+}
+
+/** docs/PERF.md frame round 18: max GPU buffer bytes held in the recently-unloaded exterior LRU cache. */
+export const EXT_CACHE_MAX_BYTES = 48 * 2 ** 20;
+const EXT_CACHE_MAX_ENTRIES = 256;
 
 /** docs/PERF.md frame round 13: two 4x4 matrices exactly equal (the view hasn't moved). */
 export function sameMatrix(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
@@ -488,6 +512,13 @@ export class World implements Drawable {
   reuseInteriors = true;
   /** docs/PERF.md frame round 12: interior bundles not uploaded because the sector already had the same placements (cumulative). */
   interiorsKept = 0;
+  /** docs/PERF.md frame round 18: reuse identical-content exterior bundles across tier flips and keep recently unloaded exteriors in a bounded GPU LRU (&extreuse=0 disables for A/B). */
+  reuseExteriors = true;
+  /** docs/PERF.md frame round 18: exterior re-uploads avoided (identical tier + GPU LRU hits). */
+  exteriorsKept = 0;
+  readonly extReuseStats = { tierSame: 0, cacheHit: 0, parked: 0, evicted: 0, bytesSaved: 0 };
+  private extCache = new Map<string, GpuBundle>();
+  private extCacheBytes = 0;
   /** docs/PERF.md frame round 16: true builds and uploads each interior placement independently (&intparts=0 restores per-sector combined interior bundles). */
   perPlacementInteriors = true;
   /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
@@ -626,6 +657,7 @@ export class World implements Drawable {
   setQuality(q: string | Partial<Quality>): void {
     this.q = resolveQuality(q);
     this.tiers = tierParams(this.q);
+    this.clearExtCache();
     if (this.sky) this.sky.fogDistance = this.fogFor();
     this.lastPlan = [Infinity, 0, 0];
     this.planEpoch++;
@@ -775,6 +807,7 @@ export class World implements Drawable {
   private plan(): void {
     const q = this.q, c = this.camera;
     this.plannedAt[0] = c[0]; this.plannedAt[1] = c[1]; this.plannedAt[2] = c[2];
+    if (!this.reuseExteriors && this.extCache.size > 0) this.clearExtCache();
     // Interiors follow a camera cell (INTERIOR_CELL wide, a storey high): only placements near the camera load.
     const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
     const cellKey = cell.join('_');
@@ -1086,6 +1119,7 @@ export class World implements Drawable {
       if (L.shown) {
         // [lod] the exterior leaving: it fades out while the silhouette under it fades in
         if (layer === 'ext' && this.fadeOn()) { this.fadeOut(s, L.shown, false); if (s.slod.shown) s.slod.shown.fadeIn = performance.now(); }
+        else if (layer === 'ext' && this.reuseExteriors) this.parkExterior(s.info.index, L.shown);
         else this.destroy(L.shown);
         if (L.shown && this.inMerged.has(L.shown)) this.shownVersion++;
         this.extVersion++;
@@ -1097,9 +1131,21 @@ export class World implements Drawable {
     if (L.shown?.variant === want && !L.staged) { if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; } return; }
     if (L.staged?.variant === want) return;
     if (L.pending?.variant === want) { this.exec.reprioritise(L.pending.key, priority); return; }
-    if (L.pending) this.exec.cancel(L.pending.key);
+    if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
     const key = `${layer}:${s.info.index}`;
     const tier = layer === 'ext' ? Number(want) : 0;
+    // docs/PERF.md frame round 18: if this exterior (sector, tier) was recently unloaded, restore its GPU buffers directly
+    if (layer === 'ext' && this.reuseExteriors) {
+      const hit = this.takeExterior(s.info.index, tier);
+      if (hit) {
+        if (L.staged) this.destroy(L.staged);
+        hit.variant = want; hit.tier = tier; hit.fadeIn = undefined;
+        hit.stagedAt = performance.now(); hit.requestedAt = undefined;
+        L.staged = hit;
+        this.exteriorsKept++; this.extReuseStats.cacheHit++; this.extReuseStats.bytesSaved += hit.bytes;
+        return;
+      }
+    }
     const job: Job = layer === 'ext'
       ? { type: 'ext', sector: s.info, tier, params: this.tiers[tier], metr: this.metr }
       : layer === 'int'
@@ -1229,6 +1275,46 @@ export class World implements Drawable {
     s.intParts.clear();
   }
 
+  /** docs/PERF.md frame round 18: park an unloaded exterior GpuBundle in a bounded LRU so re-entry needs zero upload. */
+  private parkExterior(sectorIndex: number, g: GpuBundle): void {
+    if (g.compiling || g.bytes > EXT_CACHE_MAX_BYTES / 2) { this.destroy(g); return; }
+    if (this.inMerged.has(g)) this.shownVersion++;
+    const key = `${sectorIndex}:${g.tier}`;
+    const prev = this.extCache.get(key);
+    if (prev) {
+      this.extCache.delete(key);
+      this.extCacheBytes -= prev.bytes;
+      this.destroy(prev);
+    }
+    this.extCache.set(key, g);
+    this.extCacheBytes += g.bytes;
+    this.extReuseStats.parked++;
+    while (this.extCacheBytes > EXT_CACHE_MAX_BYTES || this.extCache.size > EXT_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.extCache.keys().next().value as string;
+      const oldest = this.extCache.get(oldestKey)!;
+      this.extCache.delete(oldestKey);
+      this.extCacheBytes -= oldest.bytes;
+      this.extReuseStats.evicted++;
+      this.destroy(oldest);
+    }
+  }
+
+  private takeExterior(sectorIndex: number, tier: number): GpuBundle | undefined {
+    const key = `${sectorIndex}:${tier}`;
+    const g = this.extCache.get(key);
+    if (!g) return undefined;
+    this.extCache.delete(key);
+    this.extCacheBytes -= g.bytes;
+    return g;
+  }
+
+  private clearExtCache(): void {
+    if (!this.extCache.size) return;
+    for (const g of this.extCache.values()) this.destroy(g);
+    this.extCache.clear();
+    this.extCacheBytes = 0;
+  }
+
   // ------------------------------------------------------------ uploads
 
   private upload(): void {
@@ -1253,6 +1339,15 @@ export class World implements Drawable {
         // back holding the same placements as what the sector shows: keep that, under the new cell, and upload nothing
         const same = b.layer === 'int' && this.reuseInteriors ? sameInterior(L, b.stats.picks) : undefined;
         if (same) { same.variant = variant; this.interiorsKept++; continue; }
+        // docs/PERF.md frame round 18: a tier flip whose geometry is identical to what the sector already holds skips upload
+        if (b.layer === 'ext' && this.reuseExteriors) {
+          const sameExt = sameExterior(L, b.stats.hash, bundleBytes(b), b.batches.length);
+          if (sameExt) {
+            sameExt.tier = b.tier; sameExt.variant = variant;
+            this.exteriorsKept++; this.extReuseStats.tierSame++; this.extReuseStats.bytesSaved += sameExt.bytes;
+            continue;
+          }
+        }
       }
       const bytes = bundleBytes(b);
       budget -= bytes;
@@ -1306,7 +1401,10 @@ export class World implements Drawable {
       if (L.shown) this.fadeOut(s, L.shown, false);
       else if (layer === 'ext' && s.slod.shown) this.fadeOut(s, s.slod.shown, true);
       if (L.shown || layer === 'ext' || !s.ext.shown) g.fadeIn = now;
-    } else if (L.shown) this.destroy(L.shown);
+    } else if (L.shown) {
+      if (layer === 'ext' && this.reuseExteriors) this.parkExterior(s.info.index, L.shown);
+      else this.destroy(L.shown);
+    }
     L.shown = g; L.staged = undefined; g.stagedAt = undefined;
     this.cullScan = true;
     this.extVersion++;
@@ -1357,7 +1455,7 @@ export class World implements Drawable {
       batches: [], bytes: bundleBytes(b), keys: [], min: b.min, max: b.max, triangles: b.stats.triangles,
       stagedAt: undefined, compiling: undefined, rb: undefined, sb: undefined, special: undefined, fadeIn: undefined,
       fadeBuf: undefined, fadeGroup: undefined, slot0: undefined, cullCount: undefined, requestedAt: undefined,
-      picks: b.stats.picks,
+      picks: b.stats.picks, hash: b.stats.hash,
     };
     this.r.bufferBytes += g.bytes;
     for (const x of b.batches) {
@@ -2263,6 +2361,8 @@ export class World implements Drawable {
       triangles: tris, drawCalls: this.drawn.drawCalls,
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
       built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
+      exteriorsKept: this.exteriorsKept,
+      extReuse: { ...this.extReuseStats, cached: this.extCache.size, cacheBytes: this.extCacheBytes },
       uploads: { ...this.uploadStats },
       intParts: { resident: intPartsRes, ...this.intPartStats },
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
@@ -2297,6 +2397,7 @@ export class World implements Drawable {
       }
     }
     this.stagedIntSectors.clear();
+    this.clearExtCache();
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
     for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
     for (const g of this.scenery) this.destroy(g);
