@@ -47,7 +47,7 @@ import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
 import { targetWindowShown } from './target-clear';
-import { forceCombatIcon, freeFireIcon } from './toolbar-tactics';
+import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -572,7 +572,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const stat = !en ? state.staticTarget : null; // [s8social] a vendor NPC (a static, no server view)
     const opponent = en && reading.prefs.plates.targetOfTarget ? game.opponent?.(en.view) : undefined;
     const opponentName = opponent === state.self.view ? 'You' : opponent == null ? undefined : state.entities.get(opponent)?.name;
-    const metres = f && en?.pos ? (Math.hypot(en.pos[0] - f[0], en.pos[2] - f[2]) / 100).toFixed(1) : '';
+    const enPos = en ? game.entityPos?.(en.view) ?? en.pos : null;
+    const metres = f && enPos ? (Math.hypot(enPos[0] - f[0], enPos[2] - f[2]) / 100).toFixed(1) : '';
     if (inputs.changed('target', en, en?.name, en?.kind, en?.level, en?.health, en?.maxHealth, en?.attrs, stat, stat?.name, opponentName, metres)) renderTargetWindow(en, stat, opponentName, metres);
     renderConditions(target, 'Target_CondFlag_List', en ? game.conditions?.(en.view) ?? en.conditions : undefined);
     renderNearby();
@@ -628,14 +629,29 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   for (const n of ['Toolbar_SpecMoveHit', 'Toolbar_SpecMoveFail', 'Toolbar_EmptySlot_REF']) toolbar.show(n, false);
   // the tactic slots' statics are hidden at setup (./toolbar-tactics.ts)
   for (const n of ['Image_IconStatic_ForceCombat', 'Image_IconStatic_FreeFire']) toolbar.show(n, false);
+  /** Shared combat-usability context for Force Combat & Free Fire (client.dll 0x621a1ff0 / 0x621a22a0). */
+  function tacticContext() {
+    const en = state.target != null ? state.entities.get(state.target) : undefined;
+    const selfDead = state.self.isDead || (state.self.maxHealth > 0 && state.self.health <= 0);
+    const inFight = game.inFight?.() ?? game.opponent?.(state.self.view) !== undefined;
+    return {
+      selfPos: game.position(),
+      selfDead,
+      inFight,
+      target: en ? { kind: en.kind, pos: game.entityPos?.(en.view) ?? en.pos, isDead: en.isDead, health: en.health, self: en.view === state.self.view } : null,
+    };
+  }
   /** Force Combat's icon (client.dll 0x621037a0): player +0x100 starts at 17 (Self Defense, two fighters; 0x625fac28). */
   function renderForceCombat() {
     const fc = forceCombatIcon(game.forceCombat?.(), (slot) => state.inventory.get(slot)?.goid);
     const n = fc.kind === 'item' ? named('item', fc.goid) : named('ability', fc.id);
-    if (!inputs.changed('toolbar:forcecombat', fc.kind, fc.kind === 'item' ? fc.goid : fc.id, n?.icon)) return;
+    const usable = canForceCombat(tacticContext());
+    if (!inputs.changed('toolbar:forcecombat', fc.kind, fc.kind === 'item' ? fc.goid : fc.id, n?.icon, usable)) return;
     const icon = toolbar.node('Image_Icon_ForceCombat');
     if (!icon) return;
     icon.el.dataset.forcecombat = fc.kind === 'item' ? `item:${fc.goid}` : `ability:${fc.id}`;
+    icon.el.dataset.usable = usable ? '1' : '0';
+    icon.el.classList.toggle('uia-tactic-grey', !usable);
     toolbar.icon('Image_Icon_ForceCombat', n?.icon);
   }
   /** Free Fire's icon: the weapon's, or with none Toolbar_EmptySlot_REF's image (the fist), as the client does. */
@@ -644,10 +660,13 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const n = ff.kind === 'item' ? named('item', ff.goid) : undefined;
     const ref = toolbar.node('Toolbar_EmptySlot_REF')?.w.images[0];
     const tex = ref ? L.art.get(ref.rid) : undefined;
-    if (!inputs.changed('toolbar:freefire', ff.kind, ff.kind === 'item' ? ff.goid : 0, n?.icon, tex)) return;
+    const usable = canFreeFire({ ...tacticContext(), armed: ff.kind === 'item', rangeMetres: n?.range });
+    if (!inputs.changed('toolbar:freefire', ff.kind, ff.kind === 'item' ? ff.goid : 0, n?.icon, tex, usable)) return;
     const icon = toolbar.node('Image_Icon_FreeFire');
     if (!icon) return;
     icon.el.dataset.freefire = ff.kind;
+    icon.el.dataset.usable = usable ? '1' : '0';
+    icon.el.classList.toggle('uia-tactic-grey', !usable);
     if (ff.kind === 'item') { toolbar.icon('Image_Icon_FreeFire', n?.icon); return; }
     toolbar.icon('Image_Icon_FreeFire', undefined);
     if (!tex || !ref) return;
@@ -1679,6 +1698,7 @@ const HUD_UIA_CSS = `
 .uia-co-select { position: absolute; inset: 0; width: calc(100% - 16px); height: 100%; background: rgba(0, 0, 0, .6); color: #cfe; border: 0; font: 11px ui-sans-serif, system-ui, sans-serif; pointer-events: auto; }
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
 .uia-cooldown { filter: brightness(.55); }
+.uia-tactic-grey { filter: grayscale(1) brightness(.65); }
 .uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
 .uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }

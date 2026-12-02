@@ -26,8 +26,12 @@ export interface HudGame {
   yaw(): number;
   /** The opponent in an observed two-person interlock, when the server has supplied both fighters. */
   opponent?(view: number): number | undefined;
+  /** Whether the player is currently in an interlock fight (client.dll combat+0xae, gates Force Combat / Free Fire). */
+  inFight?(): boolean;
   /** A view's ConditionStateFlags as the world's view parser has them (its updates carry them with the state part). */
   conditions?(view: number): number | undefined;
+  /** A view's latest world position as the world's view parser has it (tracks moving NPCs/players). */
+  entityPos?(view: number): V3 | null | undefined;
   /** The Free Fire weapon's bag slot (0x6b: none, fists), as the combat layer chose it (src/combat/mount.ts). */
   freeFireSlot?(): number | undefined;
   /** The Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */

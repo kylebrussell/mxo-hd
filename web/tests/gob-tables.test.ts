@@ -5,7 +5,7 @@ import { MemoryFS } from '../src/vfs';
 import type { DerivedStore } from '../src/cache/opfs';
 
 /** docs/PERF.md "Laptop load": the GOB's field tables built once in an asset worker and shared. */
-const tables: GobTables = { info: [{ info: 4, icon: 8, more: -1 }, { info: -1, icon: -1, more: -1, price: 12 }], model: [new Int32Array([0, -1, 16]), new Int32Array(0)] };
+const tables: GobTables = { info: [{ info: 4, icon: 8, more: -1 }, { info: -1, icon: -1, more: -1, price: 12, range: 125 }], model: [new Int32Array([0, -1, 16]), new Int32Array(0)] };
 
 afterEach(() => setGobTablesProvider(null));
 

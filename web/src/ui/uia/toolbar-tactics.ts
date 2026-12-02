@@ -18,11 +18,47 @@
  *   Server attribute 39 CurCombatExclusiveAbility lives separately ([g_629eee08 + 0xb4] + 0x8c, read at 0x621d1480).
  *   0x625dd550 resolves +0x100 the same way: high bit = bag slot (item GOID via 0x625f0c90), otherwise ability id
  *   (val & 0xfff -> 0x80000000 | (id << 10)); 0x621d0f10 loads Info/IconID onto Image_Icon_ForceCombat.
+ * - Greyscale usability (UIRenderStyle_GreyScale_RezID 0x60000038, loaded into [0x62a32464]):
+ *   - UpdateForceCombat (0x621039f0) calls CanForceCombat (0x621a1ff0): unusable -> greyscale (0x62103bbc). Fails when
+ *     self is dead, already in interlock ([combat+0xae] != 0), no living character target (0x62232a90), or target is
+ *     outside CombatMaxConnectedRange (600 cm, 0x62b1259c) horizontally or CombatMaxConnectedHeight + 50 (200 cm,
+ *     0x62b12564 + 0x6286dae4) vertically.
+ *   - UpdateFreeFire (0x62103db0) immediately jumps to greyscale (0x62103e67 -> 0x62103f9b) when no weapon GOID is
+ *     chosen (bare fists, slot 0x6b). With a weapon, calls CanFreeFire (0x621a22a0): fails when already in interlock,
+ *     self is dead, no living character target, or target is outside Tool/Range * 100 cm (0x621d0450, fallback 600 cm
+ *     [0x62b125d0]) horizontally or CombatMaxHeight (1200 cm, 0x62b126b8) vertically.
  */
 export const NO_FREE_FIRE_SLOT = 0x6b;
 export const DEFAULT_FORCE_COMBAT = 0x11; // 17, SelfDefenseAbility (client.dll 0x625fac28)
 export const NO_FORCE_COMBAT_ABILITY = 0x1000;
 export const FORCE_COMBAT_SLOT_FLAG = 0x80000000;
+
+/** client.dll combat range cvars (cm): CombatMaxConnectedRange (0x62b1259c), CombatMaxConnectedHeight+50 (0x62b12564), CombatMaxHeight (0x62b126b8). */
+export const FORCE_COMBAT_RANGE = 600;
+export const FORCE_COMBAT_HEIGHT = 200;
+export const FREE_FIRE_DEFAULT_RANGE = 600;
+export const FREE_FIRE_HEIGHT = 1200;
+
+export type TacticVec3 = readonly [number, number, number];
+export interface TacticTarget {
+  kind: 'player' | 'npc' | 'object';
+  pos: TacticVec3 | null;
+  isDead?: boolean;
+  health?: number;
+  self?: boolean;
+}
+export interface TacticUsabilityContext {
+  selfPos: TacticVec3 | null;
+  selfDead: boolean;
+  inFight: boolean;
+  target: TacticTarget | null | undefined;
+}
+export interface FreeFireUsabilityContext extends TacticUsabilityContext {
+  /** Whether a weapon item is selected in the Free Fire slot (0x62103e67: bare fists always greyscale). */
+  armed: boolean;
+  /** GOB Tool/Range in metres (client.dll 0x621d0450 multiplies by 100 cm; falls back to FREE_FIRE_DEFAULT_RANGE). */
+  rangeMetres?: number;
+}
 
 export type FreeFireIcon = { kind: 'item'; goid: number } | { kind: 'fists' };
 export type ForceCombatIcon = { kind: 'ability'; id: number } | { kind: 'item'; goid: number };
@@ -50,4 +86,27 @@ export function forceCombatIcon(selection: number | undefined, itemAt: (slot: nu
   const id = selection === undefined ? 0 : selection & 0x7fffffff;
   if (id === 0 || id === NO_FORCE_COMBAT_ABILITY) return { kind: 'ability', id: DEFAULT_FORCE_COMBAT };
   return { kind: 'ability', id: id & 0xfff };
+}
+
+function validCombatTarget(ctx: TacticUsabilityContext): boolean {
+  if (ctx.selfDead || ctx.inFight || !ctx.selfPos || !ctx.target) return false;
+  const t = ctx.target;
+  if (t.self || t.kind === 'object' || t.isDead || (t.health !== undefined && t.health <= 0) || !t.pos) return false;
+  return true;
+}
+
+function inRange(a: TacticVec3, b: TacticVec3, maxHorizCm: number, maxVertCm: number): boolean {
+  return Math.hypot(b[0] - a[0], b[2] - a[2]) <= maxHorizCm && Math.abs(b[1] - a[1]) <= maxVertCm;
+}
+
+/** Whether Image_Icon_ForceCombat renders in full colour vs UIRenderStyle_GreyScale_RezID (client.dll 0x62103ac4 -> 0x621a1ff0). */
+export function canForceCombat(ctx: TacticUsabilityContext): boolean {
+  return validCombatTarget(ctx) && inRange(ctx.selfPos!, ctx.target!.pos!, FORCE_COMBAT_RANGE, FORCE_COMBAT_HEIGHT);
+}
+
+/** Whether Image_Icon_FreeFire renders in full colour vs UIRenderStyle_GreyScale_RezID (client.dll 0x62103e67 / 0x621a22a0). */
+export function canFreeFire(ctx: FreeFireUsabilityContext): boolean {
+  if (!ctx.armed || !validCombatTarget(ctx)) return false;
+  const maxHoriz = ctx.rangeMetres && ctx.rangeMetres > 0 ? ctx.rangeMetres * 100 : FREE_FIRE_DEFAULT_RANGE;
+  return inRange(ctx.selfPos!, ctx.target!.pos!, maxHoriz, FREE_FIRE_HEIGHT);
 }
