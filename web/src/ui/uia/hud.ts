@@ -740,7 +740,31 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   for (const n of ['Chat_Text_Button_Skip', 'Chat_AOL_Icon', 'Chat_Popup_BG']) chat.show(n, false);
   // the line colour per channel, as client.dll's chat view picks it (./chat-colors.ts: team is Text_Mission_Team)
   const CH_STYLE = CHAT_CHANNEL_COLORS;
-  const chatText = (l: G.ChatLine) => G.chatPrefix(l) + (l.stringId ? core.clientString(l.stringId, l.text) : l.text);
+  // [parity] Safe Chat (FilterChat, client.dll 0x6223d000 -> 0x623cdde0): lazy-load resource/misc/filterwords.txt.
+  let filterWords: ReadonlySet<string> = new Set();
+  let filterWordsRequested = false;
+  const loadFilterWords = () => {
+    if (filterWordsRequested || !data.store) return;
+    filterWordsRequested = true;
+    data.store.readPath(CO.FILTER_WORDS_PATH).then((bytes) => {
+      filterWords = new Set(CO.parseFilterWords(new TextDecoder().decode(bytes)));
+      if (prefs.prefs.chatOptions.safeChat) rebuildChat();
+    }).catch(() => {});
+  };
+  loadFilterWords();
+  void data.ready.then(loadFilterWords);
+  // [parity] Block unknown Matrix / External IMs (client.dll 0x62253420): drop incoming tells from non-buddies.
+  const tellOptionFilter = (l: G.ChatLine) =>
+    l.kind === 'player' && l.channel === 'tell'
+      ? CO.allowIncomingTell(l.from, state.buddies.keys(), prefs.prefs.chatOptions, l.rawFrom)
+      : true;
+  state.chatFilters.push(tellOptionFilter);
+  cleanups.push(() => { const i = state.chatFilters.indexOf(tellOptionFilter); if (i >= 0) state.chatFilters.splice(i, 1); });
+  const chatText = (l: G.ChatLine) => {
+    const rawText = l.stringId ? core.clientString(l.stringId, l.text) : l.text;
+    const text = l.kind === 'player' && prefs.prefs.chatOptions.safeChat ? CO.filterProfanity(rawText, filterWords) : rawText;
+    return G.chatPrefix(l) + text;
+  };
   const visibleChat = (channel: string) => {
     const stream = chatStream(channel), tab = activeChatTab(reading.prefs.chat);
     return tab ? tab.streams.includes(stream) : prefs.prefs.chatStreams[stream]?.on !== false;
@@ -774,13 +798,24 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   inputNode.el.prepend(prompt);
   input.title = 'Enter: chat · ?command · /t Name text · /team, /crew, /faction, /area: switch channel';
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); const v = input.value; input.value = ''; submit(v); input.blur(); }
-    else if (e.key === 'Escape') input.blur();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = input.value;
+      input.value = '';
+      submit(v);
+      // [parity] Modal Chat Mode (ChatModal, client.dll 0x6216df42): keep focus in chat when enabled; Escape leaves.
+      if (!prefs.prefs.chatOptions.modal) input.blur();
+    } else if (e.key === 'Escape') {
+      input.blur();
+    }
   });
   function submit(v: string) {
     const ch = /^\/(team|crew|faction|say|area)\s*$/i.exec(v.trim());
     if (ch) { sendChannel = ch[1].toLowerCase() === 'say' ? 'area' : ch[1].toLowerCase(); renderChatTitle(); return; }
     core.submitChat(v, sendChannel);
+    // [parity] Classic Chat Mode (ChatClassicMode, client.dll 0x62069726): when off, channel-prefixed sends switch active channel.
+    const next = CO.stickyChannelAfterSend(v, sendChannel, prefs.prefs.chatOptions.classic);
+    if (next !== sendChannel) { sendChannel = next; renderChatTitle(); }
   }
   let promptText = '';
   function renderChatTitle() {
@@ -864,6 +899,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     chatKey = key; tools.render(); rebuildChat();
   };
   cleanups.push(reading.subscribe(refreshReadingChat));
+  let safeChatLast = prefs.prefs.chatOptions.safeChat;
+  cleanups.push(prefs.subscribe((p) => {
+    if (p.chatOptions.safeChat !== safeChatLast) { safeChatLast = p.chatOptions.safeChat; rebuildChat(); }
+  }));
   refreshReadingChat();
 
   // Resizing (Chat_Window_Main is "Resz"; CUIButton-0 is its RzBR grip): children follow their SnapTo corners.
@@ -932,13 +971,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const pick = mount('colorPick', ['Color_BG'], false);
   let draft = { ...prefs.prefs.chatStreams };
   let colorDraft: Record<string, string> = { ...prefs.prefs.chatColors };
+  let optDraft: CO.ChatOptions = { ...prefs.prefs.chatOptions };
   let fontDraft = prefs.prefs.chatFont, channelDraft = prefs.prefs.chatChannel;
   let optTab: CO.ChatOptionsTab = 'streams';
   const draftColor = (style: string) => colorDraft[style] ?? color(style);
   function toggleStreams(open?: boolean) {
     if (!streams) return;
     const v = open ?? !isVisible('streams');
-    draft = { ...prefs.prefs.chatStreams }; colorDraft = { ...prefs.prefs.chatColors }; fontDraft = prefs.prefs.chatFont; channelDraft = prefs.prefs.chatChannel;
+    draft = { ...prefs.prefs.chatStreams }; colorDraft = { ...prefs.prefs.chatColors }; optDraft = { ...prefs.prefs.chatOptions }; fontDraft = prefs.prefs.chatFont; channelDraft = prefs.prefs.chatChannel;
     setVisible('streams', v);
     if (!v) closePick();
     if (v) showOptTab(optTab);
@@ -947,15 +987,21 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   if (streams) {
     streams.onClick('Chat_Button_Close', () => toggleStreams(false));
     streams.onClick('Chat_Button_Accept', () => {
-      prefs.set({ chatStreams: draft, chatColors: colorDraft, chatFont: fontDraft, chatChannel: channelDraft });
+      const safeChanged = optDraft.safeChat !== prefs.prefs.chatOptions.safeChat;
+      prefs.set({ chatStreams: draft, chatColors: colorDraft, chatFont: fontDraft, chatChannel: channelDraft, chatOptions: optDraft });
       sendChannel = channelDraft;
+      if (safeChanged) {
+        const on = optDraft.safeChat;
+        state.sys(data.str(on ? CO.SAFE_CHAT_STR.enabled : CO.SAFE_CHAT_STR.disabled) ?? (on ? 'The chat profanity filter is now enabled.' : 'The chat profanity filter is now disabled.'));
+        state.changed();
+      }
       toggleStreams(false); rebuildChat(); renderChatTitle();
     });
-    // Default (COSD): the tab you are on goes back to the client's own settings.
+    // Default (COSD, client.dll 0x6206c150): the tab you are on goes back to the client's own settings.
     streams.onClick('Chat_Button_Default', () => {
       if (optTab === 'streams') { draft = Object.fromEntries(CHAT_STREAMS.map((s) => [s.id, { on: true, panel: s.panel }])); channelDraft = 'area'; }
       else if (optTab === 'colors') colorDraft = {};
-      else fontDraft = CO.DEFAULT_CHAT_FONT;
+      else { optDraft = { ...CO.DEFAULT_CHAT_OPTIONS }; fontDraft = CO.DEFAULT_CHAT_FONT; }
       showOptTab(optTab);
     });
     for (const [t, d] of Object.entries(CO.TABS) as [CO.ChatOptionsTab, typeof CO.TABS.colors][]) {
@@ -1033,10 +1079,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       const row = renderUia(L.layouts.optionItem, ctx, 'chatopt-' + o.id);
       row.el.classList.add('uia-listitem');
       row.el.dataset.option = o.id;
-      // client.dll binds each to one of its own settings; none of them has a web counterpart yet.
-      row.disabled('Check_Option', true);
-      row.text('Label_Option', data.str(o.str) ?? o.name, color('Text_Disabled', '#888'));
-      row.el.title = 'Not in the web client yet';
+      row.disabled('Check_Option', false);
+      row.checked('Check_Option', optDraft[o.id]);
+      row.text('Label_Option', data.str(o.str) ?? o.name, color('Text_Normal'));
+      row.onClick('Check_Option', () => { optDraft = { ...optDraft, [o.id]: !optDraft[o.id] }; renderOptions(); });
       list.append(row.el);
     }
     for (const f of CO.FONT_SIZES) streams.checked(f.option, fontDraft === f.font);
@@ -1091,9 +1137,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     pick.onClick('Color_Button_OK', () => { if (pickFor) colorDraft = { ...colorDraft, [pickFor.style]: CO.hexColor(pickFor.rgb) }; closePick(); renderColors(); });
     pick.onClick('Color_Button_Cancel', () => closePick());
   }
-  /** Chat Options for checks (?e2e=parity&steps=chatoptions). */
+  /** Chat Options for checks (?e2e=parity&steps=chatoptions, ?e2e=chatoptchecks). */
   const chatOptions = {
     get open() { return isVisible('streams'); }, get tab() { return optTab; }, get picking() { return pickFor ? { ...pickFor } : null; },
+    get options() { return { ...prefs.prefs.chatOptions }; },
+    get channel() { return sendChannel; },
+    get inputFocused() { return document.activeElement === input; },
+    get filterWordsLoaded() { return filterWords.size; },
+    input,
     view: streams, pick, toggle: toggleStreams, tab_: showOptTab,
     /** Sets the colour picker's channels (what dragging the three sliders does). */
     setPick(rgb: [number, number, number]) { if (pickFor) { pickFor.rgb = [...rgb] as [number, number, number]; renderPick(); } },

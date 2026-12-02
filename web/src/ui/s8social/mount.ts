@@ -22,7 +22,9 @@ import { TeamFindModel, TF_FALLBACK } from '../parity/team-find'; // [parity]
 import { TeamFindWindows, TEAM_FIND_CSS } from '../parity/team-find-window';
 import { FactionPanels } from '../parity/faction-windows'; // [parity] PARITY-GAPS #13
 import { EmotePlayer, EmoteWindow, type EmoteAvatars, type ParsedSource } from './emote-player';
-import { runCommand, type CommandHost } from './commands';
+import { AFK_OFF, AFK_ON, runCommand, type CommandHost } from './commands';
+import { hudPrefs } from '../prefs';
+import { crewStatusNotice, IDLE_AFK_MS, SAFE_CHAT_STR } from '../parity/chat-options';
 import { confirmBox } from './dialogs';
 import { PAIRED_IDS } from './emotes';
 import type { UiaCtx } from '../uia/render';
@@ -113,16 +115,52 @@ export function mountSocial(o: SocialOptions) {
   }
   const emoteWin = new EmoteWindow(hud, (id) => data.str(id), emote);
 
-  // ---- the chat: slash commands, ignore list
+  // ---- the chat: slash commands, ignore list, AFK auto-cancel & idle auto-AFK (client.dll 0x622507e0, 0x62224a26, 0x62173779)
   const afk = { on: false };
+  let lastActivityAt = performance.now();
+  let idleAfkMs = IDLE_AFK_MS;
+  let lastMovePos: V3 | null = null;
+  function setAfk(on: boolean) {
+    if (afk.on === on) return;
+    afk.on = on;
+    rpc(S.afkRecord(on));
+    state.sys(data.str(on ? AFK_ON : AFK_OFF) ?? (on ? 'You are now marked AFK.' : 'You are no longer marked AFK.'));
+    state.changed();
+  }
+  function recordActivity(moved = false) {
+    lastActivityAt = performance.now();
+    if (moved && afk.on && hudPrefs().prefs.chatOptions.moveCancelsAfk) setAfk(false);
+  }
+  function checkIdle(now = performance.now()) {
+    const p = o.position();
+    if (p) {
+      if (lastMovePos && Math.hypot(p[0] - lastMovePos[0], p[2] - lastMovePos[2]) > 5) recordActivity(true);
+      lastMovePos = [p[0], p[1], p[2]];
+    }
+    if (!afk.on && hudPrefs().prefs.chatOptions.autoAfk && now - lastActivityAt >= idleAfkMs) setAfk(true);
+  }
+  const idleTimer = setInterval(() => checkIdle(), 1000);
+  offs.push(() => clearInterval(idleTimer));
+  if (typeof window !== 'undefined') {
+    const onPointer = () => recordActivity(false);
+    window.addEventListener('pointerdown', onPointer, true);
+    offs.push(() => window.removeEventListener('pointerdown', onPointer, true));
+  }
+  function toggleSafeChat() {
+    const prefs = hudPrefs();
+    const next = !prefs.prefs.chatOptions.safeChat;
+    prefs.set({ chatOptions: { ...prefs.prefs.chatOptions, safeChat: next } });
+    state.sys(data.str(next ? SAFE_CHAT_STR.enabled : SAFE_CHAT_STR.disabled) ?? (next ? 'The chat profanity filter is now enabled.' : 'The chat profanity filter is now disabled.'));
+    state.changed();
+  }
   const cmd: CommandHost = {
-    rpc, chat: (t, ch) => hud.send.chat(t, ch), tell: (h, t) => hud.send.tell(h, t),
+    rpc, chat: (t, ch) => { recordActivity(false); hud.send.chat(t, ch); }, tell: (h, t) => { recordActivity(false); hud.send.tell(h, t); },
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
     target: () => { const t = targetEntity(); return t ? { view: t.view, spawn: t.spawn, name: t.name, kind: t.kind } : null; },
     targetByName: (name) => { const e = [...state.entities.values()].find((x) => x.name.toLowerCase() === name.toLowerCase()); if (e) hud.send.target(e.view); return !!e; },
     selfName: () => state.self.name || 'You', position: o.position,
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
-    emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, jackOut: o.jackOut, logout: o.logout,
+    emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
     level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
   };
   const onLine = (text: string) => runCommand(text, cmd);
@@ -172,11 +210,17 @@ export function mountSocial(o: SocialOptions) {
 
   // ---- model → windows and chat
   let notices = model.notices.length;
+  let seenCrewStatuses = model.crewStatuses.length;
   let seenRequests = model.emoteRequests.length;
   const sync = () => {
     // The ignore list for the HUD (Buddy List > Ignore, and core.send.tell's local block).
     if (state.ignored.size !== model.ignored.size || [...model.ignored.keys()].some((k) => !state.ignored.has(k))) state.ignored = new Map(model.ignored);
     for (; notices < model.notices.length; notices++) state.sys(model.notices[notices].text, model.notices[notices].at);
+    // [parity] CrewStatusChangeNotifications (client.dll 0x621a9d10): 0x76 crew online/offline chat notices.
+    for (; seenCrewStatuses < model.crewStatuses.length; seenCrewStatuses++) {
+      const ev = model.crewStatuses[seenCrewStatuses];
+      if (hudPrefs().prefs.chatOptions.crewNotices) state.sys(crewStatusNotice(ev.handle, ev.online ? 1 : 2, (id) => data.str(id)), ev.at);
+    }
     if (model.vendor && !vendor.isOpen) void vendor.open();
     if (!model.vendor && vendor.isOpen) vendor.win!.show(false);
     vendor.render();
@@ -212,6 +256,9 @@ export function mountSocial(o: SocialOptions) {
   // ---- input actions (src/input/actions.ts)
   if (o.input) {
     const inp = o.input;
+    for (const act of ['move.forward', 'move.back', 'move.left', 'move.right', 'turn.left', 'turn.right', 'move.jump']) {
+      offs.push(inp.register(act, () => recordActivity(true)));
+    }
     offs.push(inp.register('social.trade', () => { startTrade(); }));
     offs.push(inp.register('ui.crew', () => { void crew.toggle(); }));
     offs.push(inp.register('ui.faction', () => { void faction.toggle(); }));
@@ -274,6 +321,9 @@ export function mountSocial(o: SocialOptions) {
     /** [tests only] Opens a vendor by id (80 c8 <id> 02 00) without walking to it; players use E on a drawn vendor. */
     talkToVendor(staticId: number) { rpc(useVendorRecord(staticId)); },
     emote, startTrade, openWindow, useVendorNear, vendors, vendorPlates, targetVendor, pickVendor, duelDialogs,
+    /** [parity] AFK state & idle helpers (client.dll AFK_Auto_cancel / AFK_Auto_On / cl_idleAFKTime). */
+    afk, setAfk, recordActivity, checkIdle,
+    setIdleAfkMs(ms: number) { idleAfkMs = ms; },
     /** Every chat channel byte this module sends on (for the e2e). */
     paired: PAIRED_IDS,
     destroy() {

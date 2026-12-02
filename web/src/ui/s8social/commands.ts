@@ -30,6 +30,8 @@ export interface CommandHost {
   open(win: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade' | 'mail'): void;
   trade(): void;
   afk: { on: boolean };
+  setAfk?(on: boolean): void;
+  toggleSafeChat?(): void;
   jackOut?(): void;
   logout?(): void;
   /** Your level, for the moods' minimum levels. */
@@ -100,7 +102,12 @@ export const COMMANDS: Command[] = [
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
   // /afk (client.dll 0x6225a1b6): the client prints its own line (0xc60027c7 / 0xc60027c8) and sends 2a <on>; the server
   // answers with its own notice too ("You are now away." / "You are no longer away."), as it does for the stock client.
-  { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => { h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.str(h.afk.on ? AFK_ON : AFK_OFF) ?? (h.afk.on ? 'You are now marked AFK.' : 'You are no longer marked AFK.')); } },
+  { ids: [0xc60027c6], words: ['afk'], help: 'toggle away from keyboard', run: (_a, h) => {
+    if (h.setAfk) { h.setAfk(!h.afk.on); return; }
+    h.afk.on = !h.afk.on; h.rpc(S.afkRecord(h.afk.on)); h.sys(h.str(h.afk.on ? AFK_ON : AFK_OFF) ?? (h.afk.on ? 'You are now marked AFK.' : 'You are no longer marked AFK.'));
+  } },
+  // /safechat (0x1e000010, client.dll 0x62253580 -> 0x622551d0): toggles FilterChat and prints 0x1e000013 / 0x1e000014.
+  { ids: [0x1e000010], words: ['safechat'], help: 'toggle the chat profanity filter', run: (_a, h) => { h.toggleSafeChat?.(); } },
   // /mood <word> (0x3a000077): 35 <demeanor> (./moods.ts); the stock client checks the mood's minimum level first.
   // Alone, it lists the moods (with the level each needs).
   { ids: [0x3a000077], words: ['mood'], help: '/mood <name>: your mood (/mood lists them)', run: (a, h) => {

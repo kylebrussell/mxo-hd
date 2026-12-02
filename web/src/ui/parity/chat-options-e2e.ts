@@ -4,14 +4,14 @@
  *   1. The chat's options button opens Chat_Options.uia on Streams (the stream rows, the active-channel dropdown).
  *   2. Colors: seven channel rows; Area's swatch opens ColorPick.uia at Area's colour; the Red slider dragged to its end
  *      and Green / Blue to theirs make it #ff0000; Accept there and in Chat Options: a new area line is drawn red.
- *   3. Options: the eight option rows (not in the web yet: disabled); Large; Accept: a new line in the large font.
+ *   3. Options: the eight option rows (enabled, at client.dll defaults); Large; Accept: a new line in the large font.
  *   4. Streams: the dropdown on Crew, Accept: the chat's active channel is Crew.
  *   5. Default on each tab and Accept: the colormap's colour, the small font and Area again (reruns start clean).
  */
 import type { Hud } from '../index';
 import { chatOptionsNow } from '../uia/hud';
 import { hudPrefs } from '../prefs';
-import { COLOR_ROWS, OPTION_ROWS, parseColor } from './chat-options';
+import { COLOR_ROWS, DEFAULT_CHAT_OPTIONS, OPTION_ROWS, parseColor } from './chat-options';
 import { clickWidget } from './e2e';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -79,7 +79,13 @@ export async function chatOptionsE2e(hud: Hud) {
   clickWidget(node('ChatOptions_OptionTab'), 'Options');
   await sleep(200);
   const opts = [...(node('ChatOption_OptionList')?.querySelectorAll<HTMLElement>('[data-option]') ?? [])];
-  r.options = { tab: co.tab, rows: opts.map((e) => e.textContent?.trim()), disabled: opts.every((e) => e.querySelector('[data-name="Check_Option"]')?.classList.contains('off')) };
+  const checkedMap = Object.fromEntries(opts.map((e) => [e.dataset.option!, !!e.querySelector('[data-name="Check_Option"]')?.classList.contains('on')]));
+  r.options = {
+    tab: co.tab,
+    rows: opts.map((e) => e.textContent?.trim()),
+    enabled: opts.every((e) => !e.querySelector('[data-name="Check_Option"]')?.classList.contains('off')),
+    checked: checkedMap,
+  };
   clickWidget(node('Option_Font_Large'), 'Large');
   r.options.large = node('Option_Font_Large')?.classList.contains('on');
   clickWidget(node('Chat_Button_Accept'), 'Accept');
@@ -106,11 +112,12 @@ export async function chatOptionsE2e(hud: Hud) {
   const plain = await say(tag + 'd');
   r.defaults.line = { color: plain.dataset.color, font: plain.dataset.font ?? plain.style.fontSize };
 
+  const defaultsMatch = OPTION_ROWS.every((o) => r.options.checked[o.id] === DEFAULT_CHAT_OPTIONS[o.id]);
   const pass = r.open.tab === 'streams' && r.open.streams >= 8 && r.open.dropdown
     && r.colors.tab === 'colors' && r.colors.rows.length === COLOR_ROWS.length && r.colors.listShown && r.colors.streamsHidden
     && r.pick.style === 'Text_Chat_Area' && r.pick.atArea && r.pick.dragged.join() === '255,0,0' && r.pick.label === '255' && r.pick.closed
     && r.saved.area === '#ff0000' && sameColor(r.redLine, '#ff0000')
-    && r.options.rows.length === OPTION_ROWS.length && r.options.disabled && r.options.large && r.font.saved === 3 && (r.font.line === '3' || r.font.line === '13px')
+    && r.options.rows.length === OPTION_ROWS.length && r.options.enabled && defaultsMatch && r.options.large && r.font.saved === 3 && (r.font.line === '3' || r.font.line === '13px')
     && r.channel === 'crew'
     && Object.keys(r.defaults.colors).length === 0 && r.defaults.font === 0 && r.defaults.channel === 'area' && sameColor(r.defaults.area, area0) && sameColor(r.defaults.line.color, area0);
   return { pass, ...r };

@@ -63,6 +63,8 @@ export class SocialModel {
   duelOpponent: number | null = null;
   /** Group replies and refusals worth a chat line: the mount turns these into system lines. */
   notices: { at: number; text: string }[] = [];
+  /** [parity] Crew member online/offline transitions (RPC 0x76, client.dll 0x621c09f0 -> 0x621a9d10), gated by crewNotices. */
+  crewStatuses: { at: number; handle: string; online: boolean }[] = [];
   /** What the model decoded, for evidence. */
   stats = { rpcs: 0, decoded: 0 };
   version = 0;
@@ -245,6 +247,17 @@ export class SocialModel {
         if (n.type === 3) this.teamLeader = n.charId;
         if (n.type === 2 && this.crew) { this.crew.captain = n.charId; if (this.crew.firstMate === n.charId) this.crew.firstMate = 0; }
         this.note(`${n.type === 3 ? 'The team leader' : 'The crew captain'} is now ${this.handleOf(n.charId) ?? 'character ' + n.charId}.`, at);
+        return true;
+      }
+      case 0x76: {
+        const s = S.parseGroupMemberOnline(b); if (!s) return false;
+        if (s.type === 2 && this.crew) {
+          const m = this.crew.members.find((x) => x.charId === s.memberId);
+          if (m) { m.online = s.online; this.crewStatuses.push({ at, handle: m.handle, online: s.online }); }
+        } else if (s.type === 1 && this.faction) {
+          const c = this.faction.crews.find((x) => x.crewId === s.memberId);
+          if (c) c.online = s.online;
+        }
         return true;
       }
       case 0x77: {
