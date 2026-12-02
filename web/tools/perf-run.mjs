@@ -212,7 +212,10 @@ try {
     const L = p.load ?? {};
     const f = (w) => w ? `fps p50/p1 ${w.fpsP50}/${w.fpsP1}, frame p50/p95/p99 ${w.frameMs.p50}/${w.frameMs.p95}/${w.frameMs.p99} ms, cpu p95 ${w.cpuMs.p95}, gpu p95 ${w.gpuMs?.p95 ?? '?'}, hitches ${w.hitchesPerMin}/min, longest ${w.longestFrameMs} ms` : '-';
     const kb = (s) => s ? Object.entries(s.byRoute).map(([k, v]) => `${k} ${v.requests} req ${(v.bytes / 1048576).toFixed(1)} MiB`).join(', ') : '-';
-    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}`);
+    const gm = p.run?.memory?.gpu, rw = p.run?.world;
+    const mib = (b) => b != null ? (b / 1048576).toFixed(1) : '?';
+    const gpuLine = gm || rw ? `\n  gpu:   total ${gm?.totalMiB ?? '?'} MiB (buf ${gm?.bufferMiB ?? '?'}, tex ${gm?.textureMiB ?? '?'}; world ${mib(rw?.gpuBytes)} MiB [buf ${mib(rw?.bufferBytes)}, tex ${mib(rw?.textureBytes)}], extCache ${mib(rw?.extReuse?.cacheBytes)}/${mib(rw?.extReuse?.capBytes)}, intCache ${mib(rw?.intParts?.cacheBytes)}/${mib(rw?.intParts?.capBytes)}, tier ${rw?.cacheBudget?.tier ?? '?'})` : '';
+    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}`);
   }
   await c.send('Browser.close').catch(() => null);
   c.close();

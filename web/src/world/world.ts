@@ -17,6 +17,7 @@ import type { SectorInfo } from '../formats/metr';
 import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
 import { aabbClassify, aabbVisible } from '../render/math';
+import { readDeviceMemoryGB, worldCacheBudgets, type WorldCacheBudgets, type WorldCacheTier } from '../render/gpu-class';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
 import { GpuCuller } from '../render/cull/gpu-cull';
 import { clusterOf, placeBundle, type Placement } from './hlod';
@@ -398,11 +399,13 @@ export interface WorldStats {
   interiorsKept?: number;
   /** docs/PERF.md frame round 18: exterior re-uploads avoided via identical-tier reuse or GPU LRU cache. */
   exteriorsKept?: number;
-  extReuse?: { tierSame: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; bytesSaved: number };
+  extReuse?: { tierSame: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; capBytes: number; bytesSaved: number };
   /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
   uploads?: { extCount: number; extBytes: number; intCount: number; intBytes: number; slodCount: number; slodBytes: number };
   /** docs/PERF.md frame round 16 & 20: per-placement interior streaming + GPU LRU cache counters. */
-  intParts?: { resident: number; kept: number; uploaded: number; unloaded: number; indexReads: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; bytesSaved: number };
+  intParts?: { resident: number; kept: number; uploaded: number; unloaded: number; indexReads: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; capBytes: number; bytesSaved: number };
+  /** docs/PERF.md frame round 21: device-aware GPU LRU cache budget breakdown. */
+  cacheBudget?: { tier: WorldCacheTier; gpuClass: string; deviceMemoryGB: number | null; extCapBytes: number; intCapBytes: number; totalCapBytes: number; totalCacheBytes: number };
   /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
   drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** docs/PERF.md frame round 15: per-cascade shadow memo reuse and merged shadow recording counters (cumulative). */
@@ -534,6 +537,11 @@ export class World implements Drawable {
   readonly intPartCacheStats = { cacheHit: 0, parked: 0, evicted: 0, bytesSaved: 0 };
   private intPartCache = new Map<string, GpuBundle>();
   private intPartCacheBytes = 0;
+  /** docs/PERF.md frame round 21: active device-aware LRU byte caps (overridable via setCacheTier / &cachetier= / &cachebudget=0). */
+  private cacheTierOverride: WorldCacheTier | null = null;
+  private cacheBudgetInfo: WorldCacheBudgets = { extBytes: EXT_CACHE_MAX_BYTES, intBytes: INT_CACHE_MAX_BYTES, tier: 'discrete', gpuClass: 'unknown', deviceMemoryGB: null };
+  private extCacheMaxBytes = EXT_CACHE_MAX_BYTES;
+  private intPartCacheMaxBytes = INT_CACHE_MAX_BYTES;
   /** docs/PERF.md frame round 16: sectors that currently have at least one staged per-placement interior bundle. */
   private stagedIntSectors = new Set<SectorState>();
   /** docs/PERF.md frame round 17: cull 2x2 sector clusters before testing individual bundles (&clustercull=0 disables for A/B). */
@@ -612,6 +620,23 @@ export class World implements Drawable {
     this.q = resolveQuality(opts.quality);
     this.tiers = tierParams(this.q);
     this.log = opts.log ?? (() => {});
+    this.updateCacheBudgets();
+  }
+
+  /** docs/PERF.md frame round 21: recompute device-aware GPU LRU caps from adapter, deviceMemory, quality, and any override. */
+  private updateCacheBudgets(): void {
+    const b = worldCacheBudgets(this.r.adapter, readDeviceMemoryGB(), this.q.name, this.cacheTierOverride);
+    this.cacheBudgetInfo = b;
+    this.extCacheMaxBytes = b.extBytes;
+    this.intPartCacheMaxBytes = b.intBytes;
+    this.trimExtCache();
+    this.trimIntPartCache();
+  }
+
+  /** docs/PERF.md frame round 21: override the GPU LRU cache tier (`&cachetier=` / `&cachebudget=0` A/B; null restores device sizing). */
+  setCacheTier(tier: WorldCacheTier | null): void {
+    this.cacheTierOverride = tier;
+    this.updateCacheBudgets();
   }
 
   /** Open a world: parse the .metr, start the workers, load the sky. Call update() every frame. */
@@ -668,6 +693,7 @@ export class World implements Drawable {
     this.tiers = tierParams(this.q);
     this.clearExtCache();
     this.clearIntPartCache();
+    this.updateCacheBudgets();
     if (this.sky) this.sky.fogDistance = this.fogFor();
     this.lastPlan = [Infinity, 0, 0];
     this.planEpoch++;
@@ -1312,9 +1338,10 @@ export class World implements Drawable {
     s.intParts.clear();
   }
 
-  /** docs/PERF.md frame round 20: park an unloaded per-placement interior GpuBundle in a bounded LRU so re-entry needs zero upload. */
+  /** docs/PERF.md frame round 20-21: park an unloaded per-placement interior GpuBundle in a device-sized LRU so re-entry needs zero upload. */
   private parkInteriorPart(sectorIndex: number, partIndex: number, g: GpuBundle): void {
-    if (g.compiling || g.bytes > INT_CACHE_MAX_BYTES / 2) { this.destroy(g); return; }
+    const cap = this.intPartCacheMaxBytes;
+    if (g.compiling || cap <= 0 || g.bytes > cap / 2) { this.destroy(g); return; }
     const key = `${sectorIndex}:${partIndex}:${g.variant}`;
     const prev = this.intPartCache.get(key);
     if (prev) {
@@ -1325,7 +1352,12 @@ export class World implements Drawable {
     this.intPartCache.set(key, g);
     this.intPartCacheBytes += g.bytes;
     this.intPartCacheStats.parked++;
-    while (this.intPartCacheBytes > INT_CACHE_MAX_BYTES || this.intPartCache.size > INT_CACHE_MAX_ENTRIES) {
+    this.trimIntPartCache();
+  }
+
+  private trimIntPartCache(): void {
+    const cap = this.intPartCacheMaxBytes;
+    while (this.intPartCache.size > 0 && (this.intPartCacheBytes > cap || this.intPartCache.size > INT_CACHE_MAX_ENTRIES)) {
       const oldestKey = this.intPartCache.keys().next().value as string;
       const oldest = this.intPartCache.get(oldestKey)!;
       this.intPartCache.delete(oldestKey);
@@ -1351,9 +1383,10 @@ export class World implements Drawable {
     this.intPartCacheBytes = 0;
   }
 
-  /** docs/PERF.md frame round 18: park an unloaded exterior GpuBundle in a bounded LRU so re-entry needs zero upload. */
+  /** docs/PERF.md frame round 18 & 21: park an unloaded exterior GpuBundle in a device-sized LRU so re-entry needs zero upload. */
   private parkExterior(sectorIndex: number, g: GpuBundle): void {
-    if (g.compiling || g.bytes > EXT_CACHE_MAX_BYTES / 2) { this.destroy(g); return; }
+    const cap = this.extCacheMaxBytes;
+    if (g.compiling || cap <= 0 || g.bytes > cap / 2) { this.destroy(g); return; }
     if (this.inMerged.has(g)) this.shownVersion++;
     const key = `${sectorIndex}:${g.tier}`;
     const prev = this.extCache.get(key);
@@ -1365,7 +1398,12 @@ export class World implements Drawable {
     this.extCache.set(key, g);
     this.extCacheBytes += g.bytes;
     this.extReuseStats.parked++;
-    while (this.extCacheBytes > EXT_CACHE_MAX_BYTES || this.extCache.size > EXT_CACHE_MAX_ENTRIES) {
+    this.trimExtCache();
+  }
+
+  private trimExtCache(): void {
+    const cap = this.extCacheMaxBytes;
+    while (this.extCache.size > 0 && (this.extCacheBytes > cap || this.extCache.size > EXT_CACHE_MAX_ENTRIES)) {
       const oldestKey = this.extCache.keys().next().value as string;
       const oldest = this.extCache.get(oldestKey)!;
       this.extCache.delete(oldestKey);
@@ -2438,9 +2476,18 @@ export class World implements Drawable {
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
       built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
       exteriorsKept: this.exteriorsKept,
-      extReuse: { ...this.extReuseStats, cached: this.extCache.size, cacheBytes: this.extCacheBytes },
+      extReuse: { ...this.extReuseStats, cached: this.extCache.size, cacheBytes: this.extCacheBytes, capBytes: this.extCacheMaxBytes },
       uploads: { ...this.uploadStats },
-      intParts: { resident: intPartsRes, ...this.intPartStats, ...this.intPartCacheStats, cached: this.intPartCache.size, cacheBytes: this.intPartCacheBytes },
+      intParts: { resident: intPartsRes, ...this.intPartStats, ...this.intPartCacheStats, cached: this.intPartCache.size, cacheBytes: this.intPartCacheBytes, capBytes: this.intPartCacheMaxBytes },
+      cacheBudget: {
+        tier: this.cacheBudgetInfo.tier,
+        gpuClass: this.cacheBudgetInfo.gpuClass,
+        deviceMemoryGB: this.cacheBudgetInfo.deviceMemoryGB,
+        extCapBytes: this.extCacheMaxBytes,
+        intCapBytes: this.intPartCacheMaxBytes,
+        totalCapBytes: this.extCacheMaxBytes + this.intPartCacheMaxBytes,
+        totalCacheBytes: this.extCacheBytes + this.intPartCacheBytes,
+      },
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
       shadowReuse: { ...this.shadowReuse, mergeMs: +this.shadowReuse.mergeMs.toFixed(1), mergeMaxMs: +this.shadowReuse.mergeMaxMs.toFixed(1) },
       clusterCull: { activeScene: this.activeClusters.length, activeShadow: this.activeExtClusters.length, ...this.clusterCullStats },
