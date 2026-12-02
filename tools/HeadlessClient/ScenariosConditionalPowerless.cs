@@ -27,7 +27,11 @@ public static partial class Scenarios
             var state=await victim.WaitForRpcAsync(ModPattern(340,96),TimeSpan.FromSeconds(8));
             Check.Equal(6f,BitConverter.ToSingle(state.Bytes,18),"Stored six-second Powerless at unmodified equal-level fixture");
             Check.Equal(0,victim.Received(ModPattern(734,681)).Count,"Conditional state does not invent an immunity timer");
-            Cast(victim,314);await victim.WaitForTextAsync("cannot use abilities while powerless");
+            int powerlessAt = victim.World.RpcSnapshot().Count;
+            Cast(victim,314);
+            byte[] disabled = hds.AbilityRefusals.Encode(new hds.AbilityRefusals.Record(314, hds.AbilityRefusals.DisabledByVirus));
+            await victim.WaitUntilAsync(() => victim.World.RpcSnapshot().Skip(powerlessAt).Any(r => r.Bytes.SequenceEqual(disabled)),
+                "Powerless refuses with stock 80 ba DisabledByVirus (4)", TimeSpan.FromSeconds(10));
             await Task.Delay(600);caster.SkipReceived();Cast(caster,340,playerView.ViewId);await caster.WaitForRpcAsync("80 ba 54 01");
             Check.Equal(1,victim.Received(ModPattern(340,96)).Count,"Denied repeated request never reapplies conditional state");
             await victim.WaitForRpcAsync(ModPattern(340,96,true),TimeSpan.FromSeconds(8));

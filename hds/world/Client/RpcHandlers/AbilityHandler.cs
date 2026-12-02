@@ -929,7 +929,8 @@ namespace hds
 
             if (!ControlActions.CanUseAbilities(Store.currentClient))
             {
-                Deny(AbilityID, "You cannot use abilities while powerless.");
+                // Dead/stunned/pacified already returned above; the remaining CanUseAbilities block is Powerless (virus-disabled).
+                Deny(AbilityID, "You cannot use abilities while powerless.", AbilityRefusals.DisabledByVirus, sendServerText: false);
                 return;
             }
             if (!ControlActions.CanPerformSpecialMove(Store.currentClient, AbilityID))
@@ -1057,11 +1058,15 @@ namespace hds
                 if (targets.Count == 0)
                 {
                     if (AbilityResurrection.Handles(AbilityID))
-                        Deny(AbilityID, "Choose a dead friendly player within range.", AbilityRefusals.InvalidTarget, sendServerText: false);
+                        Deny(AbilityID, "Choose a dead friendly player within range.",
+                            AbilitySupport.RefusalReason(Store.currentClient, AbilityID, currentTargetViewId, targetSpawn),
+                            sendServerText: false);
                     else if (guardianSupport)
                         Deny(AbilityID, "Choose a living friendly target within range.", AbilityRefusals.InvalidTarget, sendServerText: false);
                     else
-                        Deny(AbilityID, "Choose a living friendly target within range.");
+                        Deny(AbilityID, "Choose a living friendly target within range.",
+                            AbilitySupport.RefusalReason(Store.currentClient, AbilityID, currentTargetViewId, targetSpawn),
+                            sendServerText: false);
                     return;
                 }
                 if (targets.Any(target => AbilitySupport.SightBlocked(Store.currentClient, target, AbilityID)))

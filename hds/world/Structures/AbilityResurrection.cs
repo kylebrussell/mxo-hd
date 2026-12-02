@@ -85,6 +85,20 @@ namespace hds
             return PvpCombat.MetresBetween(caster, target) <= AbilityCatalog.Find(ability).Number("Ability/SelectionRange");
         }
 
+        internal static uint RefusalReason(WorldClient caster, WorldClient target, UInt16 ability)
+        {
+            if (!Handles(ability) || caster == target || !InWorld(caster) || !InWorld(target) ||
+                !target.playerData.isDead || target.playerData.duelDeath || target.playerData.respawnPending ||
+                caster.playerData.getDistrictId() != target.playerData.getDistrictId())
+                return AbilityRefusals.NotDeadFriendlyTarget;
+            if (PvpRules.IsOpponent(PvpCombat.SubjectOf(caster), PvpCombat.SubjectOf(target),
+                PvpFlag.ModeFor(caster), PvpFlag.MaxSafeLevel))
+                return AbilityRefusals.NotDeadFriendlyTarget;
+            if (PvpCombat.MetresBetween(caster, target) > AbilityCatalog.Find(ability).Number("Ability/SelectionRange"))
+                return AbilityRefusals.TargetOutOfRange;
+            return AbilityRefusals.InvalidTarget;
+        }
+
         public static bool Request(WorldClient caster, WorldClient target, UInt16 ability,
             int casterWorld, int casterLife, int targetWorld, int targetLife)
         {

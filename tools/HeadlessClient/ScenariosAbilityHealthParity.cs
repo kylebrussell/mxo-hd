@@ -613,4 +613,102 @@ public static partial class Scenarios
         Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Stealth lines wire parsing");
         Console.WriteLine("Disguise/Invisibility/Sneak activations, near-enemy & self-Impart refusals, and Sneak reveal 81 67 lines verified.");
     }
+
+    private static async Task AbilityStockRefusals(ScenarioContext context)
+    {
+        static (ushort, ushort)[] BuildLoadout(params ushort[] targets)
+        {
+            var closure = new HashSet<ushort> { 2, 17 };
+            foreach (ushort t in targets)
+            {
+                closure.Add(t);
+                foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(t).Keys)
+                    closure.Add(req);
+            }
+            return closure.Order().Select(id => (id, (ushort)50)).ToArray();
+        }
+
+        static byte[] TargetedCast(ushort ability, ViewCreation target)
+        {
+            byte[] req = WireFormat.FromHex(
+                "80 b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 6b 00 00 00 00 00");
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(2), ability);
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(4), target.ViewId);
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(6), target.SpawnId);
+            return req;
+        }
+
+        static async Task ExpectRefusalAsync(HeadlessPlayer actor, int since, ushort ability, uint expectedReason, string label)
+        {
+            byte[] expected = hds.AbilityRefusals.Encode(new hds.AbilityRefusals.Record(ability, expectedReason));
+            await actor.WaitUntilAsync(() =>
+                actor.World.RpcSnapshot().Skip(since).Any(r => r.Bytes.SequenceEqual(expected)),
+                label, TimeSpan.FromSeconds(10));
+            bool anyBroadcast = actor.World.RpcSnapshot().Skip(since).Any(r =>
+                r.Bytes.Length > 2 && r.Bytes[0] == 0x2e &&
+                System.Text.Encoding.ASCII.GetString(r.Bytes).Contains("BROADCAST", StringComparison.Ordinal));
+            Check.That(!anyBroadcast, $"{label}: no synthetic BROADCAST text");
+        }
+
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("RefusalCaster")
+            {
+                X = 17000, Y = 495, Z = 6400, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1, OwnedLoadedAbilities = BuildLoadout(77, 416, 12)
+            },
+            new CharacterSeed("RefusalEnemy")
+            {
+                X = 17200, Y = 495, Z = 6400, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 2, OwnedLoadedAbilities = BuildLoadout(1006, 314, 355)
+            },
+            new CharacterSeed("RefusalFriend")
+            {
+                X = 17000, Y = 495, Z = 6600, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1
+            });
+        var caster = players[0];
+        var enemy = players[1];
+        var friend = players[2];
+
+        var enemyView = await caster.WaitForViewNamedAsync(enemy.Handle);
+        var friendView = await caster.WaitForViewNamedAsync(friend.Handle);
+        var casterViewOnEnemy = await enemy.WaitForViewNamedAsync(caster.Handle);
+
+        // 1) Repair RSI (77) on hostile player -> ErrorID 28 (NotFriendlyTarget)
+        int at = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(TargetedCast(77, enemyView));
+        await ExpectRefusalAsync(caster, at, 77, hds.AbilityRefusals.NotFriendlyTarget, "Repair RSI on hostile -> 28");
+
+        // 2) Rejuvenate (416) on living friend -> ErrorID 29 (NotDeadFriendlyTarget)
+        at = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(TargetedCast(416, friendView));
+        await ExpectRefusalAsync(caster, at, 416, hds.AbilityRefusals.NotDeadFriendlyTarget, "Rejuvenate on living friend -> 29");
+
+        // 3) Move friend 25 m east (> 20 m Repair RSI range) -> ErrorID 34 (TargetOutOfRange)
+        await HelperDuelMoveAsync(friend, 19500, 495, 6400, "friend-out-of-range");
+        at = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(TargetedCast(77, friendView));
+        await ExpectRefusalAsync(caster, at, 77, hds.AbilityRefusals.TargetOutOfRange, "Repair RSI on far friend -> 34");
+
+        // 4) Enemy casts Vector (355, Powerless) in Hacker Style (1006) + Upgrade Attacks (314) -> caster tries Hyper-Speed (12) -> ErrorID 4 (DisabledByVirus)
+        enemy.SendRpc("80 b9 ee 03 00 00");
+        await enemy.WaitForRpcAsync(ModPattern(1006, 342));
+        Cast(enemy, 314);
+        await enemy.WaitForRpcAsync(ModPattern(314, 342));
+        enemy.SendRpc(TargetedCast(355, casterViewOnEnemy));
+        await caster.WaitForRpcAsync(ModPattern(355, 96), TimeSpan.FromSeconds(10));
+
+        at = caster.World.RpcSnapshot().Count;
+        Cast(caster, 12);
+        await ExpectRefusalAsync(caster, at, 12, hds.AbilityRefusals.DisabledByVirus, "Powerless Hyper-Speed -> 4");
+
+        Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Stock refusals wire parsing");
+        Console.WriteLine("Stock 80 ba refusals 28 (NotFriendlyTarget), 29 (NotDeadFriendlyTarget), 34 (TargetOutOfRange), and 4 (DisabledByVirus) verified.");
+    }
 }
