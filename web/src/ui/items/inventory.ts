@@ -19,6 +19,7 @@ import type { ItemsContext } from './context';
 import { h } from '../dom';
 import { buildSplit } from './split-window';
 import { canSplit } from './split';
+import { bagOccupancy, bagTabFallback, bagTabStyle, inventoryInfoText, inventoryShortName } from './inventory-view';
 
 /** Paper doll widgets → worn slots. */
 export const DOLL: Record<string, EquipName> = {
@@ -31,7 +32,7 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
   const { state, named } = core;
   const view = host.mount('inventory', ['Inventory_Base']);
   if (!view) return undefined;
-  let bag = 0, sel: number | null = null, recycleArmed = 0;
+  let bag = 0, sel: number | null = null, recycleArmed = 0, pinned = false;
   const dragType = 'application/x-mxo-slot';
   const select = (s: number | null) => { sel = s; recycleArmed = 0; render(); };
 
@@ -89,7 +90,11 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
     cx.notice = { text: 'Click recycle again to turn it into Information.', until: recycleArmed + 3000 };
     render();
   });
-  view.node('Inventory_Check_Pin')?.el.classList.add('uia-hidden');
+  const pin = view.node('Inventory_Check_Pin');
+  if (pin) {
+    pin.el.title = 'Pin inventory window';
+    view.onClick('Inventory_Check_Pin', () => { pinned = !pinned; render(); });
+  }
 
   // Worn slots on the paper doll.
   const doll = new Map<number, HTMLElement>();
@@ -126,7 +131,27 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
   const cells: HTMLElement[] = [];
   function render() {
     if (!host.isVisible('inventory')) return;
-    for (let b = 1; b <= BAGS; b++) view!.checked('Inventory_Option_Bag' + b, b - 1 === bag);
+    // ViewInventory::UpdateBagColors (0x620be4b0): empty/partial/full heading colours on unchecked bags,
+    // Inventory_Bucket_Pressed on the active bag (./inventory-view.ts).
+    for (let b = 1; b <= BAGS; b++) {
+      const name = 'Inventory_Option_Bag' + b;
+      const active = b - 1 === bag;
+      const occ = bagOccupancy(b - 1, state.inventory.keys());
+      const style = bagTabStyle(occ.state, active);
+      const css = host.color(style, bagTabFallback(occ.state, active));
+      view!.checked(name, active);
+      view!.text(name, String(b), css);
+      const el = view!.node(name)?.el;
+      if (el) {
+        el.dataset.bagCount = String(occ.count);
+        el.dataset.bagState = occ.state;
+        el.dataset.bagStyle = style;
+        el.dataset.color = css;
+      }
+    }
+    view!.checked('Inventory_Check_Pin', pinned);
+    const pinEl = view!.node('Inventory_Check_Pin')?.el;
+    if (pinEl) pinEl.dataset.pinned = pinned ? '1' : '0';
     const grid = view!.content('Inventory_List', 'uia-grid')!;
     const slots = bagSlots(bag);
     if (cells.length !== slots.length || cells[0]?.dataset.slot !== String(slots[0])) {
@@ -138,10 +163,10 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
     const n = sel != null ? itemName(sel) : undefined;
     const it = sel != null ? state.inventory.get(sel) : undefined;
     const notice = cx.notice && cx.notice.until > performance.now() ? cx.notice.text : '';
-    const used = [...state.inventory.keys()].filter((s) => s >= 1 && s <= 96).length;
-    view!.text('Inventory_ShortName', notice || (n ? `${n.name}${it!.count > 1 ? ' ×' + it!.count : ''}` : `${used} / 96 slots used`), notice ? host.color('Text_Chat_System_Important', '#fd4') : undefined);
+    const sn = inventoryShortName(it ? n?.name : undefined, notice);
+    view!.text('Inventory_ShortName', sn.text, sn.isNotice ? host.color('Text_Chat_System_Important', '#fd4') : host.color('Text_Normal', '#fff'));
     view!.disabled('Inventory_Button_Recycle', sel == null || isWorn(sel));
-    view!.textParams('Inventory_Info_Label', state.info.toLocaleString());
+    view!.text('Inventory_Info_Label', inventoryInfoText((id) => core.data.str(id), state.info));
   }
-  return { win, render, view, split, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); }, page: () => bag };
+  return { win, render, view, split, select: (s: number | null) => select(s), drop, activate, bag: (b: number) => { bag = b; render(); }, page: () => bag, pinned: () => pinned };
 }
