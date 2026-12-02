@@ -346,6 +346,7 @@ namespace hds
             TradeHandler.Abort(client, "Trade cancelled: your partner is gone.", "Trade cancelled: you left the district.", TradePackets.StatusCancelled);
             AbilityAuras.Clear(client, announce: false);
             AbilityBuffs.CancelDrains(client); // 80fe00: quit confirmed.
+            SaveOnQuit(client);
             Store.dbManager.WorldDbHandler.SetOnlineStatus(client.playerData.getCharID(), 0);
             ServerPackets packets = new ServerPackets();
             packets.sendExitGame(client);
@@ -362,6 +363,30 @@ namespace hds
         {
             Output.WriteDebugLog("[SESSION] 80 fe 00 quit: releasing character " + client.playerData.getCharID() + " now");
             client.Alive = false;
+        }
+
+        internal static bool ShouldSaveOnQuit(WorldClient client) =>
+            client != null && !client.IsBot && client.playerInstance != null &&
+            client.playerData != null && client.playerData.getOnWorld() &&
+            !client.playerData.worldChangePending && client.playerData.getCharID() != 0;
+
+        /// <summary>
+        /// Persist the player's latest position/RSI before immediate quit release (6ea9f0b05 / #1465), since
+        /// ReleaseAfterQuit stops the client before the 20 s TimersThread autosave can flush recent movement.
+        /// </summary>
+        internal static void SaveOnQuit(WorldClient client, Action<WorldClient> save = null)
+        {
+            if (!ShouldSaveOnQuit(client)) return;
+            try
+            {
+                if (save != null) save(client);
+                else Store.dbManager?.WorldDbHandler?.SavePlayer(client);
+                client.playerData.lastSaveTime = TimeUtils.getUnixTimeUint32();
+            }
+            catch (Exception ex)
+            {
+                Output.WriteLine("[SESSION] Quit save failed for charId " + client.playerData.getCharID() + ": " + ex.Message);
+            }
         }
 
         /// <summary>

@@ -119,4 +119,31 @@ public class WorldIngressLivenessTests:IDisposable
         }
         finally{Store.config=previousConfig;Store.currentClient=previousCurrent;for(int i=0;i<keys.Length;i++)Environment.SetEnvironmentVariable(keys[i],previous[i]);}
     }
+    [Fact]public void ConfirmedQuitSavesOnWorldPlayerAndSkipsBotsUnenteredAndMidChange()
+    {
+        var c=Client(()=>100);c.playerInstance=new PlayerCharacter();c.playerData.setCharID(1001);c.playerData.setOnWorld(true);
+        Assert.True(TeleportHandler.ShouldSaveOnQuit(c));
+        int saves=0;
+        TeleportHandler.SaveOnQuit(c,_=>saves++);
+        Assert.Equal(1,saves);
+        Assert.True(c.playerData.lastSaveTime>0);
+
+        c.playerData.worldChangePending=true;
+        Assert.False(TeleportHandler.ShouldSaveOnQuit(c));
+        TeleportHandler.SaveOnQuit(c,_=>saves++);
+        Assert.Equal(1,saves);
+
+        c.playerData.worldChangePending=false;c.playerData.setOnWorld(false);
+        Assert.False(TeleportHandler.ShouldSaveOnQuit(c));
+        c.playerData.setOnWorld(true);c.playerData.setCharID(0);
+        Assert.False(TeleportHandler.ShouldSaveOnQuit(c));
+        c.playerData.setCharID(1001);Set(c,"<IsBot>k__BackingField",true);
+        Assert.False(TeleportHandler.ShouldSaveOnQuit(c));
+        Set(c,"<IsBot>k__BackingField",false);c.playerInstance=null!;
+        Assert.False(TeleportHandler.ShouldSaveOnQuit(c));
+
+        // A transient DB error during quit save must not prevent 80 fd / ReleaseAfterQuit.
+        c.playerInstance=new PlayerCharacter();
+        TeleportHandler.SaveOnQuit(c,_=>throw new InvalidOperationException("transient db failure"));
+    }
 }
