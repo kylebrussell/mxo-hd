@@ -454,15 +454,22 @@ namespace hds
                     if (body?.Length != 4) return;
                     uint id = BitConverter.ToUInt32(body, 0);
                     LocalSupport.Ticket found = null;
+                    List<LocalSupport.Comment> comments = new List<LocalSupport.Comment>();
                     if (db != null)
                     {
-                        try { found = db.SupportTickets(character).FirstOrDefault(t => t.Id == id); }
+                        try
+                        {
+                            found = db.SupportTickets(character).FirstOrDefault(t => t.Id == id);
+                            if (found != null) comments = db.SupportTicketComments(character, found.Id);
+                        }
                         catch (System.Data.Common.DbException error)
                         {
                             Output.WriteDebugLog($"[SUPPORT] Ticket detail failed char={character} id={id}: {error.Message}");
                         }
                     }
-                    client.messageQueue.addRpcMessage(LocalSupport.Detail(found, id));
+                    client.messageQueue.addRpcMessage(LocalSupport.Detail(found, id, (uint)comments.Count));
+                    for (int i = 0; i < comments.Count; i++)
+                        client.messageQueue.addRpcMessage(LocalSupport.CommentRecord(comments[i], i + 1 < comments.Count));
                     break;
                 case 0x1b9:
                     if (!ClientActionRequests.ReadString(body, 0, 2, 200, out string query)) return;

@@ -71,7 +71,7 @@ export interface SupportDeps {
   changed(): void;
 }
 
-export interface TicketDetail { id: number; text: string }
+export interface TicketDetail { id: number; body: string; comments: S.TicketComment[]; text: string }
 
 export class SupportModel {
   open = false;
@@ -257,10 +257,16 @@ export class SupportModel {
   typeComment(text: string) { this.comment = text.slice(0, S.DETAILS_MAX); }
   cancelComment() { this.tab('tickets'); }
 
-  /** The selected ticket as 0x62096e80 writes it. */
-  private format(t: S.TicketHeader | undefined, body: string) {
-    if (!t) return body;
-    return this.str(STR.requestHead, this.categoryName(t.category), this.subcategoryName(t.category, t.subcategory), asctimeText(t.created)) + body;
+  /** The selected ticket and its 81 b6 comments as client.dll 0x62096e80 / 0x62097152..0x620972e4 write them. */
+  private format(t: S.TicketHeader | undefined, body: string, comments: readonly S.TicketComment[] = []) {
+    let out = t
+      ? this.str(STR.requestHead, this.categoryName(t.category), this.subcategoryName(t.category, t.subcategory), asctimeText(t.created)) + body
+      : body;
+    for (const c of comments) {
+      const label = c.authorType === 1 ? this.str(STR.csrComment) : c.authorType === 2 ? this.str(STR.yourComment) : '';
+      out += this.str(STR.commentHead, asctimeText(c.timestamp), label) + c.body + '\n';
+    }
+    return out;
   }
 
   private error(result: number) { this.d.sys(this.d.str(result >>> 0) || String(result >>> 0)); }
@@ -290,8 +296,20 @@ export class SupportModel {
       case 'detail': {
         if (r.result) { this.error(r.result); this.waiting = false; break; }
         const t = this.tickets.find((x) => x.id === r.id);
-        this.detail = { id: r.id, text: this.format(t, r.body) };
-        if (this.selected === r.id) { this.ticketText = this.detail.text; this.waiting = false; }
+        this.detail = { id: r.id, body: r.body, comments: [], text: this.format(t, r.body) };
+        // client.dll 0x621b2f43: when CommentCount > 0, wait for the trailing 81 b6 (HasMore == 0) before redrawing.
+        if (this.selected === r.id && r.comments === 0) { this.ticketText = this.detail.text; this.waiting = false; }
+        break;
+      }
+      case 'comment': {
+        if (this.detail?.id !== r.comment.ticketId) break;
+        const next = this.detail.comments.filter((c) => c.id !== r.comment.id);
+        next.push(r.comment);
+        next.sort((a, b) => a.id - b.id);
+        this.detail.comments = next;
+        const t = this.tickets.find((x) => x.id === this.detail!.id);
+        this.detail.text = this.format(t, this.detail.body, this.detail.comments);
+        if (!r.more && this.selected === this.detail.id) { this.ticketText = this.detail.text; this.waiting = false; }
         break;
       }
       case 'category':

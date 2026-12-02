@@ -14,6 +14,7 @@ namespace hds.databases.interfaces{
         PrisonDevices.Owned ReadPrisonDevice(uint character, ushort slot);
         bool MovePrisonDevice(uint character, PrisonDevices.Owned expected, ushort destination);
         List<LocalSupport.Ticket> SupportTickets(UInt32 character);
+        List<LocalSupport.Comment> SupportTicketComments(UInt32 character, UInt32 ticketId);
         UInt32 SaveSupportTicket(UInt32 character, string handle, UInt32 ticket, string text, bool cancel);
         UInt32 SaveBugReport(UInt32 character, string handle, string text);
         UInt32 FindSupportGroup(string name, bool faction);

@@ -19,7 +19,9 @@
  *   server 81 af Result TicketID · 81 b1 Result TicketID Cancel (0 is success; otherwise a string id the client prints)
  *   server 81 b3 +3 TicketID +7 Created +0b Modified +0f Status +13 Category +17 Subcategory +1b Character (offset from
  *          +2) +1d More; TicketID 0 clears the list (0x621b2db0)
- *   server 81 b5 +2 TicketID +6 Result +0a Body +0c IsChunked +0d CommentCount (0x621b2ea0)
+ *   server 81 b5 +2 TicketID +6 Result +0a Body +0c IsChunked +0d CommentCount u32 (0x621b2ea0)
+ *   server 81 b6 +3 TicketID +7 CommentID +0b AuthorType (1 CSR, 2 player) +0f Timestamp +13 Author (offset from +2)
+ *          +15 Body (offset from +0) +17 IsChunked +18 More (0x621481a0 / 0x6212e330 / 0x621b2fa0)
  *   server 81 b8 +2 an embedded 12-byte 81 ad category (+2 name offset from its start, +4 id), +0e its subcategories
  *          (u16 count, then 12-byte 81 ad records), +10 More (0x621b20a0)
  *   server 81 ba +2 Result +6 Title +8 ArticleID +0a Match u16 +0c More; an empty title ends an empty result (0x621b1d80)
@@ -103,12 +105,14 @@ function strAt(b: Uint8Array, field: number, base = 0): string | null {
 }
 
 export interface TicketHeader { id: number; created: number; modified: number; status: number; category: number; subcategory: number; character: string }
+export interface TicketComment { id: number; ticketId: number; authorType: number; timestamp: number; author: string; body: string }
 export interface Category { id: number; name: string; subcategories: { id: number; name: string }[] }
 export type SupportRecord =
   | { kind: 'newTicket'; result: number; id: number }
   | { kind: 'ack'; result: number; id: number; cancel: boolean }
   | { kind: 'header'; ticket: TicketHeader | null; more: boolean }
   | { kind: 'detail'; id: number; result: number; body: string; chunked: boolean; comments: number }
+  | { kind: 'comment'; comment: TicketComment; chunked: boolean; more: boolean }
   | { kind: 'category'; category: Category; more: boolean }
   | { kind: 'searchResult'; result: number; title: string; id: string; match: number; more: boolean }
   | { kind: 'article'; result: number; title: string; body: string; chunked: boolean }
@@ -135,9 +139,20 @@ export function parseSupport(b: Uint8Array): SupportRecord | null {
       return { kind: 'header', more, ticket: { id, created: u32(b, 7), modified: u32(b, 11), status: u32(b, 15), category: u32(b, 19), subcategory: u32(b, 23), character } };
     }
     case 0xb5: {
-      if (b.length < 14) return null;
+      if (b.length < 17) return null;
       const body = strAt(b, 10);
-      return body == null ? null : { kind: 'detail', id: u32(b, 2), result: u32(b, 6), body, chunked: b[12] !== 0, comments: b[13] };
+      return body == null ? null : { kind: 'detail', id: u32(b, 2), result: u32(b, 6), body, chunked: b[12] !== 0, comments: u32(b, 13) };
+    }
+    case 0xb6: {
+      if (b.length < 25) return null;
+      const author = strAt(b, 19, 2), body = strAt(b, 21, 0);
+      if (author == null || body == null) return null;
+      return {
+        kind: 'comment',
+        comment: { id: u32(b, 7), ticketId: u32(b, 3), authorType: u32(b, 11), timestamp: u32(b, 15), author, body },
+        chunked: b[23] !== 0,
+        more: b[24] !== 0,
+      };
     }
     case 0xb8: {
       if (b.length < 17) return null;

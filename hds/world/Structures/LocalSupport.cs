@@ -13,6 +13,13 @@ namespace hds
             public string Handle, Text;
             public bool Cancelled;
         }
+        public sealed class Comment
+        {
+            public uint Id, TicketId, AuthorType, Created;
+            public string Handle, Text;
+        }
+        /// <summary>client.dll 0x6209717d..0x6209719c: 1 -> 0x02000185 ":CSR Comment", 2 -> 0x02000186 ":Your comment".</summary>
+        public const uint AuthorTypeCsr = 1, AuthorTypePlayer = 2;
         public sealed class Article
         {
             public string Id, Title, Text;
@@ -53,11 +60,25 @@ namespace hds
             ClientActionRequests.U32(b, 19, 1); ClientActionRequests.U32(b, 23, 2);
             return ClientActionRequests.String(b, 27, ticket.Handle, 2);
         }
-        public static byte[] Detail(Ticket ticket, uint requested)
+        public static byte[] Detail(Ticket ticket, uint requested, uint commentCount = 0)
         {
             var b = ClientActionRequests.Packet(0xb5, 17); ClientActionRequests.U32(b, 2, requested);
             ClientActionRequests.U32(b, 6, ticket == null ? 1u : 0u);
+            ClientActionRequests.U32(b, 13, ticket == null ? 0u : commentCount);
             return ClientActionRequests.String(b, 10, ticket?.Text ?? "");
+        }
+        // client.dll 0x62148290 / 0x621481a0 -> 0x6212e330 / 0x621b2fa0:
+        // 0x19-byte fixed header: embedded header starts at raw+2 (TicketID +3, CommentID +7, AuthorType +11,
+        // Timestamp +15, AuthorName offset relative to raw+2 at +19), CommentBody offset relative to raw+0 at +21,
+        // IsChunked at +23, HasMore at +24 (0 triggers ticket redraw 0x62096e80).
+        public static byte[] CommentRecord(Comment comment, bool more)
+        {
+            var b = ClientActionRequests.Packet(0xb6, 25); b[24] = more ? (byte)1 : (byte)0;
+            if (comment == null) return b;
+            ClientActionRequests.U32(b, 3, comment.TicketId); ClientActionRequests.U32(b, 7, comment.Id);
+            ClientActionRequests.U32(b, 11, comment.AuthorType); ClientActionRequests.U32(b, 15, comment.Created);
+            b = ClientActionRequests.String(b, 19, comment.Handle, 2);
+            return ClientActionRequests.String(b, 21, comment.Text, 0);
         }
         public static byte[] SearchResult(Article article, bool more)
         {

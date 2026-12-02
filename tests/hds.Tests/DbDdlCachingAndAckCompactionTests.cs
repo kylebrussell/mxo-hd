@@ -190,6 +190,8 @@ public class DbDdlCachingAndAckCompactionTests
                     return new StubReader(new[] { new object?[] { 1234u } });
                 if (stmt.Sql.Contains("char_death_penalty", StringComparison.OrdinalIgnoreCase))
                     return new StubReader(new[] { new object?[] { 0.85f, 42.5d } });
+                if (stmt.Sql.Contains("local_support_comments", StringComparison.OrdinalIgnoreCase))
+                    return new StubReader(new[] { new object?[] { 4u, 9u, 2u, "Neo", "still stuck", 102u } });
                 if (stmt.Sql.Contains("local_support_tickets", StringComparison.OrdinalIgnoreCase))
                     return new StubReader(new[] { new object?[] { 9u, "Neo", "stuck", 100u, 101u, false } });
                 return new StubReader(Array.Empty<object?[]>());
@@ -219,16 +221,23 @@ public class DbDdlCachingAndAckCompactionTests
             Assert.Equal(0.75f, dpInsert.Parameters["@factor"]);
             Assert.Equal(99.25d, dpInsert.Parameters["@updatedAt"]);
 
-            // Repeated support ticket reads should run CREATE TABLE only once and parameterize @charId.
+            // Repeated support ticket & comment reads should run CREATE TABLE only once and parameterize @charId / @ticketId.
             var t1 = db.SupportTickets(88);
             var t2 = db.SupportTickets(89);
+            var c1 = db.SupportTicketComments(88, 9);
             Assert.Single(t1);
             Assert.Single(t2);
+            Assert.Single(c1);
+            Assert.Equal("still stuck", c1[0].Text);
             Assert.Single(conn.Executed, s => s.Sql.StartsWith("CREATE TABLE IF NOT EXISTS local_support_tickets", StringComparison.Ordinal));
+            Assert.Single(conn.Executed, s => s.Sql.StartsWith("CREATE TABLE IF NOT EXISTS local_support_comments", StringComparison.Ordinal));
             var ticketSelects = conn.Executed.Where(s => s.Sql.StartsWith("SELECT id,handle,body", StringComparison.Ordinal)).ToList();
             Assert.Equal(2, ticketSelects.Count);
             Assert.Equal(88u, ticketSelects[0].Parameters["@charId"]);
             Assert.Equal(89u, ticketSelects[1].Parameters["@charId"]);
+            var commentSelect = Assert.Single(conn.Executed, s => s.Sql.StartsWith("SELECT c.id,c.ticketId,c.authorType", StringComparison.Ordinal));
+            Assert.Equal(9u, commentSelect.Parameters["@ticketId"]);
+            Assert.Equal(88u, commentSelect.Parameters["@charId"]);
 
             Assert.All(conn.Executed, s => Assert.True(s.Disposed));
             Assert.All(conn.Readers, r => Assert.True(r.Disposed));
