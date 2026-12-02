@@ -44,11 +44,14 @@ namespace hds
         public const UInt32 BufferFullCaster = 0x5e00008c;  // ID_BUFFER_OVERFLOW "%3s's buffer is full and cannot accept any more programs."
         public const UInt32 BufferFullTarget = 0x7a00027a;  // ID_BUFFER_OVERFLOW_TARGET "Your buffer is full and cannot accept %2s's program."
         public const UInt32 BufferFullSelf = 0x7a00027d;    // ID_BUFFER_OVERFLOW_TARGET_IS_CASTER "Your buffer is full and cannot accept any more programs."
+        public const UInt32 BuffRefreshedSelf = 0x7a00014f;   // "You have refreshed your already running %1z ability."
+        public const UInt32 BuffRefreshedTarget = 0x7a000150; // "%2s has refreshed your already running %1z ability."
 
         /// <summary>The ability id field of a line that names the ability by game-object id (damage lines).</summary>
         public const UInt32 ByGameObject = 0x1000;
 
-        public const byte TypeAbility = 0x08, TypeGameObject = 0x07;
+        public const byte TypeRefresh = 0x00, TypeAbility = 0x08, TypeGameObject = 0x07;
+        private const UInt32 BlankString = 0x01000003;
 
         /// <summary>Game-object id of an ability (abilityIDs.csv GOID: 1 -&gt; 0x80000400, 474 -&gt; 0x80076800).</summary>
         public static UInt32 AbilityGameObject(UInt16 abilityId)
@@ -117,6 +120,113 @@ namespace hds
         public static byte[] StateEnd(UInt16 state, string target)
         {
             return Build(StateEnded, true, 0, 0, TypeAbility, "", target, unchecked((Int32)TempMods.StateNameId(state)));
+        }
+
+        /// <summary>
+        /// Buff refresh/replacement notice (<c>0x7a00014f</c> self, <c>0x7a000150</c> from another caster):
+        /// type <c>0x00</c> carrying the new ability id and a single <c>i32</c> value holding the replaced
+        /// ability's <c>Info/InfoID</c> (retail captures: 9 packets across 12, 927, 1004, 1089, 1099, 1100, 1101).
+        /// </summary>
+        public static byte[] BuffRefresh(bool selfCast, UInt16 ability, UInt32 replacedInfoId, string caster, string target)
+        {
+            return Build(selfCast ? BuffRefreshedSelf : BuffRefreshedTarget, selfCast, AbilityCatalog.Canonical(ability),
+                0, TypeRefresh, caster, target, unchecked((Int32)replacedInfoId));
+        }
+
+        /// <summary>
+        /// Queues the stock refresh line before removing a replaced buff. Area/group abilities
+        /// (<c>CastDirectObjects == 9</c>, e.g. Resist Combat 72 and aura pulses 693/695) do not emit it in retail.
+        /// </summary>
+        public static void TellBuffRefresh(WorldClient caster, WorldClient target, UInt16 ability, UInt16 replacedAbility)
+        {
+            if (target?.messageQueue == null) return;
+            AbilityCatalog.Entry entry = AbilityCatalog.Find(ability);
+            if (entry == null || entry.Number("Ability/CastDirectObjects") == 9) return;
+            UInt32 replacedInfo = (UInt32)(AbilityCatalog.Find(replacedAbility)?.Number("Info/InfoID") ?? 0);
+            if (replacedInfo == 0 || replacedInfo == BlankString) return;
+
+            bool selfCast = caster == null || ReferenceEquals(caster, target);
+            string targetName = TimedEffects.PlayerName(target);
+            string casterName = selfCast ? targetName : TimedEffects.PlayerName(caster);
+            target.messageQueue.addRpcMessage(BuffRefresh(selfCast, entry.Id, replacedInfo, casterName, targetName));
+        }
+
+        /// <summary>
+        /// Queues per-modifier activation lines from <c>data/ability_catalog.json</c>
+        /// (<c>ActivationStringOnSelf</c> for self-casts, <c>ActivationStringSubject</c>/<c>Target</c> when cast on
+        /// another player), with each modifier's applied stat value <c>[value, 0]</c> matching retail captures
+        /// (Hyper-Speed 12, Hyper-Sprint 184, Upgrade Attacks 314, Combat Hacking 344, Range Booster 345,
+        /// Force Enhancer 383, Corrupt Code 2 992, Hyper-Block/Deflect/Dodge/Sense 1099/1100/10/1101).
+        /// </summary>
+        public static void TellBuffActivation(WorldClient caster, WorldClient target, UInt16 ability, AbilityBuffs.Buff buff)
+        {
+            if (target?.messageQueue == null || buff == null || buff.EvadeShield) return;
+            AbilityCatalog.Entry entry = AbilityCatalog.Find(ability);
+            if (entry == null) return;
+
+            bool selfCast = caster == null || ReferenceEquals(caster, target);
+            string targetName = TimedEffects.PlayerName(target);
+            string casterName = selfCast ? targetName : TimedEffects.PlayerName(caster);
+
+            var modifiers = new System.Collections.Generic.List<(int Order, AbilityCatalog.Modifier Mod)>();
+            int index = 0;
+            foreach (AbilityCatalog.Modifier m in entry.Modifiers)
+            {
+                if (m.Number("WhenEnabled", -1) != 2) continue;
+                int appliedIndex = -1;
+                if (m.Target != 0 && buff.Modifiers != null)
+                {
+                    for (int i = 0; i < buff.Modifiers.Length; i++)
+                    {
+                        if (buff.Modifiers[i].Stat == m.Target)
+                        {
+                            appliedIndex = i;
+                            break;
+                        }
+                    }
+                }
+                modifiers.Add((appliedIndex >= 0 ? appliedIndex : int.MaxValue - 1000 + index, m));
+                index++;
+            }
+            modifiers.Sort((a, b) => a.Order.CompareTo(b.Order));
+
+            foreach (var (_, m) in modifiers)
+            {
+                int value = (int)m.Number("MinValue");
+                if (m.Target != 0 && buff.Modifiers != null)
+                {
+                    for (int i = 0; i < buff.Modifiers.Length; i++)
+                    {
+                        if (buff.Modifiers[i].Stat == m.Target)
+                        {
+                            value = buff.Modifiers[i].Value;
+                            break;
+                        }
+                    }
+                }
+
+                if (selfCast)
+                {
+                    UInt32 onSelf = (UInt32)m.Number("ActivationStringOnSelf");
+                    if (onSelf != 0 && onSelf != BlankString)
+                    {
+                        target.messageQueue.addRpcMessage(AboutAbility(onSelf, true, entry.Id, targetName, targetName, value, 0));
+                    }
+                }
+                else
+                {
+                    UInt32 subj = (UInt32)m.Number("ActivationStringSubject");
+                    if (subj != 0 && subj != BlankString && caster.messageQueue != null)
+                    {
+                        caster.messageQueue.addRpcMessage(AboutAbility(subj, true, entry.Id, casterName, targetName, value, 0));
+                    }
+                    UInt32 targ = (UInt32)m.Number("ActivationStringTarget");
+                    if (targ != 0 && targ != BlankString)
+                    {
+                        target.messageQueue.addRpcMessage(AboutAbility(targ, false, entry.Id, casterName, targetName, value, 0));
+                    }
+                }
+            }
         }
 
         /// <summary>The caster's line when a state lands, with its values as retail sent them (null: no line).</summary>
