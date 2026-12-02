@@ -2596,3 +2596,56 @@ still, all of that comes out the same every frame.
 **Not done:** `executeBundles` with ~220 recordings is unchanged (0.3 ms). Merging the shown sectors' recordings into one
 while the view is still (as the shadows' merged recordings do) would cut it, at the cost of a recording to make
 whenever the view settles.
+
+## Frame round 14: the world's scene recordings and decals merged into one while the view is still (2026-12-01)
+
+**Where it went.** After round 13, standing `World.draw` was 0.44–0.50 ms a frame on the laptop model: replaying the
+~220 per-sector recordings via `executeBundles` (~0.15–0.25 ms) and re-encoding the visible sectors' prop shadow decals
+batch by batch (~0.15–0.20 ms). Standing still, both come out the same every frame.
+
+**What changed** (`world/world.ts` `draw`, `stepSceneMerge`, `recordSceneRange`, `recordDecalList`):
+
+- The round-13 draw memo keeps `visible` (the visible sector bundles that emitted opaque draws) alongside its validity
+  dependencies (`vp`, `extVersion`, `regVersion`, `maxD`, `horizon`, `baseKey`, `cullKey`, `frameGroup`, texture `epoch`
+  and `version`, `decals`).
+- Once a memo has been reused for `SCENE_MERGE_DELAY` (4) consecutive frames — so brief pauses during motion don't start
+  a build — `stepSceneMerge` encodes `visible`'s opaque batches into one `GPURenderBundle` incrementally
+  (`SCENE_MERGE_STEP` = 24 bundles per frame), deduplicating pipeline and material/lightmap bind groups across bundles
+  while rebinding each bundle's vertex/index buffers, resetting group 2 when leaving lightmapped layouts, and preserving
+  GPU-culling `drawIndexedIndirect` slot offsets.
+- On the final chunk, `recordDecalList` appends the sectors' prop shadow decals (`memo.decal`) to the same merged
+  recording. While the memo holds, `World.draw` replays that single bundle instead of ~220 per-sector recordings plus
+  the per-frame decal loop, and reuses its per-frame scratch/stats objects.
+- Any memo invalidation drops both `merged` and any in-flight `building` encoder.
+- `World.mergeDraw = false` (`&drawmerge=0`) is the round-13 path, for A/B; `World.drawReuse` (also reported in
+  `WorldStats.drawReuse`) counts merged frames, completed merged records, total encode ms and longest step ms.
+
+**Measured** (laptop model: page slowed 4x, high, standing at Mara):
+
+- **Same page** (8 alternating blocks of 60 frames, toggling `mergeDraw` on one settled page):
+  - `World.draw`: 0.445 [0.388–0.538] → **0.092** [0.085–0.118] ms (−79%).
+  - `host.scene`: 2.370 [2.192–2.915] → **2.164** [1.813–2.390] ms.
+  - Recording only opaque bundles (without decals) had reached 0.216 ms; folding decals into the same bundle took the
+    remaining ~0.12 ms. Build cost on the settled page: 6 records in 5.1 ms total (~0.85 ms per merged bundle), longest
+    step 0.70 ms.
+- **Same frames:** with AA off and the characters hidden, at four headings (`yaw = 0, ±π/2, π`), a merged frame differs
+  from the per-sector path no more than two frames of the same mode do (the sky and animated props): `px > 3/255`
+  3,997–8,283 against 2,779–8,715.
+- **Perf runs** (`&drawmerge=0` against the default on one build; laptop model, `--cpu 4`, high, `stand=20`; 5 rotated
+  rounds 45 s apart, each after a wait of at most 3 min for a 5 s CPU sample under 40%). Median [min–max], ms per frame:
+
+| | Per-sector recordings (`&drawmerge=0`) | Merged recording (default) |
+|---|---:|---:|
+| `render:World` standing | 0.44 [0.30–0.51] | **0.11** [0.09–0.17] |
+| `render:World` running | 2.16 [0.93–3.69] | 2.55 [1.79–3.01] |
+| machine CPU (mean of the runs) | 65.2% [45.6–74.6] | 81.1% [54.2–98.1] |
+
+- Standing, `render:World` was lower in all 5 rounds (0.43→0.10, 0.44→0.15, 0.44→0.11, 0.51→0.17, 0.30→0.09 ms), despite
+  the default runs landing under heavier shared-machine load (81.1% vs 65.2% mean CPU, which pushed `host.scene` and
+  running medians up in the separate runs; same-page A/B removes that load skew).
+- In the 5 runs, standing completed 1–2 merged records and replayed 500–938 of 528–958 reused frames from the single
+  bundle; during the running route, `SCENE_MERGE_DELAY = 4` avoided building any merged records on brief pauses (0
+  records completed during the route in all 5 runs).
+- **What a player sees:** the same frames. Tests: `tests/draw-memo.test.ts` (pipeline/material deduplication, group-2
+  reset across `LAYOUT_PNT`/`LAYOUT_PNTL`, GPU-cull indirect slot preservation, chunked-vs-single parity, decal
+  recording).

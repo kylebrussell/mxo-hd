@@ -129,6 +129,95 @@ const MERGE_STILL = 100;
 const MERGE_SETTLE_MS = 500;
 /** Sectors encoded into a merged recording per cascade per frame (spreads the cost: ~110 shown at Mara). */
 const MERGE_STEP = 12;
+/** docs/PERF.md frame round 14: consecutive still (memo-reused) frames before starting a merged scene recording. */
+export const SCENE_MERGE_DELAY = 4;
+/** Visible sector bundles encoded into the merged scene recording per frame (spreads the cost: ~220 shown at Mara). */
+export const SCENE_MERGE_STEP = 24;
+
+export interface SceneMergeState {
+  pipe: GPURenderPipeline | undefined;
+  mg: GPUBindGroup | undefined;
+  lg: GPUBindGroup | undefined;
+}
+
+/**
+ * docs/PERF.md frame round 14: encodes the opaque batches of `visible[start..stop)` into one render bundle encoder,
+ * skipping redundant pipeline and bind-group switches across bundles while rebinding each bundle's vertex/index buffers
+ * and resetting group 2 whenever leaving a lightmapped layout.
+ */
+export function recordSceneRange(
+  enc: GPURenderBundleEncoder,
+  visible: readonly GpuBundle[],
+  start: number,
+  stop: number,
+  state: SceneMergeState,
+  cull: { args: GPUBuffer } | null,
+  bindBuffers: (pass: GPURenderBundleEncoder, g: GpuBundle, layout: number) => void,
+  resolveMaterial: (b: GpuBatch) => void,
+): void {
+  let { pipe, mg, lg } = state;
+  for (let i = start; i < stop; i++) {
+    const g = visible[i];
+    const useCull = cull !== null && g.slot0 !== undefined;
+    const batches = g.batches;
+    let boundV = -1;
+    for (let k = 0; k < batches.length; k++) {
+      const b = batches[k];
+      if (b.blended || b.desc.decal || !b.pipeline) continue;
+      if (b.pipeline !== pipe) { enc.setPipeline(b.pipeline); pipe = b.pipeline; }
+      if (boundV !== b.layout) { bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      resolveMaterial(b);
+      if (b.mg !== mg) { enc.setBindGroup(1, b.mg!); mg = b.mg; }
+      if (b.layout === LAYOUT_PNTL) {
+        if (b.lg !== lg) { enc.setBindGroup(2, b.lg!); lg = b.lg; }
+      } else {
+        lg = undefined;
+      }
+      if (useCull) enc.drawIndexedIndirect(cull!.args, (g.slot0! + k) * 20);
+      else enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+    }
+  }
+  state.pipe = pipe; state.mg = mg; state.lg = lg;
+}
+
+function bindBundleBuffers(pass: GPURenderPassEncoder | GPURenderBundleEncoder, g: GpuBundle, layout: number) {
+  if (layout === LAYOUT_PNTL) { pass.setVertexBuffer(0, g.lvbuf!); pass.setIndexBuffer(g.libuf!, 'uint32'); }
+  else { pass.setVertexBuffer(0, g.vbuf!); pass.setIndexBuffer(g.ibuf!, 'uint32'); }
+}
+
+/**
+ * docs/PERF.md frame round 14: appends the visible sectors' prop shadow decals into the merged scene recording
+ * (drawn after the opaque ground, depth-tested, no depth write) so still frames don't re-encode decals every frame.
+ */
+export function recordDecalList(
+  enc: GPURenderBundleEncoder,
+  decals: readonly { b: GpuBatch; g: GpuBundle }[],
+  state: SceneMergeState,
+  bindBuffers: (pass: GPURenderBundleEncoder, g: GpuBundle, layout: number) => void,
+  resolveMaterial: (b: GpuBatch) => void,
+): { draws: number; tris: number } {
+  let { pipe, mg, lg } = state;
+  let curG: GpuBundle | undefined;
+  let curLayout = -1;
+  let draws = 0, tris = 0;
+  for (let i = 0; i < decals.length; i++) {
+    const { b, g } = decals[i];
+    if (!b.pipeline) continue;
+    if (b.pipeline !== pipe) { enc.setPipeline(b.pipeline); pipe = b.pipeline; }
+    if (g !== curG || b.layout !== curLayout) { bindBuffers(enc, g, b.layout); curG = g; curLayout = b.layout; }
+    resolveMaterial(b);
+    if (b.mg !== mg) { enc.setBindGroup(1, b.mg!); mg = b.mg; }
+    if (b.layout === LAYOUT_PNTL) {
+      if (b.lg !== lg) { enc.setBindGroup(2, b.lg!); lg = b.lg; }
+    } else {
+      lg = undefined;
+    }
+    enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+    draws++; tris += b.indexCount / 3;
+  }
+  state.pipe = pipe; state.mg = mg; state.lg = lg;
+  return { draws, tris };
+}
 
 interface RecordedBundle { bundle: GPURenderBundle; key: string; group: GPUBindGroup; epoch: number; ver: number; complete: boolean; draws: number; tris: number }
 
@@ -159,6 +248,8 @@ export interface WorldStats {
   built: number; cached: number; buildMsAvg: number;
   /** docs/PERF.md frame round 12: interior bundles kept instead of uploaded (same placements). */
   interiorsKept?: number;
+  /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
+  drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeMs: number; mergeMaxMs: number };
   /** Request -> visible latency of recent loads (ms). */
   latency: { p50: number; p95: number; max: number; n: number };
   uploadMsLastFrame: number; updateMs: number;
@@ -1042,19 +1133,29 @@ export class World implements Drawable {
   /** docs/PERF.md frame round 11: draw's per-frame lists, reused. */
   private drawScratch: GpuBundle[] = [];
   private recordedScratch: GPURenderBundle[] = [];
+  private visibleScratch: GpuBundle[] = [];
+  private fadingScratch: { g: GpuBundle; t: number; incoming: boolean }[] = [];
   /** docs/PERF.md frame round 13: false walks the sectors every frame (before that round); a test switch for A/B. */
   reuseDraw = true;
-  /** Frames whose sectors' part of the draw came from the last frame's (cumulative). */
-  readonly drawReuse = { reused: 0, walked: 0 };
+  /** docs/PERF.md frame round 14: false replays each sector's recording separately while still; a test switch for A/B. */
+  mergeDraw = true;
+  /** Frames whose sectors' part of the draw came from the last frame's or its merged recording (cumulative). */
+  readonly drawReuse = { reused: 0, walked: 0, merged: 0, mergeRecords: 0, mergeMs: 0, mergeMaxMs: 0 };
   /**
    * docs/PERF.md frame round 13: what the sectors' part of the last draw produced (the recordings to replay, the blended
    * and decal batches, the counts) and what it depended on. While none of that changed, the next draw uses it as it is.
+   * Round 14: after SCENE_MERGE_DELAY reused frames, `visible`'s opaque batches and `decal`'s batches are encoded
+   * incrementally into one `merged` recording so executeBundles replays 1 bundle instead of ~220 + per-frame decals.
    */
   private memo = {
     ok: false, vp: new Float32Array(16), version: -1, reg: -1, maxD: 0, horizon: 0, baseKey: '', cullKey: '', group: null as GPUBindGroup | null,
-    epoch: -1, texVer: -1, decals: true, recorded: [] as GPURenderBundle[], blended: [] as { b: GpuBatch; g: GpuBundle; d: number }[],
+    epoch: -1, texVer: -1, decals: true, recorded: [] as GPURenderBundle[], visible: [] as GpuBundle[],
+    blended: [] as { b: GpuBatch; g: GpuBundle; d: number }[],
     decal: [] as { b: GpuBatch; g: GpuBundle }[], draws: 0, tris: 0,
+    reused: 0, merged: null as GPURenderBundle | null, decalDraws: 0, decalTris: 0,
+    building: null as { enc: GPURenderBundleEncoder; next: number; state: SceneMergeState; ms: number } | null,
   };
+  private readonly ensureMaterialBound = (b: GpuBatch) => this.ensureMaterial(b);
   /** Bumped when a bundle gets its GPU-culling records (its scene recording's key changes). */
   private regVersion = 0;
   /** draw()'s running counts while it walks a list (drawList adds to them). */
@@ -1077,7 +1178,9 @@ export class World implements Drawable {
     list.length = 0;
     const baseKey = this.r.sceneBundleKey(), cullKey = this.culling && this.culler ? baseKey + '|c' + this.culler.generation : baseKey;
     const now = performance.now();
-    const fading: { g: GpuBundle; t: number; incoming: boolean }[] = [];
+    const fading = this.fadingScratch;
+    fading.length = 0;
+    let mergedDecals = false;
     // docs/PERF.md frame round 13: standing still, the sectors' part of the draw comes out the same frame after frame.
     // It is reused while the view (unjittered), the shown bundles, the GPU-culling records, the recordings' key and
     // group, and the textures are unchanged, and the last walk had no fades and drew everything from recordings.
@@ -1085,12 +1188,22 @@ export class World implements Drawable {
     if (this.reuseDraw && this.useBundles && m.ok && m.version === this.extVersion && m.reg === this.regVersion && m.maxD === maxD && m.horizon === hz
       && m.baseKey === baseKey && m.cullKey === cullKey && m.group === f.frameGroup && m.epoch === t.epoch && m.texVer === t.version && m.decals === decals
       && sameMatrix(m.vp, vp)) {
-      for (let i = 0; i < m.recorded.length; i++) recorded.push(m.recorded[i]);
+      m.reused++;
+      // docs/PERF.md frame round 14: once still for SCENE_MERGE_DELAY frames, merge the sectors' ~220 recordings + decals into one
+      if (this.mergeDraw && !m.merged && (m.visible.length > 1 || m.decal.length > 0) && m.reused >= SCENE_MERGE_DELAY) this.stepSceneMerge(f);
+      if (this.mergeDraw && m.merged) {
+        recorded.push(m.merged);
+        mergedDecals = true;
+        this.drawReuse.merged++;
+      } else {
+        for (let i = 0; i < m.recorded.length; i++) recorded.push(m.recorded[i]);
+        for (let i = 0; i < m.decal.length; i++) this.decalList.push(m.decal[i]);
+      }
       for (let i = 0; i < m.blended.length; i++) this.blendedList.push(m.blended[i]);
-      for (let i = 0; i < m.decal.length; i++) this.decalList.push(m.decal[i]);
       dc.draws = m.draws; dc.tris = m.tris;
       this.drawReuse.reused++;
     } else {
+      m.merged = null; m.building = null; m.reused = 0; m.decalDraws = 0; m.decalTris = 0;
       let outs = false;
       for (const s of this.sectors) {
         // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
@@ -1114,13 +1227,15 @@ export class World implements Drawable {
         if (s.int.shown) list.push(s.int.shown);
       }
       dc.direct = false;
-      this.drawList(f, list, decals, baseKey, cullKey);
+      this.visibleScratch.length = 0;
+      this.drawList(f, list, decals, baseKey, cullKey, this.visibleScratch);
       this.drawReuse.walked++;
       m.ok = !dc.direct && !outs && !fading.length;
       if (m.ok) {
         m.vp.set(vp); m.version = this.extVersion; m.reg = this.regVersion; m.maxD = maxD; m.horizon = hz; m.baseKey = baseKey; m.cullKey = cullKey;
         m.group = f.frameGroup; m.epoch = t.epoch; m.texVer = t.version; m.decals = decals;
         m.recorded.length = 0; for (let i = 0; i < recorded.length; i++) m.recorded.push(recorded[i]);
+        m.visible.length = 0; for (let i = 0; i < this.visibleScratch.length; i++) m.visible.push(this.visibleScratch[i]);
         m.blended.length = 0; for (let i = 0; i < this.blendedList.length; i++) m.blended.push(this.blendedList[i]);
         m.decal.length = 0; for (let i = 0; i < this.decalList.length; i++) m.decal.push(this.decalList[i]);
         m.draws = dc.draws; m.tris = dc.tris;
@@ -1155,7 +1270,9 @@ export class World implements Drawable {
       curPipe = undefined;
     }
     // [world8] decals onto the ground just drawn (depth-tested, no depth write), before anything transparent
-    let dTris = 0;
+    let dTris = mergedDecals ? m.decalTris : 0;
+    const dBatches = mergedDecals ? m.decal.length : 0;
+    if (mergedDecals) { draws += m.decalDraws; tris += m.decalTris; }
     let curG: GpuBundle | undefined;
     for (const { b, g } of this.decalList) {
       if (!b.pipeline) continue;
@@ -1165,16 +1282,51 @@ export class World implements Drawable {
       pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
       draws++; tris += b.indexCount / 3; dTris += b.indexCount / 3;
     }
-    this.decalStats = { batches: this.decalList.length, triangles: dTris };
-    this.drawn = { drawCalls: draws, triangles: tris };
+    this.decalStats.batches = dBatches + this.decalList.length;
+    this.decalStats.triangles = dTris;
+    this.drawn.drawCalls = draws;
+    this.drawn.triangles = tris;
     f.stats.drawCalls += draws; f.stats.triangles += tris;
+  }
+
+  /**
+   * docs/PERF.md frame round 14: encode the next SCENE_MERGE_STEP bundles of `memo.visible` into one render bundle,
+   * followed by `memo.decal` on the final chunk. When it finishes, `memo.merged` is ready and `draw()` replays it.
+   */
+  private stepSceneMerge(f: FrameContext): void {
+    const m = this.memo;
+    const t0 = performance.now();
+    let b = m.building;
+    if (!b) {
+      const enc = this.r.device.createRenderBundleEncoder(this.r.sceneBundleDescriptor());
+      enc.setBindGroup(0, f.frameGroup);
+      b = m.building = { enc, next: 0, state: { pipe: undefined, mg: undefined, lg: undefined }, ms: 0 };
+    }
+    const stop = Math.min(m.visible.length, b.next + SCENE_MERGE_STEP);
+    recordSceneRange(b.enc, m.visible, b.next, stop, b.state, this.culling ? this.culler : null, bindBundleBuffers, this.ensureMaterialBound);
+    b.next = stop;
+    if (b.next >= m.visible.length) {
+      const dd = m.decal.length ? recordDecalList(b.enc, m.decal, b.state, bindBundleBuffers, this.ensureMaterialBound) : { draws: 0, tris: 0 };
+      m.decalDraws = dd.draws; m.decalTris = dd.tris;
+      m.merged = b.enc.finish();
+      m.building = null;
+      const stepMs = performance.now() - t0;
+      b.ms += stepMs;
+      this.drawReuse.mergeRecords++;
+      this.drawReuse.mergeMs += b.ms;
+      if (stepMs > this.drawReuse.mergeMaxMs) this.drawReuse.mergeMaxMs = stepMs;
+      return;
+    }
+    const stepMs = performance.now() - t0;
+    b.ms += stepMs;
+    if (stepMs > this.drawReuse.mergeMaxMs) this.drawReuse.mergeMaxMs = stepMs;
   }
 
   /**
    * The bundles of `list` that are in view: replayed from their scene recordings (collected into recordedScratch), their
    * blended and decal batches collected, or drawn batch by batch while they can't be recorded (dc.direct).
    */
-  private drawList(f: FrameContext, list: GpuBundle[], decals: boolean, baseKey: string, cullKey: string): void {
+  private drawList(f: FrameContext, list: GpuBundle[], decals: boolean, baseKey: string, cullKey: string, visible?: GpuBundle[]): void {
     const pass = f.pass, eye = f.eye, recorded = this.recordedScratch, dc = this.dc;
     let curPipe: GPURenderPipeline | undefined;
     for (const g of list) {
@@ -1184,6 +1336,7 @@ export class World implements Drawable {
       if (rb) {
         // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
         recorded.push(rb.bundle); dc.draws += rb.draws; dc.tris += rb.tris;
+        if (visible && rb.draws > 0) visible.push(g);
         for (const b of g.special!) {
           if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
           if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
@@ -1397,24 +1550,27 @@ export class World implements Drawable {
   }
 
   private bindBuffers(pass: GPURenderPassEncoder | GPURenderBundleEncoder, g: GpuBundle, layout: number) {
-    if (layout === LAYOUT_PNTL) { pass.setVertexBuffer(0, g.lvbuf!); pass.setIndexBuffer(g.libuf!, 'uint32'); }
-    else { pass.setVertexBuffer(0, g.vbuf!); pass.setIndexBuffer(g.ibuf!, 'uint32'); }
+    bindBundleBuffers(pass, g, layout);
   }
 
-  private bindMaterial(pass: GPURenderPassEncoder | GPURenderBundleEncoder, b: GpuBatch) {
+  private ensureMaterial(b: GpuBatch) {
     const t = this.r.textures;
     if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
       const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
       b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
     }
-    pass.setBindGroup(1, b.mg);
     if (b.layout === LAYOUT_PNTL) {
       if (!b.lg || b.lgEpoch !== t.epoch || (!b.lgOk && b.lgVer !== t.version)) {
         const m = this.r.lightmapGroup(b.lightmap);
         b.lg = m.group; b.lgOk = m.complete; b.lgEpoch = t.epoch; b.lgVer = t.version;
       }
-      pass.setBindGroup(2, b.lg);
     }
+  }
+
+  private bindMaterial(pass: GPURenderPassEncoder | GPURenderBundleEncoder, b: GpuBatch) {
+    this.ensureMaterial(b);
+    pass.setBindGroup(1, b.mg!);
+    if (b.layout === LAYOUT_PNTL) pass.setBindGroup(2, b.lg!);
   }
 
   // ------------------------------------------------------------ stats / teardown
@@ -1436,6 +1592,7 @@ export class World implements Drawable {
       triangles: tris, drawCalls: this.drawn.drawCalls,
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
       built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
+      drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
       latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
       uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
       nearMissing: this.nearMissing(),
@@ -1464,6 +1621,7 @@ export class World implements Drawable {
     this.otherFar = [];
     for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
     this.culler?.dispose(); this.culler = null;
+    this.memo.ok = false; this.memo.merged = null; this.memo.building = null; this.memo.recorded.length = 0; this.memo.visible.length = 0;
   }
 }
 
