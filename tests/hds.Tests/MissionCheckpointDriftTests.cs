@@ -92,8 +92,14 @@ public class MissionCheckpointDriftSaveTests
         public int Commits;
         public List<(string? Expected, string? Next)> History { get; } = new();
 
+        public int SavePlayerCalls;
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IWorldDBHandler.SavePlayer))
+            {
+                SavePlayerCalls++;
+                return null;
+            }
             if (targetMethod?.Name == nameof(IWorldDBHandler.LoadActiveMission))
                 return StoredPayload;
             if (targetMethod?.Name == nameof(IWorldDBHandler.CommitActiveMission) && args?.Length >= 3)
@@ -107,7 +113,7 @@ public class MissionCheckpointDriftSaveTests
                 StoredPayload = next;
                 return null;
             }
-            return targetMethod?.ReturnType.IsValueType == true ? Activator.CreateInstance(targetMethod.ReturnType) : null;
+            return targetMethod?.ReturnType != typeof(void) && targetMethod?.ReturnType.IsValueType == true ? Activator.CreateInstance(targetMethod.ReturnType) : null;
         }
     }
 
@@ -262,6 +268,48 @@ public class MissionCheckpointDriftSaveTests
         }
         finally
         {
+            Store.dbManager = previousDb;
+            MissionPersistence.ClockMs = previousClock;
+        }
+    }
+
+    [Fact]
+    public void ChatSaveFlushesBufferedGoalClockDriftImmediately()
+    {
+        var previousDb = Store.dbManager;
+        var previousClock = MissionPersistence.ClockMs;
+        var previousClient = Store.currentClient;
+        try
+        {
+            long nowMs = 30_000;
+            double simSec = 30.0;
+            MissionPersistence.ClockMs = () => nowMs;
+            var (client, progress, _, _, db) = Setup(() => simSec);
+            client.playerInstance.CharacterName.setValue(System.Text.Encoding.ASCII.GetBytes("TimerCount\0"));
+            Store.currentClient = client;
+
+            // Open the 20s Survive goal and commit initial baseline at t=0.
+            MissionPersistence.Save(client);
+            Assert.Equal(1, db.Commits);
+            MissionPersistence.Mutate(client, () => progress.Complete(progress.Phase.missionObjectives[0]));
+            Assert.Equal(2, db.Commits);
+
+            // Advance 4.5s (< DriftSaveIntervalMs): Mutate defers the clock-only drift commit.
+            nowMs = 34_500;
+            simSec = 34.5;
+            MissionPersistence.Mutate(client, () => { });
+            Assert.Equal(2, db.Commits);
+
+            // Explicit ?save must flush both character data and any buffered mission checkpoint drift immediately.
+            new ChatCommandsHelper().parseCommand("?save");
+            Assert.Equal(1, db.SavePlayerCalls);
+            Assert.Equal(3, db.Commits);
+            var saved = JsonSerializer.Deserialize<MissionProgress.SavedState>(client.playerData.missionCheckpoint, MissionProgress.SaveJson)!;
+            Assert.Equal(4.5, saved.GoalElapsed[1], precision: 3);
+        }
+        finally
+        {
+            Store.currentClient = previousClient;
             Store.dbManager = previousDb;
             MissionPersistence.ClockMs = previousClock;
         }
