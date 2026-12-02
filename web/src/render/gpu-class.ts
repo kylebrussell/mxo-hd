@@ -190,3 +190,99 @@ export async function applyHardwarePreset(
   if (apply) store.usePreset(choice.preset);
   return { ...choice, probe };
 }
+
+// ---------------------------------------------------------------- GPU LRU cache budgets (docs/PERF.md frame round 21)
+
+const MiB = 2 ** 20;
+
+export type WorldCacheTier = 'fallback' | 'low-memory' | 'integrated-4g' | 'integrated' | 'unknown' | 'discrete' | 'fixed';
+
+export interface WorldCacheBudgets {
+  /** Max GPU buffer bytes parked in the unloaded exterior LRU (0 = disabled). */
+  extBytes: number;
+  /** Max GPU buffer bytes parked in the unloaded per-placement interior LRU (0 = disabled). */
+  intBytes: number;
+  /** Hardware/override tier selected. */
+  tier: WorldCacheTier;
+  gpuClass: GpuClass;
+  deviceMemoryGB: number | null;
+}
+
+/** Named GPU LRU cache caps (bytes) by hardware tier; discrete matches rounds 18 + 20 (48 + 64 = 112 MiB). */
+export const WORLD_CACHE_TIERS: Record<WorldCacheTier, { extBytes: number; intBytes: number }> = {
+  fallback: { extBytes: 0, intBytes: 0 },
+  'low-memory': { extBytes: 0, intBytes: 0 },
+  'integrated-4g': { extBytes: 12 * MiB, intBytes: 16 * MiB },
+  integrated: { extBytes: 24 * MiB, intBytes: 32 * MiB },
+  unknown: { extBytes: 32 * MiB, intBytes: 40 * MiB },
+  discrete: { extBytes: 48 * MiB, intBytes: 64 * MiB },
+  fixed: { extBytes: 48 * MiB, intBytes: 64 * MiB },
+};
+
+/** Safe read of Chrome's `navigator.deviceMemory` (GiB, 0.25..8) when exposed, else null. */
+export function readDeviceMemoryGB(): number | null {
+  if (typeof navigator === 'undefined') return null;
+  const dm = (navigator as unknown as { deviceMemory?: unknown }).deviceMemory;
+  return typeof dm === 'number' && Number.isFinite(dm) && dm > 0 ? dm : null;
+}
+
+/**
+ * docs/PERF.md frame round 21: size the exterior and per-placement interior GPU LRU caps to the device's GPU class
+ * (`classifyAdapter`), system RAM (`navigator.deviceMemory`), and active quality preset (`textureBudgetMB`).
+ * Keeps full 48 + 64 MiB on 8+ GiB discrete GPUs, halves to 24 + 32 MiB on 8+ GiB integrated GPUs (shared RAM),
+ * steps down to 12 + 16 MiB on 4 GiB integrated GPUs, and disables parking on <= 2 GiB or software adapters.
+ */
+export function worldCacheBudgets(
+  adapter: AdapterFacts | undefined,
+  deviceMemoryGB: number | null | undefined,
+  qualityName?: string,
+  overrideTier?: WorldCacheTier | null,
+): WorldCacheBudgets {
+  const gpuClass: GpuClass = adapter ? classifyAdapter(adapter) : 'unknown';
+  const dm = typeof deviceMemoryGB === 'number' && Number.isFinite(deviceMemoryGB) && deviceMemoryGB > 0 ? deviceMemoryGB : null;
+
+  if (overrideTier && overrideTier in WORLD_CACHE_TIERS) {
+    const cap = WORLD_CACHE_TIERS[overrideTier];
+    return { extBytes: cap.extBytes, intBytes: cap.intBytes, tier: overrideTier, gpuClass, deviceMemoryGB: dm };
+  }
+
+  let tier: WorldCacheTier;
+  let extBytes: number;
+  let intBytes: number;
+
+  if (gpuClass === 'fallback') {
+    tier = 'fallback'; extBytes = 0; intBytes = 0;
+  } else if (dm !== null && dm <= 2) {
+    tier = 'low-memory'; extBytes = 0; intBytes = 0;
+  } else if (gpuClass === 'integrated') {
+    if (dm !== null && dm <= 4) {
+      tier = 'integrated-4g'; extBytes = 12 * MiB; intBytes = 16 * MiB;
+    } else {
+      tier = 'integrated'; extBytes = 24 * MiB; intBytes = 32 * MiB;
+    }
+  } else if (gpuClass === 'discrete') {
+    if (dm !== null && dm <= 4) {
+      tier = 'integrated'; extBytes = 24 * MiB; intBytes = 32 * MiB;
+    } else {
+      tier = 'discrete'; extBytes = 48 * MiB; intBytes = 64 * MiB;
+    }
+  } else {
+    // unknown (e.g. AMD where WebGPU hides APU vs dGPU, or minimal test harness)
+    if (dm !== null && dm <= 4) {
+      tier = 'integrated-4g'; extBytes = 16 * MiB; intBytes = 24 * MiB;
+    } else {
+      tier = 'unknown'; extBytes = 32 * MiB; intBytes = 40 * MiB;
+    }
+  }
+
+  // Clamp proportionally for lower quality presets so low/medium don't park high-preset amounts of memory.
+  if (qualityName === 'low') {
+    extBytes = Math.min(extBytes, 16 * MiB);
+    intBytes = 0;
+  } else if (qualityName === 'medium') {
+    extBytes = Math.min(extBytes, 32 * MiB);
+    intBytes = Math.min(intBytes, 40 * MiB);
+  }
+
+  return { extBytes, intBytes, tier, gpuClass, deviceMemoryGB: dm };
+}

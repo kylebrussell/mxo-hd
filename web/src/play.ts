@@ -66,7 +66,7 @@ import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
 import { applyMobileDefaults, hasSavedSettings } from './platform/device';
-import { adapterFacts, applyHardwarePreset, type AdapterFacts } from './render/gpu-class';
+import { adapterFacts, applyHardwarePreset, WORLD_CACHE_TIERS, type AdapterFacts, type WorldCacheTier } from './render/gpu-class';
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
@@ -742,6 +742,13 @@ async function loadInto(w: LoadWorld) {
   streaming.clusterCull = params.get('clustercull') !== '0'; // docs/PERF.md frame round 17: &clustercull=0 walks all sectors without cluster culling (A/B)
   streaming.reuseExteriors = params.get('extreuse') !== '0'; // docs/PERF.md frame round 18: &extreuse=0 disables identical-tier exterior reuse and exterior GPU LRU (A/B)
   streaming.reuseInteriorParts = params.get('intcache') !== '0'; // docs/PERF.md frame round 20: &intcache=0 disables the recently-unloaded interior-placement GPU LRU (A/B)
+  // docs/PERF.md frame round 21: `&cachebudget=0` restores fixed 48+64 MiB caps; `&cachetier=<tier>` forces a hardware tier for A/B
+  {
+    const ct = params.get('cachetier');
+    const mapped = ct === 'integrated4g' ? 'integrated-4g' : ct === 'lowmem' ? 'low-memory' : ct;
+    if (params.get('cachebudget') === '0') streaming.setCacheTier('fixed');
+    else if (mapped && mapped in WORLD_CACHE_TIERS) streaming.setCacheTier(mapped as WorldCacheTier);
+  }
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)

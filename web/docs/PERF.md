@@ -3084,3 +3084,75 @@ and **69 of the 127 uploads (39.0 MB, 54%)** rebuilding and re-uploading recentl
   interior uploads, −9.0% laptop frame p99, −12.1% laptop CPU p99, and 0 desktop hitches across all 5 rounds). Tests:
   `tests/interior-part-cache.test.ts` (park on out-of-reach and sector exit, zero-worker/zero-upload restore on
   re-entry, and buffer destruction on disable/dispose) and updated `tests/interior-parts.test.ts`.
+
+### Frame round 21 (2026-12-02) — device-aware GPU LRU cache budgets (`&cachebudget=0`, `&cachetier=`)
+
+**Where it went.** With round 18's exterior GPU LRU (`48 MiB`) and round 20's interior GPU LRU (`64 MiB`), the two
+unloaded-bundle caches totaled **`112 MiB`** of fixed GPU buffer budget regardless of hardware. On the laptop model
+(`--cpu 4 --preset high`), those parked buffers accounted for **`67.91 MiB`** (`30.92` ext + `36.99` int) out of
+**`379.48 MiB`** total end-of-route GPU memory (`133.78 MiB` buffers, `245.70 MiB` textures; world `254.06 MiB` =
+`129.83 MiB` buffers + `124.23 MiB` textures). On integrated GPUs sharing system RAM (especially 4–8 GiB laptops) or
+low-memory / software adapters, keeping up to `112 MiB` parked is unnecessarily heavy.
+
+**What changed** (`render/gpu-class.ts`, `world/world.ts`, `play.ts`, `tools/perf-run.mjs`):
+
+- Added `worldCacheBudgets(adapter, deviceMemoryGB, qualityName?, overrideTier?)` and `readDeviceMemoryGB()` in
+  `render/gpu-class.ts` to size both LRU caps from `classifyAdapter(adapter)`, `navigator.deviceMemory`, and the active
+  quality preset:
+  - `discrete` (8+ GiB): `48 + 64 = 112 MiB` (`4 GiB` discrete steps down to `24 + 32 = 56 MiB`)
+  - `integrated` (8+ GiB Intel/Apple/AMD APU/mobile): `24 + 32 = 56 MiB` (half discrete)
+  - `integrated-4g` (4 GiB integrated): `12 + 16 = 28 MiB` (quarter discrete)
+  - `unknown` (e.g. AMD where WebGPU omits APU/discrete distinction): `32 + 40 = 72 MiB` on 8+ GiB (`16 + 24 = 40 MiB` on 4 GiB)
+  - `fallback` (SwiftShader/WARP) and `low-memory` (`<= 2 GiB`): `0 + 0 = 0 MiB` (disables parking)
+  - Quality clamps: `low` caps `ext <= 16 MiB, int = 0`; `medium` caps `ext <= 32 MiB, int <= 40 MiB`.
+- Wired `World` to compute and apply both caps on construction and on `setQuality()`, plus `setCacheTier(tier)` with
+  immediate `trimExtCache()` / `trimIntPartCache()`. `parkExterior` and `parkInteriorPart` enforce the dynamic caps
+  (destroying immediately when `cap <= 0` or `g.bytes > cap / 2`).
+- Added `capBytes` to `WorldStats.extReuse` and `WorldStats.intParts`, added `WorldStats.cacheBudget` (`tier`,
+  `gpuClass`, `deviceMemoryGB`, `extCapBytes`, `intCapBytes`, `totalCapBytes`, `totalCacheBytes`), and printed an
+  end-of-route `gpu:` summary line in `tools/perf-run.mjs`.
+- Wired `&cachebudget=0` (legacy fixed `48+64 MiB` via `setCacheTier('fixed')`) and
+  `&cachetier=discrete|unknown|integrated|integrated4g|lowmem|fallback` in `play.ts` for same-page A/B testing.
+
+**Measured:**
+
+- **4-tier GPU memory sweep, laptop model** (`--cpu 4 --preset high`, `stand=10`, quiet machine `22.7–25.0%` CPU):
+
+| Tier (cap ext+int MiB) | End GPU total (buf / tex) | World GPU (buf / tex) | Parked LRU (ext / int) | Hits (ext / int) | Evict (ext / int) | Run uploads ext+int (MB) | `streaming` / p99 / hitches |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `discrete` (`48+64 = 112`) | **377.10** (132.81 / 244.28) | 252.98 (129.16 / 123.82) | 67.24 (30.25 / 36.99) | 62 / 69 | 0 / 0 | 35.90 + 33.70 = 69.60 | 1.27 ms / 66.6 ms / 68.8/min |
+| `integrated` (`24+32 = 56`) | **362.62** (118.38 / 244.24) | 238.20 (114.42 / 123.78) | **52.50** (23.11 / 29.40) | **63 / 69** | 13 / 9 | 36.61 + 33.70 = 70.31 | 1.08 ms / 58.3 ms / 52.4/min |
+| `integrated-4g` (`12+16 = 28`) | **336.92** (92.63 / 244.28) | 212.65 (88.83 / 123.82) | **26.91** (11.30 / 15.60) | 37 / 58 | 75 / 57 | 49.58 + 44.67 = 94.25 | 1.37 ms / 58.4 ms / 54.3/min |
+| `low-memory` (`0+0 = 0`) | **309.81** (65.57 / 244.24) | 185.70 (61.92 / 123.78) | **0.00** (0.00 / 0.00) | 0 / 0 | 0 / 0 | 61.87 + 72.69 = 134.56 | 1.22 ms / 58.3 ms / 59.9/min |
+
+  Halving the combined cap (`112 → 56 MiB`, `integrated`) preserves **100% of both exterior and interior cache hits**
+  (`63/69` vs `62/69`) with zero running upload penalty (`70.31` vs `69.60 MB`). Quartering the cap (`28 MiB`,
+  `integrated-4g`) cuts end-of-route GPU total by **40.2 MiB** (`377.1 → 336.9 MiB`) while still saving **40.3 MB** of
+  running uploads compared to `low-memory` (`94.25` vs `134.56 MB`).
+
+- **Perf runs, laptop model A/B** (`--cpu 4 --preset high`, `stand=20`, `&cachebudget=0` fixed `48+64 = 112 MiB` vs
+  `&cachetier=integrated` `24+32 = 56 MiB`; 5 rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU 24.8% vs
+  26.2%). Median [min–max]:
+
+| | `&cachebudget=0` (fixed 112 MiB) | `&cachetier=integrated` (56 MiB) | Rounds `intg < fixed` |
+|---|---:|---:|---:|
+| End-of-route GPU total (MiB) | 379.48 [376.15–380.06] | **363.26** [362.47–364.27] (−4.3% / −16.2 MiB) | **5 / 5** |
+| End-of-route GPU buffers (MiB) | 133.78 [131.91–134.17] | **118.42** [118.17–118.84] (−11.5% / −15.4 MiB) | **5 / 5** |
+| World GPU bytes (MiB) | 254.06 [252.03–255.40] | **238.24** [237.80–238.68] (−6.2%) | **5 / 5** |
+| World buffer bytes (MiB) | 129.83 [128.25–129.83] | **114.46** [113.98–114.49] (−11.8%) | **5 / 5** |
+| Parked LRU total (MiB) | 67.91 [66.33–67.91] | **52.50** [52.06–52.57] (−22.7%) | **5 / 5** |
+| Parked `extCache` / `intCache` (MiB) | 30.92 / 36.99 | **23.11 / 29.40** (−25.3% / −20.5%) | **5 / 5**, **5 / 5** |
+| Cache hits `ext` / `int` (#) | 63 [61–64] / 69 [69–69] | **63** [60–64] / **69** [69–69] (0% loss) | — |
+| Evictions `ext` / `int` (#) | 0 / 0 | 13 [12–20] / 9 [9–9] | — |
+| Running uploads `ext` + `int` (MB) | 38.26 + 33.70 = 71.96 | **36.61 + 33.70 = 70.31** (no regression) | — |
+| `run` frame p99 (ms) | 58.3 [50.1–141.8] | **58.4** [50.1–99.9] (+0.2%) | — |
+| `run` longest frame (ms) | 141.7 [100.0–224.9] | **108.3** [91.7–175.1] (−23.6%) | **4 / 5** |
+| `run` hitches / min (>50 ms) | 57.3 [39.4–349.6] | **56.3** [41.0–184.3] (−1.7%) | — |
+| machine CPU (mean of the runs) | 24.8% [22.7–51.3] | 26.2% [22.6–49.9] | — |
+
+- **What a player sees:** identical discrete-GPU behavior (`48+64 MiB` on 8+ GiB discrete cards), while integrated GPUs
+  cut their cache ceiling in half (`56 MiB`, −11.5% end-of-route GPU buffers and −22.7% parked bytes with zero cache-hit
+  loss on the route), 4 GiB integrated laptops drop to `28 MiB` (−40.2 MiB end-of-route GPU vs discrete while keeping
+  40.3 MB of upload savings), and `<= 2 GiB` / software adapters disable parking completely (`0 MiB`). Tests:
+  `tests/world-cache-budgets.test.ts` (all adapter × `deviceMemory` × quality × override tiers plus end-to-end `World`
+  sizing and immediate eviction on `setCacheTier('fallback')`).
