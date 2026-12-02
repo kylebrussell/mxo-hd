@@ -46,6 +46,8 @@ namespace hds
         public const uint FactionInvalidFounder = 0x0d00000f;
         public const uint FactionInvalidMemberCode = 0x0d000010;
         public const uint FactionInvalidTeamName = 0x0d000011;
+        /// <summary>client.dll 0x621b63e9 -> 0x5a000019 ("%s is in combat and can not be invited now.").</summary>
+        public const uint FactionInCombat = 0x0d000013;
         public const uint FactionNotAuthorized = 0x0d000014;
         public const uint CrewFull = 0x0d00001d;
         public const uint CrewInviteDeclined = 0x0d00001e;

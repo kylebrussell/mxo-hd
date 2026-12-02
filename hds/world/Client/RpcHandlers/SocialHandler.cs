@@ -604,6 +604,8 @@ namespace hds
                     if (faction == null || !string.Equals(faction.masterPlayerHandle, inviterHandle, StringComparison.OrdinalIgnoreCase))
                     {
                         Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionNotAuthorized, inviteeHandle));
+                        Send(inviter, ServerPackets.BuildSystemChatMessage(
+                            "Only the faction leader can invite crews to the faction.", "BROADCAST"));
                         return;
                     }
 
@@ -611,7 +613,8 @@ namespace hds
                     Crew crew = inviteeCrew != 0 ? Store.dbManager.WorldDbHandler.GetCrewData(inviteeCrew) : null;
                     if (crew == null || !string.Equals(crew.characterMasterName, inviteeHandle, StringComparison.OrdinalIgnoreCase))
                     {
-                        // Factions are made of crews; only a crew captain can bring a crew in.
+                        // client.dll 0x621b63f2 -> 0x5a00001c:
+                        // "You cannot invite %s to your faction. You may only invite captains of crews with the same alignment as your faction."
                         Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionInvalidMemberCode, inviteeHandle));
                         return;
                     }
@@ -619,6 +622,21 @@ namespace hds
                     if (crew.factionId != 0)
                     {
                         Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionCurrentMember, inviteeHandle));
+                        return;
+                    }
+
+                    byte factionOrg = FactionAlignmentOf(faction);
+                    byte crewOrg = NormalizeCrewOrg((byte) crew.org, invitee.playerInstance.OrganizationID.getValue()[0]);
+                    if (crewOrg != factionOrg)
+                    {
+                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionInvalidMemberCode, inviteeHandle));
+                        return;
+                    }
+
+                    if (IsInCombat(invitee))
+                    {
+                        // client.dll 0x621b63e9 -> 0x5a000019: "%s is in combat and can not be invited now."
+                        Send(inviter, SocialPackets.InviteAnswer(groupType, SocialPackets.FactionInCombat, inviteeHandle));
                         return;
                     }
 
@@ -962,6 +980,30 @@ namespace hds
             Send(invitee, notice);
         }
 
+        internal static byte FactionAlignmentOf(Faction faction)
+        {
+            if (faction != null && faction.alignment >= 1 && faction.alignment <= 3)
+            {
+                return (byte) faction.alignment;
+            }
+            ushort resolved = Faction.ResolveAlignment(faction?.crews);
+            return NormalizeCrewOrg((byte) resolved, 1);
+        }
+
+        internal static bool IsInCombat(WorldClient client)
+        {
+            if (client?.playerData == null)
+            {
+                return false;
+            }
+            if (client.playerData.duelId != 0)
+            {
+                return true;
+            }
+            CombatHandler fight = CombatManager.GetHandler(client);
+            return fight != null && (fight.isCombatRunning || fight.HasActiveInterlock);
+        }
+
         private static void JoinFaction(WorldClient captain, WorldClient inviter, PendingInvite invite)
         {
             string lifecycleRefusal = GetGroupAcceptRefusal(inviter, captain, SocialPackets.GroupFaction, out bool ignoreSilently);
@@ -976,6 +1018,16 @@ namespace hds
                     Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupFaction, SocialPackets.FactionPreviousRequestInProgress, HandleOf(captain)));
                 }
                 RefuseFactionAdmission(captain, inviter, lifecycleRefusal);
+                return;
+            }
+
+            if (IsInCombat(captain))
+            {
+                if (inviter != null)
+                {
+                    Send(inviter, SocialPackets.InviteAnswer(SocialPackets.GroupFaction, SocialPackets.FactionInCombat, HandleOf(captain)));
+                }
+                RefuseFactionAdmission(captain, inviter, "You cannot join a faction while in combat.");
                 return;
             }
 
@@ -1374,8 +1426,8 @@ namespace hds
                     List<WorldClient> members = OnlineWhere(c => FactionIdOf(c) == factionId);
                     foreach (WorldClient member in members)
                     {
-                        Send(member, SocialPackets.GroupDisbanded(type));
                         SetOwnGroupIds(member, 0, null, null);
+                        Send(member, SocialPackets.GroupDisbanded(type));
                     }
                     Output.WriteDebugLog($"[SOCIAL] {handle} disbanded faction {factionId}");
 
@@ -1867,12 +1919,12 @@ namespace hds
                 return;
             }
 
-            List<WorldClient> everyone = OnlineWhere(c => FactionIdOf(c) == factionId);
-            SendToAll(everyone, SocialPackets.FactionCrewRemoved(targetCrewId));
+            List<WorldClient> everyone = OnlineWhere(c => FactionIdOf(c) == factionId || CrewIdOf(c) == targetCrewId);
             foreach (WorldClient member in everyone.Where(c => CrewIdOf(c) == targetCrewId))
             {
                 SetOwnGroupIds(member, 0, null, null);
             }
+            SendToAll(everyone, SocialPackets.FactionCrewRemoved(targetCrewId));
 
             Output.WriteDebugLog("[SOCIAL] " + HandleOf(client) + " removed crew " + targetCrewId + " from faction " + factionId);
         }

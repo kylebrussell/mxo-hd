@@ -17,10 +17,10 @@ public static partial class Scenarios
         DELETE FROM factions WHERE id={TeamSeekFactionId};
         INSERT INTO factions (id,name,master_player_handle,money) VALUES ({TeamSeekFactionId},'{TeamSeekFactionName}','{csrHandle}',0);
         INSERT INTO crews (id,crew_name,master_player_handle,money,org,faction_id,faction_rank) VALUES ({TeamSeekCrewId},'{TeamSeekCrewName}','{csrHandle}',0,1,{TeamSeekFactionId},1);
-        UPDATE characters SET level={TeamSeekCsrLevel},profession={TeamSeekFriendDiscipline},alignment=1,crewId={TeamSeekCrewId},factionId={TeamSeekFactionId} WHERE charId={csrCharId};
-        UPDATE characters SET level={TeamSeekFriendLevel},profession={TeamSeekFriendDiscipline},alignment=1,crewId={TeamSeekCrewId},factionId={TeamSeekFactionId} WHERE handle='{friendHandle}';
-        UPDATE characters SET level={TeamSeekOtherLevel},profession={TeamSeekOtherDiscipline},alignment=2,crewId=0,factionId=0 WHERE handle='{otherHandle}';
-        UPDATE characters SET level={TeamSeekFarLevel},profession={TeamSeekFarDiscipline},alignment=3,crewId=0,factionId=0 WHERE handle='{farHandle}';
+        UPDATE characters SET level={TeamSeekCsrLevel},exp={PlayerProgression.ExperienceForLevel(TeamSeekCsrLevel)},profession={TeamSeekFriendDiscipline},alignment=1,crewId={TeamSeekCrewId},factionId={TeamSeekFactionId} WHERE charId={csrCharId};
+        UPDATE characters SET level={TeamSeekFriendLevel},exp={PlayerProgression.ExperienceForLevel(TeamSeekFriendLevel)},profession={TeamSeekFriendDiscipline},alignment=1,crewId={TeamSeekCrewId},factionId={TeamSeekFactionId} WHERE handle='{friendHandle}';
+        UPDATE characters SET level={TeamSeekOtherLevel},exp={PlayerProgression.ExperienceForLevel(TeamSeekOtherLevel)},profession={TeamSeekOtherDiscipline},alignment=2,crewId=0,factionId=0 WHERE handle='{otherHandle}';
+        UPDATE characters SET level={TeamSeekFarLevel},exp={PlayerProgression.ExperienceForLevel(TeamSeekFarLevel)},profession={TeamSeekFarDiscipline},alignment=3,crewId=0,factionId=0 WHERE handle='{farHandle}';
         INSERT INTO crew_members (crew_id,char_id,is_captain,is_first_mate,created_at) VALUES ({TeamSeekCrewId},{csrCharId},1,0,NOW());
         INSERT INTO crew_members (crew_id,char_id,is_captain,is_first_mate,created_at)
             SELECT {TeamSeekCrewId},charId,0,0,NOW() FROM characters WHERE handle='{friendHandle}';

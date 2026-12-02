@@ -129,6 +129,7 @@ public static partial class Scenarios
         new Scenario("group-invite-lifecycle-parity", GroupInviteLifecycleParity, StillNpcs),
         new Scenario("ignore-interaction-cleanup-parity", IgnoreInteractionCleanupParity, StillNpcs),
         new Scenario("faction-join-notice-parity", FactionJoinNoticeParity, StillNpcs),
+        new Scenario("faction-invite-parity", FactionInviteParity, StillNpcs),
         new Scenario("group-bank-authority-parity", GroupBankAuthorityParity, StillNpcs),
         new Scenario("faction-captain-sync-parity", FactionCaptainSyncParity, StillNpcs),
         new Scenario("crew-first-mate-sync-parity", CrewFirstMateSyncParity, StillNpcs),
