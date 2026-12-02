@@ -571,7 +571,7 @@ namespace hds
                         if (!mobs.TryGetValue(view.entityId, out mob)) continue;
                         view.MobRef = mob;
                     }
-                    if (!MobMotion.Ordinary(mob) || mob.getDistrict() != districtId) continue;
+                    if (!MobMotion.CanPursue(mob) || mob.getDistrict() != districtId) continue;
                     if (mob.LastVisiblePassId != visiblePassId)
                     {
                         mob.LastVisiblePassId = visiblePassId;
@@ -606,7 +606,7 @@ namespace hds
                     if (view.staticObject != null || view.GoID == HardlineBooths.PhoneBoothType ||
                         view.GoID == 6568 || view.GoID == 8400) continue;
                     if (!mobs.TryGetValue(view.entityId, out Mob mob)) continue;
-                    if (!MobMotion.Ordinary(mob) || mob.getDistrict() != districtId) continue;
+                    if (!MobMotion.CanPursue(mob) || mob.getDistrict() != districtId) continue;
                     visible.Add(mob);
                     if (!isDead && view.ViewID == targetView && view.spawnId == targetSpawn)
                     {

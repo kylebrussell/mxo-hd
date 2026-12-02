@@ -20,7 +20,12 @@ namespace hds
         private const double EnrageRangeUnits = 1000;
         public static readonly bool Enabled = Environment.GetEnvironmentVariable("MXO_AGGRO") != "0";
         public static readonly double RangeUnits = ReadDouble("MXO_AGGRO_RANGE", 12) * 100; // 100 units per metre
+        /// <summary>Alarm/wave mission arrivals converge across the entire mission floor (25 m, same floor).</summary>
+        public const double AlarmRangeUnits = 2500;
         public static readonly int LevelGap = (int)ReadDouble("MXO_AGGRO_LEVEL_GAP", 10);
+
+        internal static double AggroRangeFor(Mob mob) =>
+            mob != null && mob.missionAlarmArrival ? Math.Max(RangeUnits, AlarmRangeUnits) : RangeUnits;
 
         /// <summary>Seconds a player is left alone after an aggro (so a fight that fails to start isn't retried every pass).</summary>
         public const double RetrySeconds = 5;
@@ -54,7 +59,8 @@ namespace hds
                 return false;
             }
 
-            return distanceUnits <= RangeUnits && playerLevel - mob.getLevel() <= LevelGap &&
+            return distanceUnits <= AggroRangeFor(mob) &&
+                   (mob.missionAlarmArrival || playerLevel - mob.getLevel() <= LevelGap) &&
                    MobBehaviour.WillingAtLevels(mob.aggroKind, mob.getLevel(), playerLevel);
         }
 
@@ -144,7 +150,8 @@ namespace hds
             byte[] levelBytes = client.playerInstance.Level.getValue();
             int playerLevel = levelBytes != null && levelBytes.Length > 0 ? levelBytes[0] : 1;
 
-            double rangeSq = RangeUnits * RangeUnits;
+            double searchRange = data.missionProgress != null ? Math.Max(RangeUnits, AlarmRangeUnits) : RangeUnits;
+            double searchRangeSq = searchRange * searchRange;
 
             // Stealth (docs/STEALTH.md): invisible players are ignored; a sneaker is tested by the NPCs that would attack
             if (Stealth.Current(client) != null)
@@ -152,7 +159,7 @@ namespace hds
                 var willing = new List<(Mob, double)>();
                 List<List<Mob>> stealthCells = aggroCellScratch;
                 if (stealthCells == null) aggroCellScratch = stealthCells = new List<List<Mob>>(9);
-                grid.CollectNeighborCells((float)px, (float)pz, (float)RangeUnits, stealthCells);
+                grid.CollectNeighborCells((float)px, (float)pz, (float)searchRange, stealthCells);
                 for (int ci = 0; ci < stealthCells.Count; ci++)
                 {
                     List<Mob> cell = stealthCells[ci];
@@ -162,7 +169,7 @@ namespace hds
                         double dx = mob.getXPos() - px;
                         double dz = mob.getZPos() - pz;
                         double distSq = dx * dx + dz * dz;
-                        if (distSq > rangeSq || !SameFloor(mob.getYPos(), py)) continue;
+                        if (distSq > searchRangeSq || !SameFloor(mob.getYPos(), py)) continue;
                         double d = Math.Sqrt(distSq);
                         if (WouldAttack(mob, d, playerLevel)) willing.Add((mob, d));
                     }
@@ -172,11 +179,12 @@ namespace hds
 
             Mob attacker = null;
             ClientView attackerView = null;
-            double bestSq = rangeSq;
+            double bestSq = searchRangeSq;
             bool hasAttacker = false;
+            bool bestHasSight = false;
             List<List<Mob>> cells = aggroCellScratch;
             if (cells == null) aggroCellScratch = cells = new List<List<Mob>>(9);
-            grid.CollectNeighborCells((float)px, (float)pz, (float)RangeUnits, cells);
+            grid.CollectNeighborCells((float)px, (float)pz, (float)searchRange, cells);
             for (int ci = 0; ci < cells.Count; ci++)
             {
                 List<Mob> cell = cells[ci];
@@ -186,9 +194,9 @@ namespace hds
                     double dx = mob.getXPos() - px;
                     double dz = mob.getZPos() - pz;
                     double distSq = dx * dx + dz * dz;
-                    if (distSq > rangeSq || !SameFloor(mob.getYPos(), py)) continue;
+                    if (distSq > searchRangeSq || !SameFloor(mob.getYPos(), py)) continue;
                     if (!supporting && MobMotion.HoldingFor(mob, client)) return;
-                    if (!supporting && hasAttacker && distSq >= bestSq) continue;
+                    if (!supporting && hasAttacker && bestHasSight && distSq >= bestSq) continue;
                     if (mob.PassiveTarget || mob.isFriendly || mob.getIsDead() || !mob.getIsSpawned() ||
                         mob.getCombatTarget() != null || MobMotion.Chasing(mob))
                     {
@@ -208,7 +216,7 @@ namespace hds
 
                     if (supporting)
                     {
-                        if (MobMotion.Ordinary(mob) && !ControlActions.Incapacitated(mob))
+                        if (MobMotion.CanPursue(mob) && !ControlActions.Incapacitated(mob))
                         {
                             bool firing = MobSupportingFire.TryFire(client, mob, distance, now);
                             if ((firing || ControlActions.CanMove(mob) && !MobiusCode.PreventsNpcInterlock(client)) &&
@@ -218,9 +226,16 @@ namespace hds
                         continue;
                     }
 
+                    bool hasSight = CombatSight.Between(client, mob);
+                    if (hasAttacker && (bestHasSight ? (!hasSight || distSq >= bestSq) : (!hasSight && distSq >= bestSq)))
+                    {
+                        continue;
+                    }
+
                     attacker = mob;
                     attackerView = view;
                     bestSq = distSq;
+                    bestHasSight = hasSight;
                     hasAttacker = true;
                 }
             }
@@ -327,12 +342,21 @@ namespace hds
                 (!effects.IsCurrent(enrage, TimeUtils.GetSimTimeSeconds()) || mob.CombatantCount != 0 ||
                  !TryEnrageTarget(mob, client, out _, out _, out _))) return;
             double dx = mob.getXPos() - px, dz = mob.getZPos() - pz;
-            if (enrage == null && OpensFire(mob.getWeapon(), Math.Sqrt(dx * dx + dz * dz)) && ControlActions.CanUseWeapons(effects))
+            double dist = Math.Sqrt(dx * dx + dz * dz);
+            if (enrage == null && OpensFire(mob.getWeapon(), dist) && ControlActions.CanUseWeapons(effects))
             {
-                Output.WriteDebugLog("[AGGRO] " + mob.getName() + " opens fire on " + client.playerData.getCharID() +
-                                     " (view " + view.ViewID + ")");
-                handler.StartNpcGunfight(mob, view);
-                client.FlushQueue();
+                if (CombatSight.Between(client, mob))
+                {
+                    Output.WriteDebugLog("[AGGRO] " + mob.getName() + " opens fire on " + client.playerData.getCharID() +
+                                         " (view " + view.ViewID + ")");
+                    handler.StartNpcGunfight(mob, view);
+                    client.FlushQueue();
+                    return;
+                }
+                if (ControlActions.CanMove(effects) && MobMotion.BeginChase(client, mob))
+                {
+                    Output.WriteDebugLog("[AGGRO] " + mob.getName() + " pursues " + client.playerData.getCharID() + " for a clear shot");
+                }
                 return;
             }
 
@@ -341,7 +365,7 @@ namespace hds
             bool sightPath = NavMesh.HasSightPath(mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos(), px, py, pz);
             // MobMotion does not move an NPC that is still in another fight, so a taunted one cannot pursue: within the
             // Taunt radius it closes in directly, as every NPC attack did before pursuit existed.
-            if (mob.missionInstance == 0 && (!ReachedMeleeDistance(dx * dx + dz * dz) || !sightPath) && !(tauntTurn && sightPath))
+            if (MobMotion.CanPursue(mob) && (!ReachedMeleeDistance(dx * dx + dz * dz) || !sightPath) && !(tauntTurn && sightPath))
             {
                 if(MobMotion.BeginChase(client,mob,enrage))Output.WriteDebugLog("[AGGRO] "+mob.getName()+" pursues "+client.playerData.getCharID());
                 return;

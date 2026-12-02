@@ -180,4 +180,148 @@ public static partial class Scenarios
         Check.That(checkpoint.Flags.GetValueOrDefault("waitingForExit"), "all 3 building 1 goals done and waiting for exit");
         Check.Equal(0, relog.World.Problems.Count, "relog session protocol clean");
     }
+
+    private static async Task PosterHuntAlarmAggro(ScenarioContext context)
+    {
+        SectorProperties.Load(Path.Combine(context.RepositoryRoot, "data", "sector_properties.csv"));
+        NavMesh.UseDirectory(Path.Combine(context.RepositoryRoot, "data", "navmesh"));
+
+        using var player = await context.AddPlayerAsync(new CharacterSeed("PosterAlarm")
+        {
+            Level = 50,
+            Experience = (int)PlayerProgression.ExperienceForLevel(50),
+            Organization = 2,
+            X = 17000,
+            Y = 495,
+            Z = 2300,
+            Health = 5000,
+            MaxHealth = 5000,
+            InnerStrength = 2000,
+            MaxInnerStrength = 2000
+        });
+        await context.Database.ExecuteAsync(PosterHuntFixture.SeedPrerequisites(player.CharId));
+        await player.EnterWorldAsync();
+
+        // Accept Poster Hunt from Agent Gray.
+        int offerCursor = player.World.RpcSnapshot().Count;
+        player.SkipReceived();
+        player.SendRpc("80 94 05 00 02");
+        await player.WaitForRpcAsync("80 97 05 00");
+        var offers = player.World.RpcSnapshot().Skip(offerCursor)
+            .Where(r => r.Bytes.Length > 17 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0x96 && BitConverter.ToUInt16(r.Bytes, 2) == 5)
+            .Select(r => r.Bytes).ToArray();
+        int offerIndex = MissionContactChoice.CriticalIndex(offers, "Poster Hunt");
+        player.SendRpc($"80 98 06 00 {Le((ushort)offerIndex)} 01 02 00");
+        await player.WaitForRpcAsync("80 99");
+        player.SendRpc("80 9b 07 00 01");
+        await player.WaitForRpcAsync("80 9e 00");
+
+        static (double X, double Y, double Z) ReadPos(ViewCreation v)
+        {
+            byte[] p = v.Attributes["Position"];
+            return (BitConverter.ToDouble(p, 0), BitConverter.ToDouble(p, 8), BitConverter.ToDouble(p, 16));
+        }
+
+        async Task<(string FloorDoor, double FloorX, double FloorY, double FloorZ, List<ViewCreation> Boxes)> EnterPhaseFloorAsync(int phaseNumber, int expectedBoxes)
+        {
+            string pattern = $@"\[MISSION\] Phase {phaseNumber} at a .* floor in .* \(([-\d.]+),([-\d.]+),([-\d.]+)\), elevator ([0-9a-fA-F]{{8}}) at ([-\d.]+),([-\d.]+),([-\d.]+), .* lobby car ([0-9a-fA-F]{{8}}) at ([-\d.]+),([-\d.]+),([-\d.]+)";
+            await player.WaitUntilAsync(() => Regex.IsMatch(context.Server.DebugLog(), pattern),
+                $"Phase {phaseNumber} site logged", TimeSpan.FromSeconds(20));
+            Match m = Regex.Matches(context.Server.DebugLog(), pattern).Last();
+            string floorDoor = m.Groups[4].Value;
+            double floorX = double.Parse(m.Groups[5].Value, CultureInfo.InvariantCulture);
+            double floorY = double.Parse(m.Groups[6].Value, CultureInfo.InvariantCulture);
+            double floorZ = double.Parse(m.Groups[7].Value, CultureInfo.InvariantCulture);
+            string lobbyDoor = m.Groups[8].Value;
+            double lobbyX = double.Parse(m.Groups[9].Value, CultureInfo.InvariantCulture);
+            double lobbyY = double.Parse(m.Groups[10].Value, CultureInfo.InvariantCulture);
+            double lobbyZ = double.Parse(m.Groups[11].Value, CultureInfo.InvariantCulture);
+
+            await MoveForMissionTest(player, lobbyX, lobbyY, lobbyZ);
+            int creationStart = player.World.CreationSnapshot().Count;
+            int logCursor = context.Server.DebugLog().Length;
+            player.SendRpc($"80 c8 {lobbyDoor} 03 00");
+            await player.WaitUntilAsync(() => context.Server.DebugLog()[logCursor..].Contains("[MISSION] Teleported to "),
+                $"Phase {phaseNumber} elevator arrival", TimeSpan.FromSeconds(15));
+            await player.WaitUntilAsync(() => player.World.CreationSnapshot().Skip(creationStart).Count(v => v.Goid == 548) == expectedBoxes,
+                $"Phase {phaseNumber} {expectedBoxes} GO548 boxes spawned", TimeSpan.FromSeconds(10));
+            var boxes = player.World.CreationSnapshot().Skip(creationStart).Where(v => v.Goid == 548).ToList();
+            return (floorDoor, floorX, floorY, floorZ, boxes);
+        }
+
+        async Task OpenBoxAsync(ViewCreation box, int goalNumber)
+        {
+            var pos = ReadPos(box);
+            Check.That(NavMesh.Locate(1, pos.X, pos.Y + 55, pos.Z, out var nav), $"box {box.ViewId} nav");
+            Check.That(NavMesh.Project(1, pos.X, nav.floorY + 95, pos.Z, out var stand, 150), $"box {box.ViewId} stand");
+            await MoveForMissionTest(player, stand.x, stand.y, stand.z);
+            player.SkipReceived();
+            player.SendRpc($"80 c7 {MissionNpcId(box)} 03 00");
+            await player.WaitForRpcAsync($"80 a0 {goalNumber:x2} 06 00 01", TimeSpan.FromSeconds(10));
+        }
+
+        async Task LeaveFloorAsync(string floorDoor, double fx, double fy, double fz, int nextPhaseOrZero)
+        {
+            await MoveForMissionTest(player, fx, fy, fz);
+            int logCursor = context.Server.DebugLog().Length;
+            player.SkipReceived();
+            player.SendRpc($"80 c8 {floorDoor} 03 00");
+            if (nextPhaseOrZero > 0)
+            {
+                await player.WaitUntilAsync(() => context.Server.DebugLog()[logCursor..].Contains($"[MISSION] Phase {nextPhaseOrZero} at a "),
+                    $"Phase {nextPhaseOrZero} staged after exit", TimeSpan.FromSeconds(25));
+            }
+            else
+            {
+                await player.WaitForRpcAsync("80 a2 00", TimeSpan.FromSeconds(15));
+            }
+        }
+
+        // Building 1 (3 posters) & Building 2 (1 poster): no hostiles, no aggro.
+        var p1 = await EnterPhaseFloorAsync(1, 3);
+        for (int i = 0; i < 3; i++) await OpenBoxAsync(p1.Boxes[i], i + 1);
+        await LeaveFloorAsync(p1.FloorDoor, p1.FloorX, p1.FloorY, p1.FloorZ, 2);
+
+        var p2 = await EnterPhaseFloorAsync(2, 1);
+        await OpenBoxAsync(p2.Boxes[0], 1);
+        await LeaveFloorAsync(p2.FloorDoor, p2.FloorX, p2.FloorY, p2.FloorZ, 3);
+
+        // Building 3 (4 posters): poster 2 triggers the alarm with Security, Tactical Security, and 4 Exile Soldiers.
+        var p3 = await EnterPhaseFloorAsync(3, 4);
+        await OpenBoxAsync(p3.Boxes[0], 1);
+
+        int alarmCreationCursor = player.World.CreationSnapshot().Count;
+        int alarmRpcCursor = player.World.RpcSnapshot().Count;
+        int alarmLogCursor = context.Server.DebugLog().Length;
+        await OpenBoxAsync(p3.Boxes[1], 2);
+
+        // Wait for all 6 alarm hostiles to spawn as client views.
+        await player.WaitUntilAsync(() =>
+            player.World.CreationSnapshot().Skip(alarmCreationCursor).Count(v => v.Goid == 599) >= 6,
+            "all 6 alarm hostiles created as client views", TimeSpan.FromSeconds(10));
+
+        // Prove primary alarm engagement (real 81 68 gunfire) AND at least one second alarm hostile actively
+        // firing in support or pursuing on the navmesh (on master, MobMotion.Ordinary blocks all mission hostiles).
+        await player.WaitUntilAsync(() =>
+        {
+            string log = context.Server.DebugLog()[alarmLogCursor..];
+            bool primaryEngaged = log.Contains("[AGGRO] ") && (log.Contains(" opens fire on ") || log.Contains(" attacks "));
+            bool secondaryEngaged = log.Contains(" fires in support of the current fight ") ||
+                                    log.Contains(" as a second aggressor");
+            bool combatShotReceived = player.World.RpcSnapshot().Skip(alarmRpcCursor)
+                .Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x68);
+            return primaryEngaged && secondaryEngaged && combatShotReceived;
+        }, "alarm hostiles open fire with 81 68 combat shots AND a second alarm hostile supports/pursues", TimeSpan.FromSeconds(15));
+
+        // Complete posters 3 and 4 under alarm fire (poster 3 must not finish the area; poster 4 must).
+        await OpenBoxAsync(p3.Boxes[2], 3);
+        var midCheckpoint = await MissionCheckpoint(context, player);
+        Check.That(!midCheckpoint.Flags.GetValueOrDefault("waitingForExit"), "3rd poster must not finish building 3");
+        await OpenBoxAsync(p3.Boxes[3], 4);
+        await LeaveFloorAsync(p3.FloorDoor, p3.FloorX, p3.FloorY, p3.FloorZ, 0);
+
+        Check.That(!context.Server.DebugLog().Contains("[MISSION] Checkpoint action rolled back"),
+            "no mission checkpoint rollbacks during live alarm fight");
+        Check.Equal(0, player.World.Problems.Count, "protocol clean through live alarm fight");
+    }
 }
