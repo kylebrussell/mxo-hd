@@ -1997,8 +1997,10 @@ namespace hds
                 placement=MissionNpcInteriorAdmission.ActorPoint(client.playerData.missionProgress,"Npc",npc.id,0,new[]{sx,sy,sz});
             NavPoint onFloor;
             if (placement.HasValue) onFloor = placement.Value;
-            else if (!MissionPlacement.ForSpawn(client, sx, sy, sz, npc.arrival.AtPlayer && !sideChange, out onFloor,
-                replacingNpc: sideChange ? npc.id : (ushort)0)) return null;
+            else if (!MissionPlacement.ForSpawn(client, sx, sy, sz, npc.arrival.AtPlayer, out onFloor,
+                replacingNpc: sideChange ? npc.id : (ushort)0,
+                requireDirect: npc.arrival.AtPlayer && !sideChange,
+                restrictToSite: !npc.arrival.AtPlayer && !sideChange)) return null;
             x = onFloor.x; y = onFloor.y; z = onFloor.z;
             if (!double.IsNaN(x) || (friendly != null && friendly.Value != npc.friendly))
             {
