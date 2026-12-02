@@ -271,9 +271,13 @@ namespace hds
         /// <summary>Refusal's full-buffer result: the handler answers it with the stock buffer line, not server text.</summary>
         internal static readonly string BufferFullRefusal = "Your upgrade buffer is full.";
 
-        public static string Refusal(WorldClient client, UInt16 id, UInt16 targetView, out uint reason)
+        public static string Refusal(WorldClient client, UInt16 id, UInt16 targetView, out uint reason) =>
+            Refusal(client, id, targetView, out reason, out _);
+
+        public static string Refusal(WorldClient client, UInt16 id, UInt16 targetView, out uint reason, out byte[] abilityMessage)
         {
             reason = AbilityRefusals.LegacyAmbiguous;
+            abilityMessage = null;
             bool masterShadow = id == MasterShadowAbility;
             if (masterShadow || id == InvisibilityGrantAbility)
             {
@@ -324,7 +328,18 @@ namespace hds
                 // ImpartInvisibility_Test (no self target) and ImpartInvisibilityInit (recipient not interlocked,
                 // not already carrying 1116/629). The stored selector is 8 m with ordinary sight.
                 WorldClient target = AbilitySupport.PlayerInView(client, targetView);
-                if (target == null || target == client) return "You cannot impart invisibility on yourself.";
+                if (target == client)
+                {
+                    reason = AbilityRefusals.NoClientMessage;
+                    abilityMessage = AbilityMessages.AboutAbility(AbilityMessages.ImpartInvisibilitySelfFail, true, 0,
+                        TimedEffects.PlayerName(client), "", 0);
+                    return "You cannot impart invisibility on yourself.";
+                }
+                if (target == null)
+                {
+                    reason = AbilityRefusals.InvalidTarget;
+                    return "You cannot impart invisibility on yourself.";
+                }
                 if (!AbilityTargets.WithinSelectionRange(client, id, targetView))
                 {
                     reason = AbilityRefusals.TargetOutOfRange;
@@ -401,6 +416,8 @@ namespace hds
             if (def.Kind == Kind.Disguise && NearbyStealthWatcher(client, ignoreBlinded: false) is string watcher)
             {
                 reason = AbilityRefusals.NoClientMessage;
+                abilityMessage = AbilityMessages.AboutAbility(AbilityMessages.CantDisguiseNearEnemies, true, 0,
+                    TimedEffects.PlayerName(client), watcher, 0);
                 Output.WriteDebugLog($"[STEALTH] Disguise watcher {watcher} refuses {TimedEffects.PlayerName(client)}");
                 return "You cannot disguise while an enemy is watching.";
             }
@@ -408,6 +425,8 @@ namespace hds
             {
                 // InvisibilityGrant_Test supplies the proximity message itself. Keep the 80 ba response silent.
                 reason = AbilityRefusals.NoClientMessage;
+                abilityMessage = AbilityMessages.AboutAbility(AbilityMessages.CantInvisibleNearEnemies, true, 0,
+                    TimedEffects.PlayerName(client), invisibleWatcher, 0);
                 Output.WriteDebugLog($"[STEALTH] Belt watcher {invisibleWatcher} refuses {TimedEffects.PlayerName(client)}");
                 return "You cannot become invisible near enemies.";
             }
@@ -421,17 +440,34 @@ namespace hds
             if (id == AbilityDisguise.Ability)
             {
                 uint model = AbilityDisguise.ModelFor(client, toolSlot);
-                if (model != 0 && Refusal(client,id,targetView,out _) == null)
+                if (model != 0)
                 {
-                    if (Begin(client, Defs[id], AbilityLevel(client, id), model) != null)
-                        StopStealthAuras(client);
+                    if (Refusal(client, id, targetView, out _, out byte[] lateMessage) == null)
+                    {
+                        if (Begin(client, Defs[id], AbilityLevel(client, id), model) != null)
+                            StopStealthAuras(client);
+                    }
+                    else if (lateMessage != null && client.messageQueue != null)
+                    {
+                        client.messageQueue.addRpcMessage(lateMessage);
+                        client.FlushQueue();
+                    }
                 }
                 return;
             }
             if (id == ImpartInvisibilityAbility)
             {
                 WorldClient target = AbilitySupport.PlayerInView(client, targetView);
-                if (target == null || Refusal(client, id, targetView, out _) != null) return;
+                if (target == null) return;
+                if (Refusal(client, id, targetView, out _, out byte[] lateMessage) != null)
+                {
+                    if (lateMessage != null && client.messageQueue != null)
+                    {
+                        client.messageQueue.addRpcMessage(lateMessage);
+                        client.FlushQueue();
+                    }
+                    return;
+                }
                 Begin(target, Defs[InvisibilityImpartedAbility], AbilityLevel(client, id));
                 return;
             }
@@ -517,6 +553,7 @@ namespace hds
 
             if (def.Toggle) client.messageQueue.addRpcMessage(AbilityBuffs.BuildExclusive(def.Ability, true));
             PresentModifiers(client, state, remove: false);
+            AbilityMessages.TellStealthActivation(client, def.Ability, state.Mods);
             Present(client, def.Bits, def.Flags, true);
             byte stance = MovementStance(def.Ability);
             if (stance != AnimationPackets.StanceStanding)
@@ -928,8 +965,10 @@ namespace hds
                     Output.WriteDebugLog($"[ASSASSIN DETECTION QA] {seen}: SA {sa} SL {sl} noise {noise} roll {roll}");
                 if (SneakTest(sa, sl, noise, (float)distance, roll))
                 {
-                    Output.WriteDebugLog("[STEALTH] " + TimedEffects.PlayerName(other) + " sees " + who +
+                    string detectorName = TimedEffects.PlayerName(other);
+                    Output.WriteDebugLog("[STEALTH] " + detectorName + " sees " + who +
                         " (SA " + sa + " SL " + sl + " d " + (int)distance + " roll " + roll + ")");
+                    AbilityMessages.TellSneakRevealed(other, client, detectorName);
                     return true;
                 }
                 Output.WriteDebugLog("[STEALTH] detect " + seen + ": roll " + roll + " missed (SA " + sa + " SL " + sl + ")");
@@ -958,7 +997,13 @@ namespace hds
                 if (!CombatSight.Line((ushort)client.playerData.getDistrictId(), mob.getXPos(), mob.getYPos(), mob.getZPos(), x, y, z)) continue;
                 if (SneakTest(AwarenessOf(mob), sl, NoiseOf(client), (float)distance, Roll(random)))
                 {
-                    return !End(client, mob.getName() + " sees through the sneak", true, s.Generation);
+                    if (End(client, mob.getName() + " sees through the sneak", false, s.Generation))
+                    {
+                        AbilityMessages.TellSneakRevealed(null, client, mob.getName());
+                        client.FlushQueue();
+                        return false;
+                    }
+                    return true;
                 }
             }
             return true;

@@ -50,6 +50,16 @@ namespace hds
         public const UInt32 BuffRefreshedSelf = 0x7a00014f;   // "You have refreshed your already running %1z ability."
         public const UInt32 BuffRefreshedTarget = 0x7a000150; // "%2s has refreshed your already running %1z ability."
         public const UInt32 NonCombatAbility = 0xc6002776;    // ID_ABILITY_NONCOMBAT_ABILITY "%1z may not be used while you are affected by the combat state."
+        // Spy stealth & disguise lines (ability/spy/misc.py, ability/utility.py, data/ability_catalog.json)
+        public const UInt32 SneakActivated = 0x7c00000a;           // ID_CLIENT_ABILITY_SNEAK_ACTIVATION "You begin to sneak."
+        public const UInt32 DisguiseActivated = 0x7c000016;        // ID_CLIENT_ABILITY_DISGUISE_ACTIVATION "You assume a disguise!"
+        public const UInt32 MasterShadowActivated = 0x7c000020;    // ID_CLIENT_ABILITY_SHADOW_OBJECT_ACTIVATE "Your form fades into a shadow..."
+        public const UInt32 InvisibilityActivated = 0xc6000056;    // ID_CLIENT_ABILITY_IMPROVED_INVISIBILITY_ACTIVATION "You become invisible!"
+        public const UInt32 CantDisguiseNearEnemies = 0x7a00014a;  // ID_CLIENT_ABILITY_CANT_DISGUISE_NEAR_ENEMIES "You cannot assume a disguise while enemies are watching you."
+        public const UInt32 CantInvisibleNearEnemies = 0x5e0000b0; // ID_CLIENT_ABILITY_CANT_INVISIBLE_NEAR_ENEMIES "You can not become Invisible near enemies."
+        public const UInt32 ImpartInvisibilitySelfFail = 0xc6001e19; // ID_CLIENT_ABILITY_IMPART_INVIS_FAIL "You may not use Impart Invisibility on yourself."
+        public const UInt32 SneakerRevealedCaster = 0x7a00012e;    // ID_CLIENT_ABILITY_REVEALER_SNEAKER_REVEALED "You have caught %3s sneaking!"
+        public const UInt32 SneakerRevealedTarget = 0x5e00005f;    // ID_CLIENT_ABILITY_SNEAKER_SNEAKER_REVEALED "You have been detected by %2s!"
 
         /// <summary>The ability id field of a line that names the ability by game-object id (damage lines).</summary>
         public const UInt32 ByGameObject = 0x1000;
@@ -272,6 +282,71 @@ namespace hds
                         target.messageQueue.addRpcMessage(AboutAbility(targ, false, entry.Id, casterName, targetName, value, 0));
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Queues the stock <c>81 67</c> activation line for Spy stealth states: Disguise (<c>1114</c>, <c>0x7c000016</c>
+        /// <c>[0]</c> per <c>misc.py:268</c> &amp; 7 retail captures), Invisibility (<c>1116</c>, <c>0xc6000056</c>
+        /// <c>[0]</c> per <c>misc.py:319</c>), and catalog <c>WhenEnabled == 2</c> <c>ActivationStringOnSelf</c>
+        /// modifiers (Sneak <c>1111</c> <c>0x7c00000a</c> and Master Shadow <c>1118</c> <c>0x7c000020</c>, <c>[val, 0]</c>).
+        /// Abilities using <c>Ability/StringInit</c> (<c>507</c>/<c>1137</c>) or silent scripts (<c>629</c>) emit none.
+        /// </summary>
+        public static void TellStealthActivation(WorldClient client, UInt16 ability,
+            System.Collections.Generic.IReadOnlyList<AbilityBuffs.Modifier> appliedMods)
+        {
+            if (client?.messageQueue == null) return;
+            string name = TimedEffects.PlayerName(client);
+            if (ability == AbilityDisguise.Ability)
+            {
+                client.messageQueue.addRpcMessage(AboutAbility(DisguiseActivated, true, ability, name, name, 0));
+                return;
+            }
+            if (ability == Stealth.InvisibilityGrantAbility)
+            {
+                client.messageQueue.addRpcMessage(AboutAbility(InvisibilityActivated, true, ability, name, name, 0));
+                return;
+            }
+            AbilityCatalog.Entry entry = AbilityCatalog.Find(ability);
+            if (entry == null) return;
+            foreach (AbilityCatalog.Modifier m in entry.Modifiers)
+            {
+                if (m.Number("WhenEnabled", -1) != 2) continue;
+                UInt32 onSelf = (UInt32)m.Number("ActivationStringOnSelf");
+                if (onSelf == 0 || onSelf == BlankString) continue;
+                int value = (int)m.Number("MinValue");
+                if (m.Target != 0 && appliedMods != null)
+                {
+                    for (int i = 0; i < appliedMods.Count; i++)
+                    {
+                        if (appliedMods[i].Stat == m.Target)
+                        {
+                            value = appliedMods[i].Value;
+                            break;
+                        }
+                    }
+                }
+                client.messageQueue.addRpcMessage(AboutAbility(onSelf, true, entry.Id, name, name, value, 0));
+            }
+        }
+
+        /// <summary>
+        /// Queues the stock <c>81 67</c> reveal lines from <c>ability/utility.py SneakTest</c>:
+        /// <c>0x7a00012e</c> ("You have caught %3s sneaking!") to a player detector (flushed immediately) and
+        /// <c>0x5e00005f</c> ("You have been detected by %2s!") to the revealed sneaker.
+        /// </summary>
+        public static void TellSneakRevealed(WorldClient detector, WorldClient sneaker, string detectorName = null)
+        {
+            string sneakerName = sneaker != null ? TimedEffects.PlayerName(sneaker) : "";
+            string who = !string.IsNullOrEmpty(detectorName) ? detectorName : (detector != null ? TimedEffects.PlayerName(detector) : "");
+            if (detector?.messageQueue != null)
+            {
+                detector.messageQueue.addRpcMessage(AboutAbility(SneakerRevealedCaster, true, 0, who, sneakerName, 0));
+                detector.FlushQueue();
+            }
+            if (sneaker?.messageQueue != null)
+            {
+                sneaker.messageQueue.addRpcMessage(AboutAbility(SneakerRevealedTarget, false, 0, who, sneakerName, 0));
             }
         }
 
