@@ -124,17 +124,17 @@ public static partial class Scenarios
         var csr = await context.AddPlayerAsync(new CharacterSeed("FmSyncCsr")
         {
             X = FmSyncOwnerX, Y = FmSyncY, Z = FmSyncZ,
-            CrewId = FmSyncCrewId, FactionId = 0, Info = 1000
+            CrewId = FmSyncCrewId, FactionId = 0, Info = 1000, ZionReputation = 100
         });
         var friend = await context.AddPlayerAsync(new CharacterSeed("QAFriend")
         {
             X = FmSyncFriendX, Y = FmSyncY, Z = FmSyncZ,
-            CrewId = FmSyncCrewId, FactionId = 0, Info = 500
+            CrewId = FmSyncCrewId, FactionId = 0, Info = 500, ZionReputation = 100
         });
         var other = await context.AddPlayerAsync(new CharacterSeed("QAOther")
         {
             X = FmSyncOtherX, Y = FmSyncY, Z = FmSyncOtherZ,
-            CrewId = FmSyncCrewId, FactionId = 0, Info = 500
+            CrewId = FmSyncCrewId, FactionId = 0, Info = 500, ZionReputation = 100
         });
         await db.ExecuteAsync($"""
             INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at)

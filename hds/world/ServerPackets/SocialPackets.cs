@@ -55,6 +55,12 @@ namespace hds
         public const uint CrewCurrentMember = 0x0d000020;
         public const uint CrewInvalidCharacterName = 0x0d000021;
         public const uint CrewInvalidTeamName = 0x0d000022;
+        /// <summary>client.dll 0x621a3aee (6f 02 -> 0xc60027a4) and 0x621a9748 (80 85 -> 0xc60027a5): target lacks org reputation.</summary>
+        public const uint CrewTargetInsufficientReputation = 0x0d000028;
+        /// <summary>client.dll 0x621a976c (80 85 -> 0x2e000077): selected organization does not exist.</summary>
+        public const uint CrewCreateInvalidOrg = 0x0d000046;
+        /// <summary>client.dll 0x621a97c9 (80 85 -> 0x2e000072): founder lacks reputation with selected organization.</summary>
+        public const uint CrewCreateInsufficientReputation = 0x1800000b;
         public const uint TeamFull = 0x0d00002d;
         public const uint TeamInviteDeclined = 0x0d00002e;
         public const uint TeamPreviousRequestInProgress = 0x0d00002f;

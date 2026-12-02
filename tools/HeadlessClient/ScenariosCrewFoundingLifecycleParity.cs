@@ -109,11 +109,11 @@ public static partial class Scenarios
 
         var founder = await context.AddPlayerAsync(new CharacterSeed("FoundLifeCsr")
         {
-            X = CrewFoundingLifeOwnerX, Y = CrewFoundingLifeY, Z = CrewFoundingLifeZ, Info = 500
+            X = CrewFoundingLifeOwnerX, Y = CrewFoundingLifeY, Z = CrewFoundingLifeZ, Info = 500, ZionReputation = 100
         });
         var friend = await context.AddPlayerAsync(new CharacterSeed("QAFriend")
         {
-            X = CrewFoundingLifeFriendX, Y = CrewFoundingLifeY, Z = CrewFoundingLifeZ, Info = 500
+            X = CrewFoundingLifeFriendX, Y = CrewFoundingLifeY, Z = CrewFoundingLifeZ, Info = 500, ZionReputation = 100
         });
         var peer = await context.AddPlayerAsync(new CharacterSeed("QAOther")
         {

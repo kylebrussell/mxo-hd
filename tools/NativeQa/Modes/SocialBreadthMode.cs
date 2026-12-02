@@ -50,7 +50,7 @@ public class SocialBreadthMode : NativeQaMode
                 ({CaptainCrew},'QACrew','{Captain}',0,1,{faction},{captainRank}),
                 ({PeerCrew},'QAPeerCrew','{PeerCaptain}',0,1,{faction},{peerRank});
             UPDATE characters SET crewId={CaptainCrew},factionId={faction} WHERE charId=110;
-            UPDATE characters SET x=17120,y=495,z={z} WHERE handle='{Member}';
+            UPDATE characters SET x=17120,y=495,z={z},repZion=100 WHERE handle='{Member}';
             UPDATE characters SET x=17220,y=495,z={z},crewId={PeerCrew},factionId={faction} WHERE handle='{PeerCaptain}';
             INSERT INTO crew_members (crew_id,char_id,is_captain,is_first_mate,created_at)
                 SELECT crewId,charId,1,0,NOW() FROM characters WHERE charId=110 OR handle='{PeerCaptain}';

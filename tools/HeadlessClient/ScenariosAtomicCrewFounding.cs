@@ -16,8 +16,10 @@ public static partial class Scenarios
 
     private static async Task AtomicCrewFounding(ScenarioContext context)
     {
-        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(new CharacterSeed("QACreator") { X = 17000, Y = 495, Z = 6400 },
-            new CharacterSeed("QAFriend") { X = 17120, Y = 495, Z = 6400 }, new CharacterSeed("QAOther") { X = 17220, Y = 495, Z = 6400 });
+        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("QACreator") { X = 17000, Y = 495, Z = 6400, ZionReputation = 100 },
+            new CharacterSeed("QAFriend") { X = 17120, Y = 495, Z = 6400, ZionReputation = 100 },
+            new CharacterSeed("QAOther") { X = 17220, Y = 495, Z = 6400, ZionReputation = 100 });
         await context.Database.ExecuteAsync(CrewFoundingFaultSql);
         await ProveAtomicCrewFoundingAsync(players[0], players[1], players[2], context.Database);
     }

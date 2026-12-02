@@ -20,7 +20,7 @@ public sealed class CrewInviteAuthorityMode : NativeQaMode
         Array.Empty<string>(),
         new[]
         {
-            $"UPDATE characters SET y={Y},rotation=64,crewId=0,factionId=0 WHERE charId={Owner};"
+            $"UPDATE characters SET y={Y},rotation=64,crewId=0,factionId=0,repZion=100 WHERE charId={Owner};"
         },
         new[]
         {

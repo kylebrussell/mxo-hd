@@ -543,6 +543,8 @@ try
                     result = await NativeQa.Modes.FactionInviteParityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.FactionRankParityMode && action == "faction-rank-parity")
                     result = await NativeQa.Modes.FactionRankParityMode.SendActionAsync(actor, q, helpers);
+                else if (fixtureMode is NativeQa.Modes.CrewRepCapacityParityMode && action == "crew-rep-capacity-parity")
+                    result = await NativeQa.Modes.CrewRepCapacityParityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.CrewInviteAuthorityMode && action == "crew-invite-auth")
                     result = await NativeQa.Modes.CrewInviteAuthorityMode.SendActionAsync(actor, q, helpers);
                 else if (fixtureMode is NativeQa.Modes.ObjectInteractionParityMode && action == "object-interaction")

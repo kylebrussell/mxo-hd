@@ -131,6 +131,7 @@ public static partial class Scenarios
         new Scenario("faction-join-notice-parity", FactionJoinNoticeParity, StillNpcs),
         new Scenario("faction-invite-parity", FactionInviteParity, StillNpcs),
         new Scenario("faction-rank-parity", FactionRankParity, StillNpcs),
+        new Scenario("crew-rep-capacity-parity", CrewRepCapacityParity, StillNpcs),
         new Scenario("group-bank-authority-parity", GroupBankAuthorityParity, StillNpcs),
         new Scenario("faction-captain-sync-parity", FactionCaptainSyncParity, StillNpcs),
         new Scenario("crew-first-mate-sync-parity", CrewFirstMateSyncParity, StillNpcs),
@@ -1269,7 +1270,9 @@ VALUES (9000,1001,1,0,NOW()),(9000,999999,0,0,NOW());");
 
     private static async Task CrewInviteAndChat(ScenarioContext context)
     {
-        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(new CharacterSeed("Alice"), new CharacterSeed("Bob") { X = 17120 });
+        HeadlessPlayer[] players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("Alice") { ZionReputation = 100 },
+            new CharacterSeed("Bob") { X = 17120, ZionReputation = 100 });
         HeadlessPlayer alice = players[0], bob = players[1];
 
         alice.SendChat("crew?", ChatCrew);

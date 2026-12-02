@@ -94,9 +94,9 @@ public static partial class Scenarios
     private static async Task CrewInviteAuthority(ScenarioContext context)
     {
         await context.Database.ExecuteAsync(CrewInviteAuthSeedSql("QAFriend"));
-        var captain = await context.AddPlayerAsync(new CharacterSeed("QAFriend") { X = 17120, Y = 495, Z = 2300, CrewId = (int)CrewInviteAuthCrewId });
-        var member = await context.AddPlayerAsync(new CharacterSeed("QAOther") { X = 17000, Y = 495, Z = 2420, CrewId = (int)CrewInviteAuthCrewId });
-        var target = await context.AddPlayerAsync(new CharacterSeed("CrewAuthTarget") { X = 17000, Y = 495, Z = 2300 });
+        var captain = await context.AddPlayerAsync(new CharacterSeed("QAFriend") { X = 17120, Y = 495, Z = 2300, CrewId = (int)CrewInviteAuthCrewId, ZionReputation = 100 });
+        var member = await context.AddPlayerAsync(new CharacterSeed("QAOther") { X = 17000, Y = 495, Z = 2420, CrewId = (int)CrewInviteAuthCrewId, ZionReputation = 100 });
+        var target = await context.AddPlayerAsync(new CharacterSeed("CrewAuthTarget") { X = 17000, Y = 495, Z = 2300, ZionReputation = 100 });
         await context.Database.ExecuteAsync($"""
             INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at) VALUES
                 ({CrewInviteAuthCrewId},{captain.CharId},1,0,NOW()),

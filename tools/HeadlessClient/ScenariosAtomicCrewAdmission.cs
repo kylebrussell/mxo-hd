@@ -37,8 +37,8 @@ public static partial class Scenarios
         {
             X = 17120, Y = 495, Z = 6400, CrewId = (int)CrewAdmissionRejected, FactionId = (int)CrewAdmissionFaction
         });
-        var invitee = await context.AddPlayerAsync(new CharacterSeed("AdmissionGuest") { X = 17000, Y = 495, Z = 6400 });
-        var stale = await context.AddPlayerAsync(new CharacterSeed("CrewStaleGuest") { X = 16900, Y = 495, Z = 6400 });
+        var invitee = await context.AddPlayerAsync(new CharacterSeed("AdmissionGuest") { X = 17000, Y = 495, Z = 6400, ZionReputation = 100 });
+        var stale = await context.AddPlayerAsync(new CharacterSeed("CrewStaleGuest") { X = 16900, Y = 495, Z = 6400, ZionReputation = 100 });
         await db.ExecuteAsync($"""
             INSERT INTO crew_members(crew_id,char_id,is_captain,is_first_mate,created_at)
                 VALUES ({CrewAdmissionRejected},{rejected.CharId},1,0,NOW()),({CrewAdmissionAccepted},{accepted.CharId},1,0,NOW());
