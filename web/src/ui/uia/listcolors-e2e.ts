@@ -2,8 +2,8 @@
  * play.html?e2e=listcolors: the Buddy List's name colours (./list-colors.ts, client.dll 0x6205f970) against the
  * disposable server. Adds the observer WebWatcher (online: 80 d7 listed online) and WebScout (offline unless a peer
  * tab plays it) as buddies, then ignores WebScout. Each row must carry its stock colour: online
- * Player_Status_Online_Matrix, offline Player_Status_Offline, ignored the literal 0xFFFF6060 (also its Ignore group
- * row). Leaves the lists as it found them (un-ignores, removes the buddies it added), so it reruns.
+ * Player_Status_Online_Matrix, offline Player_Status_Offline, ignored the literal 0xFFFF6060 (its row under Ignore, the
+ * only one it has then). Leaves the lists as it found them (un-ignores, removes the buddies it added), so it reruns.
  */
 import type { Hud } from '../index';
 import { cssColor } from '../install/colormap';
@@ -42,14 +42,14 @@ export async function listColorsE2e(o: ListColorsE2eOptions) {
       const got = row(p)?.dataset.color;
       checks.push({ handle: p, online, expect, got, pass: !!expect && got === expect });
     }
-    // Ignore WebScout: its buddy row and its Ignore group row turn 0xFFFF6060.
+    // Ignore WebScout: client.dll moves the row to the Ignore group (0x62060120), drawn 0xFFFF6060.
     const red = cssColor(BUDDY_IGNORED_ARGB);
     const wasIgnored = st.ignored.has('webscout');
+    const ignoreRow = () => document.querySelector<HTMLElement>('[data-ignored="WebScout"]');
     if (!wasIgnored) hud.core.submitChat('/ignore WebScout', 'area');
-    await until(() => st.ignored.has('webscout') && row('WebScout')?.dataset.color === red, 'WebScout ignored and drawn red', 8000).catch(() => null);
-    const ignoreRow = document.querySelector<HTMLElement>('[data-ignored="WebScout"]');
-    checks.push({ handle: 'WebScout (ignored)', expect: red, got: row('WebScout')?.dataset.color, group: ignoreRow?.dataset.color,
-      pass: row('WebScout')?.dataset.color === red && ignoreRow?.dataset.color === red });
+    await until(() => st.ignored.has('webscout') && ignoreRow()?.dataset.color === red, 'WebScout ignored and drawn red', 8000).catch(() => null);
+    checks.push({ handle: 'WebScout (ignored)', expect: red, got: ignoreRow()?.dataset.color, buddyRow: !!row('WebScout'),
+      pass: ignoreRow()?.dataset.color === red && !row('WebScout') });
     if (!wasIgnored) { hud.send.unignore('WebScout'); await until(() => !st.ignored.has('webscout'), 'the unignore (80 e3)', 6000).catch(() => null); }
     const online = checks.some((c) => c.online === true), offline = checks.some((c) => c.online === false);
     Object.assign(out, { checks, sawOnline: online, sawOffline: offline, pass: online && checks.every((c) => c.pass) });

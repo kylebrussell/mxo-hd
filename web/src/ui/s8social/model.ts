@@ -407,8 +407,7 @@ export class SocialModel {
         const i = S.parseIgnore(b); if (!i) return false;
         if (i.add && (i.status === S.IGNORE_STATUS.ok || i.status === S.IGNORE_STATUS.stored)) this.ignored.set(i.handle.toLowerCase(), i.handle);
         else if (!i.add && i.status === S.IGNORE_STATUS.ok) this.ignored.delete(i.handle.toLowerCase());
-        if (i.status === S.IGNORE_STATUS.noSuchHandle) this.note(`${i.handle}: no such player.`, at);
-        else if (i.status !== S.IGNORE_STATUS.stored) this.note(i.add ? `You are now ignoring ${i.handle}.` : i.status === S.IGNORE_STATUS.ok ? `You are no longer ignoring ${i.handle}.` : `${i.handle} is not on your ignore list.`, at);
+        // The lines ("Ignoring %s.", "Un-ignoring %s." …) are the HUD state's, with the buddy list's (../parity/buddy-list.ts).
         return true;
       }
       case 0x8153: { const w = S.parseWho(b); if (!w) return false; this.who = w.players; this.note(`${w.players.length} player(s) online: ${w.players.map((p) => `${p.handle} (${p.level})`).join(', ')}`, at); return true; }

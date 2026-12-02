@@ -262,10 +262,12 @@ export async function socialE2e(o: SocialE2eOptions) {
     const refusal = st.chat.find((e) => e.at > tellAt && e.line.kind === 'system' && e.line.text === 'Your message could not be delivered.');
     out.ignoredTell = refusal ? 'refused (2c 0e000054)' : pst.chat.some((e) => e.line.text === `ignored tell ${tag}`) ? 'delivered and shown (ignore filter failed)'
       : 'not refused (a server before PR 1193); delivered and dropped by the ignore filter';
-    // Un-ignore the stock way: Buddy List > Ignore > Un-Ignore (80 e2); the client has no /ignorex.
+    // Un-ignore the stock way: right-click Buddy List > Ignore > WebRunner, Un-Ignore (80 e2); the client has no /ignorex.
     const pdoc: Document = P.win.document;
     if (!P.win.document.querySelector('[data-ignored]')) click(pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]') ?? undefined, 'the chat window Community button');
-    const un = await until(() => pdoc.querySelector<HTMLElement>('[data-ignored="WebRunner"] .uia-unignore'), 'Buddy List > Ignore > WebRunner', 6000);
+    const ignRow = await until(() => pdoc.querySelector<HTMLElement>('[data-ignored="WebRunner"]'), 'Buddy List > Ignore > WebRunner', 6000);
+    ignRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
+    const un = await until(() => pdoc.querySelector<HTMLElement>('[data-layout="buddyMenu"]:not(.uia-hidden) [data-action="unignore"]'), 'its Un-Ignore menu item', 6000);
     click(un, 'Un-Ignore');
     await until(() => !pm.ignored.has('webrunner'), 'the unignore (80 e3)', 6000);
     chatResults.unignoreFromBuddyList = true;

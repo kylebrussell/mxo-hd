@@ -159,7 +159,7 @@ export function mountSocial(o: SocialOptions) {
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
     target: () => { const t = targetEntity(); return t ? { view: t.view, spawn: t.spawn, name: t.name, kind: t.kind } : null; },
     targetByName: (name) => { const e = [...state.entities.values()].find((x) => x.name.toLowerCase() === name.toLowerCase()); if (e) hud.send.target(e.view); return !!e; },
-    selfName: () => state.self.name || 'You', position: o.position,
+    selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name),
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
     level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
