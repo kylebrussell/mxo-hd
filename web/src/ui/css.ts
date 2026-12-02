@@ -206,7 +206,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
     const match = (c: string) => {
       const custom = activeChatTab(reading.prefs.chat);
       if (custom) return custom.streams.includes(chatStream(c));
-      return tab === 'all' || (tab === 'system' ? ['system', 'broadcast', 'modal', 'self'].includes(c) : c === tab);
+      return tab === 'all' || (tab === 'system' ? ['system', 'broadcast', 'modal', 'self', 'ability', 'combat', 'combat_hit', 'combat_got', 'combat_miss', 'important', 'loot'].includes(c) : c === tab);
     };
     function render() {
       for (; shown < state.chat.length; shown++) {

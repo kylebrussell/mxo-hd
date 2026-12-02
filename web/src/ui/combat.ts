@@ -194,8 +194,12 @@ export class CombatHud {
   private health = new Map<EntityId, number>();
   private reading = readabilityPrefs();
   private tacticButtons = new Map<Tactic, HTMLButtonElement>();
-  /** Everything shown, for checks: damage numbers by entity, log lines, buffs, rounds. */
-  readonly shown = { damage: [] as { entity: EntityId; amount: number; at: number }[], log: [] as string[], rounds: 0, passives: 0, buffsOn: 0, buffsOff: 0 };
+  /** Everything shown, for checks: damage numbers (RPC 45 / 81 68), 81 67 ability floaters, log lines, buffs, rounds. */
+  readonly shown = {
+    damage: [] as { entity: EntityId; amount: number; at: number }[],
+    abilityFloaters: [] as { entity: EntityId; text: string; kind: CombatTextKind; amount?: number; at: number }[],
+    log: [] as string[], rounds: 0, passives: 0, buffsOn: 0, buffsOff: 0,
+  };
   inCombat = false;
   tactic: Tactic | null = null;
 
@@ -350,9 +354,10 @@ export class CombatHud {
     if (amount > 0) this.floater(this.o.self, `+${amount} XP`, 'xp');
   }
 
-  /** Floating combat text driven by an `81 67` ability message (DoT/viral damage or deflect). */
+  /** Floating combat text driven by an `81 67` ability message (kept separate from shown.damage so RPC 45 / 81 68 checks().damage.match stays exact). */
   abilityFloater(entity: EntityId, text: string, kind: CombatTextKind, amount?: number) {
-    if (amount !== undefined && amount > 0) this.shown.damage.push({ entity, amount, at: performance.now() });
+    this.shown.abilityFloaters.push({ entity, text, kind, amount, at: performance.now() });
+    if (this.shown.abilityFloaters.length > 200) this.shown.abilityFloaters.shift();
     this.floater(entity, text, kind);
   }
 

@@ -452,9 +452,19 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
         let entity: EntityId | undefined = fl.isSelf ? o.selfId : undefined;
         if (entity === undefined) {
           const cur = lastTarget();
-          if (cur !== undefined && (!fl.targetName || world.entities.get(cur)?.name === fl.targetName)) entity = cur;
-          else if (fl.targetName) {
-            for (const e of world.entities.values()) if (e.name === fl.targetName) { entity = e.view; break; }
+          const want = fl.targetName.trim().toLowerCase();
+          const curName = cur !== undefined ? world.entities.get(cur)?.name?.trim().toLowerCase() : undefined;
+          if (cur !== undefined && (!want || curName === want)) entity = cur;
+          else if (want) {
+            let fallback: EntityId | undefined;
+            for (const en of world.entities.values()) {
+              if (en.kind === 'object' || !en.name) continue;
+              if (en.name.trim().toLowerCase() === want) {
+                if (!en.dead) { entity = resolver.entityOfView(en.view); break; }
+                fallback ??= resolver.entityOfView(en.view);
+              }
+            }
+            entity ??= fallback;
           }
           entity ??= cur;
         }

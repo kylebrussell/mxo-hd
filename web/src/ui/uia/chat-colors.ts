@@ -18,9 +18,9 @@ export const STOCK_CHAT_COLORS = [
 export const CHAT_CHANNEL_COLORS: Record<string, string> = {
   area: STOCK_CHAT_COLORS[0], tell: STOCK_CHAT_COLORS[1], crew: STOCK_CHAT_COLORS[2], faction: STOCK_CHAT_COLORS[3],
   team: STOCK_CHAT_COLORS[5], system: STOCK_CHAT_COLORS[7],
-  // web-only kinds (not channels of that table)
+  // web-only kinds and System-pane subtypes (viewchatsystem.cpp 0x6206879d..0x62068c74)
   emote: 'Text_Chat_Area', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self',
-  ability: 'Text_Chat_System_Ability',
+  important: 'Text_Chat_System_Important', loot: 'Text_Chat_System_Loot', ability: 'Text_Chat_System_Ability',
   combat: 'Text_Chat_System_Combat', combat_hit: 'Text_Chat_System_Combat_Dmg_Other',
   combat_got: 'Text_Chat_System_Combat_Dmg_Self', combat_miss: 'Text_Chat_System_Combat_Miss',
 };

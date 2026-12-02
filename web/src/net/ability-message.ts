@@ -97,6 +97,9 @@ export interface AbilityMessage {
   toCaster: boolean;
   ability: number;
   abilityObject: number;
+  /** Byte 21: client.dll 0x62179cd5 / 0x6215bfdc (non-zero also posts to UI view 4 scrolling text). */
+  onScreen: boolean;
+  /** Byte 22: viewchatsystem.cpp subtype colour selector (`(type << 4) | 7` at 0x6215bfae -> jump table 0x62068c74). */
   type: number;
   caster: string;
   target: string;
@@ -126,29 +129,36 @@ export function parseAbilityMessage(b: Uint8Array): AbilityMessage | null {
   }
   return {
     stringId: v.getUint32(6, true), toCaster: b[10] === 1, ability: v.getUint32(11, true), abilityObject: v.getUint32(15, true),
-    type: b[22], caster, target, values,
+    onScreen: b[21] !== 0, type: b[22], caster, target, values,
   };
 }
 
 /**
- * Extracts the ability id named by an `81 67` record (or null when it names a non-ability object or nothing).
- * Type 0x07 (damage/heal lines) sets `ability = 0x1000` and encodes `abilityObject = 0x80000000 | (id << 10)`.
- * Type 0x08 / 0x00 carries the ability id directly in `ability`.
+ * Extracts the ability id named by an `81 67` record (or null when it names a non-ability GOID or nothing),
+ * matching client.dll 0x621e4b91..0x621e4c83:
+ * - If `abilityObject` has bit 31 set and bit 26 clear, canonical ability id is `(abilityObject >>> 10) & 0xfff`.
+ * - Else if `abilityObject` is non-zero and `<= 0x1000`, it is a direct ability id; `> 0x1000` is an item/object GOID.
+ * - Else `ability` (when non-zero and `< 0x1000`).
  */
 export function abilityIdOf(msg: AbilityMessage): number | null {
-  if ((msg.type === 0x07 || msg.ability === 0x1000) && (msg.abilityObject & 0x80000000) !== 0) {
-    const id = (msg.abilityObject >>> 10) & 0x3fff;
-    return id > 0 ? id : null;
+  const obj = msg.abilityObject >>> 0;
+  if (obj !== 0) {
+    if ((obj & 0x80000000) !== 0 && (obj & 0x04000000) === 0) {
+      const id = (obj >>> 10) & 0xfff;
+      return id > 0 ? id : null;
+    }
+    if (obj > 0x1000) return null;
+    return obj;
   }
-  if (msg.ability > 0 && msg.ability !== 0x1000 && msg.ability < 0x1000) return msg.ability;
+  if (msg.ability > 0 && msg.ability < 0x1000) return msg.ability;
   return null;
 }
 
-/** Extracts an ability id from a packed GOID (`0x80000000 | id << 10`), or null for ordinary item GOIDs. */
+/** Extracts an ability id from a packed GOID (`0x80000000 | id << 10`, bit 26 clear), or null for ordinary item GOIDs. */
 export function abilityIdFromGoid(goid: number): number | null {
   const u = goid >>> 0;
-  if ((u & 0x80000000) === 0) return null;
-  const id = (u >>> 10) & 0x3fff;
+  if ((u & 0x80000000) === 0 || (u & 0x04000000) !== 0) return null;
+  const id = (u >>> 10) & 0xfff;
   return id > 0 ? id : null;
 }
 
@@ -158,7 +168,24 @@ export interface AbilityMessageResolver {
   objectName?(goid: number): string;
 }
 
-export type AbilityMessageChannel = 'combat_hit' | 'combat_got' | 'combat_miss' | 'combat' | 'ability';
+export type AbilityMessageChannel = 'combat_hit' | 'combat_got' | 'combat_miss' | 'combat' | 'ability' | 'important' | 'loot' | 'system';
+
+/**
+ * Stock `Chat_Window_Main` System-pane colour channel for an `81 67` `type` byte (client.dll 0x6215bfae
+ * `(type << 4) | 7` -> viewchatsystem.cpp 0x6206879d..0x62068c74).
+ */
+export function abilityChatChannel(type: number): AbilityMessageChannel {
+  switch (type) {
+    case 1:
+    case 2:
+    case 3: return 'important';
+    case 6: return 'combat_got';
+    case 7: return 'combat_hit';
+    case 8: return 'ability';
+    case 9: return 'loot';
+    default: return 'system';
+  }
+}
 
 export interface AbilityMessageFloater {
   kind: 'outgoing' | 'incoming' | 'miss';
@@ -195,15 +222,20 @@ export function classifyAbilityMessage(msg: AbilityMessage): AbilityMessageChann
   if (DAMAGE_CASTER_IDS.has(id) || OFFENSIVE_CASTER_IDS.has(id)) return 'combat_hit';
   if (DAMAGE_TARGET_IDS.has(id) || OFFENSIVE_TARGET_IDS.has(id)) return 'combat_got';
   if (id === ABILITY_STRING.killNotice) return 'combat';
+  if (msg.type >= 1 && msg.type <= 3) return 'important';
+  if (msg.type === 9) return 'loot';
   return 'ability';
 }
 
 /**
- * Formats an `81 67` record in the stock client's words (`client.dll 0x621e4b50`):
+ * Formats an `81 67` record in the stock client's words (`client.dll 0x621e4b50` -> `0x62422050`, specifier table
+ * `0x628b8a60` `cCdiIouUxXeEfgGnpsSz`):
+ *   - `%%` -> literal `%`
  *   - `%1z` / `%1o`: the ability or object name
  *   - `%2s`: caster name (`name1`)
  *   - `%3s`: target name (`name2`)
- *   - `%<n>I` / `%<n>i` / `%<n>d` / `%<n>u` / `%<n>U` (`n >= 4`): `values[n - 4]`
+ *   - `%<n>I` / `%<n>U` (`n >= 4`): signed / unsigned integer with thousands grouping (`GetNumberFormatW` 0x62422417 / 0x624224fe)
+ *   - `%<n>i` / `%<n>d` / `%<n>u` / `%<n>x` / `%<n>X` / `%<n>f` / `%<n>g` / `%<n>c` (`n >= 4`): ungrouped value (`values[n - 4]`, honouring flags/precision like `%+4i`, `%.1f`)
  *   - `%<n>z` (`n >= 4`): `stringtable_client` entry `values[n - 4] >>> 0` (e.g. `StateEnded` `"You are no longer %4z."`)
  *   - `%<n>o` (`n >= 4`): ability or game object named by GOID `values[n - 4] >>> 0` (e.g. Counter Upgrade)
  */
@@ -223,8 +255,38 @@ export function formatAbilityMessage(msg: AbilityMessage, resolve: AbilityMessag
     return resolve.objectName?.(raw >>> 0) ?? `object ${raw >>> 0}`;
   };
 
+  const formatValue = (val: number, flags: string, kind: string): string => {
+    const i32 = val | 0;
+    const u32 = val >>> 0;
+    switch (kind) {
+      case 'z': return resolve.str(u32) ?? '';
+      case 'o': return resolveObj(val);
+      case 'I': return i32.toLocaleString('en-US');
+      case 'U': return u32.toLocaleString('en-US');
+      case 'i':
+      case 'd': return flags.includes('+') && i32 > 0 ? `+${i32}` : String(i32);
+      case 'u': return String(u32);
+      case 'x': return u32.toString(16);
+      case 'X': return u32.toString(16).toUpperCase();
+      case 'f':
+      case 'F':
+      case 'g':
+      case 'G': {
+        const prec = /\.(\d+)/.exec(flags);
+        return prec ? val.toFixed(Number(prec[1])) : String(val);
+      }
+      case 'c':
+      case 'C': return String.fromCharCode(u32 & 0xffff);
+      case 's':
+      case 'S': return String(val);
+      default: return String(i32);
+    }
+  };
+
   let seqVal = 0;
-  const text = template.replace(/%(\d+)?([a-zA-Z])/g, (whole, numStr: string | undefined, kind: string) => {
+  const text = template.replace(/%(?:%|([1-9])?([+\-#0 ]*\d*(?:\.\d+)?)([cCdiIouUxXeEfgGnpsSz]))/g, (whole, numStr: string | undefined, flags = '', kind?: string) => {
+    if (whole === '%%') return '%';
+    if (!kind) return whole;
     if (numStr !== undefined) {
       const n = Number(numStr);
       if (n === 1) return name1;
@@ -233,23 +295,15 @@ export function formatAbilityMessage(msg: AbilityMessage, resolve: AbilityMessag
       if (n >= 4) {
         const idx = n - 4;
         const val = idx < msg.values.length ? msg.values[idx] : 0;
-        if (kind === 'z') return resolve.str(val >>> 0) ?? '';
-        if (kind === 'o') return resolveObj(val);
-        if (kind === 'U') return (val >>> 0).toLocaleString('en-US');
-        if (kind === 'u') return String(val >>> 0);
-        if (kind === 'I' || kind === 'i' || kind === 'd') return String(val);
-        if (kind === 's') return String(val);
+        return formatValue(val, flags, kind);
       }
       return whole;
     }
     // Unnumbered fallbacks (rare strings)
     if (kind === 'z' || kind === 'o') return name1;
-    if (kind === 's') return msg.target || msg.caster;
-    if (kind === 'I' || kind === 'i' || kind === 'd' || kind === 'u' || kind === 'U') {
-      const val = seqVal < msg.values.length ? msg.values[seqVal++] : 0;
-      return kind === 'U' ? (val >>> 0).toLocaleString('en-US') : String(val);
-    }
-    return whole;
+    if (kind === 's' || kind === 'S') return msg.target || msg.caster;
+    const val = seqVal < msg.values.length ? msg.values[seqVal++] : 0;
+    return formatValue(val, flags, kind);
   }).trim();
 
   if (!text) return null;
