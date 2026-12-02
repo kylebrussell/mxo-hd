@@ -930,6 +930,7 @@ namespace hds
                 if (command.Equals("?save"))
                 {
                     new PlayerHelper().SavePlayerInfo(Store.currentClient);
+                    MissionPersistence.Save(Store.currentClient);
 
                     ServerPackets pak = new ServerPackets();
                     pak.sendSaveCharDataMessage(Store.currentClient,
