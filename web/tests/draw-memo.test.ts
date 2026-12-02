@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LAYOUT_PNT, LAYOUT_PNTL } from '../src/world/bundle';
-import { recordDecalList, recordSceneRange, sameMatrix, type GpuBatch, type SceneMergeState } from '../src/world/world';
+import { recordDecalList, recordSceneRange, sameMatrix, SCENE_MERGE_SETTLE_MS, sceneMergeReady, type GpuBatch, type SceneMergeState } from '../src/world/world';
 
 // docs/PERF.md frame rounds 13-14: World.draw reuses the sectors' part of the last draw only while the unjittered view
 // is exactly the same, and merges visible sector recordings into one render bundle while the view stays still.
@@ -145,5 +145,14 @@ describe('recordSceneRange', () => {
       'draw:12:1:6:0',
       'vb:0:v1', 'ib:i1:uint32', 'bg:1:mD2', 'draw:18:1:0:0',
     ]);
+  });
+});
+
+describe('sceneMergeReady', () => {
+  it('waits until the memo has held unchanged for SCENE_MERGE_SETTLE_MS', () => {
+    expect(sceneMergeReady(1000, 1000)).toBe(false);
+    expect(sceneMergeReady(1000, 1000 + SCENE_MERGE_SETTLE_MS - 1)).toBe(false);
+    expect(sceneMergeReady(1000, 1000 + SCENE_MERGE_SETTLE_MS)).toBe(true);
+    expect(sceneMergeReady(1000, 1000 + SCENE_MERGE_SETTLE_MS + 250)).toBe(true);
   });
 });

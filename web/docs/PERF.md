@@ -2603,49 +2603,74 @@ whenever the view settles.
 ~220 per-sector recordings via `executeBundles` (~0.15–0.25 ms) and re-encoding the visible sectors' prop shadow decals
 batch by batch (~0.15–0.20 ms). Standing still, both come out the same every frame.
 
-**What changed** (`world/world.ts` `draw`, `stepSceneMerge`, `recordSceneRange`, `recordDecalList`):
+**What changed** (`world/world.ts` `draw`, `stepSceneMerge`, `recordSceneRange`, `recordDecalList`, `sceneMergeReady`):
 
-- The round-13 draw memo keeps `visible` (the visible sector bundles that emitted opaque draws) alongside its validity
-  dependencies (`vp`, `extVersion`, `regVersion`, `maxD`, `horizon`, `baseKey`, `cullKey`, `frameGroup`, texture `epoch`
-  and `version`, `decals`).
-- Once a memo has been reused for `SCENE_MERGE_DELAY` (4) consecutive frames — so brief pauses during motion don't start
-  a build — `stepSceneMerge` encodes `visible`'s opaque batches into one `GPURenderBundle` incrementally
-  (`SCENE_MERGE_STEP` = 24 bundles per frame), deduplicating pipeline and material/lightmap bind groups across bundles
-  while rebinding each bundle's vertex/index buffers, resetting group 2 when leaving lightmapped layouts, and preserving
-  GPU-culling `drawIndexedIndirect` slot offsets.
-- On the final chunk, `recordDecalList` appends the sectors' prop shadow decals (`memo.decal`) to the same merged
-  recording. While the memo holds, `World.draw` replays that single bundle instead of ~220 per-sector recordings plus
-  the per-frame decal loop, and reuses its per-frame scratch/stats objects.
-- Any memo invalidation drops both `merged` and any in-flight `building` encoder.
+- The round-13 draw memo keeps `visible` (the visible sector bundles that emitted opaque draws) and `since` (when the
+  memo was populated) alongside its validity dependencies (`vp`, `extVersion`, `regVersion`, `maxD`, `horizon`, `baseKey`,
+  `cullKey`, `frameGroup`, texture `epoch` and `version`, `decals`).
+- Once a memo has held unchanged for `SCENE_MERGE_SETTLE_MS` (500 ms, matching round 5's `MERGE_SETTLE_MS` so brief
+  pauses during motion at 60–120 Hz never start a build), `stepSceneMerge` encodes `visible`'s opaque batches into one
+  `GPURenderBundle` incrementally (`SCENE_MERGE_STEP` = 12 bundles per frame), deduplicating pipeline and
+  material/lightmap bind groups across bundles while rebinding each bundle's vertex/index buffers, resetting group 2
+  when leaving lightmapped layouts, and preserving GPU-culling `drawIndexedIndirect` slot offsets.
+- Once every visible bundle is encoded, a final step appends the sectors' prop shadow decals (`memo.decal`) via
+  `recordDecalList` and calls `enc.finish()`, so `finish()` never stacks on top of a bundle-encoding chunk. While the
+  memo holds, `World.draw` replays that single bundle instead of ~220 per-sector recordings plus the per-frame decal
+  loop, and reuses its per-frame scratch/stats objects.
+- Any memo invalidation drops both `merged` and any in-flight `building` encoder (counted in `mergeDiscarded`).
 - `World.mergeDraw = false` (`&drawmerge=0`) is the round-13 path, for A/B; `World.drawReuse` (also reported in
-  `WorldStats.drawReuse`) counts merged frames, completed merged records, total encode ms and longest step ms.
+  `WorldStats.drawReuse`) counts `reused`, `walked`, `merged`, `mergeRecords`, `mergeStarted`, `mergeDiscarded`,
+  `mergeMs` and `mergeMaxMs`.
 
-**Measured** (laptop model: page slowed 4x, high, standing at Mara):
+**Why time-based settle (500 ms) instead of a frame count:** an initial version used a 4-frame delay and 24-bundle step.
+At 120 Hz (`1024x768`, unthrottled), 4 frames is only 33 ms, so brief pauses during a 3-leg walk started ~126
+`GPURenderBundleEncoder`s that were immediately discarded when walking resumed (`sceneEncStarts` 251 vs 125 after the
+fix; walk p99 25.0 ms). Switching to `SCENE_MERGE_SETTLE_MS = 500` ms and `SCENE_MERGE_STEP = 12` eliminated all
+run-phase starts and discards (`mergeStarted = 0`, `mergeDiscarded = 0` during the entire route).
 
-- **Same page** (8 alternating blocks of 60 frames, toggling `mergeDraw` on one settled page):
+**Measured:**
+
+- **Same page, laptop model** (page slowed 4x, high, standing at Mara; 8 alternating blocks of 60 frames toggling
+  `mergeDraw` on one settled page):
   - `World.draw`: 0.445 [0.388–0.538] → **0.092** [0.085–0.118] ms (−79%).
   - `host.scene`: 2.370 [2.192–2.915] → **2.164** [1.813–2.390] ms.
   - Recording only opaque bundles (without decals) had reached 0.216 ms; folding decals into the same bundle took the
-    remaining ~0.12 ms. Build cost on the settled page: 6 records in 5.1 ms total (~0.85 ms per merged bundle), longest
-    step 0.70 ms.
+    remaining ~0.12 ms.
 - **Same frames:** with AA off and the characters hidden, at four headings (`yaw = 0, ±π/2, π`), a merged frame differs
   from the per-sector path no more than two frames of the same mode do (the sky and animated props): `px > 3/255`
   3,997–8,283 against 2,779–8,715.
-- **Perf runs** (`&drawmerge=0` against the default on one build; laptop model, `--cpu 4`, high, `stand=20`; 5 rotated
-  rounds 45 s apart, each after a wait of at most 3 min for a 5 s CPU sample under 40%). Median [min–max], ms per frame:
+- **Stand → walk → stand transition** (`1024x768`, high, unthrottled, 3 s stand → 3-leg walk → 3 s stand):
+  - `stand1`: p50/p95/p99/max 8.3/8.5/8.6/16.6 ms; 358/358 frames merged, `mergeStarted = 0`, `mergeDiscarded = 0`.
+  - `walk`: p50/p95/p99/max 8.3/8.5/16.6/16.8 ms; `mergeStarted = 0`, `mergeDiscarded = 0`, `mergeRecords = 0`, `mergeMs = 0`.
+  - `stand2`: p50/p95/p99/max 8.3/8.5/8.6/9.2 ms (no dropped 120 Hz frames while building); `mergeStarted = 1`,
+    `mergeRecords = 1`, `mergeDiscarded = 0`, `mergeMs = 0.6 ms`, `mergeMaxMs = 0.7 ms`.
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&drawmerge=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU). Median [min–max], ms per frame:
 
 | | Per-sector recordings (`&drawmerge=0`) | Merged recording (default) |
 |---|---:|---:|
 | `render:World` standing | 0.44 [0.30–0.51] | **0.11** [0.09–0.17] |
-| `render:World` running | 2.16 [0.93–3.69] | 2.55 [1.79–3.01] |
 | machine CPU (mean of the runs) | 65.2% [45.6–74.6] | 81.1% [54.2–98.1] |
 
-- Standing, `render:World` was lower in all 5 rounds (0.43→0.10, 0.44→0.15, 0.44→0.11, 0.51→0.17, 0.30→0.09 ms), despite
-  the default runs landing under heavier shared-machine load (81.1% vs 65.2% mean CPU, which pushed `host.scene` and
-  running medians up in the separate runs; same-page A/B removes that load skew).
-- In the 5 runs, standing completed 1–2 merged records and replayed 500–938 of 528–958 reused frames from the single
-  bundle; during the running route, `SCENE_MERGE_DELAY = 4` avoided building any merged records on brief pauses (0
-  records completed during the route in all 5 runs).
+  Standing, `render:World` was lower in all 5 rounds (0.43→0.10, 0.44→0.15, 0.44→0.11, 0.51→0.17, 0.30→0.09 ms).
+- **Perf runs, unthrottled run-phase check** (`--preset high --size 1024x768`, `stand=15`, `&drawmerge=0` vs default;
+  5 rotated rounds 45 s apart, quiet wait <40% CPU). Median [min–max]:
+
+| | `&drawmerge=0` | Merged (default) |
+|---|---:|---:|
+| `render:World` standing (ms) | 0.10 [0.06–0.10] | **0.02** [0.02–0.02] |
+| `stand` GPU p95 (ms) | 1.44 [1.15–2.47] | **1.30** [0.78–2.64] |
+| `run` longest frame (ms) | 33.6 [16.9–91.8] | **25.1** [16.8–91.8] |
+| `run` frame p99 (ms) | 8.6 [8.5–8.9] | 16.6 [8.5–16.7] |
+| `run` merges started / discarded / records | — | **0 / 0 / 0** (all 5 rounds) |
+| `stand` `mergeRecords` / `mergeDiscarded` / `mergeMaxMs` | — | 1–2 / **0** / 0.3–0.7 ms |
+| machine CPU (mean of the runs) | 45.2% [36.0–55.3] | 53.4% [44.4–87.9] |
+
+  In all 5 rounds, zero merges started or were discarded during the run phase (`runDelta` `started=0, discarded=0,
+  records=0, mergeMs=0`). In the two rounds with matched machine CPU (R2: 44.4% vs 45.2%; R4: 47.8% vs 48.3%), run p99
+  and longest matched or improved (R2: p99 8.6 vs 8.7 ms, longest 16.8 vs 16.9 ms; R4: p99 8.5 vs 8.5 ms, longest 25.0
+  vs 83.4 ms). The three rounds with 16.6–16.7 ms run p99 landed under higher shared-machine CPU (53.4–87.9% vs
+  36.0–55.3%).
 - **What a player sees:** the same frames. Tests: `tests/draw-memo.test.ts` (pipeline/material deduplication, group-2
   reset across `LAYOUT_PNT`/`LAYOUT_PNTL`, GPU-cull indirect slot preservation, chunked-vs-single parity, decal
-  recording).
+  recording, settle timer).

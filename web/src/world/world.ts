@@ -129,10 +129,15 @@ const MERGE_STILL = 100;
 const MERGE_SETTLE_MS = 500;
 /** Sectors encoded into a merged recording per cascade per frame (spreads the cost: ~110 shown at Mara). */
 const MERGE_STEP = 12;
-/** docs/PERF.md frame round 14: consecutive still (memo-reused) frames before starting a merged scene recording. */
-export const SCENE_MERGE_DELAY = 4;
+/** docs/PERF.md frame round 14: how long (ms) a draw memo must stay unchanged before starting a merged scene recording. */
+export const SCENE_MERGE_SETTLE_MS = 500;
 /** Visible sector bundles encoded into the merged scene recording per frame (spreads the cost: ~220 shown at Mara). */
-export const SCENE_MERGE_STEP = 24;
+export const SCENE_MERGE_STEP = 12;
+
+/** True once a draw memo populated at `sinceMs` has held unchanged long enough to start merging. */
+export function sceneMergeReady(sinceMs: number, nowMs: number, settleMs = SCENE_MERGE_SETTLE_MS): boolean {
+  return nowMs - sinceMs >= settleMs;
+}
 
 export interface SceneMergeState {
   pipe: GPURenderPipeline | undefined;
@@ -249,7 +254,7 @@ export interface WorldStats {
   /** docs/PERF.md frame round 12: interior bundles kept instead of uploaded (same placements). */
   interiorsKept?: number;
   /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
-  drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeMs: number; mergeMaxMs: number };
+  drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** Request -> visible latency of recent loads (ms). */
   latency: { p50: number; p95: number; max: number; n: number };
   uploadMsLastFrame: number; updateMs: number;
@@ -1140,20 +1145,20 @@ export class World implements Drawable {
   /** docs/PERF.md frame round 14: false replays each sector's recording separately while still; a test switch for A/B. */
   mergeDraw = true;
   /** Frames whose sectors' part of the draw came from the last frame's or its merged recording (cumulative). */
-  readonly drawReuse = { reused: 0, walked: 0, merged: 0, mergeRecords: 0, mergeMs: 0, mergeMaxMs: 0 };
+  readonly drawReuse = { reused: 0, walked: 0, merged: 0, mergeRecords: 0, mergeStarted: 0, mergeDiscarded: 0, mergeMs: 0, mergeMaxMs: 0 };
   /**
    * docs/PERF.md frame round 13: what the sectors' part of the last draw produced (the recordings to replay, the blended
    * and decal batches, the counts) and what it depended on. While none of that changed, the next draw uses it as it is.
-   * Round 14: after SCENE_MERGE_DELAY reused frames, `visible`'s opaque batches and `decal`'s batches are encoded
-   * incrementally into one `merged` recording so executeBundles replays 1 bundle instead of ~220 + per-frame decals.
+   * Round 14: once a memo has held unchanged for SCENE_MERGE_SETTLE_MS, `visible`'s opaque batches and `decal`'s batches
+   * are encoded incrementally into one `merged` recording so executeBundles replays 1 bundle instead of ~220 + decals.
    */
   private memo = {
     ok: false, vp: new Float32Array(16), version: -1, reg: -1, maxD: 0, horizon: 0, baseKey: '', cullKey: '', group: null as GPUBindGroup | null,
     epoch: -1, texVer: -1, decals: true, recorded: [] as GPURenderBundle[], visible: [] as GpuBundle[],
     blended: [] as { b: GpuBatch; g: GpuBundle; d: number }[],
     decal: [] as { b: GpuBatch; g: GpuBundle }[], draws: 0, tris: 0,
-    reused: 0, merged: null as GPURenderBundle | null, decalDraws: 0, decalTris: 0,
-    building: null as { enc: GPURenderBundleEncoder; next: number; state: SceneMergeState; ms: number } | null,
+    since: 0, merged: null as GPURenderBundle | null, decalDraws: 0, decalTris: 0,
+    building: null as { enc: GPURenderBundleEncoder; next: number; state: SceneMergeState } | null,
   };
   private readonly ensureMaterialBound = (b: GpuBatch) => this.ensureMaterial(b);
   /** Bumped when a bundle gets its GPU-culling records (its scene recording's key changes). */
@@ -1188,9 +1193,8 @@ export class World implements Drawable {
     if (this.reuseDraw && this.useBundles && m.ok && m.version === this.extVersion && m.reg === this.regVersion && m.maxD === maxD && m.horizon === hz
       && m.baseKey === baseKey && m.cullKey === cullKey && m.group === f.frameGroup && m.epoch === t.epoch && m.texVer === t.version && m.decals === decals
       && sameMatrix(m.vp, vp)) {
-      m.reused++;
-      // docs/PERF.md frame round 14: once still for SCENE_MERGE_DELAY frames, merge the sectors' ~220 recordings + decals into one
-      if (this.mergeDraw && !m.merged && (m.visible.length > 1 || m.decal.length > 0) && m.reused >= SCENE_MERGE_DELAY) this.stepSceneMerge(f);
+      // docs/PERF.md frame round 14: once still for SCENE_MERGE_SETTLE_MS, merge the sectors' ~220 recordings + decals into one
+      if (this.mergeDraw && !m.merged && (m.visible.length > 1 || m.decal.length > 0) && sceneMergeReady(m.since, now)) this.stepSceneMerge(f);
       if (this.mergeDraw && m.merged) {
         recorded.push(m.merged);
         mergedDecals = true;
@@ -1203,7 +1207,8 @@ export class World implements Drawable {
       dc.draws = m.draws; dc.tris = m.tris;
       this.drawReuse.reused++;
     } else {
-      m.merged = null; m.building = null; m.reused = 0; m.decalDraws = 0; m.decalTris = 0;
+      if (m.building) this.drawReuse.mergeDiscarded++;
+      m.merged = null; m.building = null; m.since = now; m.decalDraws = 0; m.decalTris = 0;
       let outs = false;
       for (const s of this.sectors) {
         // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
@@ -1290,8 +1295,9 @@ export class World implements Drawable {
   }
 
   /**
-   * docs/PERF.md frame round 14: encode the next SCENE_MERGE_STEP bundles of `memo.visible` into one render bundle,
-   * followed by `memo.decal` on the final chunk. When it finishes, `memo.merged` is ready and `draw()` replays it.
+   * docs/PERF.md frame round 14: encode the next SCENE_MERGE_STEP bundles of `memo.visible` into one render bundle;
+   * once every visible bundle is encoded, a final step appends `memo.decal` and calls `finish()` so `finish()` never
+   * stacks on top of a bundle-encoding chunk.
    */
   private stepSceneMerge(f: FrameContext): void {
     const m = this.memo;
@@ -1300,25 +1306,22 @@ export class World implements Drawable {
     if (!b) {
       const enc = this.r.device.createRenderBundleEncoder(this.r.sceneBundleDescriptor());
       enc.setBindGroup(0, f.frameGroup);
-      b = m.building = { enc, next: 0, state: { pipe: undefined, mg: undefined, lg: undefined }, ms: 0 };
+      b = m.building = { enc, next: 0, state: { pipe: undefined, mg: undefined, lg: undefined } };
+      this.drawReuse.mergeStarted++;
     }
-    const stop = Math.min(m.visible.length, b.next + SCENE_MERGE_STEP);
-    recordSceneRange(b.enc, m.visible, b.next, stop, b.state, this.culling ? this.culler : null, bindBundleBuffers, this.ensureMaterialBound);
-    b.next = stop;
-    if (b.next >= m.visible.length) {
+    if (b.next < m.visible.length) {
+      const stop = Math.min(m.visible.length, b.next + SCENE_MERGE_STEP);
+      recordSceneRange(b.enc, m.visible, b.next, stop, b.state, this.culling ? this.culler : null, bindBundleBuffers, this.ensureMaterialBound);
+      b.next = stop;
+    } else {
       const dd = m.decal.length ? recordDecalList(b.enc, m.decal, b.state, bindBundleBuffers, this.ensureMaterialBound) : { draws: 0, tris: 0 };
       m.decalDraws = dd.draws; m.decalTris = dd.tris;
       m.merged = b.enc.finish();
       m.building = null;
-      const stepMs = performance.now() - t0;
-      b.ms += stepMs;
       this.drawReuse.mergeRecords++;
-      this.drawReuse.mergeMs += b.ms;
-      if (stepMs > this.drawReuse.mergeMaxMs) this.drawReuse.mergeMaxMs = stepMs;
-      return;
     }
     const stepMs = performance.now() - t0;
-    b.ms += stepMs;
+    this.drawReuse.mergeMs += stepMs;
     if (stepMs > this.drawReuse.mergeMaxMs) this.drawReuse.mergeMaxMs = stepMs;
   }
 
