@@ -401,7 +401,8 @@ async function useInstall(fs: InstallFS) {
     const av = avatars;
     // with the render worker the preview draws on a device of the page's own (docs/RENDER-WORKER.md step 3c)
     const g = renderer ? { device: renderer.device, bc: renderer.supportsBC } : await pageGpu();
-    if (g) mp.preview = new CharacterPreview(g.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: g.bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y) });
+    // docs/PERF.md frame round 19: `&previewpoll=0` restores the 60 Hz 3-query DOM polling in CharacterPreview (A/B)
+    if (g) mp.preview = new CharacterPreview(g.device, { model: () => av.character(SELF_MARKER)?.model, decodeBC: g.bc ? undefined : (f, d, x, y) => w.decodeBC(f, d, x, y), fastPoll: params.get('previewpoll') !== '0' });
     else log('character preview: no WebGPU device on the page');
   }
   if (objects) { if (objects instanceof WorldObjects) renderer?.drawables.delete(objects); objects.clear(); }

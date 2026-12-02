@@ -64,6 +64,39 @@ const PORTRAIT_FOV = (PORTRAIT.fovDeg * Math.PI) / 180;
 /** Frames a second while only the portrait shows (it is always on screen; the windows' preview keeps `fps`). */
 export const PORTRAIT_FPS = 10;
 
+const ALL_WIDGETS: readonly string[] = [...PREVIEW_WIDGETS, PORTRAIT_WIDGET];
+const WIDGET_NAME_SET = new Set<string>(ALL_WIDGETS);
+const WIDGET_SELECTOR = ALL_WIDGETS.map((n) => `[data-name="${n}"]`).join(',');
+
+/**
+ * Next sleep duration (ms) for a preview cadence: > 0 sleeps with `setTimeout` instead of polling at 60 Hz on
+ * `requestAnimationFrame`, 0 schedules the next animation frame (when the target cadence is >= 50 fps or overdue).
+ * Pure, for tests.
+ */
+export function previewNextWaitMs(fps: number, elapsedMs: number): number {
+  const wait = 1000 / Math.max(1, fps) - elapsedMs;
+  return wait > 20 ? Math.max(1, Math.round(wait)) : 0;
+}
+
+/**
+ * True when any MutationRecord adds a preview widget element (or a subtree containing one), ignoring the
+ * `canvas.mxo-char-preview` elements this class inserts itself. Pure, for tests.
+ */
+export function mutationAddsPreviewWidget(records: readonly { addedNodes: ArrayLike<Node> }[]): boolean {
+  for (let i = 0; i < records.length; i++) {
+    const added = records[i].addedNodes;
+    for (let j = 0; j < added.length; j++) {
+      const n = added[j];
+      if (n.nodeType !== 1) continue;
+      const el = n as HTMLElement;
+      if (el.classList?.contains('mxo-char-preview')) continue;
+      if (el.dataset?.name && WIDGET_NAME_SET.has(el.dataset.name)) return true;
+      if (el.childElementCount > 0 && el.querySelector?.(WIDGET_SELECTOR)) return true;
+    }
+  }
+  return false;
+}
+
 export interface PreviewOptions {
   /** Your avatar's current model (undefined while it loads). */
   model(): CharacterModel | undefined;
@@ -73,9 +106,12 @@ export interface PreviewOptions {
   /** Largest canvas side in pixels (default 256). */
   maxSide?: number;
   fps?: number;
+  /** Cache DOM lookups via MutationObserver and sleep between cadence frames (docs/PERF.md round 19; `&previewpoll=0` disables). */
+  fastPoll?: boolean;
 }
 
 interface Target { widget: HTMLElement; canvas: HTMLCanvasElement; ctx: GPUCanvasContext; depth: GPUTexture | null; frames: number }
+interface VisibleWidget { el: HTMLElement; width: number; height: number }
 
 /**
  * Camera framing for a model standing on the origin and facing the camera: the whole body with a small margin, for a
@@ -101,7 +137,7 @@ export function statusCamera(min: readonly number[], max: readonly number[], asp
 }
 
 export class CharacterPreview {
-  readonly stats = { frames: 0, canvases: 0, model: null as string | null, rendering: false, lastMs: 0, released: 0 };
+  readonly stats = { frames: 0, canvases: 0, model: null as string | null, rendering: false, lastMs: 0, released: 0, ticks: 0, scans: 0 };
   private renderer: CharacterRenderer;
   private character: Character | null = null;
   private model: CharacterModel | null = null;
@@ -113,14 +149,49 @@ export class CharacterPreview {
   private hiddenSince = 0;
   private statusSpin = STATUS_INITIAL_SPIN;
   private disposed = false;
+  /** Cached preview widget elements; invalidated on relevant DOM childList mutations or detachment (docs/PERF.md round 19). */
+  private _fastPoll: boolean;
+  private candidates: HTMLElement[] | null = null;
+  private candidatesDirty = true;
+  private observer: MutationObserver | null = null;
   /** A pending read of one pixel of a preview canvas (for checks: samplePortrait / sampleTarget). */
   private probe: { widget: string; x: number; y: number; resolve: (v: number[] | null) => void } | null = null;
 
   constructor(readonly device: GPUDevice, private o: PreviewOptions) {
+    this._fastPoll = o.fastPoll ?? true;
     this.format = navigator.gpu.getPreferredCanvasFormat();
     this.renderer = new CharacterRenderer(device, this.format, { depthFormat: 'depth32float', depthCompare: 'greater', decodeBC: o.decodeBC, cullBackFaces: true, sampleCount: 1 });
     this.renderer.sun = [0.3, 0.6, -0.75];
+    this.ensureObserver();
     this.schedule(0);
+  }
+
+  /** Enable/disable cached widget discovery and cadence-aware timers (`&previewpoll=0` A/B). */
+  get fastPoll(): boolean { return this._fastPoll; }
+  set fastPoll(v: boolean) {
+    if (this._fastPoll === v) return;
+    this._fastPoll = v;
+    this.candidatesDirty = true;
+    if (v) this.ensureObserver();
+    else { this.observer?.disconnect(); this.observer = null; this.candidates = null; }
+  }
+
+  private ensureObserver() {
+    if (this.observer || !this._fastPoll || typeof MutationObserver === 'undefined') return;
+    const root = this.o.root ?? (typeof document !== 'undefined' ? document : null);
+    if (!root || typeof (root as Node).nodeType !== 'number') return;
+    this.observer = new MutationObserver((records) => {
+      if (!this.candidatesDirty && mutationAddsPreviewWidget(records)) {
+        this.candidatesDirty = true;
+        // If we were sleeping for 300 ms waiting for any widget to mount, wake promptly.
+        if (this.hiddenSince && this.timer) {
+          clearTimeout(this.timer);
+          this.timer = null;
+          this.schedule(0);
+        }
+      }
+    });
+    this.observer.observe(root as Node, { childList: true, subtree: true });
   }
 
   private schedule(ms: number) {
@@ -129,19 +200,49 @@ export class CharacterPreview {
     else this.timer = setTimeout(() => this.tick(performance.now()), ms);
   }
 
-  /** The widgets on screen now. */
-  private visibleWidgets(): HTMLElement[] {
-    const root = this.o.root ?? document;
-    const out: HTMLElement[] = [];
-    for (const name of [...PREVIEW_WIDGETS, PORTRAIT_WIDGET]) {
-      for (const el of root.querySelectorAll<HTMLElement>(`[data-name="${name}"]`)) {
-        if (!el.isConnected || !el.getClientRects().length) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < 8 || r.height < 8) continue;
-        // A hidden window (display: none, visibility: hidden) or one scrolled off screen.
-        if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkVisibilityCSS: true } as any)) continue;
-        out.push(el);
+  /** Cached candidate elements for `fastPoll` (one combined selector scan, refreshed only on mount/detachment). */
+  private cachedCandidates(): HTMLElement[] {
+    if (this.candidates && !this.candidatesDirty && this.observer) {
+      let allConnected = true;
+      for (let i = 0; i < this.candidates.length; i++) {
+        if (!this.candidates[i].isConnected) { allConnected = false; break; }
       }
+      if (allConnected) return this.candidates;
+    }
+    const root = this.o.root ?? document;
+    this.stats.scans++;
+    const found = Array.from(root.querySelectorAll<HTMLElement>(WIDGET_SELECTOR));
+    this.candidates = found;
+    this.candidatesDirty = false;
+    return found;
+  }
+
+  /** The widgets on screen now (legacy 60 Hz 3-query path when `fastPoll === false`, cached single-read path otherwise). */
+  private visibleWidgets(): VisibleWidget[] {
+    const out: VisibleWidget[] = [];
+    if (!this._fastPoll) {
+      const root = this.o.root ?? document;
+      for (const name of ALL_WIDGETS) {
+        this.stats.scans++;
+        for (const el of root.querySelectorAll<HTMLElement>(`[data-name="${name}"]`)) {
+          if (!el.isConnected || !el.getClientRects().length) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 8 || r.height < 8) continue;
+          // A hidden window (display: none, visibility: hidden) or one scrolled off screen.
+          if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkVisibilityCSS: true } as any)) continue;
+          out.push({ el, width: r.width, height: r.height });
+        }
+      }
+      return out;
+    }
+    const list = this.cachedCandidates();
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (!el.isConnected || !el.getClientRects().length) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkVisibilityCSS: true } as any)) continue;
+      out.push({ el, width: r.width, height: r.height });
     }
     return out;
   }
@@ -149,8 +250,11 @@ export class CharacterPreview {
   private tick(now: number) {
     this.raf = 0; this.timer = null;
     if (this.disposed) return;
+    this.stats.ticks++;
     const widgets = this.visibleWidgets();
-    for (const [w, t] of this.targets) if (!widgets.includes(w) || !w.isConnected) { t.canvas.remove(); t.depth?.destroy(); this.targets.delete(w); }
+    for (const [w, t] of this.targets) {
+      if (!widgets.some((v) => v.el === w) || !w.isConnected) { t.canvas.remove(); t.depth?.destroy(); this.targets.delete(w); }
+    }
     this.stats.canvases = this.targets.size;
     if (!widgets.length) {
       this.stats.rendering = false;
@@ -160,12 +264,17 @@ export class CharacterPreview {
       return;
     }
     this.hiddenSince = 0;
-    const fps = widgets.every((w) => w.dataset.name === PORTRAIT_WIDGET) ? Math.min(PORTRAIT_FPS, this.o.fps ?? 30) : this.o.fps ?? 30;
-    if (now - this.last < 1000 / fps - 2) { this.schedule(0); return; }
-    const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
+    const fps = widgets.every((w) => w.el.dataset.name === PORTRAIT_WIDGET) ? Math.min(PORTRAIT_FPS, this.o.fps ?? 30) : this.o.fps ?? 30;
+    const interval = 1000 / fps;
+    const since = now - this.last;
+    if (this.last && since < interval - 2) {
+      this.schedule(this._fastPoll ? previewNextWaitMs(fps, since) : 0);
+      return;
+    }
+    const dt = this.last ? Math.min(0.1, since / 1000) : 0;
     this.last = now;
     try { this.render(widgets, dt); } catch (e) { this.stats.rendering = false; console.warn('character preview:', e); }
-    this.schedule(0);
+    this.schedule(this._fastPoll ? previewNextWaitMs(fps, performance.now() - now) : 0);
   }
 
   /** Drop the character, its buffers and textures (the windows are closed). */
@@ -191,7 +300,7 @@ export class CharacterPreview {
     return t;
   }
 
-  private render(widgets: HTMLElement[], dt: number) {
+  private render(widgets: readonly VisibleWidget[], dt: number) {
     const model = this.o.model();
     if (model !== this.model) {
       if (this.character) this.renderer.remove(this.character);
@@ -204,15 +313,16 @@ export class CharacterPreview {
       this.stats.model = model?.name ?? null;
     }
     this.renderer.update(dt);
-    if (widgets.some((w) => w.dataset.name === STATUS_PREVIEW_WIDGET)) {
+    if (widgets.some((w) => w.el.dataset.name === STATUS_PREVIEW_WIDGET)) {
       this.statusSpin = (this.statusSpin + dt * STATUS_SPIN_SPEED) % (Math.PI * 2);
     }
     const t0 = performance.now();
     const max = this.o.maxSide ?? 256;
-    for (const w of widgets) {
+    for (const vw of widgets) {
+      const w = vw.el;
       const t = this.target(w);
-      const r = w.getBoundingClientRect();
       // Low resolution: the widget's CSS size (zoomed HUDs report their scaled size), capped.
+      const r = this._fastPoll ? vw : w.getBoundingClientRect();
       const k = Math.min(1, max / Math.max(r.width, r.height));
       const cw = Math.max(1, Math.round(r.width * k)), ch = Math.max(1, Math.round(r.height * k));
       if (t.canvas.width !== cw || t.canvas.height !== ch) { t.canvas.width = cw; t.canvas.height = ch; }
@@ -282,6 +392,9 @@ export class CharacterPreview {
     this.disposed = true;
     if (this.raf) cancelAnimationFrame(this.raf);
     if (this.timer) clearTimeout(this.timer);
+    this.observer?.disconnect();
+    this.observer = null;
+    this.candidates = null;
     for (const t of this.targets.values()) { t.canvas.remove(); t.depth?.destroy(); }
     this.targets.clear();
     this.release();
