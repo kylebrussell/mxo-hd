@@ -30,6 +30,8 @@ export interface HudGame {
   conditions?(view: number): number | undefined;
   /** The Free Fire weapon's bag slot (0x6b: none, fists), as the combat layer chose it (src/combat/mount.ts). */
   freeFireSlot?(): number | undefined;
+  /** The Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */
+  forceCombat?(): number | undefined;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */
