@@ -277,14 +277,14 @@ describe('install readers (synthetic)', () => {
     const row = (w: W, name: string, type: number, off: number) => w.u32(name.length).str(name).u32(type).u32(off).u32(0);
     const tw = new W().u32(2).u16(1);
     row(tw, 'Other/Thing', 3, 0);
-    tw.u16(3);
-    row(tw, 'Info/InfoID', 20, 8); row(tw, 'Info/IconID', 19, 12); row(tw, 'Info/MoreInfoID', 20, 4);
+    tw.u16(4);
+    row(tw, 'Info/InfoID', 20, 8); row(tw, 'Info/IconID', 19, 12); row(tw, 'Info/MoreInfoID', 20, 4); row(tw, 'Tool/Range', 7, 16);
     const tables = parseInfoFields(tw.bytes());
-    expect(tables).toEqual([{ info: -1, icon: -1, more: -1 }, { info: 8, icon: 12, more: 4 }]);
+    expect(tables).toEqual([{ info: -1, icon: -1, more: -1 }, { info: 8, icon: 12, more: 4, range: 16 }]);
     const rec = new W().u32(9).str('TestAbili').u32(1).u32(0).u32(2).u32(0).raw(new Array(10).fill(0))
-      .u32(16).u16(0).u16(1).u16(0).u16(0).u32(16)
-      .u32(0).u32(0x7c0000e5).u32(0x7c0000e5).u32(0x02000061).bytes();
-    expect(parseGobRecord(abilityKey(215), rec, tables)).toEqual({ key: abilityKey(215), name: 'TestAbili', table: 1, infoId: 0x7c0000e5, iconId: 0x02000061, moreInfoId: 0x7c0000e5 });
+      .u32(18).u16(0).u16(1).u16(0).u16(0).u32(18)
+      .u32(0).u32(0x7c0000e5).u32(0x7c0000e5).u32(0x02000061).i16(16).bytes();
+    expect(parseGobRecord(abilityKey(215), rec, tables)).toEqual({ key: abilityKey(215), name: 'TestAbili', table: 1, infoId: 0x7c0000e5, iconId: 0x02000061, moreInfoId: 0x7c0000e5, range: 16 });
   });
 
   it('reads a string table', () => {
