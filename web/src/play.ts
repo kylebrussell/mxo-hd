@@ -36,7 +36,7 @@ import { World, installSource, openExecutor, type WorldOptions } from './world/w
 import type { Executor } from './workers/pool';
 import { SettingsPanel } from './render/settings-panel';
 import { snapDetail, worldQuality } from './render/settings';
-import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
+import { NAV_EDGE_F_STRIDE, NAV_POLY_STRIDE, NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
 import { loadSectorNav } from './world/interior-nav';
 import { WorldObjects, staticUseRecord, doorStateName, type WorldObjectsApi } from './world/objects';
 import { PropsRemote } from './world/objects-remote';
@@ -89,7 +89,7 @@ import { missionsOf } from './game/missions';
 import { hasPlayE2e, runPlayE2e, type PlayHooks } from './e2e/registry';
 import { mark as perfMark, FrameWindow } from './perf/perf';
 import { perfE2e } from './perf/perf-e2e';
-import { unpackSectorNav, type SectorNavPack } from './world/sector-nav-pack';
+import { decodeSectorNavPack, unpackSectorNav, type DecodedSectorNavPack, type SectorNavPack } from './world/sector-nav-pack';
 import { setGobTablesProvider, unpackGobTables } from './ui/install/gob-tables';
 import { setUiArtDecoder } from './ui/uia/art';
 import { CancelledError } from './workers/pool';
@@ -809,15 +809,28 @@ async function loadNav(sectors: SectorInfo[], priority = -1) {
     if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
     navInFlight.add(s.index);
     try {
-      // docs/PERF.md "Laptop load": an asset worker reads and parses the sector's nav and statics (or takes them from
-      // the derived cache, prebuilt on a host) and hands back flat arrays; here they only become objects. `&navpack=0`
-      // (or no workers) parses them here, as before.
+      // docs/PERF.md "Laptop load" + frame round 22: an asset worker reads and parses the sector's nav and statics
+      // (or takes them from the derived cache, prebuilt on a host) and hands back flat typed arrays. By default
+      // decodeSectorNavPack keeps those typed arrays compact on NavSector without expanding ~100+ MiB of NavPolygon/
+      // NavEdge JS objects (`&compactnav=0` unpacks objects for A/B; `&navpack=0` parses on the main thread).
       const ex = pool && params.get('navpack') !== '0' ? await pool.catch(() => null) : null;
+      const compactNav = params.get('compactnav') !== '0';
       let pack: SectorNavPack | null = null;
+      let compactPack: DecodedSectorNavPack | null = null;
       if (ex) {
-        try { const r = await ex.submit('navpack:' + s.index, { type: 'navpack', metr: net.metr, sector: s }, priority); if (r.type === 'blob' && r.bytes?.length) pack = unpackSectorNav(r.bytes); } catch (e) { if (!(e instanceof CancelledError)) log(`nav ${s.name}: worker: ${(e as Error).message}`); }
+        try {
+          const r = await ex.submit('navpack:' + s.index, { type: 'navpack', metr: net.metr, sector: s }, priority);
+          if (r.type === 'blob' && r.bytes?.length) {
+            if (compactNav) compactPack = decodeSectorNavPack(r.bytes);
+            else pack = unpackSectorNav(r.bytes);
+          }
+        } catch (e) { if (!(e instanceof CancelledError)) log(`nav ${s.name}: worker: ${(e as Error).message}`); }
       }
-      if (pack) {
+      if (compactPack) {
+        if (tok.stale()) return;
+        nav.add(s, { regions: [], packed: compactPack.packed }, compactPack.outdoorRegions); n++;
+        if (compactPack.statics) objects?.addSectorStatics(s, compactPack.statics); else await objects?.addSector(s);
+      } else if (pack) {
         if (tok.stale()) return;
         // No region shift: the live server numbers interiors as the record walk does (docs/WORLDOBJ.md).
         nav.add(s, { regions: pack.regions }, pack.outdoorRegions); n++;
@@ -1120,6 +1133,30 @@ async function navSamples(n = 8, radius = 2500) {
   const f0: V3 = [...net.feet!];
   const cands: { p: V3; floor: number; sloped: boolean }[] = [];
   for (const s of nav.sectors) {
+    const packed = s.nav.packed;
+    if (packed) {
+      const { counts, polyStart, poly, edgeCounts, edgeStart, edgeF } = packed;
+      for (let g = 0; g < counts.length; g++) {
+        const base = polyStart[g], count = counts[g];
+        for (let k = 0; k < count; k++) {
+          const pi = base + k, o = pi * NAV_POLY_STRIDE;
+          if (Math.min(poly[o + 6] - poly[o + 4], poly[o + 7] - poly[o + 5]) < 60) continue;
+          const e0 = edgeStart[pi], ne = edgeCounts[pi];
+          let sx = 0, sz = 0;
+          for (let j = 0; j < ne; j++) { const ef = (e0 + j) * NAV_EDGE_F_STRIDE; sx += edgeF[ef + 2]; sz += edgeF[ef + 3]; }
+          const lx = sx / ne, lz = sz / ne;
+          const cx = lx + s.originX, cz = lz + s.originZ;
+          if (Math.hypot(cx - f0[0], cz - f0[2]) > radius) continue;
+          const a = poly[o], b = poly[o + 1], c = poly[o + 2], d = poly[o + 3];
+          const floor = -(a * lx + c * lz + d) / b;
+          // only points where this polygon is the one the server would pick at floor + 95
+          const at = nav.locate(cx, floor + POSITION_ABOVE_FLOOR, cz);
+          if (!at || at.sector !== s || at.region !== g || at.polygon !== k) continue;
+          cands.push({ p: [cx, floor + POSITION_ABOVE_FLOOR, cz], floor, sloped: a !== 0 || c !== 0 });
+        }
+      }
+      continue;
+    }
     for (const polys of s.nav.regions) for (const poly of polys) {
       const cx = poly.edges.reduce((a, e) => a + e.x, 0) / poly.edges.length + s.originX;
       const cz = poly.edges.reduce((a, e) => a + e.z, 0) / poly.edges.length + s.originZ;

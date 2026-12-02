@@ -9,7 +9,7 @@
  *   4. put ourselves back where we started (the server takes any position) and keep watching the door's view: the
  *      server closes it (closing, closed) and deletes it about 26 s after the open.
  */
-import { NavWorld, POSITION_ABOVE_FLOOR, floorAt } from './nav';
+import { NAV_EDGE_F_STRIDE, NAV_POLY_STRIDE, NavWorld, POSITION_ABOVE_FLOOR, floorAt } from './nav';
 import { PASSABLE, doorStateName, staticUseRecord, type StaticObject, type WorldObjectsApi } from './objects';
 
 type V3 = [number, number, number];
@@ -32,6 +32,32 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export function climbingInterior(nav: NavWorld, at: V3, minSpan = 300, radius = 8000) {
   let best: { sector: number; region: number; lo: number; hi: number; d: number } | null = null;
   for (const s of nav.sectors) {
+    const packed = s.nav.packed;
+    if (packed) {
+      const { counts, polyStart, poly, edgeCounts, edgeStart, edgeF } = packed;
+      for (let g = s.outdoorRegions; g < counts.length; g++) {
+        const count = counts[g];
+        if (!count) continue;
+        const base = polyStart[g];
+        let lo = Infinity, hi = -Infinity, cx = 0, cz = 0;
+        for (let k = 0; k < count; k++) {
+          const pi = base + k;
+          const e0 = edgeStart[pi], ne = edgeCounts[pi];
+          let sx = 0, sz = 0;
+          for (let j = 0; j < ne; j++) {
+            const ef = (e0 + j) * NAV_EDGE_F_STRIDE;
+            sx += edgeF[ef + 2]; sz += edgeF[ef + 3];
+          }
+          const x = sx / ne, z = sz / ne;
+          const o = pi * NAV_POLY_STRIDE, b = poly[o + 1];
+          const f = b === 0 ? -poly[o + 3] : -(poly[o] * x + poly[o + 2] * z + poly[o + 3]) / b;
+          lo = Math.min(lo, f); hi = Math.max(hi, f); cx += x; cz += z;
+        }
+        const d = Math.hypot(cx / count + s.originX - at[0], cz / count + s.originZ - at[2]);
+        if (hi - lo >= minSpan && d <= radius && (!best || d < best.d)) best = { sector: s.info.index, region: g, lo, hi, d };
+      }
+      continue;
+    }
     s.nav.regions.forEach((polys, g) => {
       if (g < s.outdoorRegions || !polys.length) return;
       let lo = Infinity, hi = -Infinity, cx = 0, cz = 0;

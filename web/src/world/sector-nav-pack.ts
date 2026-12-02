@@ -6,7 +6,10 @@
  * it is one read.
  */
 import type { SectorInfo } from '../formats/metr';
-import { parseNav, type NavPolygon } from './nav';
+import {
+  indexPackedNavRegions, NAV_EDGE_F_STRIDE, NAV_POLY_STRIDE, parseNav,
+  type NavPolygon, type PackedNavRegions, type RawPackedNavRegions,
+} from './nav';
 import { loadSectorNav, type SectorNavSource } from './interior-nav';
 import { sectorStatics, type StaticObject } from './objects';
 import { decodeValue, encodeValue } from '../cache/value-pack';
@@ -15,6 +18,13 @@ export interface SectorNavPack {
   regions: NavPolygon[][];
   outdoorRegions: number;
   /** null: the statics couldn't be read (the page falls back to reading them itself). */
+  statics: StaticObject[] | null;
+}
+
+/** docs/PERF.md frame round 22: decoded nav pack keeping flat typed-array regions (no NavPolygon/NavEdge expansion). */
+export interface DecodedSectorNavPack {
+  packed: PackedNavRegions;
+  outdoorRegions: number;
   statics: StaticObject[] | null;
 }
 
@@ -44,13 +54,12 @@ export async function buildSectorNavPack(src: SectorNavSource, s: SectorInfo, in
 }
 
 /** The regions as flat typed arrays (exact: doubles), so decoding is a loop over numbers, not a JSON parse of objects. */
-interface PackedRegions { counts: Int32Array; poly: Float64Array; edgeCounts: Int32Array; edgeInt: Int32Array; edgeF: Float64Array }
-const POLY = 9, EF = 4;
+const POLY = NAV_POLY_STRIDE, EF = NAV_EDGE_F_STRIDE;
 
-function packRegions(regions: NavPolygon[][]): PackedRegions {
+function packRegions(regions: NavPolygon[][]): RawPackedNavRegions {
   let P = 0, E = 0;
   for (const r of regions) for (const p of r) { P++; E += p.edges.length; }
-  const out: PackedRegions = { counts: new Int32Array(regions.length), poly: new Float64Array(P * POLY), edgeCounts: new Int32Array(P), edgeInt: new Int32Array(E * 2), edgeF: new Float64Array(E * EF) };
+  const out: RawPackedNavRegions = { counts: new Int32Array(regions.length), poly: new Float64Array(P * POLY), edgeCounts: new Int32Array(P), edgeInt: new Int32Array(E * 2), edgeF: new Float64Array(E * EF) };
   let pi = 0, ei = 0;
   regions.forEach((r, ri) => {
     out.counts[ri] = r.length;
@@ -63,7 +72,7 @@ function packRegions(regions: NavPolygon[][]): PackedRegions {
   return out;
 }
 
-function unpackRegions(x: PackedRegions): NavPolygon[][] {
+function unpackRegions(x: RawPackedNavRegions): NavPolygon[][] {
   const regions: NavPolygon[][] = [];
   let pi = 0, ei = 0;
   for (const n of x.counts) {
@@ -80,6 +89,10 @@ function unpackRegions(x: PackedRegions): NavPolygon[][] {
 
 export const packSectorNav = (p: SectorNavPack): Uint8Array => encodeValue({ regions: packRegions(p.regions), outdoorRegions: p.outdoorRegions, statics: p.statics });
 export function unpackSectorNav(b: Uint8Array): SectorNavPack {
-  const v = decodeValue<{ regions: PackedRegions; outdoorRegions: number; statics: StaticObject[] | null }>(b);
+  const v = decodeValue<{ regions: RawPackedNavRegions; outdoorRegions: number; statics: StaticObject[] | null }>(b);
   return { regions: unpackRegions(v.regions), outdoorRegions: v.outdoorRegions, statics: v.statics };
+}
+export function decodeSectorNavPack(b: Uint8Array): DecodedSectorNavPack {
+  const v = decodeValue<{ regions: RawPackedNavRegions; outdoorRegions: number; statics: StaticObject[] | null }>(b);
+  return { packed: indexPackedNavRegions(v.regions), outdoorRegions: v.outdoorRegions, statics: v.statics };
 }

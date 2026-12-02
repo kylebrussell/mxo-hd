@@ -3156,3 +3156,67 @@ low-memory / software adapters, keeping up to `112 MiB` parked is unnecessarily 
   40.3 MB of upload savings), and `<= 2 GiB` / software adapters disable parking completely (`0 MiB`). Tests:
   `tests/world-cache-budgets.test.ts` (all adapter × `deviceMemory` × quality × override tiers plus end-to-end `World`
   sizing and immediate eviction on `setCacheTier('fallback')`).
+
+### Frame round 22 (2026-12-02) — compact typed-array `NavWorld` (`&compactnav=0`)
+
+**Where it went.** V8 sampling heap profiling of `play.html` after the perf route (post-GC `usedJSHeapSize = 295.56 MiB`,
+`202.53 MiB` live sampled allocations) showed that **half of the entire live JS heap (`99.90 MiB`, 49.3% of all live
+sampled bytes)** came from a single function: `unpackRegions()` in `world/sector-nav-pack.ts`. Each loaded sector's
+`navpack-...-v2` entry already arrives from the asset worker as compact flat typed arrays, but `unpackSectorNav()`
+immediately expanded every outdoor and interior polygon and edge across all ~49 loaded sectors into nested `NavPolygon`
+and `NavEdge` JS heap objects — driving JS heap up to `330–550 MiB` during play and adding major-GC tracing overhead
+every time `loadNavGradually` or `ensureNav` loaded sectors.
+
+**What changed** (`world/nav.ts`, `world/sector-nav-pack.ts`, `game/hyperjump-aim.ts`, `world/objects-e2e.ts`, `play.ts`,
+`tools/perf-run.mjs`):
+
+- Added `PackedNavRegions` (`counts: Int32Array`, `polyStart: Int32Array`, `poly: Float32Array`,
+  `edgeCounts: Uint16Array`, `edgeStart: Int32Array`, `edgeInt: Uint16Array`, `edgeF: Float32Array`),
+  `indexPackedNavRegions()`, `outsidePacked()`, `materializePackedPolygon()`, and `packedNavBytes()` in `world/nav.ts`.
+  Compacting to native `.nav`/`.inav` precision (`Float32Array` + `Uint16Array`) halves the typed-array footprint
+  (`40.65 → 20.64 MiB` across 49 sectors) and immediately releases the larger `Float64`/`Int32` transfer buffer from
+  `decodeValue()` without changing the `navpack-...-v2` OPFS cache format.
+- Added `decodeSectorNavPack()` in `world/sector-nav-pack.ts` (keeping `unpackSectorNav()` intact for backwards
+  compatibility and `&compactnav=0` A/B).
+- Updated `NavWorld.locateFeet()`, `raycastJumpTarget()` (`game/hyperjump-aim.ts`), and `climbingInterior()`
+  (`world/objects-e2e.ts`) to scan `sector.nav.packed` directly with zero per-polygon allocations, materializing a
+  single plain `NavPolygon` object only for the winning hit (tracked via a `WeakMap` so `exclude` polygon identity
+  checks work in O(1) without attaching extra properties).
+- Wired `play.ts` `loadNav()` to use `decodeSectorNavPack()` by default (`&compactnav=0` falls back to
+  `unpackSectorNav()` for same-page A/B), and added `jsHeap` to `tools/perf-run.mjs`'s end-of-route summary line.
+
+**Measured:**
+
+- **V8 sampling heap profiler** (`play.html?e2e=perf&preset=high&stand=5`, forced GC after end of route):
+  - Post-GC `usedJSHeapSize`: `295.56 MiB` → **`217.19 MiB`** (**−78.4 MiB / −26.5%**)
+  - Live sampled JS heap objects: `202.53 MiB` (`6,237` samples) → **`105.17 MiB`** (`3,127` samples, **−48.1%**)
+  - `unpackRegions` live allocations: `99.90 MiB` → **`0.00 MiB`** (**−100%**)
+  - `NavWorld.stats()`: `49` compact sectors, **`20.64 MiB`** (`21,641,470` bytes) total typed arrays, `0` unpacked
+    `NavPolygon`/`NavEdge` objects.
+
+- **Perf runs, laptop model A/B** (`--cpu 4 --preset high`, `stand=20`, `&compactnav=0` unpacked JS objects vs default
+  compact typed arrays; 5 rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU `83.1% [63.5–92.5]` vs
+  `70.3% [62.5–86.0]` under shared load). Median [min–max]:
+
+| | `&compactnav=0` (unpacked objects) | Compact typed-array `NavWorld` (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `perf loaded` JS heap (MiB) | 344.0 [286.1–393.8] | **263.6** [235.7–364.1] (−23.4% / −80.4 MiB) | 3 / 5 |
+| `perf stand` JS heap (MiB) | 330.8 [278.4–374.2] | **238.8** [207.3–252.6] (−27.8% / −92.0 MiB) | **5 / 5** |
+| `perf run` end-of-route JS heap (MiB) | 441.8 [357.4–549.8] | **253.0** [231.0–364.2] (−42.7% / −188.8 MiB) | **5 / 5** |
+| `settled` load time (ms) | 17,744 [12,707–24,593] | **15,350** [14,730–19,387] (−13.5%) | 3 / 5 |
+| `stand` hitches / min (>50 ms) | 152.5 [23.9–238.6] | **47.9** [3.0–197.6] (−68.6%) | 3 / 5 |
+| `run` frame p95 / p99 (ms) | 116.6 / 158.3 | **83.5 / 125.1** (−28.4% / −21.0%) | 3 / 5, 2 / 5 |
+| `run` CPU p95 / p99 (ms) | 46.0 / 74.3 | **35.0 / 54.8** (−23.9% / −26.2%) | 2 / 5, 2 / 5 |
+| `run` hitches / min (>50 ms) | 429.4 [310.5–492.8] | **333.3** [249.5–476.6] (−22.4%) | 3 / 5 |
+| End-of-route GPU total (MiB) | 378.64 [377.72–379.82] | 378.64 [377.76–379.99] (unchanged) | — |
+| machine CPU (mean of the runs) | 83.1% [63.5–92.5] | 70.3% [62.5–86.0] | — |
+
+  Because the machine was under heavy shared CPU load during the series, treat the frame-time and hitch drops as
+  directional (on the matched-CPU pair R2 at `63.5%` vs `65.0%`, `run` JS heap fell `541.3 → 253.0 MiB` and `run`
+  hitches fell `366.3 → 333.3/min`); the JS heap reductions (`−27.8%` standing and `−42.7%` end-of-route, both `5/5`,
+  and `−78.4 MiB` post-GC) are deterministic.
+
+- **What a player sees:** identical walking, wall sliding, indoor routing, and Hyper-Jump aiming with `~80–190 MiB` less
+  JS heap memory (and half as many live GC-traced objects). Tests: `tests/compact-nav.test.ts` (bit-for-bit parity
+  between unpacked and compact `NavWorld` across `locate`, `exclude`, `move`, `route`, `raycastJumpTarget`, and
+  `climbingInterior`).

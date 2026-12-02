@@ -35,7 +35,101 @@ export interface NavPolygon {
   winding: number;
 }
 
-export interface SectorNav { regions: NavPolygon[][] }
+export const NAV_POLY_STRIDE = 9;
+export const NAV_EDGE_F_STRIDE = 4;
+
+/**
+ * docs/PERF.md frame round 22: flat typed-array form of a sector's nav regions (matching sector-nav-pack v2),
+ * kept directly on NavSector so loadNav does not expand ~100+ MiB of NavPolygon/NavEdge JS objects onto the heap.
+ * Queries scan the flat arrays and materialize a single NavPolygon only for the winning hit.
+ */
+export interface RawPackedNavRegions {
+  counts: Int32Array;
+  poly: Float64Array;
+  edgeCounts: Int32Array;
+  edgeInt: Int32Array;
+  edgeF: Float64Array;
+}
+
+export interface PackedNavRegions {
+  counts: Int32Array;
+  polyStart: Int32Array;
+  poly: Float32Array;
+  edgeCounts: Uint16Array;
+  edgeStart: Int32Array;
+  edgeInt: Uint16Array;
+  edgeF: Float32Array;
+}
+
+const packedPolyRef = new WeakMap<NavPolygon, { packed: PackedNavRegions; pi: number }>();
+
+export function indexPackedNavRegions(raw: RawPackedNavRegions): PackedNavRegions {
+  const counts = new Int32Array(raw.counts);
+  const polyStart = new Int32Array(counts.length);
+  let p = 0;
+  for (let i = 0; i < counts.length; i++) { polyStart[i] = p; p += counts[i]; }
+  const edgeCounts = new Uint16Array(raw.edgeCounts);
+  const edgeStart = new Int32Array(edgeCounts.length);
+  let e = 0;
+  for (let i = 0; i < edgeCounts.length; i++) { edgeStart[i] = e; e += edgeCounts[i]; }
+  // Copy into compact Float32/Uint16 arrays matching the native .nav/.inav precision and release the
+  // larger Float64/Int32 transfer buffer from decodeValue immediately.
+  return {
+    counts,
+    polyStart,
+    poly: new Float32Array(raw.poly),
+    edgeCounts,
+    edgeStart,
+    edgeInt: new Uint16Array(raw.edgeInt),
+    edgeF: new Float32Array(raw.edgeF),
+  };
+}
+
+export function packedNavBytes(packed: PackedNavRegions): number {
+  return packed.counts.byteLength + packed.polyStart.byteLength + packed.poly.byteLength
+    + packed.edgeCounts.byteLength + packed.edgeStart.byteLength + packed.edgeInt.byteLength + packed.edgeF.byteLength;
+}
+
+/** How far outside packed polygon `pi` the sector-local point (x, z) is: <= 0 inside. */
+export function outsidePacked(packed: PackedNavRegions, pi: number, x: number, z: number): number {
+  const e0 = packed.edgeStart[pi];
+  const n = packed.edgeCounts[pi];
+  const winding = packed.poly[pi * NAV_POLY_STRIDE + 8];
+  const ef = packed.edgeF;
+  let worst = -Infinity;
+  for (let j = 0; j < n; j++) {
+    const o0 = (e0 + j) * NAV_EDGE_F_STRIDE;
+    const o1 = (e0 + ((j + 1) % n)) * NAV_EDGE_F_STRIDE;
+    const vx = ef[o0 + 2], vz = ef[o0 + 3];
+    const ex = ef[o1 + 2] - vx, ez = ef[o1 + 3] - vz;
+    const len = Math.hypot(ex, ez);
+    if (len < 1e-6) continue;
+    worst = Math.max(worst, (-winding * (ex * (z - vz) - ez * (x - vx))) / len);
+  }
+  return worst;
+}
+
+export function materializePackedPolygon(packed: PackedNavRegions, pi: number): NavPolygon {
+  const o = pi * NAV_POLY_STRIDE;
+  const e0 = packed.edgeStart[pi];
+  const n = packed.edgeCounts[pi];
+  const edges: NavEdge[] = new Array(n);
+  const ei = packed.edgeInt, ef = packed.edgeF;
+  for (let j = 0; j < n; j++) {
+    const idx = e0 + j;
+    const f = idx * NAV_EDGE_F_STRIDE;
+    edges[j] = { region: ei[idx * 2], polygon: ei[idx * 2 + 1], nx: ef[f], nz: ef[f + 1], x: ef[f + 2], z: ef[f + 3] };
+  }
+  const poly = packed.poly;
+  const p: NavPolygon = {
+    a: poly[o], b: poly[o + 1], c: poly[o + 2], d: poly[o + 3], edges,
+    minX: poly[o + 4], minZ: poly[o + 5], maxX: poly[o + 6], maxZ: poly[o + 7], winding: poly[o + 8],
+  };
+  packedPolyRef.set(p, { packed, pi });
+  return p;
+}
+
+export interface SectorNav { regions: NavPolygon[][]; packed?: PackedNavRegions }
 
 const tag = (b: Uint8Array, at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
 
@@ -149,7 +243,7 @@ export class NavWorld {
   current: NavHit | null = null;
 
   /** `outdoorRegions`: how many of nav.regions are outdoor (the rest are interior placements in sector-local space). */
-  add(info: SectorInfo, nav: SectorNav, outdoorRegions = nav.regions.length, serverShift = 0) {
+  add(info: SectorInfo, nav: SectorNav, outdoorRegions = nav.packed ? nav.packed.counts.length : nav.regions.length, serverShift = 0) {
     if (this.byIndex.has(info.index)) return;
     const s: NavSector = { info, originX: info.min[0], originZ: info.min[2], nav, outdoorRegions, serverShift };
     this.sectors.push(s);
@@ -157,6 +251,14 @@ export class NavWorld {
   }
 
   has(index: number) { return this.byIndex.has(index); }
+
+  stats(): { sectors: number; compactSectors: number; packedBytes: number } {
+    let compactSectors = 0, packedBytes = 0;
+    for (const s of this.sectors) {
+      if (s.nav.packed) { compactSectors++; packedBytes += packedNavBytes(s.nav.packed); }
+    }
+    return { sectors: this.sectors.length, compactSectors, packedBytes };
+  }
 
   /** Drops every sector (a world change: the next world's nav comes in through add). */
   clear() { this.sectors.length = 0; this.byIndex.clear(); this.current = null; this.vy = 0; }
@@ -204,7 +306,34 @@ export class NavWorld {
     const s = this.sectorAt(x, z);
     if (!s) return null;
     const lx = x - s.originX, lz = z - s.originZ;
-    let best = maxDistance, bestOutside = EDGE_SLACK, hit: NavHit | null = null;
+    let best = maxDistance, bestOutside = EDGE_SLACK;
+    const packed = s.nav.packed;
+    if (packed) {
+      const exRef = exclude ? packedPolyRef.get(exclude) : undefined;
+      const excludePi = exRef && exRef.packed === packed ? exRef.pi : -1;
+      const { counts, polyStart, poly } = packed;
+      let bestG = -1, bestK = -1, bestPi = -1, bestFloor = 0;
+      for (let g = 0; g < counts.length; g++) {
+        const base = polyStart[g], count = counts[g];
+        for (let k = 0; k < count; k++) {
+          const pi = base + k;
+          if (pi === excludePi) continue;
+          const o = pi * NAV_POLY_STRIDE;
+          if (lx < poly[o + 4] - EDGE_SLACK || lx > poly[o + 6] + EDGE_SLACK || lz < poly[o + 5] - EDGE_SLACK || lz > poly[o + 7] + EDGE_SLACK) continue;
+          const out = outsidePacked(packed, pi, lx, lz);
+          if (out > EDGE_SLACK) continue;
+          const b = poly[o + 1];
+          const floor = b === 0 ? -poly[o + 3] : -(poly[o] * lx + poly[o + 2] * lz + poly[o + 3]) / b;
+          const dist = Math.abs(floor - feet);
+          if (dist < best - 0.01 || (dist <= best + 0.01 && out <= bestOutside + 0.01)) {
+            best = dist; bestOutside = out;
+            bestG = g; bestK = k; bestPi = pi; bestFloor = floor;
+          }
+        }
+      }
+      return bestPi >= 0 ? { sector: s, region: bestG, polygon: bestK, poly: materializePackedPolygon(packed, bestPi), floorY: bestFloor } : null;
+    }
+    let hit: NavHit | null = null;
     s.nav.regions.forEach((polys, g) => {
       for (let k = 0; k < polys.length; k++) {
         const p = polys[k];
