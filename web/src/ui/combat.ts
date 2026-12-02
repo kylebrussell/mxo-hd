@@ -14,6 +14,7 @@ import { formatAbilityRefusal } from '../net/combat-feedback';
 import { h } from './dom';
 import { healAmount, readabilityPrefs, showCombatText, type CombatTextKind } from './readability-prefs';
 import { COMBAT_ACTIONS_RECT } from './uia/combat-panels';
+import { BUFF_HUD_RECT, BUFF_ICON_SIZE, buffDurationSweep, formatBuffTooltip, statValueUnit } from './uia/buff-hud';
 
 export const COMBAT_CSS = `
 .mxo-combat { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
@@ -36,10 +37,11 @@ export const COMBAT_CSS = `
 .mxo-cp.cround { padding: 3px 10px; text-align: center; min-width: 260px; }
 .mxo-cp.cround b { color: #e8ffe8; }
 .mxo-combat > .buffs { left: 50%; top: 64px; transform: translateX(-102%); background: none; border: none; }
-.mxo-cp.buffs { display: flex; gap: 3px; flex-wrap: wrap; max-width: 250px; min-height: 28px; }
-.mxo-cp .buff { width: 26px; height: 26px; border: 1px solid #3a7a48; border-radius: 3px; background: #0c2414 center / cover no-repeat; position: relative; font-size: 9px; overflow: hidden; }
-.mxo-cp .buff.debuff { border-color: #a04040; }
-.mxo-cp .buff span { position: absolute; right: 1px; bottom: 0; color: #fff; text-shadow: 0 0 2px #000; }
+/* Stock BuffsHud.uia BuffHud_List (client.dll 0x6205e96f..0x6205ea22, ./uia/buff-hud.ts): 32x32 icons, 10 per row, CUIWipe cover sweep. */
+.mxo-cp.buffs { display: flex; gap: 0; flex-wrap: wrap; align-content: flex-start; width: ${BUFF_HUD_RECT.w}px; min-height: ${BUFF_ICON_SIZE}px; }
+.mxo-cp .buff { width: ${BUFF_ICON_SIZE}px; height: ${BUFF_ICON_SIZE}px; background: transparent center / cover no-repeat; position: relative; font-size: 9px; overflow: hidden; }
+.mxo-cp .buff .uia-buff-wipe { position: absolute; inset: 0; pointer-events: none; }
+.mxo-cp .buff .uia-buff-wipe.uia-hidden { display: none; }
 .mxo-cp .buff i { position: absolute; left: 1px; top: 0; font-style: normal; color: #cfe; font-size: 8px; line-height: 9px; }
 .mxo-combat .dmg { position: absolute; left: 0; top: 0; font: bold 20px/1 Tahoma, sans-serif; color: #ffd040; text-shadow: 0 0 3px #000, 0 0 6px #000; will-change: transform, opacity; transform-origin: center bottom; white-space: nowrap; }
 .mxo-combat .dmg.incoming { color: #ff7070; }
@@ -60,6 +62,8 @@ export interface CombatHudOptions {
   item?(goid: number): Promise<{ name: string; icon?: string }>;
   /** An ability's GOB fields (GameData.abilityFields): the buff bar lists what listedInBuffBar says. */
   abilityFields?(id: number): Promise<Record<string, number>>;
+  /** Client string table lookup (`GameData.str`) for stock BuffsHud tooltip headers and units. */
+  str?(id: number): string | undefined;
   /** World position for floating text over an entity (above its head), or undefined. */
   anchor(e: EntityId): Vec3 | undefined;
   /** The own player's entity (view 2). */
@@ -82,7 +86,7 @@ export function stackCombatText(anchorY: number, scaledHeight: number, available
  * grant (type 3: `ability` is the source, `stat` the granted ability). `kind` is the u16 after `80 bc`: its low byte the
  * record's flags byte, its high byte the locator type. `until` is null when the record's seconds are 0.
  */
-export interface BuffRecord { record: number; ability: number; kind: number; stat: number; value: number; until: number | null }
+export interface BuffRecord { record: number; ability: number; kind: number; stat: number; value: number; until: number | null; /** Total duration in seconds (`80 bc` f32); 0 / omitted when untimed. */ seconds?: number }
 
 /** One icon of the buff bar: an ability and its records. */
 export interface BuffEntry {
@@ -90,6 +94,8 @@ export interface BuffEntry {
   records: BuffRecord[];
   /** The latest end of its timed records (performance.now() ms), null when none is timed. */
   until: number | null;
+  /** Duration in seconds for the latest timed record (`null` when untimed). */
+  seconds: number | null;
   /** Every record lowers its stat. */
   debuff: boolean;
 }
@@ -106,9 +112,12 @@ export function buffEntries(records: Iterable<BuffRecord>, listed?: (r: BuffReco
   for (const r of records) {
     if (listed && !listed(r)) continue;
     let e = byAbility.get(r.ability);
-    if (!e) byAbility.set(r.ability, e = { ability: r.ability, records: [], until: null, debuff: true });
+    if (!e) byAbility.set(r.ability, e = { ability: r.ability, records: [], until: null, seconds: null, debuff: true });
     e.records.push(r);
-    if (r.until !== null && (e.until === null || r.until > e.until)) e.until = r.until;
+    if (r.until !== null && (e.until === null || r.until > e.until)) {
+      e.until = r.until;
+      e.seconds = r.seconds && r.seconds > 0 ? r.seconds : null;
+    }
     if (!(r.value < 0)) e.debuff = false;
   }
   return [...byAbility.values()];
@@ -173,7 +182,9 @@ export class CombatHud {
   private floaters: Floater[] = [];
   /** The player's modifier and grant records (key: locator type << 16 | record), and the bar's icon per ability. */
   private buffs = new Map<number, BuffRecord>();
-  private buffIcons = new Map<number, { el: HTMLElement; until: number | null; name?: string }>();
+  private buffIcons = new Map<number, { el: HTMLElement; wipe: HTMLElement; until: number | null; seconds: number | null; lastBg: string; name?: string }>();
+  /** Resolved stat display name + unit for BuffsHud tooltips (`0x621ebd1d` + `0x62517b60`); `null` = loading/none. */
+  private statInfoBy = new Map<number, { name: string; unit: string } | null>();
   /**
    * listedInBuffBar per record, with the ability's GOB fields from o.abilityFields. Until an ability's fields are in,
    * its records are left out (sitting's six would otherwise flash up); a failed lookup reads as no fields.
@@ -380,13 +391,51 @@ export class CombatHud {
       return;
     }
     this.shown.buffsOn++;
-    this.buffs.set(key, { record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value, until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null });
+    this.buffs.set(key, {
+      record: e.record, ability: e.ability, kind: e.kind, stat: e.stat, value: e.value,
+      until: e.seconds > 0 ? performance.now() + e.seconds * 1000 : null,
+      seconds: e.seconds > 0 ? e.seconds : 0,
+    });
     this.renderBuffs();
     this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${signed(e.value)})`, 'buffl');
   }
 
-  /** The bar: one icon per ability (buffEntries), its tooltip listing the ability's stat changes. */
+  private ensureStatInfo(stat: number): { name: string; unit: string } | undefined {
+    if (!stat || !this.o.ability) return undefined;
+    const cached = this.statInfoBy.get(stat);
+    if (cached !== undefined) return cached ?? undefined;
+    this.statInfoBy.set(stat, null);
+    Promise.all([
+      this.o.ability(stat).catch(() => ({ name: `ability ${stat}` })),
+      this.o.abilityFields ? this.o.abilityFields(stat).catch((): Record<string, number> => ({})) : Promise.resolve<Record<string, number>>({}),
+    ]).then(([a, fields]) => {
+      if (!a.name || a.name === `ability ${stat}`) return;
+      this.statInfoBy.set(stat, { name: a.name, unit: statValueUnit(fields['Ability/ValueType'], this.o.str) });
+      this.renderBuffs();
+    });
+    return undefined;
+  }
+
+  private updateBuffWipe(icon: { wipe: HTMLElement; until: number | null; seconds: number | null; lastBg: string }, now: number) {
+    const timer = icon.until !== null && icon.seconds && icon.seconds > 0 ? { until: icon.until, seconds: icon.seconds } : null;
+    const sweep = buffDurationSweep(timer, now);
+    const activeStr = sweep.active ? '1' : '0';
+    if (icon.wipe.dataset.active !== activeStr) {
+      icon.wipe.dataset.active = activeStr;
+      icon.wipe.classList.toggle('uia-hidden', !sweep.active);
+    }
+    // docs/PERF.md "HUD round 5": write background/dataset only when the quantized 0.25 deg angle changes.
+    if (icon.lastBg !== sweep.background) {
+      icon.lastBg = sweep.background;
+      icon.wipe.style.background = sweep.background;
+    }
+    const degStr = String(sweep.clearDeg);
+    if (icon.wipe.dataset.clearDeg !== degStr) icon.wipe.dataset.clearDeg = degStr;
+  }
+
+  /** The bar: one 32x32 icon per ability (buffEntries), with stock CUIWipe cover sweep and stock tooltip. */
   private renderBuffs() {
+    const now = performance.now();
     const entries = buffEntries(this.buffs.values(), this.listed);
     for (const [ability, icon] of this.buffIcons) {
       if (!entries.some((x) => x.ability === ability)) { icon.el.remove(); this.buffIcons.delete(ability); }
@@ -394,8 +443,9 @@ export class CombatHud {
     entries.forEach((x, i) => {
       let icon = this.buffIcons.get(x.ability);
       if (!icon) {
-        const el = h('div', { class: 'buff', 'data-ability': String(x.ability) }, h('i', {}, ''), h('span', {}, ''));
-        const made = icon = { el, until: null as number | null, name: undefined as string | undefined };
+        const wipe = h('div', { class: 'uia-buff-wipe uia-hidden', 'data-active': '0', 'data-clear-deg': '360' });
+        const el = h('div', { class: 'buff', 'data-ability': String(x.ability) }, h('i', {}, ''), wipe);
+        const made = icon = { el, wipe, until: null as number | null, seconds: null as number | null, lastBg: '', name: undefined as string | undefined };
         this.buffIcons.set(x.ability, made);
         // a flagged record's source is an item template (stockBypass; the row builder uses the id as it is)
         (x.ability > 0x1000 && this.o.item ? this.o.item(x.ability) : this.o.ability?.(x.ability))?.then((a) => {
@@ -406,8 +456,19 @@ export class CombatHud {
         }, () => {});
       }
       icon.until = x.until;
+      icon.seconds = x.seconds;
       icon.el.classList.toggle('debuff', x.debuff);
-      icon.el.title = [icon.name ?? `ability ${x.ability}`, ...x.records.map((r) => `stat ${r.stat} ${signed(r.value)}`)].join('\n');
+      const abFields = this.fieldsBy.get(x.ability);
+      const noteId = abFields?.['Ability/MouseOverTextAddition'];
+      const tip = formatBuffTooltip({
+        name: icon.name ?? `ability ${x.ability}`,
+        note: noteId ? this.o.str?.(noteId) : undefined,
+        records: x.records,
+        statInfo: (stat) => this.ensureStatInfo(stat),
+        str: this.o.str,
+      });
+      if (icon.el.title !== tip) icon.el.title = tip;
+      this.updateBuffWipe(icon, now);
       if (this.buffsEl.children[i] !== icon.el) this.buffsEl.insertBefore(icon.el, this.buffsEl.children[i] ?? null);
     });
   }
@@ -460,11 +521,7 @@ export class CombatHud {
     }
     for (const b of this.buffIcons.values()) {
       if (b.until === null) continue;
-      const s = Math.max(0, (b.until - now) / 1000);
-      // docs/PERF.md "HUD round 5": written on a change only (the same text every frame replaced the text node: a
-      // style, layout and paint of the buff bar every frame while a timed buff was up)
-      const text = s >= 1 ? s.toFixed(0) : '', span = b.el.lastChild as HTMLElement;
-      if (span.textContent !== text) span.textContent = text;
+      this.updateBuffWipe(b, now);
     }
   }
 }
