@@ -85,8 +85,12 @@ public static partial class Scenarios
             proof.Add(new{stage,ToolGrant=npcGrant,NpcView=npc.ViewId,NpcSpawn=npc.SpawnId,Log=context.Server.DebugLog()[npcLog..]});
             await GhostStrikeInvisibilityTool.DeactivateAsync(caster);
             // The hit Trainman fights back (pursuit, 547f7e879), and since b57b1ead4 (#1022) Invisibility is refused in combat.
-            // Finish that fight before the departure stage: weaken the NPCs (dev ?weaken) and let the interlock end it.
+            // If MobMotion dropped Trainman's pursuit while Ghost Strike's restored 1116 stealth was active (MobMotion.cs:344),
+            // start interlock directly after ?weaken 1 so the fight always finishes cleanly before the departure stage.
             caster.SendChat("?weaken 1");
+            await caster.WaitUntilAsync(()=>context.Server.DebugLog()[npcLog..].Contains("[DEV] Weakened"),"Trainman weakened to 1 HP",TimeSpan.FromSeconds(10));
+            if(!context.Server.DebugLog()[npcLog..].Contains("[COMBAT] Trainman died"))
+                caster.SendRpc($"40 {HandleOf(npc)} 01 6b");
             await caster.WaitUntilAsync(()=>context.Server.DebugLog()[npcLog..].Contains("[COMBAT] Trainman died"),"the NPC-stage fight ends",TimeSpan.FromSeconds(30));
             await Task.Delay(31000);
             stage="actual-world-departure";var departureGrant=await GhostStrikeInvisibilityTool.ActivateAsync(caster);
