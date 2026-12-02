@@ -162,18 +162,19 @@ Drawing vendor NPCs is lane D's (props); see "Gaps".
   <action u16> 00 10 <pos> <ms>`, and the same block to every client with a view of you. Clips play only on the
   server's block, so you and the others see the same thing.
 - **Paired emotes** (`/hug`, `/shakehands` … 17) ask the target (`31`); the answer is `32`, offered in a MessageBox.
-- **Action → clip.** The rule (`clipForEmote`), in order:
-  1. `Stand_Emote_<Name>`;
-  2. the shortest `stand_emote_<name>*`;
-  3. any `*emote_<name>*`;
-  4. a stand clip containing the name.
+- **Action → clip (stock 7.6005 pipeline):**
+  1. `resource/Python/Monolith.ltp` (`emotes.pyc`, loaded by `client.dll 0x626042c0` / `0x62602550`, parsed at runtime
+     by `src/formats/ltp.ts`) maps every server action id `1..239` to its exact suffix `actions[action]`, which
+     `0x62598de0` turns into `<stance>_emote_<suffix>` (e.g. `/agree` action 7 → `stand_emote_nod`, `/pointleft`
+     action 12 → `stand_emote_pointl`). Direct lookup in `animations.tbl` (`0x2400002d`) resolves 222 / 239 actions.
+  2. The 17 paired-accept actions resolve via the Interactive Emotes ILDB (`0x3a0002fe`, listed in
+     `ILMovementDatabaseListRezID` `0x3a0000dd`): each move's `ActionSelectionRule` carries `stand_emote_<suffix>`,
+     and its `AGGR` / `DEFE` tracks carry the requester and partner `animations.tbl` clip ids (on `kind === 0x02`,
+     `EmotePlayer` plays `actor` on the requester and `partnerClip` on `target & 0xffff`).
 
-  Measured on the install (`tools/probe-social.ts emoteclips`): **167 of 213** emote rows (196 plain plus 17 paired)
-  resolve.
-- **The misses:**
-  - two server rows whose ids name non-command strings (a silence notice and an inventory notice);
-  - the paired emotes (two-person clips with other names);
-  - a few commands whose clip has another name (`/agree`, `/pointleft`, `/hearnoevil`, `/takeaknee` …).
+  Measured on the install (`tools/probe-social.ts emoteclips`): **213 of 213** emote rows (196 plain plus 17 paired)
+  and **239 of 239** server actions resolve (0 missing; `?e2e=emoteclips`). `clipForEmote` remains as a fallback when
+  `Monolith.ltp` is absent.
 - **Stances:** `/sit` is `34 0a`, `/dance` … `/dance3` are `34 11` … `34 14`, `/stand` is `33`.
 
 ## Live evidence

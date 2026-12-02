@@ -9,10 +9,43 @@
  *   every client holding a view of you (<view> 01 2a …): `<counter> <kind> <stance> 25 <action u16> 00 10`
  *   (AnimationPackets.Block). Kind 40 plain, 01 paired request, 02 paired accepted. Nothing plays locally before
  *   the server's block arrives, so what you see is what the others see.
- * - **Action → clip:** the action number is the server's; the clip comes from the command's name in the install's
- *   animations.tbl (5,442 names): `Stand_Emote_<Name>` when present, else the closest `*emote_<name>*` name
- *   (measured in docs/STAGE8-SOCIAL.md). Coverage is reported by `emoteClipCoverage`.
+ * - **Action → clip (stock 7.6005 pipeline):**
+ *   1. `resource/Python/Monolith.ltp` (`emotes.pyc`, loaded by `client.dll 0x626042c0` / `0x62602550`) maps every
+ *      server action id `1..239` to its exact suffix `actions[action]`, which `0x62598de0` turns into
+ *      `<stance>_emote_<suffix>` (e.g. action 7 `/agree` → `stand_emote_nod`, action 12 `/pointleft` →
+ *      `stand_emote_pointl`). Direct lookup in `animations.tbl` (`0x2400002d`) resolves 222 / 239 actions (all 188
+ *      plain actions plus paired request/refuse actions `Beckon` / `ShakeHead`).
+ *   2. The remaining 17 paired-accept actions resolve via the Interactive Emotes ILDB (`0x3a0002fe`, listed in
+ *      `ILMovementDatabaseListRezID` `0x3a0000dd`): each move's `ActionSelectionRule` carries the exact lowercase
+ *      key `stand_emote_<suffix>`, and its `AGGR` / `DEFE` tracks carry the actor and partner `animations.tbl` clip
+ *      ids (239 / 239 actions and 213 / 213 emote rows = 100%).
+ *   3. If `Monolith.ltp` is unavailable, `clipForEmote` falls back to matching the command word against `animations.tbl`.
  */
+import type { Ildb, IlEvent } from '../../formats/ilb';
+
+/** Interactive Emotes ILDB resource id (in `ILMovementDatabaseListRezID` `0x3a0000dd`). */
+export const INTERACTIVE_EMOTES_ILDB = 0x3a0002fe;
+
+export interface PairedEmoteClip {
+  actor: string;
+  partner?: string;
+}
+
+export interface EmoteClipTable {
+  /** Lowercased clip name → canonical clip name from `animations.tbl`. */
+  names: Map<string, string>;
+  /** Action suffix table from `Monolith.ltp` `emotes.pyc` (`actions[0] === ''`, `actions[1..239]`). */
+  actions: string[];
+  /** Lowercased `ActionSelectionRule` key (`stand_emote_<suffix>`) → `{ actor, partner }` clips from `0x3a0002fe`. */
+  paired: Map<string, PairedEmoteClip>;
+}
+
+export interface ResolvedEmoteClip {
+  clip: string;
+  partnerClip?: string;
+  actionName?: string;
+  source: 'animtbl' | 'ildb' | 'fallback';
+}
 
 /** [command string id, server action] (DataLoader.loadEmotes; the server keys them byte-swapped). */
 export const EMOTES: [number, number][] = [
@@ -68,13 +101,77 @@ export function emoteOfAction(action: number): { id: number; paired?: 'request' 
   return undefined;
 }
 
+/** The server action number for an emote command string id (for paired emotes, its accept action). */
+export function emoteActionOfId(emoteId: number): number | undefined {
+  for (const [id, , a] of PAIRED_EMOTES) if (id === emoteId) return a;
+  for (const [id, a] of EMOTES) if (id === emoteId) return a;
+  return undefined;
+}
+
 /** "/Clap" or "/mood cold (L 16)" → "clap" / "mood cold". */
 export const commandWord = (s: string) => s.replace(/^\//, '').replace(/\s*\(.*\)\s*$/, '').trim().toLowerCase();
 
+const firstTrackAnim = (evs: readonly IlEvent[], animById: Map<number, string>): string | undefined => {
+  for (const ev of evs) {
+    if ((ev.kind === 'anim' || ev.kind === 'refAnim') && ev.animId) {
+      const name = animById.get(ev.animId);
+      if (name) return name;
+    }
+  }
+  return undefined;
+};
+
 /**
- * The clip for an emote name among the animation table's names (lower-cased map lower → original). Prefers the
- * stance's own `<stance>_emote_<name>`, then the shortest name that starts with it (variants like
- * Stand_Emote_Beckon_Cautious), then any `emote_<name>` name, then a stand clip with the name in it.
+ * Index the Interactive Emotes ILDB (`0x3a0002fe`): map each move's `ActionSelectionRule` (`stand_emote_<suffix>`)
+ * to its `AGGR` (requester) and `DEFE` (partner) clip names in `animations.tbl`.
+ */
+export function buildPairedEmoteClips(db: Ildb, animById: Map<number, string>): Map<string, PairedEmoteClip> {
+  const out = new Map<string, PairedEmoteClip>();
+  for (const move of db.moves) {
+    const actor = firstTrackAnim(move.aggressor, animById);
+    const partner = firstTrackAnim(move.defender, animById);
+    if (!actor) continue;
+    for (const rule of move.rules.rules) {
+      if (rule.kind !== 'actionSelection' || !rule.value) continue;
+      const key = rule.value.toLowerCase();
+      if (!out.has(key)) out.set(key, partner ? { actor, partner } : { actor });
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve a server emote action number to its animation clip(s) following `client.dll 0x62598de0`:
+ *  1. `actions[action]` from `Monolith.ltp` `emotes.pyc` → `<stance>_emote_<suffix>` (fallback `stand_emote_<suffix>`)
+ *     in `animations.tbl`.
+ *  2. Same key in the Interactive Emotes ILDB (`0x3a0002fe` `ActionSelectionRule`), returning both actor and partner clips.
+ *  3. Command-word heuristic (`clipForEmote`) only when `Monolith.ltp` was not loaded.
+ */
+export function resolveEmoteClip(
+  action: number,
+  table: EmoteClipTable,
+  stance = 'stand',
+  fallbackCmd?: string,
+): ResolvedEmoteClip | undefined {
+  const suffix = action > 0 && action < table.actions.length ? table.actions[action] : undefined;
+  if (suffix) {
+    const low = suffix.toLowerCase();
+    const key = `${stance}_emote_${low}`;
+    const standKey = `stand_emote_${low}`;
+    const direct = table.names.get(key) ?? (stance !== 'stand' ? table.names.get(standKey) : undefined);
+    if (direct) return { clip: direct, actionName: suffix, source: 'animtbl' };
+    const paired = table.paired.get(key) ?? (stance !== 'stand' ? table.paired.get(standKey) : undefined);
+    if (paired) return { clip: paired.actor, partnerClip: paired.partner, actionName: suffix, source: 'ildb' };
+  }
+  if (!table.actions.length && fallbackCmd) {
+    const c = clipForEmote(fallbackCmd, table.names, stance);
+    if (c) return { clip: c, source: 'fallback' };
+  }
+  return undefined;
+}
+
+/**
+ * Fallback clip matcher when `Monolith.ltp` is unavailable: guesses a clip from the command word in `animations.tbl`.
  */
 export function clipForEmote(name: string, names: Map<string, string>, stance = 'stand'): string | undefined {
   const n = name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -89,14 +186,20 @@ export function clipForEmote(name: string, names: Map<string, string>, stance = 
     ?? pick((k) => k.startsWith('stand') && k.includes(n));
 }
 
-/** How many of the emote commands resolve to a clip (evidence for the doc). */
-export function emoteClipCoverage(strings: (id: number) => string | undefined, names: Map<string, string>) {
+/** How many of the emote rows (196 plain + 17 paired = 213) resolve to a clip (evidence for the doc). */
+export function emoteClipCoverage(strings: (id: number) => string | undefined, namesOrTable: Map<string, string> | EmoteClipTable) {
+  const table: EmoteClipTable = namesOrTable instanceof Map
+    ? { names: namesOrTable, actions: [], paired: new Map() }
+    : namesOrTable;
   const missing: string[] = [];
   let hit = 0;
-  for (const [id] of [...EMOTES, ...PAIRED_EMOTES.map((p) => [p[0], p[1]] as [number, number])]) {
+  // For paired rows, evaluate their accept action (request is Beckon; accept is the emote's own 2-person clip).
+  const rows: [number, number][] = [...EMOTES, ...PAIRED_EMOTES.map((p) => [p[0], p[2]] as [number, number])];
+  for (const [id, action] of rows) {
     const s = strings(id);
-    const c = s && clipForEmote(commandWord(s), names);
+    const cmd = s ? commandWord(s) : undefined;
+    const c = resolveEmoteClip(action, table, 'stand', cmd);
     if (c) hit++; else missing.push(s ?? '0x' + id.toString(16));
   }
-  return { total: EMOTES.length + PAIRED_EMOTES.length, hit, missing };
+  return { total: rows.length, hit, missing };
 }
