@@ -28,7 +28,8 @@ INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded,ability_name)
 (110,400,{0x80000000L|2L<<10},1,1,'Awakened'),(110,401,{0x80000000L|967L<<10},1,1,'Mobius Code');
 ");
         using var victim=await HeadlessPlayer.LoginAsync(context.Server.Address,"mobiuscsr","MobiusCSR");
-        var shooter=await context.AddPlayerAsync(new CharacterSeed("MobiusShooter") {X=17300,Y=495,Z=2300,Level=50,
+        // Stand at 5.0 m (outside CombatHandler.MeleeReachMetres = 3 m) so SharpshooterFreeFire does not apply the -15 close-range gun-vs-fists penalty.
+        var shooter=await context.AddPlayerAsync(new CharacterSeed("MobiusShooter") {X=17500,Y=495,Z=2300,Level=50,
             Experience=(int)PlayerProgression.ExperienceForLevel(50),Organization=2,Health=5000,MaxHealth=5000,
             Items=new[]{(105,692u,1)},OwnedLoadedAbilities=new[]{((ushort)2,(ushort)1)}});
         var challenger = positive ? await context.AddPlayerAsync(new CharacterSeed("MobiusChallenger")
@@ -102,7 +103,7 @@ INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded,ability_name)
                 Check.That(shots.Any(m=>int.Parse(m.Groups[2].Value)>int.Parse(m.Groups[3].Value)),"Observed winning contest forced to failed outcome; otherwise this one pass is inconclusive");
                 Check.That(victim.World.RpcSnapshot().Skip(rpcCursor).All(r=>r.Bytes.Length<2||r.Bytes[0]!=0x80||r.Bytes[1]!=0xbc),"No invented modifier/presentation record");
             }
-            else Check.That(shots.Any(m=>m.Groups[1].Value.StartsWith("hit for ",StringComparison.Ordinal)),"Negative callback leaves ordinary incoming damage");
+            else await victim.WaitUntilAsync(()=>Regex.IsMatch(context.Server.DebugLog()[callback..],@"MobiusShooter fires at MobiusCSR: hit for [1-9]"),"Negative callback leaves ordinary incoming damage",TimeSpan.FromSeconds(20));
             int continued=CountViewUpdate(victim,attacker.ViewId,"032a");
             Check.That(continued>=2,"Ordinary received attack animations continue");
             step=positive?"natural-expiry":"negative-continuation";int after=context.Server.DebugLog().Length;

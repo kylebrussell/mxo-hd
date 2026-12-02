@@ -223,8 +223,8 @@ public static partial class Scenarios
     /// <summary>The same specials between two flagged players, with the caster buffs.</summary>
     private static async Task CombatSpecialsPvp(ScenarioContext context)
     {
-        var caster = await context.AddPlayerAsync(new CharacterSeed("Berserk") { Level = 50, Organization = 1, InnerStrength = 500, MaxInnerStrength = 500 });
-        var victim = await context.AddPlayerAsync(new CharacterSeed("Severed") { X = 17120, Level = 50, Organization = 2 });
+        var caster = await context.AddPlayerAsync(new CharacterSeed("Berserk") { Level = 50, Organization = 1, Health = 5000, MaxHealth = 5000, InnerStrength = 500, MaxInnerStrength = 500 });
+        var victim = await context.AddPlayerAsync(new CharacterSeed("Severed") { X = 17120, Level = 50, Organization = 2, Health = 5000, MaxHealth = 5000 });
         await LoadAbilitiesAsync(context, caster, 132, 1112);
         foreach (var player in new[] { caster, victim }) await player.EnterWorldAsync();
         foreach (var player in new[] { caster, victim })
@@ -251,14 +251,20 @@ public static partial class Scenarios
         caster.SendRpc($"40 {HandleOf(victimView)} 01 6b");
         await caster.WaitForRpcAsync($"46 {HandleOf(victimView)} 01");
         await victim.WaitForRpcAsync($"46 {HandleOf(casterView)} 01");
-        DateTime berserkDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        // Berserker Attack (535) has a 60.0 s RecastTime (ability_catalog.json); if a round's roll loses, wait for the
+        // real 60 s recast timer clear (80 bd 01 17 02 04 ... 00) before pressing again (up to 3 recast windows / 195 s).
+        DateTime berserkDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(195);
         while (caster.Received(ModPattern(535, 159)).Count == 0)
         {
-            Check.That(DateTime.UtcNow < berserkDeadline, "Berserker Attack lands within 60 s of interlock rounds");
+            Check.That(DateTime.UtcNow < berserkDeadline, "Berserker Attack lands within 3 recast windows of interlock rounds");
+            int clears = caster.Received("80 bd 01 17 02 04 ?? ?? ?? ?? 00").Count;
             int rounds = caster.Received("45").Count;
             Cast(caster, 535, victimView.ViewId);
             await caster.WaitUntilAsync(() => caster.Received(ModPattern(535, 159)).Count > 0 || caster.Received("45").Count >= rounds + 2,
                 "Berserker Attack resolves within two rounds", TimeSpan.FromSeconds(15));
+            if (caster.Received(ModPattern(535, 159)).Count == 0)
+                await caster.WaitUntilAsync(() => caster.Received(ModPattern(535, 159)).Count > 0 || caster.Received("80 bd 01 17 02 04 ?? ?? ?? ?? 00").Count > clears,
+                    "Berserker Attack recast timer clears", TimeSpan.FromSeconds(70));
         }
         Check.That(!context.Server.DebugLog().Contains("Denied 535"), "Berserker Attack is admitted on the interlock opponent");
         await caster.WaitForRpcAsync(ModPattern(535, 159)); // Berserker: Melee Damage +11 on the caster
