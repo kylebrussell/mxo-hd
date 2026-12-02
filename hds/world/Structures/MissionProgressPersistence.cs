@@ -98,6 +98,8 @@ namespace hds
             public bool Giver { get; set; }
             public bool Taker { get; set; }
             public int? Wave { get; set; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+            public bool AlarmArrival { get; set; }
         }
         internal static readonly JsonSerializerOptions SaveJson = new JsonSerializerOptions() { IncludeFields = true };
         public SavedState Capture(ushort instance, IEnumerable<Mob> mobs, NpcLootCache loot = null) => CaptureNpcCore(instance,mobs,loot,null);
@@ -140,7 +142,7 @@ namespace hds
             state.Mobs=actors.Select(m=>new SavedMob { Identity=m.MissionPersistenceId??(m.MissionPersistenceId=Guid.NewGuid().ToString("N")), RewardExperience=m.MissionRewardExperience, Lootable=m.getIsLootable(), Npc=m.missionNpcId, Phase=m.missionPhase, Name=m.getName(), Rsi=m.getRsiHex(), Level=m.getLevel(),
                 Health=m.getHealthC(), MaxHealth=m.getHealthM(), Weapon=m.getWeapon(), Rotation=m.getRotation(), X=m.getXPos(),Y=m.getYPos(),Z=m.getZPos(),
                 Dead=m.getIsDead(), ScriptedCorpse=m.ScriptedCorpse, Aggro=m.aggroKind, Friendly=m.isFriendly, Hostile=hostiles.Contains(m), Giver=m.missionGiver, Taker=m.missionTaker,
-                Wave=hostileWave.TryGetValue(m,out int wave)?(int?)wave:null }).ToList();
+                Wave=hostileWave.TryGetValue(m,out int wave)?(int?)wave:null, AlarmArrival=m.missionAlarmArrival }).ToList();
             if(loot!=null)
             {
                 lock(loot)

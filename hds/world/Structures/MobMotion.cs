@@ -122,6 +122,7 @@ namespace hds
             return new[]{x,y,z};
         }
         internal static bool Ordinary(Mob mob)=>mob!=null&&mob.missionInstance==0&&mob.pet==null&&!mob.getIsDead()&&mob.getIsSpawned();
+        internal static bool CanPursue(Mob mob)=>mob!=null&&mob.pet==null&&!mob.getIsDead()&&mob.getIsSpawned()&&(mob.missionInstance==0||!mob.isFriendly&&!mob.PassiveTarget);
         internal static bool Step(ushort district,double[] from,double[] target,double seconds,double speed,out NavPoint next)
         {
             next=default;
@@ -147,15 +148,17 @@ namespace hds
         }
         internal static bool BeginChase(WorldClient client,Mob mob,TimedEffects.Active enrage=null)
         {
-            if(!Ordinary(mob)||client?.playerData==null)return false;
+            if(!CanPursue(mob)||client?.playerData==null)return false;
             lock(sync)
             {
                 if(!moving.TryGetValue(mob,out var state))moving[mob]=state=New(mob,TimeUtils.GetSimTimeSeconds());
                 if(state.Target!=null&&!ReferenceEquals(state.Target,client))return false;
                 var from=Position(mob);var target=Position(client);
-                if(!NavMesh.HasSightPath(mob.getDistrict(),from[0],from[1],from[2],target[0],target[1],target[2]) ||
-                    (!MobAggro.ReachedMeleeDistance(DistanceSquared(from,target)) &&
-                     !Step(mob.getDistrict(),from,target,.5,ChaseSpeed,out _)))
+                double distSq=DistanceSquared(from,target);
+                bool canFireFromHere=enrage==null&&MobSupportingFire.CanFireAt(mob,Math.Sqrt(distSq))&&CombatSight.Between(client,mob);
+                if(!canFireFromHere&&(!NavMesh.HasSightPath(mob.getDistrict(),from[0],from[1],from[2],target[0],target[1],target[2]) ||
+                    (!MobAggro.ReachedMeleeDistance(distSq) &&
+                     !Step(mob.getDistrict(),from,target,.5,ChaseSpeed,out _))))
                 {
                     if(!PlanChase(mob.getDistrict(), state, from, target))return false;
                 }
@@ -234,9 +237,10 @@ namespace hds
 
                     var to=Position(target);
                     double distanceSquared=DistanceSquared(to,Position(mob));
-                    if(!(MobAggro.ReachedMeleeDistance(distanceSquared)||MobSupportingFire.CanFireAt(mob,Math.Sqrt(distanceSquared)))||
+                    bool canMelee=MobAggro.ReachedMeleeDistance(distanceSquared)&&NavMesh.HasSightPath(mob.getDistrict(),mob.getXPos(),mob.getYPos(),mob.getZPos(),to[0],to[1],to[2]);
+                    bool canFire=MobSupportingFire.CanFireAt(mob,Math.Sqrt(distanceSquared))&&CombatSight.Between(target,mob);
+                    if(!(canMelee||canFire)||
                         !MobAggro.SameFloor(to[1],mob.getYPos())||
-                        !NavMesh.HasSightPath(mob.getDistrict(),mob.getXPos(),mob.getYPos(),mob.getZPos(),to[0],to[1],to[2])||
                         ControlActions.Incapacitated(mob))
                         return;
                     Stop(mob,state,now);
@@ -329,7 +333,7 @@ namespace hds
                     }
                     // Fast exit for idle standing mobs that are neither chasing, walking, nor ready to wander:
                     // avoids touching NavMesh or allocating per-tick buffers on every 500 ms visibility pass.
-                    if (state.Target == null && !state.HasGoal && (!Mob.WanderEnabled || now < state.WaitUntil))
+                    if (state.Target == null && !state.HasGoal && (!Mob.WanderEnabled || !Ordinary(mob) || now < state.WaitUntil))
                     {
                         continue;
                     }
@@ -354,10 +358,10 @@ namespace hds
                         bool meleeReached=straight&&MobAggro.ReachedMeleeDistance(distanceSquared);
                         var handler=CombatManager.GetHandler(target);
                         bool inNpcFight=MobAggro.HasActiveNpcFight(target);
-                        bool firingPosition=enrage==null&&(inNpcFight||state.Holding)&&straight&&
-                            MobSupportingFire.CanFireAt(mob,Math.Sqrt(distanceSquared));
+                        double distTo=Math.Sqrt(distanceSquared);
+                        bool firingPosition=enrage==null&&MobSupportingFire.CanFireAt(mob,distTo)&&CombatSight.Between(target,mob);
                         if(inNpcFight&&firingPosition)
-                            MobSupportingFire.TryFire(target,mob,Math.Sqrt(distanceSquared),now);
+                            MobSupportingFire.TryFire(target,mob,distTo,now);
                         if(meleeReached||firingPosition)
                         {
                             var view=target.viewMan.FindViewForEntity(mob.getEntityId());
@@ -391,7 +395,7 @@ namespace hds
                         if(!ChaseGoal(mob.getDistrict(),state,fromArr,to,straight)){Stop(mob,state,now,recipientsOverride:clients);continue;}
                         speed=ChaseSpeed;
                     }
-                    else if(!state.HasGoal&&Mob.WanderEnabled&&now>=state.WaitUntil)
+                    else if(!state.HasGoal&&Mob.WanderEnabled&&Ordinary(mob)&&now>=state.WaitUntil)
                     {
                         double[] fromArr = fromScratch ?? (fromScratch = new double[3]);
                         fromArr[0]=fx;fromArr[1]=fy;fromArr[2]=fz;

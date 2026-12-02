@@ -287,6 +287,7 @@ namespace hds
                     mob.xBase=record.X;mob.yBase=record.Y;mob.zBase=record.Z;mob.setIsDead(record.Dead);mob.setIsLootable(record.Lootable);
                     mob.MissionPersistenceId=record.Identity;mob.MissionRewardExperience=record.RewardExperience;mob.MissionDeathSettled=record.Dead;
                     mob.isFriendly=record.Friendly;mob.missionNpcId=record.Npc;mob.missionPhase=record.Phase;mob.missionInstance=saved.Instance;
+                    mob.missionAlarmArrival=record.AlarmArrival;
                     mob.missionGiver=record.Giver;mob.missionTaker=record.Taker;
                     // Only the original definition grants attacks-on-sight. Generated hostile templates use their baseline.
                     var def=mission.npcs.Find(n=>n.id==record.Npc);

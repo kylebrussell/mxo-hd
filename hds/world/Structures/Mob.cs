@@ -150,6 +150,7 @@ namespace hds
         public ushort missionNpcId = 0;
         public ushort missionInstance = 0;
         public byte missionPhase = 0;
+        public bool missionAlarmArrival = false;
         internal string MissionPersistenceId;
         internal uint MissionRewardExperience;
         internal bool MissionDeathSettled;

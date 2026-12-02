@@ -1109,6 +1109,10 @@ namespace hds
                     continue;
                 }
                 progress.pendingNpcPlacements.Remove(npc.id);
+                if (!mob.isFriendly && mob.aggroKind != MobAggroKind.Passive)
+                {
+                    mob.missionAlarmArrival = true;
+                }
                 AddMob(client, mob);
                 Output.WriteDebugLog("[MISSION] " + npc.handle + " arrives");
             }
@@ -1123,7 +1127,7 @@ namespace hds
                     spots.Add(ArrivalSpot(client, progress, wave.arrival, index++, px, py, pz));
                 }
 
-                if (!MissionStaging.SpawnWave(client, progress, wave, spots))
+                if (!MissionStaging.SpawnWave(client, progress, wave, spots, alarmArrival: true))
                 {
                     progress.wavesJustArrived.Add(wave);
                     continue;

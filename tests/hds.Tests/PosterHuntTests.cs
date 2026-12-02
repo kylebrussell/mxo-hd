@@ -60,5 +60,6 @@ public class PosterHuntTests
         Assert.False(plan.GmCharacter110); Assert.False(plan.FixedCallbackRolls);
         Assert.Equal(PosterHuntFixture.SeedPrerequisites(110), plan.AfterHelpers[0]);
         Assert.Equal("201202", plan.EnvironmentOverrides["MXO_MISSION_SITE_QA_SEED"]);
+        Assert.Equal("1", plan.EnvironmentOverrides["MXO_AGGRO"]);
     }
 }

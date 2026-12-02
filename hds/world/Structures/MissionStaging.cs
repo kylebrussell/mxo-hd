@@ -379,7 +379,7 @@ namespace hds
         /// A wave of the phase's generated hostiles, at these spots: when the phase starts, or when the wave arrives. The
         /// phase's own (enemies=) are wave 0.
         /// </summary>
-        public static bool SpawnWave(WorldClient client, MissionProgress progress, MissionWave wave, List<double[]> spots)
+        public static bool SpawnWave(WorldClient client, MissionProgress progress, MissionWave wave, List<double[]> spots, bool alarmArrival = false)
         {
             MissionPhase phase = progress.Phase;
             if (phase == null || string.IsNullOrEmpty(wave.enemy) || !Enemies.TryGetValue(wave.enemy, out var template))
@@ -420,6 +420,10 @@ namespace hds
                     arrival = wave.arrival
                 };
                 Mob mob = MissionRuntime.SpawnNpc(client, progress.mission, enemy, spot[0], spot[1], spot[2], placement: floor[i]);
+                if (alarmArrival && !mob.isFriendly && mob.aggroKind != MobAggroKind.Passive)
+                {
+                    mob.missionAlarmArrival = true;
+                }
                 MissionRuntime.AddMob(client, mob);
                 progress.hostiles.Add(mob);
                 progress.hostileWave[mob] = wave.id;
