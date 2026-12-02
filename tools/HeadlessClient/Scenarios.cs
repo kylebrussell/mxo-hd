@@ -618,7 +618,7 @@ public static partial class Scenarios
         new Scenario("full-bag-mission-loot", FullBagMissionLoot, StillNpcs),
         new Scenario("neighbourhood-contact-missions", NeighbourhoodContactMissions),
         new Scenario("neighbourhood-retrieval-persistence", NeighbourhoodRetrievalPersistence, NeighbourhoodMissionFixture.Environment),
-        new Scenario("mission-computer-anchors", MissionComputerAnchorsPersistence, NeighbourhoodMissionFixture.Environment),
+        new Scenario("mission-computer-anchors", MissionComputerAnchorsPersistence, NeighbourhoodMissionFixture.AnchorsEnvironment),
         new Scenario("mission-computer-1407", MissionComputer1407Persistence, MissionComputer1407Fixture.Environment),
         new Scenario("azuna-collector", AzunaCollector, StillNpcs),
         new Scenario("legacy-inventory-startup", LegacyInventoryStartup, StillNpcs),

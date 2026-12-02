@@ -15,7 +15,7 @@ public static partial class Scenarios
         double actorX=source1407?33000:NeighbourhoodMissionFixture.X,actorY=source1407?-305:NeighbourhoodMissionFixture.Y,actorZ=source1407?-100949:NeighbourhoodMissionFixture.Z;
         double nativeX=source1407?40931:91865,nativeY=source1407?3285:4300,nativeZ=source1407?-88280:12660;
         double approachX=source1407?40820:91865,approachY=source1407?3295:4295,approachZ=source1407?-88280:12740;
-        var environment=source1407?MissionComputer1407Fixture.Environment:NeighbourhoodMissionFixture.Environment;
+        var environment=source1407?MissionComputer1407Fixture.Environment:sourceAnchors?NeighbourhoodMissionFixture.AnchorsEnvironment:NeighbourhoodMissionFixture.Environment;
         ServerInstance server=context.Server;
         var starts=new List<object>();var checkpointEvidence=new List<object>();
         string startsPath=Path.Combine(Path.GetTempPath(),"mxo-mission-computer-processes-"+context.Database.Name+".json");
@@ -78,8 +78,11 @@ public static partial class Scenarios
         }
         async Task OfferAndAccept()
         {
-            // Capture BEFORE return movement: CreationSnapshot is historical, not the current live-view table.
-            int contactCursor=source1407&&ReferenceEquals(lastContactSession,p)?p.World.CreationSnapshot().Count:0;
+            // Wait for a fresh Digger creation only when the prior Digger view actually despawned (>110m);
+            // #1503's Dannah Heights Office exit is 101.4m from Digger, so view 4 stays live across same-session returns.
+            ViewCreation? priorContact=source1407&&ReferenceEquals(lastContactSession,p)?MissionComputer1407Fixture.ContactSince(p.World.CreationSnapshot(),0):null;
+            byte[]? deleteMarker=priorContact==null?null:WireFormat.FromHex($"01 00 01 01 00 {Le(priorContact.ViewId)}");
+            int contactCursor=deleteMarker!=null&&p.World.ViewSnapshot().Any(v=>BytePattern.IndexOf(v,deleteMarker,0)>=0)?p.World.CreationSnapshot().Count:0;
             await MoveForMissionTest(p,actorX,actorY,actorZ);
             ViewCreation contact=null!;
             await p.WaitUntilAsync(()=>
@@ -110,14 +113,14 @@ public static partial class Scenarios
             ViewCreation computer;
             if(sourceAnchors)
             {
-                string expectedQuaternion=source1407?"00000000F304353F00000000F20435BF":"00000000F304353300000000FFFF7F3F";
+                string expectedQuaternion=source1407?"000000000000803F000000002EBD3BB3":"00000000F404353F00000000F204353F";
                 MissionOpenFloorPlacement? resolved=null;
                 if(sourceAnchors)
                 {
                     var storedObject=(await CaptureCheckpoint("BeforeResolvedWitness")).Objects.Single(o=>o.Id==1);
-                    Check.Equal(source1407?133170595u:363860342u,storedObject.Spot.mxoStaticId,"Same normally chosen source key at every acceptance");
-                    Check.Equal(source1407?(40931d,3430d,-88280d):(92740d,4445d,13535d),(storedObject.Spot.pos_x,storedObject.Spot.pos_y,storedObject.Spot.pos_z),"Every fixed result retains the exact raw source spot");
-                    Check.Equal(source1407?"00000000f204353f00000000f304353f":"00000000f20435bf00000000f304353f",storedObject.Spot.quat.ToLowerInvariant(),"Raw source quaternion remains byte-exact");
+                    Check.Equal(source1407?364904780u:1435500884u,storedObject.Spot.mxoStaticId,"Same normally chosen source key at every acceptance");
+                    Check.Equal(source1407?(31100d,3026d,-110660d):(93115d,2638d,28655d),(storedObject.Spot.pos_x,storedObject.Spot.pos_y,storedObject.Spot.pos_z),"Every fixed result retains the exact raw source spot");
+                    Check.Equal(source1407?"000000000000803f000000002ebd3bb3":"000000000000803f000000002ebd3bb3",storedObject.Spot.quat.ToLowerInvariant(),"Raw source quaternion remains byte-exact");
                     resolved=storedObject.OpenFloor;
                     Check.That(resolved!=null,"Normally accepted Computer has a durable fixed open-floor plan");
                     Check.Equal(storedObject.Spot.mxoStaticId,resolved!.SourceKey,"Fixed pose belongs to the exact saved source");
@@ -126,7 +129,7 @@ public static partial class Scenarios
                     var centre=resolved!.Centre;var witness=resolved.Standing;
                     nativeX=centre[0];nativeY=centre[1];nativeZ=centre[2];
                     approachX=witness[0];approachY=witness[1];approachZ=witness[2];expectedQuaternion=resolved.Quaternion;
-                    Check.Equal(source1407?"00000000f304353f00000000f20435bf":"00000000f304353300000000ffff7f3f",expectedQuaternion.ToLowerInvariant(),"Audited full native quaternion is not normalized or replaced");
+                    Check.Equal(source1407?"000000000000803f000000002ebd3bb3":"00000000f404353f00000000f204353f",expectedQuaternion.ToLowerInvariant(),"Audited full native quaternion is not normalized or replaced");
                 }
                 // Planned NAV point/segment witness, not native walking/LOS certification.
                 await MoveForMissionTest(p,approachX,approachY,approachZ);
@@ -224,9 +227,14 @@ public static partial class Scenarios
             {
                 await EnterMissionArea(server,p);sourceAreaEntered=true;
                 var old=await MissionCheckpoint(context,p);var source=old.Objects.Single(o=>o.Id==1).Spot;
-                Check.Equal(source1407?(40931d,3430d,-88280d):(92740d,4445d,13535d),(source.pos_x,source.pos_y,source.pos_z),"Old raw legacy spot remains checkpoint authority");
-                Check.Equal(source1407?133170595u:363860342u,source.mxoStaticId,"Exact normally selected source key");
+                Check.Equal(source1407?(31100d,3026d,-110660d):(93115d,2638d,28655d),(source.pos_x,source.pos_y,source.pos_z),"Old raw legacy spot remains checkpoint authority");
+                Check.Equal(source1407?364904780u:1435500884u,source.mxoStaticId,"Exact normally selected source key");
                 Check.Equal((ushort)(source1407?1407:1415),NumericalUtils.ByteArrayToUint16(source.type,1),"Exact normally selected source type");
+                // EnterMissionArea teleports to raw site.center; return to the grounded elevator root and let deferred proxy introduction (#1482) settle before ?save.
+                var root=old.Objects.Single(o=>o.Id==1).OpenFloor!.Route;
+                await MoveForMissionTest(p,root[0],root[1],root[2]);
+                await p.WaitUntilAsync(()=>p.ViewsOfGoid(3).Any(),"Initial open-floor Computer introduced before cold restart",TimeSpan.FromSeconds(10));
+                old=await MissionCheckpoint(context,p);
                 string before=JsonSerializer.Serialize(old.Objects,fields);await Restart(true);
                 var reloaded=await MissionCheckpoint(context,p);Check.Equal(before,JsonSerializer.Serialize(reloaded.Objects,fields),"Cold restore never rewrites source spot");
                 Check.Equal(old.Identity,reloaded.Identity,"Old checkpoint restored before Search");
@@ -246,7 +254,7 @@ public static partial class Scenarios
             {
                 await Restart(false);
                 Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_active_missions WHERE charId={p.CharId} AND payload IS NOT NULL"),"Completed cold no active mission");
-                Check.Equal(receipt1,await context.Database.ScalarAsync($"SELECT receipt FROM char_active_missions WHERE charId={p.CharId} AND payload IS NULL"),"Completed cold receipt unchanged");
+                Check.Equal(receipt1,MissionBoundCabinetFixture.DecodeCheckpointHex(await context.Database.ScalarAsync($"SELECT HEX(receipt) FROM char_active_missions WHERE charId={p.CharId} AND payload IS NULL")),"Completed cold receipt unchanged");
                 Check.Equal(0,p.World.RpcSnapshot().Count(r=>r.Bytes.Length>=2&&r.Bytes[0]==0x80&&r.Bytes[1]==0xa2),"Completed cold session never replays a completion");
                 Check.Equal(1286540L,await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={p.CharId}"),"Completed cold no extra XP");
                 Check.Equal(7300L,await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={p.CharId}"),"Completed cold no extra Info");

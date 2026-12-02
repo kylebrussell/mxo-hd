@@ -9,7 +9,8 @@ namespace hds
     /// <summary>Read-only picking evidence for the disposable Digger fixture; never changes an object or request.</summary>
     public static class MissionComputer1407Qa
     {
-        public const uint SourceKey = 0x07f005a3;
+        // Re-pinned for #1503 lazy random site admission: Digger seed=2 now selects Dannah Heights Office GO1407 source 0x15c0014c.
+        public const uint SourceKey = 0x15c0014c;
         public static bool Enabled(string dev, string database, string optIn, ulong character, int mission, int phase, ushort sourceGoid, uint key) =>
             dev == "1" && optIn == "1" && database != null && database.StartsWith("mxotest_", StringComparison.Ordinal) &&
             database.Length > 8 && database.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&

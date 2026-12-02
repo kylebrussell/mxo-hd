@@ -26,15 +26,16 @@ namespace hds
         private static long nextEntity = 989548000000;
         public static bool Allowed(string dev, string mode, string database, uint character, bool ready) =>
             mode == "1" && character == 110 && QaLoadout.Allowed(dev,database,character,ready,false);
+        // Re-pinned for #1503 lazy random site admission: Poster Hunt seed=201202 now selects object 1 source 0x0d100042 (same as ScenariosMissionOpenFloorBox).
         public static bool SourceMatches(MissionObjectState state) =>
             state?.def?.id == 1 && state.goid == 548 && state.spot != null &&
-            state.spot.metrId == 1 && state.spot.sectorID == 209 && state.spot.staticId == 988 &&
-            state.spot.mxoStaticId == 0x0d1003dc && !state.spot.exterior &&
+            state.spot.metrId == 1 && state.spot.sectorID == 209 && state.spot.staticId == 66 &&
+            state.spot.mxoStaticId == 0x0d100042 && !state.spot.exterior &&
             state.spot.type != null && (state.spot.type.Length == 2 || state.spot.type.Length == 4) &&
-            state.spot.type[0] == 0x87 && state.spot.type[1] == 5 &&
+            state.spot.type[0] == 0x80 && state.spot.type[1] == 5 &&
             (state.spot.type.Length == 2 || (state.spot.type[2] == 0 && state.spot.type[3] == 0)) &&
-            state.spot.pos_x == 23940 && state.spot.pos_y == 2245 && state.spot.pos_z == 15050 &&
-            string.Equals(state.spot.quat,"00000000f204353f00000000f304353f",StringComparison.OrdinalIgnoreCase);
+            state.spot.pos_x == 27500 && state.spot.pos_y == 2146 && state.spot.pos_z == 13350 &&
+            string.Equals(state.spot.quat,Identity,StringComparison.OrdinalIgnoreCase);
         private static bool Ready(WorldClient client) => client != null && client.Alive && client.playerData != null &&
             Allowed(Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS"),Environment.GetEnvironmentVariable(EnvironmentKey),
                 Store.config?.dbParams?.DatabaseName,client.playerData.getCharID(),client.playerData.getOnWorld()) &&
@@ -53,7 +54,7 @@ namespace hds
         public static AttributeClass46 CreateObject()
         {
             var obj=new AttributeClass46("Object548",548);obj.UnsetRelatedStaticObjId();obj.DisableAllAttributes();
-            Set(obj.Position,NumericalUtils.doublesToLtVector3d(25100,2040,14100));
+            Set(obj.Position,NumericalUtils.doublesToLtVector3d(28200,2040,14100));
             Set(obj.Orientation,StringUtils.hexStringToBytes(Identity));Set(obj.CurrentState,BitConverter.GetBytes(0x835u));
             Set(obj.UseCount,new byte[]{1});Set(obj.MissionKey,new byte[4]);return obj;
         }
@@ -87,7 +88,7 @@ namespace hds
                         l.View=client.viewMan.FindViewForEntity(entity);
                         if(l.View==null)throw new InvalidOperationException("Floor probe spawn was not registered");
                         l.Spawn=l.View.spawnId;holder.Active=l;
-                        Output.WriteDebugLog("[POSTER-BOX-FLOOR] on char=110 view="+l.View.ViewID+" spawn="+l.Spawn+" goid=548 position=25100,2040,14100 missionKey=0");
+                        Output.WriteDebugLog("[POSTER-BOX-FLOOR] on char=110 view="+l.View.ViewID+" spawn="+l.Spawn+" goid=548 position=28200,2040,14100 missionKey=0");
                     });
                 }
             }

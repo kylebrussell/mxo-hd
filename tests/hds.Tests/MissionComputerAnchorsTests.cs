@@ -84,7 +84,7 @@ public class MissionComputerAnchorsTests
     {
         var mode=NativeQa.NativeQaModes.Find("mission-computer-anchors");Assert.False(mode.Plan.GmCharacter110);Assert.False(mode.Plan.FixedCallbackRolls);
         Assert.Equal(HeadlessClient.NeighbourhoodMissionFixture.Abilities,mode.Plan.Abilities);
-        var env=NativeQa.NativeQaFixturePlan.EnvironmentFor(mode.Name);Assert.Equal("3072",env["MXO_MISSION_SITE_QA_SEED"]);
+        var env=NativeQa.NativeQaFixturePlan.EnvironmentFor(mode.Name);Assert.Equal("3084",env["MXO_MISSION_SITE_QA_SEED"]);
         Assert.DoesNotContain(env,p=>p.Key.Contains("POSE",StringComparison.OrdinalIgnoreCase)&&!string.IsNullOrEmpty(p.Value));
         Assert.NotNull(HeadlessClient.Scenarios.All.Single(s=>s.Name==mode.Name));
     }

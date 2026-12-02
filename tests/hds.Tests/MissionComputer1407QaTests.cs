@@ -4,7 +4,7 @@ public class MissionComputer1407QaTests
 {
     [Fact] public void OnlyExactDisposableActorMissionPhaseAndSourceCanLog()
     {
-        bool Allowed(string dev="1",string db="mxotest_native_ability_abc",string flag="1",ulong actor=110,int mission=3082,int phase=0,ushort source=1407,uint key=0x07f005a3) =>
+        bool Allowed(string dev="1",string db="mxotest_native_ability_abc",string flag="1",ulong actor=110,int mission=3082,int phase=0,ushort source=1407,uint key=0x15c0014c) =>
             MissionComputer1407Qa.Enabled(dev,db,flag,actor,mission,phase,source,key);
         Assert.True(Allowed());
         foreach(var dev in new[]{"", "true", "01", "0"})Assert.False(Allowed(dev:dev));
@@ -12,7 +12,7 @@ public class MissionComputer1407QaTests
         Assert.False(Allowed(flag:""));Assert.False(Allowed(flag:"true"));
         Assert.False(Allowed(actor:2));Assert.False(Allowed(actor:111));
         Assert.False(Allowed(mission:3072));Assert.False(Allowed(phase:1));
-        Assert.False(Allowed(source:1415));Assert.False(Allowed(key:0x07f005a2));
+        Assert.False(Allowed(source:1415));Assert.False(Allowed(key:0x15c0014b));
     }
     [Fact] public void OnlyDiggerModeOptsIntoReadOnlyPickingEvidence()
     {

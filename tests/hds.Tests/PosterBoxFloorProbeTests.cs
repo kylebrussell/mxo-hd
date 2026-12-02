@@ -17,24 +17,24 @@ public class PosterBoxFloorProbeTests
     [InlineData("1","1","mxotest_owned",110u,false,false)]
     public void ExplicitModeActualDisposableDatabaseAndCsrOnly(string dev,string mode,string db,uint character,bool ready,bool expected)=>
         Assert.Equal(expected,PosterBoxFloorProbe.Allowed(dev,mode,db,character,ready));
-    private static MissionObjectState Source()=>new(){def=new(){id=1},goid=548,spot=new(){metrId=1,sectorID=209,staticId=988,mxoStaticId=0x0d1003dc,type=new byte[]{0x87,5},
-        pos_x=23940,pos_y=2245,pos_z=15050,quat="00000000f204353f00000000f304353f"}};
+    private static MissionObjectState Source()=>new(){def=new(){id=1},goid=548,spot=new(){metrId=1,sectorID=209,staticId=66,mxoStaticId=0x0d100042,type=new byte[]{0x80,5},
+        pos_x=27500,pos_y=2146,pos_z=13350,quat=PosterBoxFloorProbe.Identity}};
     [Fact] public void GuardRequiresActualSourceAndLegacyPoseWithoutMutation()
     {
         var s=Source();var options=new JsonSerializerOptions{IncludeFields=true};string before=JsonSerializer.Serialize(s,options);
         Assert.True(PosterBoxFloorProbe.SourceMatches(s));Assert.Equal(before,JsonSerializer.Serialize(s,options));
         s.goid=3;Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.spot.staticId++;Assert.False(PosterBoxFloorProbe.SourceMatches(s));
         s=Source();s.spot.pos_y=2100;Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.spot.type=new byte[]{0x88,5};Assert.False(PosterBoxFloorProbe.SourceMatches(s));
-        s=Source();s.spot.type=null!;Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.spot.type=new byte[]{0x87};Assert.False(PosterBoxFloorProbe.SourceMatches(s));
-        s=Source();s.spot.type=new byte[]{0x87,5,0,1};Assert.False(PosterBoxFloorProbe.SourceMatches(s));
-        s=Source();s.spot.quat=PosterBoxFloorProbe.Identity;Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.def.id=2;Assert.False(PosterBoxFloorProbe.SourceMatches(s));
+        s=Source();s.spot.type=null!;Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.spot.type=new byte[]{0x80};Assert.False(PosterBoxFloorProbe.SourceMatches(s));
+        s=Source();s.spot.type=new byte[]{0x80,5,0,1};Assert.False(PosterBoxFloorProbe.SourceMatches(s));
+        s=Source();s.spot.quat="00000000f204353f00000000f304353f";Assert.False(PosterBoxFloorProbe.SourceMatches(s));s=Source();s.def.id=2;Assert.False(PosterBoxFloorProbe.SourceMatches(s));
     }
     [Fact] public void FreeProbeHasNoMissionAuthorityAndOnlyLiteralClass46Fields()
     {
         var obj=PosterBoxFloorProbe.CreateObject();Assert.Equal(uint.MaxValue,obj.GetRelatedStaticObjId());
         Assert.Equal(new byte[4],obj.MissionKey.getValue());Assert.Equal(new byte[]{1},obj.UseCount.getValue());Assert.Equal(BitConverter.GetBytes(0x835u),obj.CurrentState.getValue());
         Assert.Equal(Convert.FromHexString(PosterBoxFloorProbe.Identity),obj.Orientation.getValue());
-        Assert.Equal(new[]{25100d,2040d,14100d},Enumerable.Range(0,3).Select(i=>BitConverter.ToDouble(obj.Position.getValue(),i*8)));
+        Assert.Equal(new[]{28200d,2040d,14100d},Enumerable.Range(0,3).Select(i=>BitConverter.ToDouble(obj.Position.getValue(),i*8)));
         Assert.False(obj.HalfExtents.isActive()); // no bounds override; the native template supplies its own defaults
     }
     [Theory][InlineData(false,false,true)][InlineData(true,false,false)][InlineData(false,true,false)]
@@ -65,11 +65,11 @@ public class PosterBoxFloorProbeTests
     {
         string root=AppContext.BaseDirectory;while(!File.Exists(Path.Combine(root,"hds.sln")))root=Path.GetDirectoryName(root)!;
         SectorProperties.Load(Path.Combine(root,"data","sector_properties.csv"));NavMesh.UseDirectory(Path.Combine(root,"data","navmesh"));
-        foreach(var x in new[]{25050d,25100d,25150d})foreach(var z in new[]{14030d,14100d,14170d})
+        foreach(var x in new[]{28150d,28200d,28250d})foreach(var z in new[]{14030d,14100d,14170d})
         {Assert.True(NavMesh.Locate(1,x,2095,z,out var point));Assert.Equal(2000,point.floorY);}
         Assert.Equal(2000,2040-40); // independently measured MGA minY=-40, identity root matrices
-        Assert.True(NavMesh.Project(1,24960,2095,14100,out var p,reachableFrom:new[]{25579.31146596289,2095d,13959.481277120463}));
-        Assert.Equal((24960d,2095d,14100d),(p.x,p.y,p.z));
+        Assert.True(NavMesh.Project(1,28060,2095,14100,out var p,reachableFrom:new[]{28649.657413095472,2095d,14267.324988390537}));
+        Assert.Equal((28060d,2095d,14100d),(p.x,p.y,p.z));
     }
     [Fact] public void SourceViewMustBeCreatedAndNotMarkedForDeletion()
     {
