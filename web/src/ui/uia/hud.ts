@@ -41,6 +41,7 @@ import { CHAT_CHANNEL_COLORS } from './chat-colors';
 import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
 import { fontSize as chatFontSize } from '../parity/chat-options';
 import * as OM from '../parity/options-menu'; // [parity] PARITY-GAPS #18
+import { StatusFxController } from '../parity/status-fx'; // [parity] PARITY-GAPS #21
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
@@ -95,6 +96,8 @@ export interface HudLayouts {
   timings: Record<string, number>;
   /** Cached for the install (loadHudLayouts): closing a HUD keeps the art. */
   shared?: boolean;
+  /** Install store, for lazy-loading UI CUIFX assets (fx_packed.fxb) when Status opens. */
+  store?: AssetStore;
 }
 
 /**
@@ -157,7 +160,7 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const fonts = await UiFonts.load(store, art);
   if (!fonts) errors.push('bitmap fonts unavailable (system font used)');
   return {
-    layouts, extra, errors, art, fonts, colors, strings,
+    layouts, extra, errors, art, fonts, colors, strings, store,
     timings: { layouts: Math.round(tLayouts), art: Math.round(tArt), fonts: Math.round(performance.now() - t1 - tArt), total: Math.round(performance.now() - t0), cacheHits: art.cacheHits, cacheMisses: art.cacheMisses },
   };
 }
@@ -450,7 +453,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     prefs.resetWindows();
   }
 
-  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; present(p); if (v) { screen.append(p.view.el); placeOne(p); } };
+  let statusFx: StatusFxController | undefined;
+  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; present(p); if (id === 'statusBase') statusFx?.setVisible(v); if (v) { screen.append(p.view.el); placeOne(p); } };
   const isVisible = (id: string) => placed.get(id)?.visible ?? false;
 
   /** A button drawn with the client's 104×25 button art (_v2_buttons [2,2] normal, [2,29] hover, [2,56] pressed). */
@@ -1330,6 +1334,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   const stCommon = mount('statusCommon', ['CUIWindow-frame'], false);
   const stBase = mount('statusBase', ['Status_MainWnd'], false, 'statusBase', false);
+  if (stBase && L.store) { statusFx = new StatusFxController(stBase, L.store); cleanups.push(() => statusFx?.dispose()); }
   // Status_Base is a page the client draws inside Status_Common: it follows the frame wherever that goes.
   if (stCommon && stBase) { const a = placed.get('statusCommon')!, b = placed.get('statusBase')!; b.follow = { id: 'statusCommon', dx: b.view.box.x - a.view.box.x, dy: b.view.box.y - a.view.box.y }; placeOne(a); }
   closeOn(stCommon, ['CUIButton-close'], 'character');
@@ -1534,7 +1539,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   renderAll();
   screen.style.visibility = '';
-  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, optionsMenu, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs };
+  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, optionsMenu, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs, statusFx };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
   return {

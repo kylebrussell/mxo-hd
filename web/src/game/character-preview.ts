@@ -21,6 +21,14 @@ import { mul4, perspectiveReversedLH, viewLH, type Camera } from '../render/math
 
 /** The layout widgets the original draws the character in. */
 export const PREVIEW_WIDGETS = ['StatusBase_CharacterRenderPlaceholder', 'Inventory_PaperDoll_Background'] as const;
+export const STATUS_PREVIEW_WIDGET = 'StatusBase_CharacterRenderPlaceholder';
+/**
+ * Status_Base.uia character render (`client.dll 0x620f234c..0x620f23b9`, `0x620f16c0`, `0x620f18b0`): starts turned
+ * in side profile (`yaw = pi/2`, `0x3fc90fdb`) and slowly spins (`RSI_Idle_Spin`). Here the character stands facing
+ * the camera for Portrait and Inventory, while Status orbits its camera around the full-body centre.
+ */
+export const STATUS_INITIAL_SPIN = Math.PI / 2;
+export const STATUS_SPIN_SPEED = 0.45;
 
 /**
  * The player window's portrait (Player.uia `Player_Image_Portrait`, 37 x 36, no image of its own). client.dll draws
@@ -81,6 +89,17 @@ export function frameModel(min: readonly number[], max: readonly number[], aspec
   return { pos: [0, h / 2, -d], yaw: 0, pitch: 0 };
 }
 
+/**
+ * Full-body camera for StatusBase_CharacterRenderPlaceholder: same distance and centre height as `frameModel`,
+ * orbiting by `spin` radians around `(0, h/2, 0)` so the character turns smoothly like stock `RSI_Idle_Spin`
+ * (`client.dll 0x620f234c`, initial `yaw = pi/2`) without disturbing Portrait or Inventory. Pure, for tests.
+ */
+export function statusCamera(min: readonly number[], max: readonly number[], aspect: number, spin = STATUS_INITIAL_SPIN, fovY = 0.5, margin = 1.08): Camera {
+  const base = frameModel(min, max, aspect, fovY, margin);
+  const d = -base.pos[2];
+  return { pos: [Math.sin(spin) * d, base.pos[1], -Math.cos(spin) * d], yaw: -spin, pitch: 0 };
+}
+
 export class CharacterPreview {
   readonly stats = { frames: 0, canvases: 0, model: null as string | null, rendering: false, lastMs: 0, released: 0 };
   private renderer: CharacterRenderer;
@@ -92,9 +111,10 @@ export class CharacterPreview {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private last = 0;
   private hiddenSince = 0;
+  private statusSpin = STATUS_INITIAL_SPIN;
   private disposed = false;
-  /** A pending read of one pixel of the portrait's canvas (for checks: samplePortrait). */
-  private probe: { x: number; y: number; resolve: (v: number[] | null) => void } | null = null;
+  /** A pending read of one pixel of a preview canvas (for checks: samplePortrait / sampleTarget). */
+  private probe: { widget: string; x: number; y: number; resolve: (v: number[] | null) => void } | null = null;
 
   constructor(readonly device: GPUDevice, private o: PreviewOptions) {
     this.format = navigator.gpu.getPreferredCanvasFormat();
@@ -184,9 +204,11 @@ export class CharacterPreview {
       this.stats.model = model?.name ?? null;
     }
     this.renderer.update(dt);
+    if (widgets.some((w) => w.dataset.name === STATUS_PREVIEW_WIDGET)) {
+      this.statusSpin = (this.statusSpin + dt * STATUS_SPIN_SPEED) % (Math.PI * 2);
+    }
     const t0 = performance.now();
     const max = this.o.maxSide ?? 256;
-    const enc = this.device.createCommandEncoder();
     for (const w of widgets) {
       const t = this.target(w);
       const r = w.getBoundingClientRect();
@@ -199,6 +221,11 @@ export class CharacterPreview {
         t.depth = this.device.createTexture({ size: [cw, ch], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT });
       }
       const portrait = w.dataset.name === PORTRAIT_WIDGET;
+      const isStatus = w.dataset.name === STATUS_PREVIEW_WIDGET;
+      // Submit each widget in its own command buffer: CharacterRenderer.draw() writes a single shared frame uniform
+      // buffer via queue.writeBuffer, so batching multiple passes into one submit caused the last widget (the portrait)
+      // to overwrite the camera matrix of StatusBase_CharacterRenderPlaceholder and Inventory_PaperDoll_Background.
+      const enc = this.device.createCommandEncoder();
       const pass = enc.beginRenderPass({
         colorAttachments: [{ view: t.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: portrait ? PORTRAIT_CLEAR : [0, 0, 0, 0] }],
         depthStencilAttachment: { view: t.depth.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
@@ -206,25 +233,32 @@ export class CharacterPreview {
       if (this.model && this.character) {
         let aspect = cw / ch;
         if (portrait) { const v = portraitViewport(cw, ch); pass.setViewport(v.x, v.y, v.w, v.h, 0, 1); aspect = v.w / v.h; }
-        const cam = portrait ? portraitCamera() : frameModel(this.model.min, this.model.max, aspect);
+        const cam = portrait ? portraitCamera()
+          : isStatus ? statusCamera(this.model.min, this.model.max, aspect, this.statusSpin)
+            : frameModel(this.model.min, this.model.max, aspect);
         this.renderer.draw(pass, mul4(perspectiveReversedLH(portrait ? PORTRAIT_FOV : 0.5, aspect, 5), viewLH(cam)), cam.pos);
       }
       pass.end();
-      if (portrait && this.probe) this.readPixel(enc, t, this.probe), this.probe = null;
+      if (this.probe && w.dataset.name === this.probe.widget) this.readPixel(enc, t, this.probe), this.probe = null;
+      this.device.queue.submit([enc.finish()]);
       t.frames++;
     }
-    this.device.queue.submit([enc.finish()]);
     this.stats.frames++; this.stats.rendering = true; this.stats.canvases = this.targets.size;
     this.stats.lastMs = +(performance.now() - t0).toFixed(2);
   }
 
-  /** For checks: the RGBA of one pixel of the portrait as the next frame draws it (null if it is not drawn). */
-  samplePortrait(x = 0, y = 0, ms = 3000): Promise<number[] | null> {
+  /** For checks: the RGBA of one pixel of the named preview widget as the next frame draws it (null if not drawn). */
+  sampleTarget(widget: string, x = 0, y = 0, ms = 3000): Promise<number[] | null> {
     return new Promise((resolve) => {
       const timer = setTimeout(() => { if (this.probe?.resolve === done) this.probe = null; resolve(null); }, ms);
       const done = (v: number[] | null) => { clearTimeout(timer); resolve(v); };
-      this.probe = { x, y, resolve: done };
+      this.probe = { widget, x, y, resolve: done };
     });
+  }
+
+  /** For checks: the RGBA of one pixel of the portrait as the next frame draws it (null if it is not drawn). */
+  samplePortrait(x = 0, y = 0, ms = 3000): Promise<number[] | null> {
+    return this.sampleTarget(PORTRAIT_WIDGET, x, y, ms);
   }
   private readPixel(enc: GPUCommandEncoder, t: Target, p: { x: number; y: number; resolve: (v: number[] | null) => void }) {
     const buf = this.device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
