@@ -23,6 +23,9 @@ namespace hds
         public const UInt32 InfectsTarget = 0xc600001a;     // "%2s's %1z infects you!"
         public const UInt32 DamageCaster = 0x7c0000fa;      // ID_CLIENT_ABILITY_TAKE_DAMAGE_CASTER "Your %1z does %4I damage to %3s."
         public const UInt32 DamageTarget = 0x7c0000f9;      // ID_CLIENT_ABILITY_TAKE_DAMAGE_TARGET "%2s's %1z does %4I damage to you."
+        public const UInt32 HealSelf = 0x7c00000c;          // "Your %1z has restored %4I health to yourself."
+        public const UInt32 HealCaster = 0x7c00001c;        // "You restore %4I health to %3s!"
+        public const UInt32 HealTarget = 0x7c00001d;        // "%2s restores you for %4I health!"
         public const UInt32 StunCaster = 0xc400001a;        // "Your %1z stuns %3s!"
         public const UInt32 StunTarget = 0xc400001b;        // "%2s's %1z stuns you!"
         public const UInt32 ImmunityCaster = 0xc60020c7;    // "%3s will be immune to stun and pacify for %4I seconds."
@@ -114,6 +117,42 @@ namespace hds
         {
             return Build(toCaster ? DamageCaster : DamageTarget, toCaster, ByGameObject, AbilityGameObject(ability),
                 TypeGameObject, caster, target, done, resisted);
+        }
+
+        /// <summary>
+        /// A heal line (type 07): self (0x7c00000c), caster on another (0x7c00001c), or target from another (0x7c00001d),
+        /// with [amount, 0], matching retail Repair RSI / Patcher / Group Repairs / Restore Group / Mobius Code captures.
+        /// </summary>
+        public static byte[] Heal(UInt32 stringId, bool toCaster, UInt16 ability, string caster, string target, int amount)
+        {
+            return Build(stringId, toCaster, ByGameObject, AbilityGameObject(AbilityCatalog.Canonical(ability)),
+                TypeGameObject, caster, target, amount, 0);
+        }
+
+        /// <summary>
+        /// Sends the stock heal combat-log lines for a player heal or HOT tick. Self-heals send 0x7c00000c only;
+        /// heals on another player send 0x7c00001c to the caster (and flush) and 0x7c00001d to the target (caller flushes target).
+        /// </summary>
+        public static void TellHeal(WorldClient caster, WorldClient target, UInt16 ability, int amount, string casterName = null)
+        {
+            if (amount <= 0 || target == null) return;
+            string targetName = TimedEffects.PlayerName(target);
+            bool self = ReferenceEquals(caster, target) ||
+                (caster == null && (string.IsNullOrEmpty(casterName) || casterName == targetName));
+            if (self)
+            {
+                if (target.messageQueue != null)
+                    target.messageQueue.addRpcMessage(Heal(HealSelf, true, ability, targetName, targetName, amount));
+                return;
+            }
+            string from = !string.IsNullOrEmpty(casterName) ? casterName : (caster != null ? TimedEffects.PlayerName(caster) : "");
+            if (caster?.messageQueue != null)
+            {
+                caster.messageQueue.addRpcMessage(Heal(HealCaster, true, ability, from, targetName, amount));
+                caster.FlushQueue();
+            }
+            if (target.messageQueue != null)
+                target.messageQueue.addRpcMessage(Heal(HealTarget, false, ability, from, targetName, amount));
         }
 
         /// <summary>"You are no longer %4z." (a state ending on the player, no caster name, ability 0).</summary>
