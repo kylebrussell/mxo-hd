@@ -8,6 +8,18 @@ The exact constructor, printer, adapter, 36-entry message table and special-form
 
 Reason 6 means current tactic. Its existing aggregate callers retain the explicit legacy alias, so unresolved busy/control/item/target feedback remains imperfect. No generic replacement is invented. Reason 7 means not loaded, but remains codec/display-only: current style/search predicates do not prove owned-but-unloaded and may include loaded level 0. Wrong-style reason 13 stays unchanged. Missing-state masks, tool-category distinctions and other target reasons are not newly inferred from English strings.
 
+## Full upgrade buffer
+
+No `80 ba` reason means a full buffer. Reason 6, the legacy alias these refusals used, reads "You cannot activate %o while using this tactic." The string table has three lines for it. No shipped script or client.dll code references them, so they are the native server's lines, in the scripts' `81 67` layout (%2s caster, %3s target):
+
+| Who | String | Text |
+| --- | --- | --- |
+| Self-cast | `0x7a00027d` ID_BUFFER_OVERFLOW_TARGET_IS_CASTER | Your buffer is full and cannot accept any more programs. |
+| Caster, on someone else | `0x5e00008c` ID_BUFFER_OVERFLOW | %3s's buffer is full and cannot accept any more programs. |
+| Recipient | `0x7a00027a` ID_BUFFER_OVERFLOW_TARGET | Your buffer is full and cannot accept %2s's program. |
+
+Admission (`AbilityHandler`) and the stealth states send these lines with a silent reason-10 record, before any cost, cast or reuse timer. A group member whose buffer fills while the cast is running gets the same lines when it lands (`AbilitySupport.Land`). No retail capture shows a full buffer, so the timing and the silent record are server choices. NativeQa `ability-buffer-full` (CSR at level 2, buffer 8; Consistent Technique needs 12) shows the self line.
+
 ## Native display check (Claude only)
 
 Use discovered mode `ability-refusal-feedback`. It reuses the proven ordinary Repair RSI prerequisite loadout 2, 17, 45, 1006 and 77, its folder closure, consistent level 50/EXP and initial health 100/1000. No GM or random override is enabled.

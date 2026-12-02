@@ -38,6 +38,25 @@ namespace hds
             // Recompute on every query, which also implements BufferOverflowEvent after buff changes.
             return Math.Min(amount,Math.Max(0,Maximum(client)-Used(client)));
         }
+        /// <summary>
+        /// The stock lines for a program the recipient's full buffer refuses: on yourself "Your buffer is full and cannot
+        /// accept any more programs."; from someone else, the caster reads "%3s's buffer is full ..." and the recipient
+        /// "Your buffer is full and cannot accept %2s's program." The caller flushes the caster.
+        /// </summary>
+        public static void TellFull(WorldClient caster, WorldClient recipient, ushort id)
+        {
+            if (caster?.messageQueue == null || recipient?.messageQueue == null) return;
+            string casterName = TimedEffects.PlayerName(caster), recipientName = TimedEffects.PlayerName(recipient);
+            if (ReferenceEquals(caster, recipient))
+            {
+                caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(AbilityMessages.BufferFullSelf, true, id, casterName, casterName));
+                return;
+            }
+            caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(AbilityMessages.BufferFullCaster, true, id, casterName, recipientName));
+            recipient.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(AbilityMessages.BufferFullTarget, false, id, casterName, recipientName));
+            recipient.FlushQueue();
+        }
+
         public static bool CanApply(WorldClient client, ushort id, AbilityBuffs.Buff definition=null)
         {
             int cost=Size(id); if(cost==0) return true;

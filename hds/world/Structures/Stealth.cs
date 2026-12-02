@@ -268,6 +268,9 @@ namespace hds
         // ---- using the abilities ----
 
         /// <summary>Why the ability can't be used now (the script's _Test), or null.</summary>
+        /// <summary>Refusal's full-buffer result: the handler answers it with the stock buffer line, not server text.</summary>
+        internal static readonly string BufferFullRefusal = "Your upgrade buffer is full.";
+
         public static string Refusal(WorldClient client, UInt16 id, UInt16 targetView, out uint reason)
         {
             reason = AbilityRefusals.LegacyAmbiguous;
@@ -371,7 +374,11 @@ namespace hds
                     return "You cannot start Improved Sneak while in combat.";
                 }
             }
-            if (!AbilityBuffBuffer.CanApply(client,id)) return "Your upgrade buffer is full.";
+            if (!AbilityBuffBuffer.CanApply(client,id))
+            {
+                reason = AbilityRefusals.NoClientMessage;
+                return BufferFullRefusal;
+            }
             if (id == VanishAbility) return null; // "Vanish Prox Override": no enemy test
             if (!Defs.TryGetValue(id, out Def def)) return null;
             if (def.Kind == Kind.Sneak && EnemyWatching(client, id == ConcealmentGrantAbility ? ConcealmentWatchingRange(client) :
