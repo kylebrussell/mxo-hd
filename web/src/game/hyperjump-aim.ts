@@ -19,7 +19,10 @@ import {
   HYPER_AIMED_PEAK, HYPER_JUMP_COST, HYPER_MAX_HEIGHT, HYPER_RANGE,
   arcPosition, type JumpRecord, type NavPoint, type V3,
 } from '../input/movement';
-import { NavWorld, POSITION_ABOVE_FLOOR, floorAt, outside, type NavPolygon } from '../world/nav';
+import {
+  NAV_POLY_STRIDE, NavWorld, POSITION_ABOVE_FLOOR, floorAt, materializePackedPolygon, outside, outsidePacked,
+  type NavPolygon, type PackedNavRegions,
+} from '../world/nav';
 
 /** Stock `stringtable_client` refusal ids (`client.dll 0x6221f41a..0x622204a1`). */
 export const STR_HJ_INSIDE = 0x3a0000ed;
@@ -121,7 +124,7 @@ export function raycastJumpTarget(
   const maxRayDist = opts.maxRayDist ?? maxDist + 16000;
 
   let bestT = maxRayDist;
-  let bestHit: { sectorIdx: number; region: number; serverRegion: number; polygon: number; indoor: boolean; floor: V3; poly: NavPolygon } | null = null;
+  let bestHit: { sectorIdx: number; region: number; serverRegion: number; polygon: number; indoor: boolean; floor: V3; poly?: NavPolygon; packed?: PackedNavRegions; pi?: number } | null = null;
 
   for (const sector of nav.sectors) {
     const info = sector.info;
@@ -129,6 +132,42 @@ export function raycastJumpTarget(
       continue;
     }
     const ox = origin[0] - sector.originX, oy = origin[1], oz = origin[2] - sector.originZ;
+    const packed = sector.nav.packed;
+    if (packed) {
+      const { counts, polyStart, poly } = packed;
+      for (let g = 0; g < counts.length; g++) {
+        const base = polyStart[g], count = counts[g];
+        const indoor = g >= sector.outdoorRegions;
+        for (let k = 0; k < count; k++) {
+          const pi = base + k;
+          const o = pi * NAV_POLY_STRIDE;
+          const b = poly[o + 1];
+          if (Math.abs(b) < 1e-6) continue;
+          const a = poly[o], c = poly[o + 2], d = poly[o + 3];
+          const denom = a * dir[0] + b * dir[1] + c * dir[2];
+          if (Math.abs(denom) < 1e-6) continue;
+          const t = -(a * ox + b * oy + c * oz + d) / denom;
+          if (t <= MIN_RAY_T || t >= bestT) continue;
+          const lx = ox + dir[0] * t;
+          const lz = oz + dir[2] * t;
+          if (lx < poly[o + 4] - EDGE_SLACK || lx > poly[o + 6] + EDGE_SLACK || lz < poly[o + 5] - EDGE_SLACK || lz > poly[o + 7] + EDGE_SLACK) continue;
+          if (outsidePacked(packed, pi, lx, lz) > EDGE_SLACK) continue;
+          const y = -(a * lx + c * lz + d) / b;
+          bestT = t;
+          bestHit = {
+            sectorIdx: info.index,
+            region: g,
+            serverRegion: indoor ? g + sector.serverShift : g,
+            polygon: k,
+            indoor,
+            floor: [lx + sector.originX, y, lz + sector.originZ],
+            packed,
+            pi,
+          };
+        }
+      }
+      continue;
+    }
     const regions = sector.nav.regions;
     for (let g = 0; g < regions.length; g++) {
       const polys = regions[g];
@@ -160,15 +199,16 @@ export function raycastJumpTarget(
   }
 
   if (!bestHit) return { valid: false, reason: 'none', peak };
+  const hitPoly = bestHit.poly ?? materializePackedPolygon(bestHit.packed!, bestHit.pi!);
   const dest: V3 = [bestHit.floor[0], bestHit.floor[1] + POSITION_ABOVE_FLOOR, bestHit.floor[2]];
   const horizDist = Math.hypot(dest[0] - fromFeet[0], dest[2] - fromFeet[2]);
   const dy = dest[1] - fromFeet[1];
   const navPt: NavPoint = { sector: bestHit.sectorIdx, region: bestHit.serverRegion, polygon: bestHit.polygon };
 
-  if (bestHit.indoor) return { valid: false, reason: 'indoor', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: bestHit.poly };
-  if (horizDist > maxDist) return { valid: false, reason: 'range', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: bestHit.poly };
-  if (Math.abs(dy) > maxHeight) return { valid: false, reason: 'height', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: bestHit.poly };
-  return { valid: true, floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: bestHit.poly };
+  if (bestHit.indoor) return { valid: false, reason: 'indoor', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: hitPoly };
+  if (horizDist > maxDist) return { valid: false, reason: 'range', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: hitPoly };
+  if (Math.abs(dy) > maxHeight) return { valid: false, reason: 'height', floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: hitPoly };
+  return { valid: true, floor: bestHit.floor, dest, nav: navPt, horizDist, dy, peak, poly: hitPoly };
 }
 
 export interface HyperJumpAimHost {
