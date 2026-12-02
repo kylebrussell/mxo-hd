@@ -29,6 +29,12 @@ public static partial class Scenarios
     public static readonly IReadOnlyList<Scenario> All = new[]
     {
         new Scenario("mission-list-refusals", MissionListRefusalsScenario, StillNpcs),
+        new Scenario("ability-hostile-lines", AbilityHostileLines, new Dictionary<string, string>(StillNpcs)
+        {
+            ["MXO_DEV_COMMANDS"] = "1", ["MXO_PVP_SERVER"] = "1", ["MXO_PVP_MAX_SAFE_LEVEL"] = "15",
+            ["MXO_FREECAST_VIRAL_QA"] = "1",
+            ["MXO_FREECAST_VIRAL_QA_ATTACK15"] = "32766", ["MXO_FREECAST_VIRAL_QA_DEFENSE15"] = "0"
+        }),
         new Scenario(AccountSignupScenario,AccountSignup,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(4)),
         new Scenario(NativeBoundFurnitureFixture.Name,NativeBoundFurniture,new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("native-furniture-admission-timing",NativeFurnitureAdmissionTiming,new Dictionary<string,string>(StillNpcs){["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),

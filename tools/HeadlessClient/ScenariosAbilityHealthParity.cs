@@ -196,4 +196,103 @@ public static partial class Scenarios
         request[6] = target.SpawnId;
         return request;
     }
+
+    private static async Task<RpcRecord> WaitFor8167SinceAsync(HeadlessPlayer player, int since, uint stringId,
+        byte flag, ushort ability, int expectedValue, string description)
+    {
+        RpcRecord? match = null;
+        await player.WaitUntilAsync(() =>
+        {
+            match = player.World.RpcSnapshot().Skip(since).FirstOrDefault(r =>
+            {
+                if (r.Bytes.Length < 25 || r.Bytes[0] != 0x81 || r.Bytes[1] != 0x67) return false;
+                if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) != stringId) return false;
+                if (r.Bytes[10] != flag) return false;
+                if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(11)) != ability) return false;
+                if (r.Bytes[22] != 0x08) return false;
+                ushort valOff = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(19));
+                if (valOff + 10 > r.Bytes.Length) return false;
+                if (BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(valOff)) != 2) return false;
+                return BinaryPrimitives.ReadInt32LittleEndian(r.Bytes.AsSpan(valOff + 2)) == expectedValue &&
+                       BinaryPrimitives.ReadInt32LittleEndian(r.Bytes.AsSpan(valOff + 6)) == 0;
+            });
+            return match != null;
+        }, description, TimeSpan.FromSeconds(15));
+        return match!;
+    }
+
+    private static async Task AbilityHostileLines(ScenarioContext context)
+    {
+        var closure = new HashSet<ushort> { 2, 17 };
+        foreach (ushort target in new ushort[] { 1006, 86, 66, 1112, 141 })
+        {
+            closure.Add(target);
+            foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(target).Keys)
+                closure.Add(req);
+        }
+        var loaded = closure.Order().Select(id => (id, (ushort)50)).ToArray();
+
+        static byte[] CastAt(ushort ability, ViewCreation target)
+        {
+            byte[] req = WireFormat.FromHex(
+                "80 b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 6b 00 00 00 00 00");
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(2), ability);
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(4), target.ViewId);
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(6), target.SpawnId);
+            return req;
+        }
+
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("DebuffCaster")
+            {
+                X = 17000, Y = 495, Z = 6400, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1, OwnedLoadedAbilities = loaded
+            },
+            new CharacterSeed("DebuffVictim")
+            {
+                X = 17200, Y = 495, Z = 6400, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 2, OwnedLoadedAbilities = loaded
+            });
+        var caster = players[0];
+        var victim = players[1];
+        var victimView = await caster.WaitForViewNamedAsync(victim.Handle);
+
+        foreach (var p in players)
+        {
+            p.SendChat("?pvpflag on");
+            await p.WaitForViewUpdateAsync(2, OwnPvpFlagOn);
+        }
+
+        // 1) Slow 1.0 (86): Hacker Style -> 0x7c000196 caster / 0x7c000198 target with [-50, 0]
+        caster.SendRpc("80 b9 ee 03 00 00");
+        await caster.WaitForRpcAsync(ModPattern(1006, 342));
+        int casterAt = caster.World.RpcSnapshot().Count;
+        int victimAt = victim.World.RpcSnapshot().Count;
+        caster.SendRpc(CastAt(86, victimView));
+        await WaitFor8167SinceAsync(caster, casterAt, 0x7c000196, 1, 86, -50, "Slow 1.0 caster line [-50, 0]");
+        await WaitFor8167SinceAsync(victim, victimAt, 0x7c000198, 0, 86, -50, "Slow 1.0 target line [-50, 0]");
+
+        // 2) Overload 1.0 (66): 0xc6000013 caster / 0xc6000014 target with [-10, 0]
+        casterAt = caster.World.RpcSnapshot().Count;
+        victimAt = victim.World.RpcSnapshot().Count;
+        caster.SendRpc(CastAt(66, victimView));
+        await WaitFor8167SinceAsync(caster, casterAt, 0xc6000013, 1, 66, -10, "Overload 1.0 caster line [-10, 0]");
+        await WaitFor8167SinceAsync(victim, victimAt, 0xc6000014, 0, 66, -10, "Overload 1.0 target line [-10, 0]");
+
+        // 3) Neuro-Dart (141, TempMods.Retail): Spy Style -> 0x7a00003a caster / 0x7a000039 target with [-57, 0]
+        caster.SendRpc("80 b9 58 04 00 00");
+        await caster.WaitForRpcAsync(ModPattern(1112, 522));
+        casterAt = caster.World.RpcSnapshot().Count;
+        victimAt = victim.World.RpcSnapshot().Count;
+        caster.SendRpc(CastAt(141, victimView));
+        await WaitFor8167SinceAsync(caster, casterAt, 0x7a00003a, 1, 141, -57, "Neuro-Dart caster line [-57, 0]");
+        await WaitFor8167SinceAsync(victim, victimAt, 0x7a000039, 0, 141, -57, "Neuro-Dart target line [-57, 0]");
+
+        Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Hostile lines wire parsing");
+        Console.WriteLine("Slow 1.0 (-50), Overload 1.0 (-10), and Neuro-Dart (-57) paired 81 67 lines verified.");
+    }
 }
