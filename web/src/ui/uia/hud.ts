@@ -30,6 +30,7 @@ import { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import type { LayoutFrame } from '../layout-editor';
 export { snapForPoint, anchorPoint, designPoint } from '../layout-geometry';
 import { expDisplay, expTooltip } from './player-experience';
+import { STATUS_BASE_ATTRIBUTES, statusAttributeDisplay, statusExperienceText } from './status-base';
 import { vitalsText } from './player-vitals';
 import { UiArt, spriteStyle, openUiArtCache, type Rect } from './art';
 import { UiFonts, BitmapText, redrawAllText, FONT_CSS } from './font';
@@ -1437,18 +1438,23 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     stCommon.checked('CUIOption-1', true);
     for (const n of ['CUIOption-2', 'CUIOption-3', 'CUIOption-4', 'CUIButton-0']) stCommon.disabled(n, true);
   }
+  if (stBase) for (const a of STATUS_BASE_ATTRIBUTES) stBase.node(a.widget)?.el.classList.add('uia-tip');
   function renderCharacter() {
     if (!stBase || !isVisible('statusBase')) return;
     const s = state.self, bg = state.margin?.background;
+    const rawStr = (id: number) => L.strings.get(id >>> 0);
     stBase.text('StatusBase_HandleText', s.name || '—');
-    stBase.text('StatusBase_NameText', bg ? `${bg.firstName} ${bg.lastName}` : `${s.first} ${s.last}`.trim());
-    stBase.text('StatusBase_LevelText', String(s.level || ''));
-    stBase.text('StatusBase_ExperienceText', state.exp.toLocaleString());
-    stBase.text('StatusBase_InfoText', state.info.toLocaleString());
-    const attr: Record<string, number> = { Belief: 0x52, Perception: 0x4f, Reason: 0x51, Focus: 0x4e, Vitality: 0x54 };
-    for (const [nm, id] of Object.entries(attr)) {
-      const spent = bg?.spent.get(id);
-      stBase.text(`StatusBase_${nm}Text`, `${state.attributes.get(id) ?? '?'}${spent ? `  (${spent} spent)` : ''}`);
+    stBase.text('StatusBase_NameText', (bg ? `${bg.firstName} ${bg.lastName}` : `${s.first} ${s.last}`).trim());
+    stBase.text('StatusBase_LevelText', s.level ? s.level.toLocaleString('en-US') : '');
+    // ViewStatusBase (client.dll 0x620f1e74): "cur/next" (0x8000003e) or "XP at Maximum" (0x0200014d) at cap.
+    stBase.text('StatusBase_ExperienceText', statusExperienceText(rawStr, state.exp));
+    stBase.text('StatusBase_InfoText', state.info.toLocaleString('en-US'));
+    // ViewStatusBase::SetAttribute (client.dll 0x620f1a90): plain integer total, buff/debuff colour, Base/Bonus tooltip.
+    for (const a of STATUS_BASE_ATTRIBUTES) {
+      const d = statusAttributeDisplay(rawStr, a, state.attributes.get(a.id));
+      stBase.text(a.widget, d.text, d.color);
+      const el = stBase.node(a.widget)?.el;
+      if (el) el.title = d.tooltip;
     }
     // The original draws your 3D character here (src/game/character-preview.ts puts a canvas in this widget); the
     // margin's background details, which have no widget of their own, are its tooltip.
