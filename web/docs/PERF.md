@@ -2895,3 +2895,64 @@ shown exterior bundle in `shownExt` whenever a cascade's memo missed.
   (`aabbClassify` soundness across 500 perspective/ortho boxes and sub-boxes, `groupIntoClusters`/`maxBoxDistanceXZ`
   distance bounds, and end-to-end `World.draw`/`World.drawShadow` draw-call parity including empty-bundle skipping and
   incremental swap-remove on unload).
+
+### Frame round 18 (2026-12-02) — exterior bundle reuse: identical-tier skip + bounded GPU LRU (`&extreuse=0`)
+
+**Where it went.** Even after round 16 cut running interior uploads by 76.5%, the perf route on high still performed
+153–160 exterior uploads (~60.6–64.0 MB) during the running phase (95–103 MB total). Two sources accounted for nearly
+half of them: (1) tier transitions (`0 ↔ 1 ↔ 2`) where a sector's prefabs have no LOD/prop change between tiers,
+producing byte-identical geometry that was still re-uploaded and destroyed, and (2) sectors re-entering range or
+flipping back across a tier boundary after being unloaded and destroyed earlier on the route.
+
+**What changed** (`world/bundle.ts`, `workers/handler.ts`, `world/world.ts`, `play.ts`):
+
+- Added `bundleContentHash(b)` (two-lane 64-bit FNV-1a over geometry words, batches, and styles), computed off the main
+  thread in `handler.ts` (`reply` and `ringRead`) and attached to `BundleStats.hash` (zero main-thread hashing cost,
+  compatible with existing OPFS entries without bumping `CACHE_VERSION`).
+- Added `sameExterior(L, hash, bytes, batchCount)` in `World.upload`: when an incoming exterior tier matches the
+  sector's shown (or staged) bundle in hash, byte size, and batch count, `World` updates `tier`/`variant` in place and
+  skips GPU buffer creation, destruction, and `extVersion` invalidation.
+- Added a bounded recently-unloaded exterior GPU LRU (`extCache`, capped at `EXT_CACHE_MAX_BYTES = 48 MiB` /
+  `256` entries, cleared on `setQuality`, `dispose`, and when disabled): non-fading unloaded/replaced exterior
+  `GpuBundle`s park in `extCache` (retaining their GPU buffers, textures, render bundles, and `GpuCuller` slots) and
+  restore straight into `L.staged` in `planLayer` on re-entry without a worker job, OPFS read, or GPU upload.
+- `World.reuseExteriors = false` (`&extreuse=0`) disables both mechanisms for A/B; `World.exteriorsKept` and
+  `WorldStats.extReuse` report `tierSame`, `cacheHit`, `parked`, `evicted`, `cached`, `cacheBytes`, and `bytesSaved`.
+
+**Measured:**
+
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&extreuse=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU, machine CPU 29.5% vs 28.2%). Median [min–max]:
+
+| | `&extreuse=0` | Exterior reuse + 48 MiB LRU (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running exterior upload (MB) | 64.00 [61.42–65.10] | **34.92** [34.92–36.49] (−45.4%) | **5 / 5** |
+| Running exterior uploads (#) | 158 [154–160] | **91** [91–92] (−42.4%) | **5 / 5** |
+| Total exterior upload (MB) | 103.02 [98.70–114.48] | **65.02** [65.02–66.59] (−36.9%) | **5 / 5** |
+| `streaming` running (ms) | 1.89 [1.64–2.14] | **1.62** [1.49–1.78] (−14.3%) | **5 / 5** |
+| `streaming` standing (ms) | 0.97 [0.91–1.08] | **0.89** [0.88–1.06] | 4 / 5 |
+| `run` CPU p50 (ms) | 10.60 [9.80–11.00] | **9.80** [9.70–10.40] | 3 / 5 |
+| `run` CPU p95 (ms) | 20.50 [19.30–22.30] | **18.50** [17.40–20.50] (−2.0 ms) | 4 / 5 |
+| `run` hitches / min | 123.5 [114.0–156.8] | **102.2** [91.1–140.4] (−17.2%) | 3 / 5 |
+| `run` longest frame (ms) | 133.4 [100.1–141.7] | **116.7** [99.9–124.9] | 3 / 5 |
+| `bufferBytes` at end (MB) | 61.92 [61.92–61.96] | 91.26 [91.26–92.83] (+29.3 MB parked) | — |
+| Reuse breakdown (`tierSame` / `cacheHit`) | — | **35–45** tier-same + **61–63** LRU hits (33.5–40.6 MB saved) | — |
+| machine CPU (mean of the runs) | 29.5% [28.1–31.1] | 28.2% [27.5–29.0] | — |
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&extreuse=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU). Median [min–max]:
+
+| | `&extreuse=0` | Exterior reuse + 48 MiB LRU (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running exterior upload (MB) | 60.60 [59.01–61.03] | **34.92** [34.92–36.49] (−42.4%) | **5 / 5** |
+| Running exterior uploads (#) | 153 [151–156] | **91** [91–92] (−40.5%) | **5 / 5** |
+| Total exterior upload (MB) | 95.49 [90.71–99.84] | **65.02** [65.02–66.59] (−31.9%) | **5 / 5** |
+| `run` frame p99 (ms) | 8.90 [8.80–8.90] | **8.80** [8.50–8.90] | 4 / 5 |
+| `run` longest frame (ms) | 16.90 [16.70–16.90] | **16.70** [16.60–16.90] | 3 / 5 |
+| `run` hitches / min | 0.0 [0.0–0.0] | **0.0** [0.0–0.0] | — |
+| machine CPU (mean of the runs) | 30.6% [26.6–35.5] | 33.5% [29.5–35.8] | — |
+
+- **What a player sees:** identical exterior geometry with ~45% fewer running exterior uploads and ~17% fewer running
+  hitches on the laptop model. Tests: `tests/exterior-reuse.test.ts` (`bundleContentHash` cross-tier invariance and
+  vertex/texture/style sensitivity, `sameExterior` matching rules, and end-to-end `World` tier-flip skip, LRU park and
+  zero-worker re-entry hit, and `dispose` cleanup).
