@@ -40,6 +40,7 @@ import { MAP_COORDS_FALLBACK, MAP_COORDS_STRING, mapCoordsLabel, mapLocationLabe
 import { CHAT_CHANNEL_COLORS } from './chat-colors';
 import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
 import { fontSize as chatFontSize } from '../parity/chat-options';
+import * as OM from '../parity/options-menu'; // [parity] PARITY-GAPS #18
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
@@ -77,6 +78,8 @@ export const HUD_LAYOUTS = {
   compass: { rid: 0x02000071, file: 'Compass', root: 'Compass_ButtonHide', required: false },
   tabs: { rid: 0x280000b2, file: 'Tabs', root: 'Tab_Parent', required: false },
   lag: { rid: 0x28001238, file: 'LagMeter', root: 'CUIWindow-0', required: false },
+  // [parity] PARITY-GAPS #18: Options tab popup menu (client.dll 0x620fec00); preloaded here so PopupMenu.uia art is always ready
+  optionsMenu: { rid: 0x020000a1, file: 'PopupMenu', root: 'Popup_Frame', required: false },
 } as const;
 export type HudLayoutKey = keyof typeof HUD_LAYOUTS;
 
@@ -319,7 +322,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     p.view.el.style.transform = `translate(${p.at.x}px, ${p.at.y}px) scale(${k})`;
     for (const q of placed.values()) if (q.follow?.id === p.key) placeOne(q);
   }
-  const placeAll = () => { for (const p of placed.values()) if (!p.follow) placeOne(p); };
+  let placeOptMenu: (() => void) | undefined;
+  const placeAll = () => { for (const p of placed.values()) if (!p.follow) placeOne(p); placeOptMenu?.(); };
   cleanups.push(onUiScaleChange(() => { placeAll(); redrawAllText(); }));
 
   function present(p: Placed) {
@@ -1122,8 +1126,85 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
   }
   const tabs = mount('tabs', ['Tab_Parent'], true, 'tabs', false);
-  tabs?.onClick('Tab_Button_Options', () => toggleOptions());
-  if (tabs) tabs.node('Tab_Button_Options')!.el.title = 'Options (O)';
+  // [parity] PARITY-GAPS #18: Tabs.uia Tab_Button_Options (TOpt, 0x620ff233) opens PopupMenu.uia (0x620fec00) above
+  // and right-aligned with the button (0x620fee08..2d); a second click toggles it closed (0x620fec39). Hotkey O still
+  // toggles the Options window directly (0x620fec18 -> 0x620fee49).
+  const optMenu = mount('optionsMenu', ['Popup_Frame'], false, 'optionsMenu', false);
+  if (optMenu) {
+    frames.delete('optionsMenu'); // transient popup menu, not a persistent HUD layout frame
+    optMenu.show('Popup_Icon_More', false);
+  }
+  placeOptMenu = () => {
+    if (!optMenu || !isVisible('optionsMenu')) return;
+    const p = placed.get('optionsMenu'), tp = placed.get('tabs'), btn = tabs?.node('Tab_Button_Options');
+    if (!p || !tp || !btn) return;
+    const tk = scaleOf(tp);
+    const btnRect = { x: tp.at.x + (btn.cur.x - tp.view.box.x) * tk, y: tp.at.y + (btn.cur.y - tp.view.box.y) * tk, w: btn.cur.w * tk, h: btn.cur.h * tk };
+    const pos = OM.placeOptionsMenu(btnRect, { w: optMenu.box.w, h: optMenu.box.h }, scr());
+    p.at = pos;
+    optMenu.el.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+  };
+  function closeOptionsMenu() { if (optMenu && isVisible('optionsMenu')) setVisible('optionsMenu', false); }
+  function openOptionsMenu() {
+    if (!optMenu) { toggleOptions(); return; }
+    const items = OM.optionsMenuItems({ canSupport: !!game.openSupport, canJackout: !!game.jackOut });
+    const hFrame = OM.optionsMenuFrameHeight(items.length);
+    if (optMenu.box.h !== hFrame || optMenu.box.w !== OM.OPTIONS_MENU_FRAME_WIDTH) {
+      optMenu.resize('Popup_Frame', OM.OPTIONS_MENU_FRAME_WIDTH, hFrame);
+      optMenu.box.w = OM.OPTIONS_MENU_FRAME_WIDTH;
+      optMenu.box.h = hFrame;
+      optMenu.el.style.width = OM.OPTIONS_MENU_FRAME_WIDTH + 'px';
+      optMenu.el.style.height = hFrame + 'px';
+    }
+    const list = optMenu.content('Popup_List', 'uia-list uia-optmenu-list')!;
+    list.replaceChildren(...items.map((item) => {
+      const label = OM.formatOptionsMenuLabel(data.str(item.str) ?? item.fallback);
+      const col = color(item.enabled ? 'Text_Normal' : 'Text_Disabled');
+      const r = h('div', { class: 'uia-row uia-optmenu-row' + (item.enabled ? '' : ' uia-optmenu-disabled') }, txt(label, col));
+      r.dataset.action = item.action;
+      r.dataset.fourcc = item.fourcc;
+      r.dataset.label = label;
+      r.setAttribute('aria-label', label);
+      if (item.tip) r.title = item.tip;
+      if (!item.enabled) r.setAttribute('aria-disabled', 'true');
+      else r.addEventListener('click', () => {
+        closeOptionsMenu();
+        if (item.action === 'options') toggleOptions();
+        else if (item.action === 'support') game.openSupport?.(false);
+        else if (item.action === 'jackout') game.jackOut?.();
+      });
+      return r;
+    }));
+    setVisible('optionsMenu', true);
+    placeOptMenu?.();
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  function toggleOptionsMenu(open?: boolean) {
+    if (!optMenu) { toggleOptions(open); return; }
+    const want = open ?? !isVisible('optionsMenu');
+    if (want) openOptionsMenu(); else closeOptionsMenu();
+  }
+  const onOptMenuEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && isVisible('optionsMenu')) closeOptionsMenu(); };
+  const onOptMenuOutside = (e: PointerEvent) => {
+    if (!optMenu || !isVisible('optionsMenu')) return;
+    const t = e.target as Node | null;
+    if (t && (optMenu.el.contains(t) || tabs?.node('Tab_Button_Options')?.el.contains(t))) return;
+    closeOptionsMenu();
+  };
+  addEventListener('keydown', onOptMenuEsc, true);
+  addEventListener('pointerdown', onOptMenuOutside, true);
+  cleanups.push(() => { removeEventListener('keydown', onOptMenuEsc, true); removeEventListener('pointerdown', onOptMenuOutside, true); });
+  tabs?.onClick('Tab_Button_Options', () => toggleOptionsMenu());
+  if (tabs) tabs.node('Tab_Button_Options')!.el.title = 'Options Menu';
+  const optionsMenu = {
+    get open() { return isVisible('optionsMenu'); },
+    view: optMenu,
+    toggle: toggleOptionsMenu,
+    close: closeOptionsMenu,
+    items: () => [...(optMenu?.node('Popup_List')?.el.querySelectorAll<HTMLElement>('.uia-optmenu-row') ?? [])].map((r) => ({
+      action: r.dataset.action ?? '', fourcc: r.dataset.fourcc ?? '', text: r.dataset.label ?? r.textContent?.trim() ?? '', enabled: r.getAttribute('aria-disabled') !== 'true',
+    })),
+  };
   const lag = mount('lag', ['CUIWindow-0'], true, 'lag', false);
   function renderLag() {
     if (!lag) return;
@@ -1453,7 +1534,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   renderAll();
   screen.style.visibility = '';
-  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs };
+  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, optionsMenu, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
   return {
@@ -1466,7 +1547,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     focusChat() { if (!isVisible('chat')) minimize(false); input.focus(); },
     barAbility: (i) => barAt(0, i)?.[1].id,
     hotbar: { get pane() { return pane; }, setPane: (n) => { pane = ((Math.floor(n) % PANES) + PANES) % PANES; renderBar(); }, step, cast: castAt },
-    openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag'].includes(p.key)).map((p) => p.key),
+    openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag', 'optionsMenu'].includes(p.key)).map((p) => p.key),
     restoreWindows(ids) {
       for (const id of ids) {
         if (id === 'panel-hud-options') { toggleOptions(true); continue; }
@@ -1537,6 +1618,10 @@ body:has(.mxo-hud-uia) > .mxo-gfx-btn { display: none; }
 .uia-opt-head { margin: 8px 0 3px; border-bottom: 1px solid rgba(64, 255, 64, .25); }
 .uia-opt-row { display: flex; gap: 4px; margin: 6px 0; }
 .uia-opt-gfx .mxo-gfx { font-size: 11px; }
+.uia-optmenu-list { padding: 0; overflow: hidden !important; }
+.uia-optmenu-row { height: 22px; box-sizing: border-box; padding: 0 6px; }
+.uia-optmenu-disabled { cursor: default; opacity: .75; }
+.uia-optmenu-disabled:hover { background: none; }
 `;
 
 export type { Rect };

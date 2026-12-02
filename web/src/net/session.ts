@@ -155,3 +155,13 @@ export function parseElevatorDing(rec: Uint8Array): { region: number; sector: nu
 
 /** 81 18 <single item u8> <ability code u8> <status u32>: an upload at a hardline finished (HardlineBooths). */
 export const isUploadDone = (rec: Uint8Array) => rec.length >= 8 && is(rec, 0x81, 0x18);
+
+/** PlayerPackets.JackoutStartedStringId / JackoutCancelledStringId (2e 07 ... <u32 @13>). */
+export const JACKOUT_STARTED_STRING = 0x2e000023;
+export const JACKOUT_CANCELLED_STRING = 0x2e000025;
+/** 2e 07 (or 2d 07) chat string id: returns the u32 string id at offset 13, or null. */
+export function parseChatStringId(rec: Uint8Array): number | null {
+  return rec.length >= 17 && (rec[0] === 0x2e || rec[0] === 0x2d) && rec[1] === 0x07 ? dv(rec).getUint32(13, true) : null;
+}
+/** 2e 07 with JackoutCancelledStringId (0x2e000025): emergency jack-out was aborted (e.g. player moved). */
+export const isJackoutCancelled = (rec: Uint8Array) => parseChatStringId(rec) === JACKOUT_CANCELLED_STRING;

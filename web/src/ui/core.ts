@@ -34,6 +34,10 @@ export interface HudGame {
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */
   chain?: () => PostChain | undefined;
+  /** [parity] #18 Options popup -> Support (0x620ff001 -> 0x6223ce60(0), CS Assist #17). */
+  openSupport?(bug?: boolean): void;
+  /** [parity] #18 Options popup -> Jackout (0x620feee4 -> 0x6214d180(1), 80 fc 02). */
+  jackOut?(): void;
 }
 
 export type WindowName = 'abilities' | 'inventory' | 'team' | 'missions' | 'map' | 'character';
