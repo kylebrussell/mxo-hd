@@ -69,7 +69,7 @@ Small text parity items, done with the nearest feature PR:
 | Crew and faction | Create, recruit, kick, ranks, first mate, bank | Complete (`Crew.uia`, `Faction.uia`, `FactionMembers/Status/Alignment.uia`, `DepositWithdraw.uia`) | — |
 | Buddy and ignore | Buddy list, ignore, un-ignore | Complete | — |
 | Duels, PvP, `/afk`, `/whereami` | Challenge, answer, surrender; `/pvp`; `/afk`; `/whereami`; `/stuck` | Challenge and `/duel stop`; `/afk`; `/whereami` | Duel answer (#2), `/pvp` and `/stuck` (#3) |
-| Combat, death, reconstruct | Interlock, ranged, abilities, death, reconstruct | Complete (`?e2e=fight`), Respawn button | Stock death window (#9) |
+| Combat, death, reconstruct | Interlock, ranged, abilities, death, reconstruct | Complete (`?e2e=fight`), stock death window (#9), stock `81 67` ability combat-log, `80 ba` refusal, `80 e6`/`80 e7` reward lines & floating ability feedback (`?e2e=combatfeedback`, `?e2e=abilitylog`) | — |
 | Player info | Info panel, background | None | #8 |
 
 ## Server gaps found (for the gameplay lane)
@@ -108,4 +108,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 21 Status Base art | #1572 | merged: `?e2e=statusart` |
 | 14b chat option checks | #1582 | merged: `?e2e=chatoptchecks`, `?e2e=parity&steps=chatoptions` |
 | emote clip coverage (213/213) | #1592 | merged: `?e2e=emoteclips` |
-| Hyper Jump click-aim | open | `?e2e=hyperjumpaim` |
+| Hyper Jump click-aim | #1601 | merged: `?e2e=hyperjumpaim` |
+| `81 67` / `80 ba` / `80 e6` / `80 e7` combat feedback | #1613, #1615 | `?e2e=combatfeedback`, `?e2e=abilitylog` |

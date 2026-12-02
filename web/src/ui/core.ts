@@ -212,18 +212,20 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     state.sys(text, at, channel);
     schedule();
   };
+  let abilityQueue = Promise.resolve();
   const emitAbilityMessage = (at: number, msg: AbilityMessage) => {
     const abId = abilityIdOf(msg);
     const goids = new Set<number>();
     if (abId === null && msg.abilityObject) goids.add(msg.abilityObject >>> 0);
-    // Check if the template (once strings are ready) references any %<n>o object/ability values.
-    void data.ready.then(async () => {
+    // Serialize resolution so rapid multi-packet 81 67 bursts (e.g. refresh + activation, hit + damage) stay in wire order.
+    abilityQueue = abilityQueue.then(async () => {
+      await data.ready;
       if (destroyed) return;
       const tpl = data.str(msg.stringId);
       const abIds = new Set<number>();
       if (abId !== null) abIds.add(abId);
       if (tpl) {
-        for (const m of tpl.matchAll(/%(\d+)o/g)) {
+        for (const m of tpl.matchAll(/%([1-9])[+\-#0 ]*\d*(?:\.\d+)?o/g)) {
           const idx = Number(m[1]) - 4;
           if (idx >= 0 && idx < msg.values.length) {
             const raw = msg.values[idx] >>> 0;
@@ -246,7 +248,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
         objectName: (g) => objNames.get(g >>> 0) ?? `item ${g >>> 0}`,
       });
       if (out) pushFeedback(at, out.channel, out.text);
-    });
+    }).catch(() => {});
   };
   const drainFeedback = () => {
     for (; refusalsShown < state.refusals.length; refusalsShown++) {

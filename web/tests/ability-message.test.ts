@@ -1,6 +1,15 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ABILITY_LINE, RANGED_LINE, parseAbilityMessage, rangedContestNotice, rangedOutcome, viralOutcome } from '../src/net/ability-message';
+import {
+  ABILITY_LINE, ABILITY_STRING, RANGED_LINE, abilityChatChannel, abilityIdFromGoid, abilityIdOf,
+  classifyAbilityMessage, formatAbilityMessage, parseAbilityMessage, rangedContestNotice, rangedOutcome, viralOutcome,
+} from '../src/net/ability-message';
+import { CHAT_CHANNEL_COLORS } from '../src/ui/uia/chat-colors';
+import { CHAT_STREAMS } from '../src/ui/prefs';
+import { chatStream } from '../src/ui/readability-prefs';
 import { pickRangedTarget, retreatPoint } from '../src/ui/items/ranged';
+
+const INSTALL = process.env.MXO_INSTALL ?? 'C:/Users/russe/Developer/mxo-client/MxO';
 
 /** mxo-hd AbilityMessages.Build, byte for byte. */
 function build(stringId: number, toCaster: boolean, ability: number, abilityObject: number, type: number, caster: string, target: string, values: number[]) {
@@ -79,5 +88,77 @@ describe('ranged target choice', () => {
     expect(z).toBeCloseTo(0);
     const [x2, z2] = retreatPoint(me, [126, 95, 0], 650, Math.PI / 2);
     expect(Math.hypot(x2 - 126, z2)).toBeCloseTo(650);
+  });
+});
+
+describe('81 67 client.dll 0x62422050 formatter, 0x621e4b91 ability id, and viewchatsystem 0x62068c74 subtypes', () => {
+  it('parses byte 21 onScreen and enforces client.dll bit-26 guard and 0xfff mask in abilityIdOf / abilityIdFromGoid', () => {
+    const pkt = build(ABILITY_STRING.damageCaster, true, 0x1000, (0x80000000 | (474 << 10)) >>> 0, 0x07, 'A', 'B', [69, 2]);
+    pkt[21] = 1;
+    const m = parseAbilityMessage(pkt)!;
+    expect(m.onScreen).toBe(true);
+    expect(abilityIdOf(m)).toBe(474);
+    expect(abilityIdFromGoid((0x84000000 | (57 << 10)) >>> 0)).toBeNull(); // bit 26 set -> not an ability GOID
+    expect(abilityIdOf({ ...m, ability: 0x1000, abilityObject: (0x84000000 | (57 << 10)) >>> 0 })).toBeNull();
+    expect(abilityIdOf({ ...m, ability: 0x1000, abilityObject: 184 })).toBe(184);
+  });
+
+  it('formats %% escapes, %I GetNumberFormatW thousands grouping, %+i sign flags, hex/float specifiers', () => {
+    const strMap = new Map<number, string>([
+      [0x7c0000f9, "%2s's %1z does %4I damage to you."],
+      [0x99000001, 'Debuff %4i%% (%5+i, 0x%6X, %7.1f) on %3s.'],
+    ]);
+    const resolve = { str: (id: number) => strMap.get(id >>> 0), abilityName: () => 'Logic Barrage 1.0' };
+    const big = parseAbilityMessage(build(0x7c0000f9, false, 0x1000, (0x80000000 | (57 << 10)) >>> 0, 0x07, 'Agent Gray', 'WebRunner', [1234, 0]))!;
+    expect(formatAbilityMessage(big, resolve)?.text).toBe("Agent Gray's Logic Barrage 1.0 does 1,234 damage to you.");
+
+    const spec = parseAbilityMessage(build(0x99000001, true, 57, 0, 0x08, 'WebRunner', 'Target', [-25, 15, 0x2a, 3]))!;
+    expect(formatAbilityMessage(spec, resolve)?.text).toBe('Debuff -25% (+15, 0x2A, 3.0) on Target.');
+  });
+
+  it('maps viewchatsystem.cpp 0x62068c74 wire subtype bytes (including important and loot) to System-pane colormap entries', () => {
+    expect(abilityChatChannel(0)).toBe('system');
+    expect(abilityChatChannel(1)).toBe('important');
+    expect(abilityChatChannel(2)).toBe('important');
+    expect(abilityChatChannel(3)).toBe('important');
+    expect(abilityChatChannel(6)).toBe('combat_got');
+    expect(abilityChatChannel(7)).toBe('combat_hit');
+    expect(abilityChatChannel(8)).toBe('ability');
+    expect(abilityChatChannel(9)).toBe('loot');
+    expect(abilityChatChannel(12)).toBe('system');
+    for (const t of [0, 1, 6, 7, 8, 9]) {
+      const ch = abilityChatChannel(t);
+      expect(CHAT_CHANNEL_COLORS[ch]).toBeTruthy();
+      expect(CHAT_STREAMS.find((s) => s.id === chatStream(ch))?.panel).toBe('system');
+    }
+    const imp = parseAbilityMessage(build(0x7c0000e6, true, 184, 0, 1, 'A', 'A', [15]))!;
+    expect(classifyAbilityMessage(imp)).toBe('important');
+    const loot = parseAbilityMessage(build(0x7c0000e6, true, 184, 0, 9, 'A', 'A', [15]))!;
+    expect(classifyAbilityMessage(loot)).toBe('loot');
+  });
+
+  it.skipIf(!existsSync(INSTALL))('formats real install stringtable_client ability templates with zero leftover % tokens', async () => {
+    const { AssetStore } = await import('../src/assets');
+    const { NodeFS } = await import('../tools/nodefs');
+    const { parseSta, STA } = await import('../src/ui/install/sta');
+    const store = await AssetStore.open(new NodeFS(INSTALL));
+    const st = parseSta(await store.read(STA.client));
+    const resolve = { str: (id: number) => st.get(id >>> 0), abilityName: (id: number) => `Ability${id}` };
+    const cases: [number, number, number[], string][] = [
+      [0x7c0000e6, 184, [15, 0], 'Your movement speed increases by 15 percent!'],
+      [0x7a00014f, 62, [0], 'You have refreshed your already running Ability62 ability.'],
+      [0x7c0000fa, 57, [1234, 0], 'Your Ability57 does 1,234 damage to TargetNpc.'],
+      [0x7c0000f9, 57, [19, 0], "WebRunner's Ability57 does 19 damage to you."],
+      [0x7c00000c, 77, [65, 0], 'Your Ability77 has restored 65 health to yourself.'],
+      [0x240000f1, 57, [100, 0, 50, 0], 'WebRunner hit TargetNpc with a Ability57 attack.'],
+      [0x240000f2, 57, [50, 0, 100, 0], "TargetNpc deflected WebRunner's Ability57 attack."],
+      [0xc6002776, 184, [0], 'Ability184 may not be used while you are affected by the combat state.'],
+    ];
+    for (const [id, abId, values, expected] of cases) {
+      const m = parseAbilityMessage(build(id, true, abId, 0, 0x08, 'WebRunner', 'TargetNpc', values))!;
+      const out = formatAbilityMessage(m, resolve);
+      expect(out?.text, `string 0x${id.toString(16)}`).toBe(expected);
+      expect(out?.text).not.toMatch(/%[0-9a-zA-Z]/);
+    }
   });
 });
