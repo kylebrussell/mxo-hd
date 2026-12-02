@@ -563,13 +563,16 @@ namespace hds
             Output.WriteDebugLog($"[RSI PILL] Applied char={publication.Character} item={goid} slot={slot} remaining={remaining}");
         }
 
+        internal const string CannotEquipRefusal =
+            "That item cannot be equipped there. To use a tool, right-click it and choose Activate Item.";
+
         private static void RefuseEquipment(byte[] request)
         {
             var client = Store.currentClient;
             if (client?.playerData == null) return;
             client.messageQueue.addRpcMessage(ServerPackets.BuildEquipmentRefusal(request));
             new ServerPackets().sendSystemChatMessage(client,
-                "That item cannot be equipped there. To use a tool, right-click it and choose Activate Item.", "SYSTEM");
+                CannotEquipRefusal, "SYSTEM");
             client.FlushQueue();
         }
 
