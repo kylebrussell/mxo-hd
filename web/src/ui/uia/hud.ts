@@ -48,6 +48,7 @@ import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
 import { targetWindowShown } from './target-clear';
 import { forceCombatIcon, freeFireIcon } from './toolbar-tactics';
+import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -759,7 +760,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     .map((row) => Number((row as HTMLElement).dataset.chatIndex)).sort((a, b) => a - b)
     .map((index) => state.chat[index])
     .map(({ line, at }) => chatTimestamp(at, reading.prefs.chat.timestamps) + chatText(line)).join('\n'));
-  chat.node('Chat_Window_Main')!.el.append(tools.el);
+  // PARITY-GAPS #19: the chat tools live in the Options window (./corner-buttons.ts), not over the chat's buttons
   const minimize = (v: boolean) => { setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
   chat.onClick('Chat_Button_Minimize', () => minimize(true));
   chat.onClick('Chat_Text_Button_Chat', () => minimize(true));
@@ -1529,9 +1530,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       line(`HUD scale ${s.toFixed(2)} (Graphics > Resolution > HUD scale; 0 = automatic). Windows keep to the screen edge or corner they belong to.`, '', { color: color('Text_Disabled') }),
       h('div', { class: 'uia-opt-row' },
         h('button', { type: 'button', onclick: () => { toggleOptions(false); root.dispatchEvent(new Event('hud-layout')); } }, 'Edit HUD Layout'),
+        // the web's panels, whose floating launchers would cover the lag meter and this tab (PARITY-GAPS #19)
+        h('button', { type: 'button', 'data-opens': 'readability', onclick: () => { toggleOptions(false); openLauncher('.mxo-readability-launch'); } }, 'Readability'),
+        h('button', { type: 'button', 'data-opens': 'hotbars', onclick: () => { toggleOptions(false); openLauncher('.mxo-hotbar-launch'); } }, 'Hotbars')),
+      h('div', { class: 'uia-opt-row' },
         artButton('Reset windows', () => resetWindows(), 104, 22),
         artButton('Reset interface', () => { prefs.reset(); resetWindows(); if (prefs.prefs.chatSize === undefined) sizeChat(273, 229, false); rebuildChat(); }, 104, 22)),
     );
+    optionsEl.append(head('Chat'), tools.el);
     if (game.settings) {
       const g = h('div', { class: 'uia-opt-gfx' });
       optionsEl.append(head('Graphics'), g);
@@ -1629,6 +1635,9 @@ const HUD_UIA_CSS = `
 .uia-options { padding: 2px 4px; background: rgba(0, 0, 0, .55); min-height: 100%; }
 /* The options window (Tabs.uia, O) hosts the graphics panel, and Tabs sits where the floating gear button is. */
 body:has(.mxo-hud-uia) > .mxo-gfx-btn { display: none; }
+/* PARITY-GAPS #19: the corner is the lag meter's and the Options tab's; these open from the Options window. */
+body:has(.mxo-hud-uia) > :is(.mxo-readability-launch, .mxo-hotbar-launch, .hud-layout-launch) { display: none !important; }
+.mxo-hud-uia .uia-options .mxo-chat-tools { position: static; max-width: none; }
 .uia-opt { display: flex; align-items: center; gap: 6px; margin: 3px 0; cursor: pointer; }
 .uia-opt input { accent-color: #40c040; margin: 0; }
 .uia-opt-head { margin: 8px 0 3px; border-bottom: 1px solid rgba(64, 255, 64, .25); }
