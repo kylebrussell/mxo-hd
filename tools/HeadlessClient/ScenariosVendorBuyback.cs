@@ -76,7 +76,7 @@ public static partial class Scenarios
             session=await context.Database.ScalarAsync($"SELECT session_token FROM vendor_last_sale WHERE char_id={p.CharId}");
             Check.Equal(-2147476477L,await context.Database.LongAsync($"SELECT raw_goid FROM vendor_last_sale WHERE char_id={p.CharId}"),"Next successful sale replaces previous receipt with exact signed descriptor");
             // Independent connections use the same authoritative API; no queue or gameplay callback is invoked inside SQL.
-            var config=new ServerConfig(Path.Combine(context.RepositoryRoot,"hds","bin","Debug","net8.0","Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
+            var config=new ServerConfig(Path.Combine(Path.GetDirectoryName(context.Server.SourceAssembly)!,"Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
             var previous=Store.config;Store.config=config;
             try
             {

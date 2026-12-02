@@ -6,7 +6,11 @@ public static partial class Scenarios
     private static async Task LoadedGrantMembership(ScenarioContext context)
     {
         var p=await context.AddPlayerAsync(new CharacterSeed("LoadedGrants"){Level=50,Experience=(int)hds.PlayerProgression.ExperienceForLevel(50),
-            OwnedLoadedAbilities=new (ushort,ushort)[]{(64,50),(137,50),(143,50),(356,50),(2,50),(17,50)}});
+            // Slots 400..403 remain 64/137/143/356; trailing entries are the owned loaded prerequisite closure of 64/143 (#212).
+            OwnedLoadedAbilities=new (ushort,ushort)[]{
+                (64,50),(137,50),(143,50),(356,50),(2,50),(17,50),
+                (40,50),(41,50),(45,50),(52,50),(57,50),(58,50),(65,50),(73,50),(77,50),(95,50),(97,50),(98,50),
+                (113,50),(130,50),(185,50),(327,50),(1006,50)}});
         var vectors=new (ushort Parent,ushort Child,ushort Slot,string Add,string Off)[]{
             (64,1078,400,"80bc4503360400400000003604000000000000000000","80bc4503360400400000003604000000000100000000"),
             (137,1062,401,"80bc4503260400890000002604000000000000000000","80bc4503260400890000002604000000000100000000"),
@@ -42,7 +46,7 @@ public static partial class Scenarios
             Check.That(hds.CodeStorage.IsCode(unchecked((uint)packed64))&&hds.CodeStorage.IsCode(unchecked((uint)packed304)),"Controlled persisted rows use genuine CodeStorage family encoding");
             await context.Database.ExecuteAsync($"UPDATE char_abilities SET is_loaded=0 WHERE char_id={p.CharId} AND slot=400; INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({p.CharId},500,{packed64},50,1),({p.CharId},501,{packed304},50,1)");
             archiveRows=await context.Database.ExecuteAsync($"SELECT slot,ability_id,level,is_loaded FROM char_abilities WHERE char_id={p.CharId} ORDER BY slot");
-            await p.EnterWorldAsync();await Ready(false);codeOnlyReadyRpcCount=p.World.RpcSnapshot().Count;
+            await p.EnterWorldAsync(loadingComplete:false);await Ready(false);codeOnlyReadyRpcCount=p.World.RpcSnapshot().Count;
             stage="real-parent-admission";SetAbilityLoaded(p,400,64,50,true);
             await p.WaitUntilAsync(()=>Count(vectors[0].Add)==1,"Real typed64 parent alone supplies1078",TimeSpan.FromSeconds(10));
             Check.Equal(2L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={p.CharId} AND slot IN (500,501) AND is_loaded=1"),"Code archive rows remain present and loaded flags untouched");
@@ -58,7 +62,7 @@ public static partial class Scenarios
             Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={p.CharId} AND ((ability_id & 4193280)>>10) IN (1060,1062,1078,1087)"),"Hidden grants are never archived as owned");
             stage="normal-relog";uint id=p.CharId;p.SendRpc("80 fe 00");await p.WaitForRpcAsync("80 fd");Record();p.Dispose();
             await Task.Delay(TimeSpan.FromSeconds(33));p=await HeadlessPlayer.LoginAsync(context.Server.Address,"user"+id,"LoadedGrants");
-            await p.EnterWorldAsync();await Ready();stage="complete";passed=true;
+            await p.EnterWorldAsync(loadingComplete:false);await Ready();stage="complete";passed=true;
         }
         catch(Exception e){failure=e;throw;}
         finally

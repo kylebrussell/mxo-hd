@@ -64,7 +64,9 @@ public static partial class Scenarios
     {
         const uint item = 2399;
         const uint revolver = 700;
-        var player = await context.AddPlayerAsync(new CharacterSeed("ArchiveCompile") { Info = 250 });
+        // Since #1329 (c5f7bc86b), Loading Area compiles bill the stock 10% Code Archive quote
+        // (CraftingRules.LoadingAreaCompileCost): item 2399 (VendorPrice 75) = 7 Info, item 700 (VendorPrice 1000) = 100 Info.
+        var player = await context.AddPlayerAsync(new CharacterSeed("ArchiveCompile") { Info = 200 });
         await context.Database.ExecuteAsync("INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES" +
             $"({player.CharId},400,{CodeStorage.BaseValue(item)},1,0),({player.CharId},401,{CodeStorage.BaseValue(revolver)},1,0)," +
             $"({player.CharId},402,{item << 7},1,0)");
@@ -79,7 +81,7 @@ public static partial class Scenarios
         await player.WaitForRpcAsync("61 01");
         player.SendRpc("60 bc 02 00 00 90 01 00 6b 00");
         await player.WaitForRpcAsync("61 01");
-        Check.Equal(250L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
+        Check.Equal(200L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
             "A forged nonzero item or wrong compile route cannot spend Info");
         player.SendRpc(native);
         await player.WaitForRpcAsync("61 00");
@@ -93,8 +95,8 @@ public static partial class Scenarios
         await player.WaitForRpcAsync("61 00");
         player.SendRpc("60 bc 02 00 00 91 01 00 6b 00");
         await player.WaitForRpcAsync("61 04");
-        Check.Equal(112L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
-            "Two 9 Info debits and one 120 Info debit");
+        Check.Equal(86L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
+            "Two 7 Info debits and one 100 Info debit");
         Check.Equal(2L, await context.Database.LongAsync($"SELECT SUM(GREATEST(count,1)) FROM inventory WHERE charId={player.CharId} AND goid={item}"),
             "Two bag items from two charged successes");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT COUNT(*) FROM char_abilities WHERE char_id={player.CharId} AND slot=400"),
@@ -105,7 +107,7 @@ public static partial class Scenarios
             "Exactly one ordinary weapon materialized");
         player.SendRpc("60 00 00 00 00 92 01 00 6b 00");
         await player.WaitForRpcAsync("61 00");
-        Check.Equal(103L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
+        Check.Equal(79L, await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={player.CharId}"),
             "The owned legacy ordinary-code format also resolves by slot in LA");
         Check.Equal(0, player.World.Problems.Count, "Archive compile packets decode");
     }

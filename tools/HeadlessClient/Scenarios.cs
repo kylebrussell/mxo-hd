@@ -1190,15 +1190,29 @@ VALUES (9000,1001,1,0,NOW()),(9000,999999,0,0,NOW());");
         {
             District = "dt", DistrictId = 2, X = -146900, Y = 295, Z = 50200, Level = 50
         }))[0];
-        ViewCreation function = await player.WaitForViewNamedAsync("Override Function", TimeSpan.FromSeconds(15));
+        await player.WaitForViewNamedAsync("Override Function", TimeSpan.FromSeconds(15));
+        // Since 6928f8240 ranged combat checks distance on the first shot; pick the nearest Override Function instead
+        // of the last created view (PublicInterior.csv also spawns one 22.2 m away).
+        ViewCreation function = player.World.CreationSnapshot()
+            .Where(c => c.Name == "Override Function" && c.Attributes.ContainsKey("Position"))
+            .OrderBy(c =>
+            {
+                byte[] p = c.Attributes["Position"];
+                double dx = BitConverter.ToDouble(p, 0) - (-146900);
+                double dz = BitConverter.ToDouble(p, 16) - 50200;
+                return dx * dx + dz * dz;
+            })
+            .First();
         player.SendChat("?weaken 1");
         player.SendRpc("3d 01");
         player.SendRpc($"41 {Le(function.ViewId)} {Le((ushort)function.SpawnId)}");
         RpcRecord loot = await player.WaitForRpcAsync("81 19", TimeSpan.FromSeconds(30));
         Check.That(BytePattern.IndexOf(loot.Bytes, WireFormat.FromHex("16 bc 00 00"), 0) >= 0, "Function Data in the loot window");
         player.SendRpc("81 1f");
-        await player.WaitForRpcAsync("5e");
-        await player.WaitUntilAsync(() => context.Server.DebugLog().Contains("[LOOT] Item 48150 into slot"), "Function Data granted", TimeSpan.FromSeconds(10));
+        await player.WaitForRpcAsync("5e ?? ?? 16 bc 00 00");
+        await player.WaitForRpcAsync("81 20");
+        // Since #1268 (248c8d8cc), Take All commits corpse items atomically and logs "[LOOT] Take All committed".
+        await player.WaitUntilAsync(() => context.Server.DebugLog().Contains("[LOOT] Take All committed"), "Function Data granted", TimeSpan.FromSeconds(10));
         Check.Equal(1L, await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={player.CharId} AND goid=48150"),
             "Function Data is obtained through combat and Take All");
     }

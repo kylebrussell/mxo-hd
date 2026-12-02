@@ -58,15 +58,16 @@ public static partial class Scenarios
             int previous=before,debits=0;
             foreach(ushort value in Strengths(viewCursor)){if(previous>value){Check.Equal(50,previous-value,"Normal tool50IS debit");debits++;}previous=value;}
             Check.Equal(1,debits,"One normal activation debit");
+            await Task.Delay(TimeSpan.FromMilliseconds(600)); // wait out 0.5 s duplicate-ability debounce (530627ada)
             cursor=p.World.RpcSnapshot().Count;p.SendRpc(WireFormat.ToHex(InvisibilityToolRegistrationFixture.ToolRequest()));
             await p.WaitUntilAsync(()=>p.World.RpcSnapshot().Skip(cursor).Any(r=>BytePattern.Parse(ModPattern(1116,115,true)).IsMatch(r.Bytes)),"Ordinary tool toggles off",TimeSpan.FromSeconds(10));
         }
         try
         {
-            await p.EnterWorldAsync();await Ready();stage="ordinary-tool";await Activate();
+            await p.EnterWorldAsync(loadingComplete:false);await Ready();stage="ordinary-tool";await Activate();
             stage="normal-relog";uint id=p.CharId;p.SendRpc("80 fe 00");await p.WaitForRpcAsync("80 fd");Record();p.Dispose();
             await Task.Delay(TimeSpan.FromSeconds(33));p=await HeadlessPlayer.LoginAsync(context.Server.Address,"user"+id,"InvisibilityTool");
-            await p.EnterWorldAsync();await Ready();await Activate();
+            await p.EnterWorldAsync(loadingComplete:false);await Ready();await Activate();
             stage="normal-parent-unload";ushort slot=(ushort)(400+Array.IndexOf(InvisibilityToolRegistrationFixture.Abilities,(ushort)175));
             SetAbilityLoaded(p,slot,175,50,false);
             await p.WaitUntilAsync(()=>Count(removed)==1,"Normal parent unload removes native membership",TimeSpan.FromSeconds(10));

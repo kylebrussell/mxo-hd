@@ -11,7 +11,8 @@ public static class InvisibilityToolRegistrationFixture
             throw new InvalidOperationException("Exact source SHA256 pin required for invisibility registration proof");
     }
     public static ushort[] Abilities => new ushort[]{2,17,113,130,185,143,1112,151,121,152,1125,123,155,120,292,142,131,175};
-    public static CharacterSeed Seed(string name)=>new(name){X=24800,Y=495,Z=-1498,Level=50,
+    // Stand south of the MXO_MOBS=test stack (24499/495/-1498 and -1698, facing +Z) so belt watcher (#1022) does not refuse 1116.
+    public static CharacterSeed Seed(string name)=>new(name){X=24500,Y=495,Z=-1900,Level=50,
         Experience=(int)hds.PlayerProgression.ExperienceForLevel(50),InnerStrength=2000,MaxInnerStrength=2000,
         Items=new[]{((int)Slot,460u,1)},OwnedLoadedAbilities=Abilities.Select(a=>(a,(ushort)50)).ToArray()};
     public static byte[] ToolRequest()

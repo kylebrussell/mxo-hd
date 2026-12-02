@@ -47,6 +47,12 @@ public static partial class Scenarios
     public static async Task ProveEmergencyJackoutParityAsync(HeadlessPlayer owner, HeadlessPlayer observer)
     {
         var ownerView = await observer.WaitForViewNamedAsync(owner.Handle);
+        // Let owner's initial spawn views (observer + Mara Central statics) flush past FlushIntervalMs (50 ms)
+        // so the 34-byte emergency jackout own-view update is not coalesced into the startup creation list.
+        await owner.WaitForViewNamedAsync(observer.Handle);
+        await owner.WaitUntilAsync(() => owner.ViewsOfGoid(592).Count > 0 && owner.ViewsOfGoid(6520).Count > 0,
+            "Mara Central static views on owner", TimeSpan.FromSeconds(10));
+        await Task.Delay(100);
 
         // 1. Start emergency jackout (80 fc 02) -> exact 34-byte own-view (AbandonedState=1),
         //    exact 36-byte 2e 07 (0x2e000023), and watcher kneel animation (01 2a .. c0 00 74 00 10 00).
