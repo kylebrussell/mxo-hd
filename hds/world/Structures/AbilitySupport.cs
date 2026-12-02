@@ -118,6 +118,7 @@ namespace hds
                 if (AbilityBuffs.Apply(target, id, caster)) buffApplied?.Invoke(target);
                 if (!AbilityBuffs.HasClassSweep(id)) AbilityHostile.ApplySweep(caster, target, id);
                 target.FlushQueue();
+                if (!ReferenceEquals(caster, target)) caster.FlushQueue();
             }
         }
 

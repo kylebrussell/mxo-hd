@@ -677,6 +677,7 @@ namespace hds
             }
             foreach (UInt16 other in replaced)
             {
+                AbilityMessages.TellBuffRefresh(caster, client, abilityId, other);
                 // A movement buff put straight back on keeps its speed: don't send the speed reset in between.
                 if (Remove(client, other, false, other == abilityId || buff.MovementScale > 0, keepVitals: true) && other != abilityId)
                     Output.WriteDebugLog($"[BUFF] {other} off (replaced by {abilityId})");
@@ -715,6 +716,7 @@ namespace hds
             if (!buff.EvadeShield || EvasionShield.HasState(client))
                 foreach (byte[] record in BuildRecords(abilityId, buff, active.RecordIds, false))
                     client.messageQueue.addRpcMessage(record);
+            AbilityMessages.TellBuffActivation(caster, client, abilityId, buff);
             RefreshVitals(client);
             float movementScale = buff.MovementScale > 0 ? WithTimedMovementDebuffs(client, MovementScaleFor(client, buff)) : 0f;
             if (abilityId == HyperSprint)

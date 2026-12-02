@@ -72,6 +72,117 @@ public static partial class Scenarios
         Console.WriteLine($"Repair RSI +9 HP; Emergency Repairs five +2 HP ticks; Plague Zone five raw {raw}-damage ticks (applied total {total}).");
     }
 
+    private static async Task AbilityBuffLines(ScenarioContext context)
+    {
+        ushort[] baseAbilities = { 2, 17, 12, 1099, 1100, 314, 322 };
+        var loaded = new HashSet<ushort>(baseAbilities);
+        foreach (ushort id in baseAbilities)
+            foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(id).Keys)
+                loaded.Add(req);
+        var abilityPairs = loaded.Select(id => (id, (ushort)50)).ToArray();
+
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("BuffCaster")
+            {
+                Level = 50, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 500, MaxHealth = 500, InnerStrength = 1000, MaxInnerStrength = 1000, Organization = 1,
+                OwnedLoadedAbilities = abilityPairs
+            },
+            new CharacterSeed("BuffAlly")
+            {
+                X = 17120, Level = 50, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 500, MaxHealth = 500, InnerStrength = 1000, MaxInnerStrength = 1000, Organization = 1,
+                OwnedLoadedAbilities = abilityPairs
+            });
+        var caster = players[0];
+        var ally = players[1];
+        var allyView = await caster.WaitForViewNamedAsync(ally.Handle);
+
+        static byte[] BuffCast(ushort ability, ViewCreation? target)
+        {
+            byte[] req = WireFormat.FromHex("80 b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 6b 00 00 00 00 00");
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(2), ability);
+            if (target != null)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(4), target.ViewId);
+                req[6] = target.SpawnId;
+            }
+            return req;
+        }
+
+        static async Task<RpcRecord> WaitForRpcSinceAsync(HeadlessPlayer player, int cursor, string pattern, TimeSpan? timeout = null)
+        {
+            var matcher = BytePattern.Parse(pattern);
+            RpcRecord? match = null;
+            await player.WaitUntilAsync(() =>
+            {
+                match = player.World.RpcSnapshot().Skip(cursor).FirstOrDefault(r => matcher.Occurs(r.Bytes));
+                return match != null;
+            }, $"RPC matching {pattern}", timeout ?? HeadlessPlayer.DefaultTimeout);
+            return match!;
+        }
+
+        // 1. Hyper-Speed (12) activation + refresh (after the duplicate-use debounce window)
+        int cAt = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(12, null));
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? e6 00 00 7c 01 0c 00 00 00 00 00 00 00 ?? ?? 00 08");
+        await Task.Delay(1200);
+
+        cAt = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(12, null));
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 4f 01 00 7a 01 0c 00 00 00 00 00 00 00 ?? ?? 00 00");
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? e6 00 00 7c 01 0c 00 00 00 00 00 00 00 ?? ?? 00 08");
+        var hsSnap = caster.World.RpcSnapshot().Skip(cAt).ToList();
+        int idxRefresh = hsSnap.FindIndex(r => BytePattern.Parse("81 67 17 00 ?? ?? 4f 01 00 7a 01 0c 00 00 00").Occurs(r.Bytes));
+        int idxOff = hsSnap.FindIndex(r => BytePattern.Parse("80 bc ?? ?? ?? ?? 00 0c 00 00 00 ?? ?? ?? ?? ?? ?? 01").Occurs(r.Bytes));
+        int idxAct = hsSnap.FindIndex(r => BytePattern.Parse("81 67 17 00 ?? ?? e6 00 00 7c 01 0c 00 00 00").Occurs(r.Bytes));
+        Check.That(idxRefresh >= 0 && idxRefresh < idxOff && idxOff < idxAct,
+            $"Hyper-Speed refresh order must be 0x7a00014f ({idxRefresh}) < off=1 ({idxOff}) < 0x7c0000e6 ({idxAct})");
+
+        // 2. Hyper-Block (1099) activation, then Hyper-Deflect (1100) replacement
+        cAt = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(1099, null));
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 35 02 00 7c 01 4b 04 00 00 00 00 00 00 ?? ?? 00 08");
+
+        cAt = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(1100, null));
+        var swapRefresh = await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 4f 01 00 7a 01 4c 04 00 00 00 00 00 00 ?? ?? 00 00");
+        Check.Equal(0xc6002496u, BinaryPrimitives.ReadUInt32LittleEndian(swapRefresh.Bytes.AsSpan(swapRefresh.Bytes.Length - 4)),
+            "Hyper-Deflect replacing Hyper-Block names Hyper-Block InfoID 0xc6002496");
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 35 02 00 7c 01 4c 04 00 00 00 00 00 00 ?? ?? 00 08");
+
+        // 3. Upgrade Attacks (314) activation (0xc6000029, [108, 0]) and silent expiry
+        cAt = caster.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(314, null));
+        var uaLine = await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 29 00 00 c6 01 3a 01 00 00 00 00 00 00 ?? ?? 00 08", TimeSpan.FromSeconds(10));
+        Check.Equal(108, BinaryPrimitives.ReadInt32LittleEndian(uaLine.Bytes.AsSpan(uaLine.Bytes.Length - 8)),
+            "Level-50 Upgrade Attacks line carries [108, 0]");
+        int uaExpAt = caster.World.RpcSnapshot().Count;
+        await WaitForRpcSinceAsync(caster, uaExpAt, ModPattern(314, 342, true), TimeSpan.FromSeconds(26));
+        Check.That(!caster.World.RpcSnapshot().Skip(uaExpAt).Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x67),
+            "Upgrade Attacks expiry sends no 81 67 StringTerm line");
+
+        // 4. Bolster Health 2.0 (322) on ally: caster gets 0x7c000026, ally gets 0x7c000027; second cast adds 0x7a000150 on ally
+        cAt = caster.World.RpcSnapshot().Count;
+        int aAt = ally.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(322, allyView));
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 26 00 00 7c 01 42 01 00 00 00 00 00 00 ?? ?? 00 08", TimeSpan.FromSeconds(10));
+        await WaitForRpcSinceAsync(ally, aAt, "81 67 17 00 ?? ?? 27 00 00 7c 00 42 01 00 00 00 00 00 00 ?? ?? 00 08", TimeSpan.FromSeconds(10));
+        await WaitForRpcSinceAsync(caster, cAt, "80 bd 01 42 01 04 00 00 00 41 00", TimeSpan.FromSeconds(15));
+
+        cAt = caster.World.RpcSnapshot().Count;
+        aAt = ally.World.RpcSnapshot().Count;
+        caster.SendRpc(BuffCast(322, allyView));
+        var allyRefresh = await WaitForRpcSinceAsync(ally, aAt, "81 67 17 00 ?? ?? 50 01 00 7a 00 42 01 00 00 00 00 00 00 ?? ?? 00 00", TimeSpan.FromSeconds(10));
+        Check.Equal(0x7c000229u, BinaryPrimitives.ReadUInt32LittleEndian(allyRefresh.Bytes.AsSpan(allyRefresh.Bytes.Length - 4)),
+            "Refreshing Bolster Health 2.0 on ally names Bolster Health 2.0 InfoID 0x7c000229");
+        await WaitForRpcSinceAsync(caster, cAt, "81 67 17 00 ?? ?? 26 00 00 7c 01 42 01 00 00 00 00 00 00 ?? ?? 00 08", TimeSpan.FromSeconds(10));
+        await WaitForRpcSinceAsync(ally, aAt, "81 67 17 00 ?? ?? 27 00 00 7c 00 42 01 00 00 00 00 00 00 ?? ?? 00 08", TimeSpan.FromSeconds(10));
+
+        Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Buff-lines wire parsing");
+        Console.WriteLine("ability-buff-lines PASS: Hyper-Speed activate/refresh, Hyper-Block->Hyper-Deflect swap, Upgrade Attacks activate+silent expiry, Bolster Health 2.0 ally activate/refresh.");
+    }
+
     // PR290 native CSR 54d32748b0ba:8305-8306, including the uninitialised byte the client happened to send.
     public static byte[] NativeRejuvenateConsent() => WireFormat.FromHex(
         "81 88 a0 01 00 00 00 00 00 00 00 ca 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 " +

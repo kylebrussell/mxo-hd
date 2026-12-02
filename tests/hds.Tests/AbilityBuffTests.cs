@@ -161,11 +161,15 @@ public class AbilityBuffTests
         Rpcs(client);
         AbilityBuffs.Apply(client, 1089); // Team Healer
         List<string> rpcs = Rpcs(client);
-        // Corpsman's three records off, its switch off, Team Healer's switch on and four records on
-        Assert.Equal(9, rpcs.Count);
-        Assert.All(rpcs.GetRange(0, 3), r => Assert.Equal("01", r.Substring(34, 2)));
-        Assert.Equal("80bd054404000000000000", rpcs[3]);
-        Assert.Equal("80bd054104000000000001", rpcs[4]);
+        // Stock refresh 81 67 (0x7a00014f naming Corpsman 0xc60024c3), then Corpsman's three records off,
+        // its switch off, Team Healer's switch on and four records on (proxy_024:12748).
+        Assert.Equal(10, rpcs.Count);
+        Assert.StartsWith("81671700", rpcs[0]);
+        Assert.Contains("4f01007a0141040000", rpcs[0]);
+        Assert.EndsWith("0100c32400c6", rpcs[0]);
+        Assert.All(rpcs.GetRange(1, 3), r => Assert.Equal("01", r.Substring(34, 2)));
+        Assert.Equal("80bd054404000000000000", rpcs[4]);
+        Assert.Equal("80bd054104000000000001", rpcs[5]);
         Assert.Equal(new ushort[] { 1089 }, client.playerData.activeBuffs.Keys);
     }
 
@@ -184,14 +188,18 @@ public class AbilityBuffTests
 
         AbilitySupport.Land(client, 374, 0);
         var replacement = Rpcs(client);
-        Assert.Equal(2, replacement.Count);
-        Assert.Equal(first[..34] + "01" + first[36..], replacement[0]);
-        Assert.EndsWith("760100000c02400000000000009643", replacement[1]);
+        Assert.Equal(4, replacement.Count);
+        Assert.StartsWith("81671700", replacement[0]);
+        Assert.Contains("4f01007a0176010000", replacement[0]);
+        Assert.Equal(first[..34] + "01" + first[36..], replacement[1]);
+        Assert.EndsWith("760100000c02400000000000009643", replacement[2]);
+        Assert.StartsWith("81671700", replacement[3]);
+        Assert.Contains("640000c40176010000", replacement[3]);
         Assert.Equal(melee, AbilityStats.Attack(client, false));
         Assert.Equal(ballistic + 64, AbilityStats.Attack(client, true));
 
         TimedEffects.RunDue(TimeUtils.GetSimTimeSeconds() + 301);
-        Assert.Equal(replacement[1][..34] + "01" + replacement[1][36..], Assert.Single(Rpcs(client)));
+        Assert.Equal(replacement[2][..34] + "01" + replacement[2][36..], Assert.Single(Rpcs(client)));
         Assert.Equal(ballistic, AbilityStats.Attack(client, true));
         Assert.Empty(client.playerData.activeBuffs);
     }
@@ -208,10 +216,15 @@ public class AbilityBuffTests
         foreach (var (ability, maximum) in new (ushort, ushort)[] { (39, 6250), (322, 6400), (419, 6700), (417, 6700) })
         {
             Assert.True(AbilityBuffs.Apply(client, ability));
-            var records = Rpcs(client);
+            var rpcs = Rpcs(client);
+            var records = rpcs.Where(r => r.StartsWith("80bc", StringComparison.Ordinal)).ToList();
             Assert.Equal(previous == null ? 1 : 2, records.Count);
             if (previous != null)
+            {
                 Assert.Equal(previous[..34] + "01" + previous[36..], records[0]);
+                Assert.Contains(rpcs, r => r.StartsWith("8167", StringComparison.Ordinal) && r.Contains("4f01007a", StringComparison.Ordinal));
+            }
+            Assert.Contains(rpcs, r => r.StartsWith("8167", StringComparison.Ordinal) && r.Contains("2500007c", StringComparison.Ordinal));
             previous = records[^1];
             Assert.Equal(maximum, BitConverter.ToUInt16(client.playerInstance.MaxHealth.getValue()));
             Assert.Equal(6200, PvpCombat.HealthOf(client));
