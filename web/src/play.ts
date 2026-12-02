@@ -59,6 +59,8 @@ import { TouchControls, isTouchDevice } from './input/touch';
 import { VirtualGamepad } from './input/gamepad-shim';
 import { padE2e } from './input/e2e';
 import { mountMovement } from './input/world-moves';
+import { HYPER_JUMP_ABILITY, HYPER_JUMP_BETA } from './input/movement';
+import { mountHyperJumpAim } from './game/hyperjump-aim';
 import { mountMusic } from './audio/music-host';
 import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
@@ -538,7 +540,8 @@ function remountHud() {
     conditions: (view) => attrUint(world.entities.get(view)?.attrs.ConditionStateFlags),
     entityPos: (view) => world.entities.get(view)?.pos, freeFireSlot: () => combat?.freeFireSlot, forceCombat: () => combat?.forceCombat,
     forceCombatAct: () => { combat?.act.engage(); }, freeFireAct: () => { combat?.act.fire(); },
-    openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); } }, { viewAfter: hudGate?.promise });
+    openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); },
+    onAbilityCast: (id) => (id === HYPER_JUMP_ABILITY || id === HYPER_JUMP_BETA ? (hyperJumpAim.toggle(), true) : false) }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -2139,6 +2142,28 @@ const moves = mountMovement({
   stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
 });
 Object.defineProperty((window as any).mxoPlay, 'moves', { get: () => moves });
+// [parity] Hyper Jump click-aim (src/game/hyperjump-aim.ts): hotbar/Abilities click enters aiming mode; left-click launches 80 c2.
+const hyperJumpAim = mountHyperJumpAim({
+  insertAfter: $('plates'),
+  nav,
+  camera: () => cam,
+  fovY: () => renderer?.fovY ?? 1.1,
+  cssSize: () => cssSize,
+  feet: () => net.feet,
+  inWorld: () => net.inWorld,
+  flyMode: () => fly,
+  inFight: () => !!(combat?.inFight || combat?.ui.inCombat),
+  isIndoors: () => !!net.navHit && NavWorld.indoors(net.navHit),
+  busy: () => moves.controller.busy,
+  hasAbility: () => !!(gameHud && [...gameHud.state.loaded.values()].some((a) => a.id === HYPER_JUMP_ABILITY || a.id === HYPER_JUMP_BETA)),
+  innerStrength: () => gameHud?.state.self.is ?? null,
+  str: (id) => gameHud?.data.str(id),
+  sys: (t) => { gameHud?.state.sys(t); gameHud?.state.changed(); },
+  log,
+  face: (yaw) => { cam.yaw = yaw; },
+  jumpTo: (dest, navPt, peak) => moves.jumpTo(dest, navPt, peak),
+});
+Object.defineProperty((window as any).mxoPlay, 'hyperJumpAim', { get: () => hyperJumpAim });
 // [world8 music] ambient music by district / neighbourhood, day / night / indoors / combat (src/audio/music-host.ts)
 const music = mountMusic({
   store: () => store, log, uiRoot: $('ui'),
@@ -2409,6 +2434,7 @@ function frame(now: number) {
   if (selectLoadingFps > 0 && select?.shown && !net.inWorld && !streaming && (avatars?.stats.loading ?? 0) > 0 && now - selectDrawnAt < 1000 / selectLoadingFps) { requestAnimationFrame(frame); return; }
   selectDrawnAt = now;
   drawFrame(now, dt);
+  if (hyperJumpAim.active) hyperJumpAim.frame();
   // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
   if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
   if (net.inWorld) perfMark('firstFrame');

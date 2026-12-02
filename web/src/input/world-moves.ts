@@ -4,7 +4,7 @@
  * for the speed and the flight position.
  */
 import type { InputManager } from './manager';
-import { HYPER_JUMP_COST, MovementController, navLanding, type JumpKind, type JumpRecord, type NavLike, type V3 } from './movement';
+import { HYPER_AIMED_PEAK, HYPER_JUMP_COST, MovementController, navLanding, type JumpKind, type JumpRecord, type NavLike, type NavPoint, type V3 } from './movement';
 
 export interface MovementHost {
   input: InputManager;
@@ -69,10 +69,19 @@ export function mountMovement(h: MovementHost) {
     h.input.register('move.hyperJump', () => { start('hyper'); }),
     h.input.register('move.runLock', () => { m.toggleRunLock(); }),
   ];
+  const startAimed = (dest: V3, navPt: NavPoint, peak = HYPER_AIMED_PEAK): JumpRecord | string => {
+    const f = h.feet();
+    if (!f || !h.inWorld() || h.flyMode()) return 'not walking in the world';
+    if (h.inFight()) return 'interlocked';
+    const r = m.jumpTo('hyper', f, dest, navPt, peak);
+    if (typeof r === 'string') h.log(`hyper jump (aimed): ${r}`);
+    return r;
+  };
   let wasFlying = false;
   return {
     controller: m,
     jump: start,
+    jumpTo: startAimed,
     /** How far a walk (peak 60: the walking step-up) or a jump of `peak` gets along (dx, dz) from here, over the nav. */
     probe(dx: number, dz: number, reach: number, peak = 60): number {
       const f = h.feet();

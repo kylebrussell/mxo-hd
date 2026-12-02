@@ -135,7 +135,7 @@ I added no new HUD windows, so master's `.uia` module registry (`src/ui/uia/modu
   self state doesn't read IS from that delta). This belongs to the HUD / ability lane.
 - **Other players' jumps** are not animated from their JumpDestination / JumpEndTime attributes; they are interpolated
   as before.
-- **Hyper Jump aiming** (drag to the hot bar, click a landing point) isn't done; CTRL+Space jumps forward.
+- **Hyper Jump click-aim** (`src/game/hyperjump-aim.ts`, `?e2e=hyperjumpaim`): activating Hyper-Jump (`11`) or Beta (`566`) from the hotbar or Abilities window enters aiming mode (`client.dll 0x6221f407` / `0x6209f960`), raycasting loaded nav polygons for outdoor surfaces (including rooftops) with green/red reticle + arc feedback, left-click launch (`80 c2`, `HyperJumpAimedPeakHeight = 1000`, `0x62220450`), and right-click / Escape cancel (`0x6221c3f0`). CTRL+Space continues to jump forward (`peak = 10300`).
 - **Hyper Speed's effect** (EffectID 0x28000656) isn't shown; only the speed changes.
 - **Native Super Jump range:** the range is the native 8000 maximum, not `clamp(900 + 100 s, 900, 8000)` from the
   character's Super Jump total, which the client doesn't know.
