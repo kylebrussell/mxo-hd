@@ -29,6 +29,17 @@ namespace hds
             }
 
             Mission mission = list[data.selectedMissionIndex];
+            UInt32 refusal = MissionListRefusals.CheckBeforeAccept(Store.currentClient, mission);
+            if (refusal != 0)
+            {
+                Store.currentClient.messageQueue.addRpcMessage(
+                    MissionListRefusals.BuildAcceptFailed(MissionListRefusals.AcceptFailedStatus, txn));
+                Store.currentClient.FlushQueue();
+                Output.WriteDebugLog("[MISSION] Refused accept of '" + mission.title + "' (0x" +
+                                     refusal.ToString("x8") + "): " + MissionListRefusals.Describe(refusal));
+                return;
+            }
+
             Accept(Store.currentClient, mission, txn);
         }
 

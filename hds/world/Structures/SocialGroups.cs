@@ -406,5 +406,21 @@ namespace hds.world.Structures
             }
             return removed;
         }
+
+        /// <summary>Whether the player currently has an unexpired incoming invite of this group type.</summary>
+        public bool HasPendingInvite(string inviteeHandle, byte groupType, DateTime nowUtc)
+        {
+            if (string.IsNullOrEmpty(inviteeHandle))
+            {
+                return false;
+            }
+
+            lock (sync)
+            {
+                return invites.TryGetValue(inviteeHandle, out PendingInvite invite) &&
+                       invite.GroupType == groupType &&
+                       nowUtc - invite.CreatedUtc < InviteLifetime;
+            }
+        }
     }
 }

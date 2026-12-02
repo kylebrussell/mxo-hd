@@ -343,21 +343,52 @@ namespace hds
         public static void SendList(WorldClient client, MissionContact contact, UInt16 txn)
         {
             ClientData data = client.playerData;
-            SocialHandler.EnsureTeam(client);
+            UInt32 refusal = MissionListRefusals.CheckBeforeList(client);
+            if (refusal != 0)
+            {
+                SendRefusal(client, contact, txn, refusal);
+                return;
+            }
+
             if (data.completedMissions == null)
             {
                 data.completedMissions = Store.dbManager.WorldDbHandler.GetCompletedMissions(data.getCharID());
             }
 
-            List<Mission> list = contact.IsNeighbourhood
+            List<Mission> allOffers = contact.IsNeighbourhood
                 ? NeighbourhoodMissions.For(contact, data.completedMissions)
                 : DataLoader.getInstance().FindMissions(contact, data.completedMissions);
+            if (allOffers.Count == 0)
+            {
+                SendRefusal(client, contact, txn, MissionListRefusals.NoWorkRightNow);
+                return;
+            }
+
+            UInt32 district = data.getDistrictId();
+            List<Mission> list = allOffers.Where(m => m.district == district).ToList();
+            if (list.Count == 0)
+            {
+                SendRefusal(client, contact, txn, MissionListRefusals.NoMissionsInDistrict);
+                return;
+            }
+
+            SocialHandler.EnsureTeam(client);
             data.currentMissionList = list;
             data.selectedMissionIndex = -1;
             new ServerPackets().sendMissionList(txn, contact, list, client);
             client.FlushQueue();
             MissionPreviews.Prefetch(client, list);
             Output.WriteDebugLog("[MISSION] " + contact.name + " listed " + list.Count + " missions");
+        }
+
+        private static void SendRefusal(WorldClient client, MissionContact contact, UInt16 txn, UInt32 status)
+        {
+            client.playerData.currentMissionList = null;
+            client.playerData.selectedMissionIndex = -1;
+            client.messageQueue.addRpcMessage(MissionListRefusals.BuildListRefusal(status, txn, contact));
+            client.FlushQueue();
+            Output.WriteDebugLog("[MISSION] " + contact.name + " refused list (0x" + status.ToString("x8") + "): " +
+                                 MissionListRefusals.Describe(status));
         }
 
         /// <summary>Dev (?contact): a spot just in front of a contact, to stand at.</summary>

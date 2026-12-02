@@ -47,7 +47,8 @@ public static partial class Scenarios
             await p.WaitUntilAsync(()=>States().Any(s=>s.Value==0xbbe),"complete natural subway departure list",TimeSpan.FromSeconds(90));
             await p.WaitUntilAsync(()=>States().Any(s=>s.Value==0xbb9),"subway continues to limbo",TimeSpan.FromSeconds(15));
             Check.That(States().Where(s=>s.Value==0xbbe).GroupBy(s=>s.View).All(g=>g.Count()==1),"One departure publication per observed car");
-            p.SkipReceived();Send("80 94 04 00 01");await p.WaitForRpcAsync("80 97 04 00");
+            // Post-departure RPC liveness check while still on mission 101209: stock 80 95 Busy refusal (0x0d000034).
+            p.SkipReceived();Send("80 94 04 00 01");await p.WaitForRpcAsync("80 95 34 00 00 0d 04 00");
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_active_missions WHERE charId={p.CharId}"),"One accepted checkpoint");
             Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_missions WHERE charId={p.CharId} AND missionId=101209"),"No completion award claimed");
             Check.Equal(baselineXp,await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={p.CharId}"),"No duplicate or unearned experience");
