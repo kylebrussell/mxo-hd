@@ -2818,3 +2818,80 @@ model).
   across 200 boxes, `buildInteriorIndex` + `buildInteriorPart` triangle/vertex parity with `buildInterior`, `World`
   cell-crossing lifecycle keeping overlapping placements resident without re-uploading, and `DerivedStore` cache
   alignment roundtrip).
+
+### Frame round 17 (2026-12-02) — 2×2 sector cluster culling (`&clustercull=0`)
+
+**Where it went.** While moving (when the round-13 scene memo and round-15 shadow memo walk), `World.draw` walked all
+~1,500 sectors every frame, copied ~300–500 shown exterior/silhouette/interior bundles into a scratch list, and tested
+`aabbVisible` on every bundle and every `special` (blended/decal) batch. `World.drawShadow` similarly tested every
+shown exterior bundle in `shownExt` whenever a cascade's memo missed.
+
+**What changed** (`render/math.ts`, `world/world.ts`, `play.ts`):
+
+- Added `aabbClassify(planes, min, max)` returning `0` (outside), `1` (intersecting), or `2` (wholly inside all frustum
+  planes).
+- Grouped sectors once at `World.create` into `DRAW_CLUSTER_SIDE = 2` (2×2 sector) spatial clusters (`groupIntoClusters`),
+  each tracking its static `infoMin`/`infoMax`, its active shown scene bundles (`sceneMin`/`sceneMax`, skipping empty
+  bundles whose `[0,0,0]` boxes would stretch bounds to the origin), and its active shown exterior caster bundles
+  (`extMin`/`extMax`).
+- Clusters update **incrementally** via `dirtyClusters` + O(1) swap-remove on `activeClusters` / `activeExtClusters`:
+  a promotion or unload rebuilds only that 1 cluster (≤4 sectors) instead of rescanning all ~1,500 sectors. (A first
+  prototype that scanned all 375 clusters on every `extVersion` change added +0.59 ms to `host.shadow0` while running;
+  incremental updates eliminated that completely.)
+- Tracked outgoing cross-fades in `outsSectors` so normal moving frames never scan 1,500 sectors for empty `s.outs`.
+- In `World.draw` and `World.drawShadow`: clusters classified `0` skip all contained sectors/bundles in one test;
+  clusters classified `2` (wholly inside) pass `skipCull = true` into `drawList` / shadow direct draw, skipping every
+  per-bundle and per-`special`-batch `aabbVisible` test. Non-fading clusters within distance stream straight from their
+  flat `sceneBundles` array without intermediate copying.
+- `World.clusterCull = false` (`&clustercull=0`) restores the pre-round-17 sector walk for A/B; `World.clusterCullStats`
+  / `WorldStats.clusterCull` reports active clusters, culled/inside/intersect counts, and incremental rebuilds.
+
+**Measured:**
+
+- **Same page, walking path, laptop model** (4x CPU throttle, high, `reuseDraw = false`, `reuseShadow = false`, 8
+  alternating blocks of 60 frames):
+  - `World.draw`: 1.184 [1.042–1.362] → **1.022** [0.938–1.052] ms (−13.7%).
+  - `host.scene`: 2.613 [2.253–2.810] → **2.408** [2.230–2.497] ms (−0.205 ms).
+  - `World.shadow`: 0.592 [0.552–0.635] → **0.587** [0.545–0.612] ms.
+- **Same frames:** at four headings (`yaw = 0, ±π/2, π`, AA off, avatars hidden, walking path), draw calls are
+  identical (`1780/1780`, `1901/1901`, `1773/1773`, `2451/2451`) and `px > 3/255` matches same-mode noise (max 4–6/255,
+  zero WebGPU errors).
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&clustercull=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU). Median [min–max]:
+
+| | `&clustercull=0` | 2×2 cluster culling (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `World.draw` running (ms) | 1.03 [0.99–3.23] | **0.71** [0.68–0.77] (−31.1%) | **5 / 5** |
+| `World.shadow` running (ms) | 0.49 [0.46–2.00] | **0.40** [0.36–0.43] (−18.4%) | **5 / 5** |
+| `host.scene` running (ms) | 2.99 [2.83–7.85] | **2.57** [2.56–2.86] (−0.42 ms) | **5 / 5** |
+| `host.shadows` running (ms) | 2.23 [2.09–6.20] | **2.08** [1.99–2.23] (−0.15 ms) | **5 / 5** |
+| `render` running (ms) | 7.55 [7.04–19.18] | **6.82** [6.69–7.45] (−9.7%) | **5 / 5** |
+| `run` CPU p50 (ms) | 10.40 [9.90–29.40] | **9.60** [9.50–10.30] | **5 / 5** |
+| `run` CPU p95 (ms) | 20.00 [18.40–51.30] | **18.20** [18.00–20.20] | **5 / 5** |
+| `run` longest frame (ms) | 149.9 [108.3–208.2] | **108.3** [100.0–133.4] | **4 / 5** |
+| `World.draw` standing (ms) | 0.11 [0.09–0.22] | **0.09** [0.08–0.09] | **5 / 5** |
+| `stand` CPU p95 (ms) | 16.50 [16.30–34.40] | **15.80** [14.20–16.60] | 4 / 5 |
+| Scene cluster tests avoided | — | **84.1%** (~48k culled + ~13.5k inside vs ~11.7k intersect) | — |
+| Shadow cluster tests culled | — | **67.5%** (~15.7k culled vs ~7.7k intersect) | — |
+| machine CPU (mean of the runs) | 28.8% [26.7–42.4] | 28.3% [24.7–33.4] | — |
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&clustercull=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU). Median [min–max]:
+
+| | `&clustercull=0` | 2×2 cluster culling (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `World.draw` running (ms) | 0.19 [0.15–0.23] | **0.12** [0.12–0.14] (−36.8%) | **5 / 5** |
+| `World.shadow` running (ms) | 0.07 [0.06–0.09] | **0.05** [0.05–0.07] | 4 / 5 |
+| `host.scene` running (ms) | 0.53 [0.44–0.59] | **0.42** [0.41–0.49] | 4 / 5 |
+| `render` running (ms) | 1.38 [1.18–1.48] | **1.19** [1.14–1.34] | 4 / 5 |
+| `run` hitches / min | 0.0 [0.0–0.0] | **0.0** [0.0–0.0] | — |
+| `run` longest frame (ms) | 25.10 [16.80–25.10] | **16.80** [16.60–25.20] | 3 / 5 |
+| machine CPU (mean of the runs) | 49.5% [29.7–56.7] | 32.9% [27.7–48.5] | — |
+
+  On the two matched-CPU `1024x768` pairs (R3 49.5/48.5%, R5 30.5/32.9%), `World.draw` fell `0.23 → 0.14` and
+  `0.15 → 0.12 ms`, and `host.scene` fell `0.59 → 0.49` and `0.44 → 0.41 ms`.
+
+- **What a player sees:** the same frames with cheaper moving scene and shadow walks. Tests: `tests/cluster-cull.test.ts`
+  (`aabbClassify` soundness across 500 perspective/ortho boxes and sub-boxes, `groupIntoClusters`/`maxBoxDistanceXZ`
+  distance bounds, and end-to-end `World.draw`/`World.drawShadow` draw-call parity including empty-bundle skipping and
+  incremental swap-remove on unload).

@@ -56,3 +56,28 @@ export function aabbVisible(planes: Float32Array[], min: number[], max: number[]
   }
   return true;
 }
+
+/**
+ * docs/PERF.md frame round 17: classify an AABB against frustum planes (a*x+b*y+c*z+d >= 0 inside):
+ *   0 = outside (at least one plane rejects the positive vertex)
+ *   1 = intersecting (straddles at least one plane)
+ *   2 = wholly inside (even the negative vertex lies inside every plane)
+ */
+export function aabbClassify(planes: Float32Array[], min: number[], max: number[]): 0 | 1 | 2 {
+  let inside: 0 | 1 | 2 = 2;
+  for (let i = 0; i < planes.length; i++) {
+    const pl = planes[i];
+    const a = pl[0], b = pl[1], c = pl[2], d = pl[3];
+    const px = a >= 0 ? max[0] : min[0];
+    const py = b >= 0 ? max[1] : min[1];
+    const pz = c >= 0 ? max[2] : min[2];
+    if (a * px + b * py + c * pz + d < 0) return 0;
+    if (inside === 2) {
+      const nx = a >= 0 ? min[0] : max[0];
+      const ny = b >= 0 ? min[1] : max[1];
+      const nz = c >= 0 ? min[2] : max[2];
+      if (a * nx + b * ny + c * nz + d < 0) inside = 1;
+    }
+  }
+  return inside;
+}
