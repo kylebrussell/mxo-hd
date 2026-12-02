@@ -2752,3 +2752,69 @@ cascade's orthographic `ctx.viewProj` changes slightly every frame even while st
 - **What a player sees:** the same shadows. Tests: `tests/shadow-memo.test.ts` (`orthoFrustumInside` drift/move/bounds,
   conservative AABB visibility soundness across all 3 cascades, `recordShadowRange` pipeline/material deduplication,
   non-caster filtering, and chunked-vs-single parity).
+
+### Frame round 16 (2026-12-02) — per-placement interior buffers (`&intparts=0`)
+
+**Where it went.** After round 12 kept a sector's combined interior bundle when a new camera cell took the exact same
+placements, any sector whose in-reach placement set gained or lost even one placement still rebuilt and re-uploaded the
+sector's entire interior bundle (all still-in-reach placements plus the change). Across the perf route on high, that
+re-uploaded **295.15 MB** of interior geometry during the running phase (86–88 combined bundles), causing main-thread
+upload work, worker decode contention, and GPU buffer-creation hitches (91.2 hitches/min and 66.7 ms p99 on the laptop
+model).
+
+**What changed** (`world/sector-build.ts`, `workers/protocol.ts`, `workers/handler.ts`, `world/world.ts`, `play.ts`):
+
+- Added lightweight `intIndex` (`buildInteriorIndex` / `packInteriorBoxes`, 6 floats per `.sidi` placement AABB, cached
+  once per sector in OPFS as `<sector>-int0-idx` and on `SectorState.intBoxes`) and per-placement `intPart`
+  (`buildInteriorPart`, cached independently of camera cell and reach radius as `<sector>-int<lm>-part-<index>`), plus
+  an LRU for parsed `.sidi` files in `BuildContext`.
+- `World.planInteriorParts` tests `interiorNearBox` on the main thread when a sector's camera cell or quality changes:
+  still-in-reach placements stay resident on the GPU untouched (zero worker job, zero transfer, zero `writeBuffer`, zero
+  `destroy`), out-of-reach placements unload individually, and only newly-in-reach placements build and upload.
+- Initialised all `SectorState` fields up front so the 1,500-sector array stays monomorphic, and tracked staged interior
+  parts via `stagedIntSectors` so standing frames do zero per-sector part scanning.
+- Added per-layer streaming upload counters (`World.uploadStats` / `WorldStats.uploads`) and per-placement counters
+  (`World.intPartStats` / `WorldStats.intParts`).
+- `World.perPlacementInteriors = false` (`&intparts=0`) restores the legacy per-sector combined interior path for A/B.
+
+**Measured:**
+
+- **Same geometry:** at Mara spawn, per-placement mode loads 19 interior placements across 3 sectors with **1,136,381**
+  total triangles vs **1,136,381** under `&intparts=0` (exact triangle parity, zero WebGPU errors).
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&intparts=0` vs default; 5 rotated rounds 45 s apart,
+  warm OPFS for both modes, quiet wait <40% CPU, machine CPU 23.9% vs 24.0%). Median [min–max]:
+
+| | `&intparts=0` | Per-placement interiors (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running interior upload (MB) | 295.15 [295.15–295.15] | **69.32** [69.32–69.32] (−76.5%) | **5 / 5** |
+| Total interior upload (MB) | 312.08 [312.08–312.08] | **86.25** [86.25–86.25] (−72.4%) | **5 / 5** |
+| `streaming` running (ms) | 1.66 [1.55–1.87] | **1.36** [1.28–1.41] (−18.1%) | **5 / 5** |
+| `streaming` standing (ms) | 0.80 [0.74–0.83] | **0.79** [0.78–0.80] | 3 / 5 |
+| `run` CPU p95 (ms) | 17.90 [17.40–19.70] | **16.10** [15.70–16.50] (−10.1%) | **5 / 5** |
+| `run` frame p99 (ms) | 66.70 [66.60–75.00] | **58.40** [58.30–66.50] (−8.3 ms) | **5 / 5** |
+| `run` fps p1 | 15.0 [13.3–15.0] | **17.1** [15.0–17.2] (+14%) | **5 / 5** (`on > off`) |
+| `run` hitches / min | 91.2 [74.8–121.9] | **61.7** [48.3–74.5] (−32.3%) | **5 / 5** |
+| `stand` longest frame (ms) | 83.3 [66.8–91.6] | **74.9** [66.6–75.1] | 4 / 5 |
+| Placements kept across cell crossings | — | **794** (146 uploaded, 134 unloaded, 22 index reads) | — |
+| machine CPU (mean of the runs) | 23.9% [22.6–25.2] | 24.0% [22.6–24.5] | — |
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&intparts=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU). Median [min–max]:
+
+| | `&intparts=0` | Per-placement interiors (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running interior upload (MB) | 295.15 [295.15–295.15] | **69.32** [69.32–69.32] (−76.5%) | **5 / 5** |
+| `streaming` running (ms) | 0.28 [0.26–0.62] | **0.24** [0.23–0.53] | **5 / 5** |
+| `run` CPU p95 (ms) | 3.00 [2.70–6.60] | **2.60** [2.50–6.40] (−13.3%) | **5 / 5** |
+| `render:host.scene` running (ms) | 0.44 [0.41–0.93] | **0.40** [0.39–0.95] | 4 / 5 |
+| `render` running (ms) | 1.18 [1.10–2.37] | **1.10** [1.08–2.42] | 4 / 5 |
+| `stand` CPU p95 (ms) | 2.40 [2.20–4.40] | 2.40 [2.30–4.60] | — |
+| `run` hitches / min | 0.0 [0.0–0.0] | **0.0** [0.0–0.0] | — |
+| `run` longest frame (ms) | 16.80 [9.50–41.70] | 16.80 [9.60–41.90] | — |
+| machine CPU (mean of the runs) | 26.3% [21.5–70.7] | 22.3% [22.2–76.1] | — |
+
+- **What a player sees:** the same interiors with ~32% fewer running hitches on the laptop model, and tighter
+  per-placement frustum culling. Tests: `tests/interior-parts.test.ts` (`packInteriorBoxes`/`interiorNearBox` parity
+  across 200 boxes, `buildInteriorIndex` + `buildInteriorPart` triangle/vertex parity with `buildInterior`, `World`
+  cell-crossing lifecycle keeping overlapping placements resident without re-uploading, and `DerivedStore` cache
+  alignment roundtrip).

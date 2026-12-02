@@ -734,6 +734,7 @@ async function loadInto(w: LoadWorld) {
   streaming.reuseDraw = params.get('drawmemo') !== '0'; // docs/PERF.md frame round 13: &drawmemo=0 walks the sectors every frame (A/B)
   streaming.mergeDraw = params.get('drawmerge') !== '0'; // docs/PERF.md frame round 14: &drawmerge=0 replays each sector's recording separately while still (A/B)
   streaming.reuseShadow = params.get('shadowmemo') !== '0'; // docs/PERF.md frame round 15: &shadowmemo=0 walks shownExt every cascade draw (A/B)
+  streaming.perPlacementInteriors = params.get('intparts') !== '0'; // docs/PERF.md frame round 16: &intparts=0 uses legacy per-sector combined interior bundles (A/B)
   perfMark('worldCreated');
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)

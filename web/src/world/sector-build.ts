@@ -10,7 +10,7 @@ import { Material } from '../formats/mla';
 import { Eprf, Prop, StaticMesh, parseEprf, parseProp } from '../formats/mesh';
 import type { SectorInfo } from '../formats/metr';
 import { PrefabInstance, PropInstance, Vec3, parseSid } from '../formats/sid';
-import { parseInteriorInstances, interiorMatrix, interiorToken } from '../formats/sidi';
+import { parseInteriorInstances, interiorMatrix, interiorToken, InteriorInstance } from '../formats/sidi';
 import { Iprf, parseIprf } from '../formats/iprf';
 import { parseSlod } from '../formats/slod';
 import { DEFAULT_RENDER_STYLE, RenderStyle, parseRsa } from '../formats/rsa';
@@ -64,11 +64,12 @@ export interface BuildContext {
   eprfs: Lru<number, Promise<Eprf | null>>;
   props: Lru<number, Promise<Prop | null>>;
   iprfs: Lru<number, Promise<Iprf | null>>;
+  sidis: Lru<number, Promise<InteriorInstance[] | null>>;
   styles: Map<number, StyleDesc>;
 }
 
 export function createBuildContext(store: AssetStore, materials: Map<string, Material>, wasm: MxoWasm | null): BuildContext {
-  return { store, wasm, materials, eprfs: new Lru(600), props: new Lru(1200), iprfs: new Lru(160), styles: new Map() };
+  return { store, wasm, materials, eprfs: new Lru(600), props: new Lru(1200), iprfs: new Lru(160), sidis: new Lru(128), styles: new Map() };
 }
 
 // ---------------------------------------------------------------- render styles
@@ -127,6 +128,10 @@ const prop = (ctx: BuildContext, rid: number) => cached(ctx.props, rid, async ()
 const iprf = (ctx: BuildContext, rid: number) => cached(ctx.iprfs, rid, async () => {
   if (!ctx.store.has(rid)) throw new Error('missing');
   return parseIprf(await ctx.store.read(rid));
+});
+const sidi = (ctx: BuildContext, rid: number) => cached(ctx.sidis, rid, async () => {
+  if (!ctx.store.has(rid)) throw new Error('missing');
+  return parseInteriorInstances(await ctx.store.read(rid));
 });
 
 /** The prefab LOD for a tier: most detailed whose switch distance <= lodDistance. */
@@ -339,38 +344,101 @@ export interface InteriorParams {
   vradius?: number;
 }
 
+async function appendInteriorPlacement(
+  ctx: BuildContext,
+  groups: Groups,
+  s: SectorInfo,
+  ii: InteriorInstance,
+  opts: Pick<InteriorParams, 'lightmaps' | 'props'>,
+): Promise<{ interiors: number; props: number; missing: number }> {
+  const ip = await iprf(ctx, ii.rid);
+  if (!ip) return { interiors: 0, props: 0, missing: 1 };
+  let props = 0, missing = 0;
+  const m = interiorMatrix(ii, s.min as Vec3);
+  for (const mesh of ip.meshes) {
+    const look = await materialLook(ctx, interiorToken(ii, mesh.room, mesh.slot));
+    const room = ip.rooms[mesh.room];
+    const lit = opts.lightmaps && mesh.lightmapUv && room && room.lightmaps.length;
+    const lm = lit ? `${ii.rid >>> 0}:${mesh.room}` : '';
+    groups.add(lit ? LAYOUT_PNTL : LAYOUT_PNT, look.texture, look.env, lm, look.style, { mesh, matrix: m, lightmapUv: mesh.lightmapUv }, look.bump);
+  }
+  if (opts.props) {
+    for (const pi of ii.props) {
+      const r = await addProp(ctx, groups, pi, m, 0);
+      if (r > 0) props++; else if (r < 0) missing++;
+    }
+  }
+  return { interiors: 1, props, missing };
+}
+
 export async function buildInterior(ctx: BuildContext, s: SectorInfo, opts: InteriorParams = { lightmaps: true, props: true }): Promise<SectorBundle> {
   const t0 = performance.now();
   const bytes0 = ctx.store.bytesRead;
   const groups = new Groups();
   let interiors = 0, props = 0, missing = 0, picks = interiorPicks([], opts);
   if (s.sidi && ctx.store.has(s.sidi)) {
-    const insts = parseInteriorInstances(await ctx.store.read(s.sidi));
-    // docs/PERF.md: the selected interiors and their props read in parallel first (then found cached below)
-    const near = insts.map((ii) => !opts.centre || interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity));
-    picks = interiorPicks(near, opts);
-    await Promise.all(insts.filter((_, i) => near[i]).flatMap((ii) => [iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]));
-    for (let i = 0; i < insts.length; i++) {
-      const ii = insts[i];
-      if (!near[i]) continue;
-      const ip = await iprf(ctx, ii.rid);
-      if (!ip) { missing++; continue; }
-      interiors++;
-      const m = interiorMatrix(ii, s.min as Vec3);
-      for (const mesh of ip.meshes) {
-        const look = await materialLook(ctx, interiorToken(ii, mesh.room, mesh.slot));
-        const room = ip.rooms[mesh.room];
-        const lit = opts.lightmaps && mesh.lightmapUv && room && room.lightmaps.length;
-        const lm = lit ? `${ii.rid >>> 0}:${mesh.room}` : '';
-        groups.add(lit ? LAYOUT_PNTL : LAYOUT_PNT, look.texture, look.env, lm, look.style, { mesh, matrix: m, lightmapUv: mesh.lightmapUv }, look.bump);
+    const insts = await sidi(ctx, s.sidi);
+    if (insts) {
+      // docs/PERF.md: the selected interiors and their props read in parallel first (then found cached below)
+      const near = insts.map((ii) => !opts.centre || interiorNear(ii, s, opts.centre, opts.radius ?? Infinity, opts.vradius ?? Infinity));
+      picks = interiorPicks(near, opts);
+      await Promise.all(insts.filter((_, i) => near[i]).flatMap((ii) => [iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]));
+      for (let i = 0; i < insts.length; i++) {
+        if (!near[i]) continue;
+        const r = await appendInteriorPlacement(ctx, groups, s, insts[i], opts);
+        interiors += r.interiors; props += r.props; missing += r.missing;
       }
-      if (opts.props) for (const pi of ii.props) { const r = await addProp(ctx, groups, pi, m, 0); if (r > 0) props++; else if (r < 0) missing++; }
     }
   }
   const a = assemble(s.index, 'int', 0, groups, ctx.wasm);
   const b = finish(a, { prefabs: 0, props, interiors, missing }, t0, ctx.store.bytesRead - bytes0);
   b.stats.picks = picks;
   return b;
+}
+
+/**
+ * docs/PERF.md frame round 16: pack a sector's interior placement boxes into a flat Float32Array (6 floats per placement:
+ * boxMin[0..2], boxMax[0..2], sector-local) so World can test reach on the main thread without rebuilding the sector.
+ */
+export function packInteriorBoxes(insts: readonly { boxMin: Vec3; boxMax: Vec3 }[]): Float32Array {
+  const out = new Float32Array(insts.length * 6);
+  for (let i = 0; i < insts.length; i++) {
+    const o = i * 6, ii = insts[i];
+    out[o] = ii.boxMin[0]; out[o + 1] = ii.boxMin[1]; out[o + 2] = ii.boxMin[2];
+    out[o + 3] = ii.boxMax[0]; out[o + 4] = ii.boxMax[1]; out[o + 5] = ii.boxMax[2];
+  }
+  return out;
+}
+
+/** docs/PERF.md frame round 16: read a sector's .sidi and return its packed placement AABBs (empty if none). */
+export async function buildInteriorIndex(ctx: BuildContext, s: SectorInfo): Promise<Float32Array> {
+  if (!s.sidi || !ctx.store.has(s.sidi)) return new Float32Array(0);
+  const insts = await sidi(ctx, s.sidi);
+  return insts ? packInteriorBoxes(insts) : new Float32Array(0);
+}
+
+/** docs/PERF.md frame round 16: build a single interior placement (`index`) of a sector into its own SectorBundle. */
+export async function buildInteriorPart(
+  ctx: BuildContext,
+  s: SectorInfo,
+  index: number,
+  opts: Pick<InteriorParams, 'lightmaps' | 'props'> = { lightmaps: true, props: true },
+): Promise<SectorBundle> {
+  const t0 = performance.now();
+  const bytes0 = ctx.store.bytesRead;
+  const groups = new Groups();
+  let interiors = 0, props = 0, missing = 0;
+  if (s.sidi && ctx.store.has(s.sidi)) {
+    const insts = await sidi(ctx, s.sidi);
+    const ii = insts?.[index];
+    if (ii) {
+      await Promise.all([iprf(ctx, ii.rid), ...(opts.props ? ii.props.map((pi) => prop(ctx, pi.rid)) : [])]);
+      const r = await appendInteriorPlacement(ctx, groups, s, ii, opts);
+      interiors += r.interiors; props += r.props; missing += r.missing;
+    }
+  }
+  const a = assemble(s.index, 'int', 0, groups, ctx.wasm);
+  return finish(a, { prefabs: 0, props, interiors, missing }, t0, ctx.store.bytesRead - bytes0);
 }
 
 /**
@@ -389,6 +457,22 @@ export function interiorNear(ii: { boxMin: Vec3; boxMax: Vec3 }, s: SectorInfo, 
   const dx = Math.max(ii.boxMin[0] + ox - c[0], 0, c[0] - (ii.boxMax[0] + ox));
   const dz = Math.max(ii.boxMin[2] + oz - c[2], 0, c[2] - (ii.boxMax[2] + oz));
   const dy = Math.max(ii.boxMin[1] - c[1], 0, c[1] - ii.boxMax[1]);
+  return Math.hypot(dx, dz) <= r && dy <= vr;
+}
+
+/** Same reach test as `interiorNear`, reading one packed box at `boxes[offset..offset+5]`. */
+export function interiorNearBox(
+  boxes: ArrayLike<number>,
+  offset: number,
+  s: Pick<SectorInfo, 'min'>,
+  c: [number, number, number],
+  r: number,
+  vr: number,
+): boolean {
+  const ox = s.min[0], oz = s.min[2];
+  const dx = Math.max(boxes[offset] + ox - c[0], 0, c[0] - (boxes[offset + 3] + ox));
+  const dz = Math.max(boxes[offset + 2] + oz - c[2], 0, c[2] - (boxes[offset + 5] + oz));
+  const dy = Math.max(boxes[offset + 1] - c[1], 0, c[1] - boxes[offset + 4]);
   return Math.hypot(dx, dz) <= r && dy <= vr;
 }
 

@@ -29,7 +29,7 @@ import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/
 import type { InstallSource, Job } from '../workers/protocol';
 import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
 import { Quality, boxDistanceXZ, desiredTier, planBand, planBreaks, quality as resolveQuality } from './quality';
-import { DEFAULT_TIERS, TierParams, bundleTextures, tierParams } from './sector-build';
+import { DEFAULT_TIERS, TierParams, bundleTextures, interiorNearBox, tierParams } from './sector-build';
 import { Sky } from './sky';
 import { MxoWasm } from '../wasm';
 import { FileListFS } from '../platform/filelist-fs';
@@ -311,6 +311,11 @@ interface SectorState {
   d: number;
   ext: LayerState; int: LayerState; slod: LayerState;
   extWant: number; intWant: string | null; slodWant: boolean;
+  /** docs/PERF.md frame round 16: cached .sidi placement AABBs (6 floats/placement) and per-placement LayerStates. */
+  intBoxes?: Float32Array;
+  intIndexPending?: boolean;
+  intParts?: Map<number, LayerState>;
+  intPlanKey?: string;
   /**
    * docs/PERF.md frame round 8: the distance band (planBand) and plan epoch of this sector's last full plan, and its
    * cluster's state then (-1 none, 0 not built, 1 active, 2 built and not active); plan() skips it while all hold and it is settled.
@@ -331,6 +336,10 @@ export interface WorldStats {
   built: number; cached: number; buildMsAvg: number;
   /** docs/PERF.md frame round 12: interior bundles kept instead of uploaded (same placements). */
   interiorsKept?: number;
+  /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
+  uploads?: { extCount: number; extBytes: number; intCount: number; intBytes: number; slodCount: number; slodBytes: number };
+  /** docs/PERF.md frame round 16: per-placement interior streaming counters. */
+  intParts?: { resident: number; kept: number; uploaded: number; unloaded: number; indexReads: number };
   /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
   drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** docs/PERF.md frame round 15: per-cascade shadow memo reuse and merged shadow recording counters (cumulative). */
@@ -389,6 +398,7 @@ const INTERIOR_CELL = 1500;
 const INTERIOR_STOREY = 400;
 const INTERIOR_VRADIUS = 1200;
 const STAGE_TIMEOUT_MS = 2500;
+const EMPTY_F32 = new Float32Array(0);
 
 export class World implements Drawable {
   readonly order = 0;
@@ -400,7 +410,7 @@ export class World implements Drawable {
   private camera: [number, number, number] = [0, 0, 0];
   private lastPlan: [number, number, number] = [Infinity, 0, 0];
   private lastPlanAt = 0;
-  private readyBundles: { s: SectorState; b: SectorBundle; at: number; variant: string }[] = [];
+  private readyBundles: { s: SectorState; b: SectorBundle; at: number; variant: string; partIndex?: number }[] = [];
   private readyTextures: DecodedTexture[] = [];
   private texRequested = new Set<number | string>();
   private texWant = new Map<number | string, number>(); // key -> best priority
@@ -416,6 +426,14 @@ export class World implements Drawable {
   reuseInteriors = true;
   /** docs/PERF.md frame round 12: interior bundles not uploaded because the sector already had the same placements (cumulative). */
   interiorsKept = 0;
+  /** docs/PERF.md frame round 16: true builds and uploads each interior placement independently (&intparts=0 restores per-sector combined interior bundles). */
+  perPlacementInteriors = true;
+  /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
+  readonly uploadStats = { extCount: 0, extBytes: 0, intCount: 0, intBytes: 0, slodCount: 0, slodBytes: 0 };
+  /** docs/PERF.md frame round 16: per-placement interior streaming counters. */
+  readonly intPartStats = { kept: 0, uploaded: 0, unloaded: 0, indexReads: 0 };
+  /** docs/PERF.md frame round 16: sectors that currently have at least one staged per-placement interior bundle. */
+  private stagedIntSectors = new Set<SectorState>();
   private lastUploadMs = 0; private lastUpdateMs = 0;
   private drawn = { drawCalls: 0, triangles: 0 };
   /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
@@ -493,7 +511,11 @@ export class World implements Drawable {
       opts.infos ?? (opts.store ? Promise.resolve(opts.store) : AssetStore.open(fs)).then(async (store) => parseMetr(await store.readPath(metrPath))),
       opts.executor ?? createExecutor(fs, r.supportsBC, opts),
     ]);
-    w.sectors = infos.map((info) => ({ info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false }));
+    w.sectors = infos.map((info) => ({
+      info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false,
+      intBoxes: undefined, intIndexPending: false, intParts: undefined, intPlanKey: undefined,
+      band: undefined, planEpoch: undefined, planCl: undefined, outs: undefined,
+    }));
     w.exec = exec;
     const [sky, slod] = await Promise.all([
       Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
@@ -685,7 +707,12 @@ export class World implements Drawable {
       // [lod] with HLOD: every sector of a cluster that isn't drawn as one keeps its own silhouette (no gap at the edge)
       s.slodWant = this.slodRids.has(s.info.index) && (cl?.g ? !cl.active : d < (s.slod.shown ? q.slod * 1.1 : q.slod));
       this.planLayer(s, 'ext', s.extWant >= 0 ? String(s.extWant) : null, d * (1 + s.extWant));
-      this.planLayer(s, 'int', s.intWant, d + 2000);
+      if (this.perPlacementInteriors) {
+        this.planInteriorParts(s, d, s.intWant);
+      } else {
+        if (s.intParts?.size) { this.clearInteriorParts(s); s.intPlanKey = undefined; }
+        this.planLayer(s, 'int', s.intWant, d + 2000);
+      }
       this.planLayer(s, 'slod', s.slodWant ? '0' : null, 6000 + d * 0.3); // after the near detail, before mid tiers
       s.band = planBand(this.breaks, d); s.planEpoch = epoch; s.planCl = clState;
     }
@@ -703,7 +730,10 @@ export class World implements Drawable {
 
   /** Nothing in flight, nothing staged, and each layer shows what the last plan wanted (or nothing, if nothing). */
   private settled(s: SectorState): boolean {
-    return layerSettled(s.ext, s.extWant >= 0 ? TIER_NAMES[s.extWant] ?? String(s.extWant) : null) && layerSettled(s.int, s.intWant) && layerSettled(s.slod, s.slodWant ? '0' : null);
+    const intOk = this.perPlacementInteriors
+      ? (s.intWant === null && !s.intParts?.size && !s.int.shown && !s.int.staged && !s.int.pending)
+      : (layerSettled(s.int, s.intWant) && !s.intParts?.size);
+    return layerSettled(s.ext, s.extWant >= 0 ? TIER_NAMES[s.extWant] ?? String(s.extWant) : null) && intOk && layerSettled(s.slod, s.slodWant ? '0' : null);
   }
   private interiorCentre: [number, number, number] = [0, 0, 0];
 
@@ -1001,6 +1031,111 @@ export class World implements Drawable {
     });
   }
 
+  /**
+   * docs/PERF.md frame round 16: stream each interior placement of sector `s` into its own GPU bundle so a camera-cell
+   * step only builds/uploads newly-in-reach placements and leaves still-in-reach placements untouched on the GPU.
+   */
+  private planInteriorParts(s: SectorState, d: number, cellKey: string | null): void {
+    if (s.int.pending || s.int.staged || s.int.shown) this.planLayer(s, 'int', null, 0);
+    if (cellKey === null) {
+      s.intPlanKey = undefined;
+      if (s.intParts?.size) this.clearInteriorParts(s);
+      return;
+    }
+    if (!s.info.sidi) {
+      s.intBoxes = EMPTY_F32;
+      return;
+    }
+    if (s.intBoxes === undefined) {
+      if (s.intIndexPending) return;
+      s.intIndexPending = true;
+      const key = `intIndex:${s.info.index}`;
+      this.exec.submit(key, { type: 'intIndex', sector: s.info, metr: this.metr }, d + 1500).then((res) => {
+        s.intIndexPending = false;
+        if (this.disposed || res.type !== 'intIndex') return;
+        s.intBoxes = res.boxes;
+        this.intPartStats.indexReads++;
+        if (this.perPlacementInteriors && s.intWant !== null) this.planInteriorParts(s, s.d, s.intWant);
+      }, (e) => {
+        s.intIndexPending = false;
+        if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} intIndex: ${(e as Error).message}`);
+      });
+      return;
+    }
+    const boxes = s.intBoxes;
+    const n = boxes.length / 6;
+    if (n === 0) return;
+    const partVariant = this.q.lightmaps ? 'lm1' : 'lm0';
+    const planKey = `${cellKey}|${partVariant}|${this.q.interior}`;
+    if (s.intPlanKey === planKey) {
+      if (s.intParts) {
+        for (const L of s.intParts.values()) if (L.pending) this.exec.reprioritise(L.pending.key, d + 2000);
+      }
+      return;
+    }
+    const cellChanged = s.intPlanKey !== undefined;
+    s.intPlanKey = planKey;
+    const parts = s.intParts;
+    for (let i = 0; i < n; i++) {
+      const want = interiorNearBox(boxes, i * 6, s.info, this.interiorCentre, this.q.interior, INTERIOR_VRADIUS);
+      const L = parts?.get(i);
+      if (!want) {
+        if (L) {
+          this.releaseInteriorPart(L);
+          parts!.delete(i);
+          this.intPartStats.unloaded++;
+        }
+        continue;
+      }
+      if (L) {
+        if (L.shown?.variant === partVariant && !L.staged) {
+          if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
+          if (cellChanged) this.intPartStats.kept++;
+          continue;
+        }
+        if (L.staged?.variant === partVariant) {
+          if (cellChanged) this.intPartStats.kept++;
+          continue;
+        }
+        if (L.pending?.variant === partVariant) {
+          this.exec.reprioritise(L.pending.key, d + 2000);
+          continue;
+        }
+        if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
+      }
+      const slot: LayerState = L ?? {};
+      if (!L) (s.intParts ??= new Map()).set(i, slot);
+      const key = `int:${s.info.index}:${i}`;
+      const pend = { variant: partVariant, key, at: performance.now() };
+      slot.pending = pend;
+      this.exec.submit(key, { type: 'intPart', sector: s.info, index: i, lightmaps: this.q.lightmaps, metr: this.metr }, d + 2000).then((res) => {
+        if (slot.pending !== pend || this.disposed) return;
+        slot.pending = undefined;
+        if (res.type === 'bundle') this.readyBundles.push({ s, b: res.bundle, at: pend.at, variant: partVariant, partIndex: i });
+      }, (e) => {
+        if (slot.pending === pend) slot.pending = undefined;
+        if (!slot.shown && !slot.staged && !slot.pending) s.intParts?.delete(i);
+        if (!(e instanceof CancelledError)) this.log(`sector ${s.info.name} int#${i}: ${(e as Error).message}`);
+      });
+    }
+  }
+
+  private releaseInteriorPart(L: LayerState): void {
+    if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
+    if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
+    if (L.shown) { this.destroy(L.shown); L.shown = undefined; }
+  }
+
+  private clearInteriorParts(s: SectorState): void {
+    this.stagedIntSectors.delete(s);
+    if (!s.intParts) return;
+    for (const L of s.intParts.values()) {
+      this.releaseInteriorPart(L);
+      this.intPartStats.unloaded++;
+    }
+    s.intParts.clear();
+  }
+
   // ------------------------------------------------------------ uploads
 
   private upload(): void {
@@ -1008,22 +1143,36 @@ export class World implements Drawable {
     let budget = this.q.uploadMBPerFrame * 2 ** 20;
     // Nearest first.
     if (this.readyBundles.length > 1) this.readyBundles.sort((a, b) => a.s.d - b.s.d);
+    const partVariant = this.q.lightmaps ? 'lm1' : 'lm0';
     while (this.readyBundles.length && budget > 0) {
-      const { s, b, at, variant } = this.readyBundles.shift()!;
-      const L = s[b.layer];
-      const want = b.layer === 'ext' ? (s.extWant >= 0 ? String(s.extWant) : null) : b.layer === 'int' ? s.intWant : (s.slodWant ? '0' : null);
-      if (want !== variant) continue; // superseded while in flight
-      // docs/PERF.md frame round 12: a new camera cell asks every sector in reach for its interiors again, and most come
-      // back holding the same placements as what the sector shows: keep that, under the new cell, and upload nothing
-      const same = b.layer === 'int' && this.reuseInteriors ? sameInterior(L, b.stats.picks) : undefined;
-      if (same) { same.variant = variant; this.interiorsKept++; continue; }
-      budget -= bundleBytes(b);
+      const { s, b, at, variant, partIndex } = this.readyBundles.shift()!;
+      let L: LayerState;
+      if (partIndex !== undefined) {
+        const slot = s.intParts?.get(partIndex);
+        if (!slot || !this.perPlacementInteriors || s.intWant === null || variant !== partVariant) continue;
+        if (slot.shown?.variant === variant || slot.staged?.variant === variant) continue;
+        L = slot;
+      } else {
+        L = s[b.layer];
+        const want = b.layer === 'ext' ? (s.extWant >= 0 ? String(s.extWant) : null) : b.layer === 'int' ? (this.perPlacementInteriors ? null : s.intWant) : (s.slodWant ? '0' : null);
+        if (want !== variant) continue; // superseded while in flight
+        // docs/PERF.md frame round 12: a new camera cell asks every sector in reach for its interiors again, and most come
+        // back holding the same placements as what the sector shows: keep that, under the new cell, and upload nothing
+        const same = b.layer === 'int' && this.reuseInteriors ? sameInterior(L, b.stats.picks) : undefined;
+        if (same) { same.variant = variant; this.interiorsKept++; continue; }
+      }
+      const bytes = bundleBytes(b);
+      budget -= bytes;
       this.built++; this.buildMs += b.stats.buildMs; if (b.stats.cached) this.cachedN++;
+      if (b.layer === 'ext') { this.uploadStats.extCount++; this.uploadStats.extBytes += bytes; }
+      else if (b.layer === 'int') { this.uploadStats.intCount++; this.uploadStats.intBytes += bytes; if (partIndex !== undefined) this.intPartStats.uploaded++; }
+      else { this.uploadStats.slodCount++; this.uploadStats.slodBytes += bytes; }
       const g = this.createGpu(b, variant);
       if (L.staged) this.destroy(L.staged);
       g.stagedAt = performance.now();
       g.requestedAt = at;
       L.staged = g;
+      if (partIndex !== undefined) this.stagedIntSectors.add(s);
     }
     while (this.readyTextures.length && budget > 0) {
       const t = this.readyTextures.shift()!;
@@ -1034,30 +1183,44 @@ export class World implements Drawable {
     // Promote staged bundles whose textures are resident (or that waited long enough).
     const now = performance.now();
     for (const s of this.sectors) {
-      for (const layer of ['ext', 'int', 'slod'] as Layer[]) {
-        const L = s[layer];
-        const g = L.staged;
-        if (!g) continue;
-        const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
-        if (g.compiling) continue;
-        if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) continue;
-        // [lod] cross-fade: the old tier (or the silhouette the exterior replaces) fades out as this one fades in
-        if (this.fadeOn() && layer !== 'int') {
-          if (L.shown) this.fadeOut(s, L.shown, false);
-          else if (layer === 'ext' && s.slod.shown) this.fadeOut(s, s.slod.shown, true);
-          if (L.shown || layer === 'ext' || !s.ext.shown) g.fadeIn = now;
-        } else if (L.shown) this.destroy(L.shown);
-        L.shown = g; L.staged = undefined; g.stagedAt = undefined;
-        this.cullScan = true;
-        this.extVersion++;
-        if (this.inReach(g)) this.shownVersion++;
-        if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
-        const req = g.requestedAt;
-        if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
+      if (s.ext.staged) this.promoteLayer(s, 'ext', s.ext, now);
+      if (s.int.staged) this.promoteLayer(s, 'int', s.int, now);
+      if (s.slod.staged) this.promoteLayer(s, 'slod', s.slod, now);
+    }
+    if (this.stagedIntSectors.size) {
+      for (const s of this.stagedIntSectors) {
+        let any = false;
+        if (s.intParts) {
+          for (const L of s.intParts.values()) {
+            if (L.staged) { this.promoteLayer(s, 'int', L, now); if (L.staged) any = true; }
+          }
+        }
+        if (!any) this.stagedIntSectors.delete(s);
       }
     }
     if (this.r.textures.evict(this.q.textureBudgetMB * 2 ** 20)) this.r.pruneGroups();
     this.lastUploadMs = performance.now() - t0;
+  }
+
+  private promoteLayer(s: SectorState, layer: Layer, L: LayerState, now: number): void {
+    const g = L.staged;
+    if (!g) return;
+    const done = g.keys.every((k) => this.r.textures.has(k) || this.missingTextures.has(k));
+    if (g.compiling) return;
+    if (!done && now - g.stagedAt! < STAGE_TIMEOUT_MS) return;
+    // [lod] cross-fade: the old tier (or the silhouette the exterior replaces) fades out as this one fades in
+    if (this.fadeOn() && layer !== 'int') {
+      if (L.shown) this.fadeOut(s, L.shown, false);
+      else if (layer === 'ext' && s.slod.shown) this.fadeOut(s, s.slod.shown, true);
+      if (L.shown || layer === 'ext' || !s.ext.shown) g.fadeIn = now;
+    } else if (L.shown) this.destroy(L.shown);
+    L.shown = g; L.staged = undefined; g.stagedAt = undefined;
+    this.cullScan = true;
+    this.extVersion++;
+    if (this.inReach(g)) this.shownVersion++;
+    if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
+    const req = g.requestedAt;
+    if (req !== undefined) { this.latencies.push(now - req); if (this.latencies.length > 400) this.latencies.shift(); }
   }
 
   /**
@@ -1166,12 +1329,17 @@ export class World implements Drawable {
     if (cut) this.culler.stats.cuts++;
     if (this.cullScan) {
       this.cullScan = false;
-      const extra = [...this.clusters.map((cl) => cl.g), ...this.scenery];
-      for (const g of [...this.sectors.flatMap((s) => [s.ext.shown, s.int.shown, s.slod.shown]), ...extra]) {
-        if (!g || g.slot0 !== undefined || !g.batches.length) continue;
-        if (g.compiling) { this.cullScan = true; continue; } // its pipelines first
+      const check = (g: GpuBundle | undefined) => {
+        if (!g || g.slot0 !== undefined || !g.batches.length) return;
+        if (g.compiling) { this.cullScan = true; return; } // its pipelines first
         this.register(g);
+      };
+      for (const s of this.sectors) {
+        check(s.ext.shown); check(s.int.shown); check(s.slod.shown);
+        if (s.intParts) for (const L of s.intParts.values()) check(L.shown);
       }
+      for (const cl of this.clusters) check(cl.g);
+      for (const g of this.scenery) check(g);
     }
     this.lastEye = [...c.eye]; this.lastFwd = fwd;
     this.culler.encode(enc, { viewProj: c.viewProj, prevViewProj: c.prevViewProj, planes: c.planes, depth: c.depth, occlusion: !cut && this.occlusion });
@@ -1310,6 +1478,9 @@ export class World implements Drawable {
           else list.push(vis);
         }
         if (s.int.shown) list.push(s.int.shown);
+        if (s.intParts?.size) {
+          for (const L of s.intParts.values()) if (L.shown) list.push(L.shown);
+        }
       }
       dc.direct = false;
       this.visibleScratch.length = 0;
@@ -1771,13 +1942,23 @@ export class World implements Drawable {
 
   stats(): WorldStats {
     const ext = [0, 0, 0];
-    let int = 0, slod = 0, tris = 0, pending = 0;
+    let int = 0, intPartsRes = 0, slod = 0, tris = 0, pending = 0;
     for (const s of this.sectors) {
       const e = s.ext.shown;
       if (e) { ext[e.tier]++; tris += e.triangles; }
-      if (s.int.shown) { int++; tris += s.int.shown.triangles; }
+      let hasInt = false;
+      if (s.int.shown) { hasInt = true; tris += s.int.shown.triangles; }
+      if (s.intParts) {
+        for (const L of s.intParts.values()) {
+          if (L.shown) { hasInt = true; intPartsRes++; tris += L.shown.triangles; }
+          if (L.pending) pending++;
+        }
+      }
+      if (hasInt) int++;
       if (s.slod.shown) { slod++; tris += s.slod.shown.triangles; }
-      for (const L of [s.ext, s.int, s.slod]) if (L.pending) pending++;
+      if (s.ext.pending) pending++;
+      if (s.int.pending) pending++;
+      if (s.slod.pending) pending++;
     }
     const lat = [...this.latencies].sort((a, b) => a - b);
     const pct = (p: number) => (lat.length ? Math.round(lat[Math.min(lat.length - 1, Math.floor(lat.length * p))]) : 0);
@@ -1786,6 +1967,8 @@ export class World implements Drawable {
       triangles: tris, drawCalls: this.drawn.drawCalls,
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
       built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
+      uploads: { ...this.uploadStats },
+      intParts: { resident: intPartsRes, ...this.intPartStats },
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
       shadowReuse: { ...this.shadowReuse, mergeMs: +this.shadowReuse.mergeMs.toFixed(1), mergeMaxMs: +this.shadowReuse.mergeMaxMs.toFixed(1) },
       latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
@@ -1803,10 +1986,20 @@ export class World implements Drawable {
     this.disposed = true;
     this.r.removeDrawable(this);
     if (this.sky) { this.r.removeDrawable(this.sky); this.sky.dispose(); }
-    for (const s of this.sectors) for (const L of [s.ext, s.int, s.slod]) {
-      if (L.shown) this.destroy(L.shown);
-      if (L.staged) this.destroy(L.staged);
+    for (const s of this.sectors) {
+      for (const L of [s.ext, s.int, s.slod]) {
+        if (L.shown) this.destroy(L.shown);
+        if (L.staged) this.destroy(L.staged);
+      }
+      if (s.intParts) {
+        for (const L of s.intParts.values()) {
+          if (L.shown) this.destroy(L.shown);
+          if (L.staged) this.destroy(L.staged);
+        }
+        s.intParts.clear();
+      }
     }
+    this.stagedIntSectors.clear();
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
     for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
     for (const g of this.scenery) this.destroy(g);
