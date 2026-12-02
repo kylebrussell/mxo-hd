@@ -34,6 +34,7 @@ import {
   encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
+import { combatPanelMounted, forwardCombatLogToSystem, type CombatPanelId } from '../ui/uia/combat-panels';
 import { parseExpGain, parseItemAdd } from '../net/game';
 import { attrUint } from '../net/attrs';
 import type { Hud } from '../ui';
@@ -300,7 +301,27 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     item: hud ? (goid) => hud.data.item(goid) : undefined,
     anchor: (e) => { const p = posOf(e); if (!p) return undefined; const top = avatars.headTop(e); return [p[0], (top ?? p[1] + 85) + 20, p[2]]; },
     actions: { engage: () => { act.engage(); }, tactic: (t) => act.tactic(t), withdraw: () => act.withdraw(), fire: () => { act.fire(); }, standDown: () => act.standDown() },
+    onLog: hud ? (text, cls) => {
+      if (hud.mode === 'uia' && forwardCombatLogToSystem(cls)) { hud.state.sys(text); hud.state.changed(); }
+    } : undefined,
   });
+  const mountedPanels = new Map<CombatPanelId, () => void>();
+  const syncPanels = () => {
+    if (!hud) return;
+    const stock = hud.mode === 'uia';
+    for (const p of ui.panels()) {
+      const id = p.id as CombatPanelId;
+      const want = combatPanelMounted(id, stock, ui.inCombat);
+      const off = mountedPanels.get(id);
+      if (want && !off) {
+        const rect = id === 'combat-buffs' ? BUFF_LIST_RECT : p.rect;
+        mountedPanels.set(id, hud.addPanel(id, p.el, { rect, title: p.title, frame: id === 'combat-log' }));
+      } else if (!want) {
+        if (off) { off(); mountedPanels.delete(id); }
+        p.el.remove(); // detach from ui.root so floating damage numbers re-attaching ui.root never reveal it
+      }
+    }
+  };
   ui.seedHealth(o.selfId, hud?.state.self.health);
   for (const e of world.entities.values()) ui.seedHealth(e.view, attrUint(e.attrs.Health));
   const offHealth = world.on((what, e) => {
@@ -354,6 +375,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
         default: break;
       }
       ui.emit(e);
+      if (e.type === 'combatStart' || e.type === 'combatEnd') syncPanels();
     },
   };
   const deadNow = (id: EntityId) => (id === o.selfId ? false : !!world.entities.get(id)?.dead);
@@ -390,12 +412,9 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   // ---------------------------------------------------------------- HUD panels (follow the css → uia swap)
   const removers: (() => void)[] = [];
   if (hud) {
-    for (const p of ui.panels()) {
-      const rect = p.id === 'combat-buffs' ? BUFF_LIST_RECT : p.rect;
-      removers.push(hud.addPanel(p.id, p.el, { rect, title: p.title, frame: p.id === 'combat-log' }));
-    }
+    syncPanels();
     ui.applySkin(hud.skin);
-    removers.push(hud.onViewChange(() => ui.applySkin(hud.skin)));
+    removers.push(hud.onViewChange(() => { ui.applySkin(hud.skin); syncPanels(); }));
   }
 
   // ---------------------------------------------------------------- inputs
@@ -525,6 +544,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       world.parsed.delete(onParsed);
       offClient(); offHealth();
       for (const f of inputOffs) f();
+      for (const r of mountedPanels.values()) r();
+      mountedPanels.clear();
       for (const r of removers) r();
       ui.destroy();
       removeFx();

@@ -32,6 +32,10 @@ export interface HudGame {
   freeFireSlot?(): number | undefined;
   /** The Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */
   forceCombat?(): number | undefined;
+  /** ToolBar.uia Button_Force_Combat (client.dll 0x62103680): initiate close combat with the current target. */
+  forceCombatAct?(): void;
+  /** ToolBar.uia Button_Free_Fire (client.dll 0x62103570): initiate free fire against the current target. */
+  freeFireAct?(): void;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */
