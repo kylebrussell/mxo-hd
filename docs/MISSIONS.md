@@ -103,7 +103,8 @@ outside that rectangle. These spacing distances are implementation choices.
 
 [Native QA on 2026-11-11](MISSION-ARRIVAL-QA.md) checked wall-edge player arrivals, both side changes,
 hold-out completion and deadline failure. It also exposed a combat animation fault outside the
-placement code. Timed goals show objective text but still have no countdown.
+placement code. Timed goals now push stock `80 a5` countdown updates and expire with `80 a2` status `02`
+(see [mission timer evidence](#mission-timer-evidence)).
 
 A phase with `site` is placed when it starts instead of at fixed positions. The server picks a floor of a building from the world's own mission markup (see below), puts the phase's NPCs on its NPC spawners, spawns its hostiles and objects, and makes the floor's elevator door the waypoint.
 
@@ -146,7 +147,7 @@ Goal types beyond the five above:
 | `Upload` | `item` | uploading at a hardline while carrying it |
 | `Survive` | `seconds` | that many seconds after it opens: a hold-out. A goal open from the start of a generated phase counts from reaching the area |
 
-`optional="1"` on any goal lets the phase end without it. `limit="120"` on any goal fails the mission if it isn't done 120 seconds after it opens (counted as for `Survive`); the operator says "You ran out of time." The deadline is enforced by the server. Put the limit in the goal text or an operator line for now. See [mission timer evidence](#mission-timer-evidence) for the remaining client question.
+`optional="1"` on any goal lets the phase end without it. `limit="120"` on any goal fails the mission if it isn't done 120 seconds after it opens (counted as for `Survive`); the operator says "You ran out of time." and the server ends the mission with stock `80 a2` status `02`. Both `Survive` and `limit` push stock `80 a5` remaining-time updates (see [mission timer evidence](#mission-timer-evidence)).
 
 ### Waves
 
@@ -251,11 +252,14 @@ Each site's neighbourhood comes from `data/slums_neighbourhoods.csv`: every Slum
 
 ### Mission timer evidence
 
-`MissionProgress.DueSurvivals` starts a timed objective when it opens, or at the area arrival required by a generated phase. `MissionProgress.Overdue` compares elapsed server time with the goal's authored `limit`. `MissionRuntime` fails the mission and sends “You ran out of time.” after expiry.
+`MissionProgress.DueSurvivals` starts a timed objective (`Survive` or `limit`) when it opens, or at the area arrival required by a generated phase. `MissionProgress.Overdue` compares elapsed server time with the goal's authored `limit`.
 
-The retained objective record `80 a0` carries a goal ID, state and sized text. The end record `80 a2` has elapsed seconds in the decoded success case. Neither provides a proven live countdown. `80 a3` contains partly decoded briefing data. Its trailing header word is `3c 00` in the tutorial and the first Devoted mission (`create_char_devoted_make_first_mission`, lines 364/9117 in the endgame intake), and also in `old_world_packets_actions_missionstart` at line 741. These records lack a known timed objective and a synchronized view of a countdown, so the repeated word cannot identify a deadline or its units. The retained `rshooks.py` mission functions cover map access and rewards. The bomb countdown names in `fxlistreal.txt` identify event effects and establish no mission UI binding.
+Stock 7.6005 `client.dll` (SHA256 `cb5ffcc6bb046fc01e9b10cd8e0c5aa86a82ce8a6a50549c0af6b5c55f79cf3a`, verified by `research/missions/inspect_mission_timer_rpc.py`) proves the live countdown and timeout-failure wire records:
 
-The missing evidence is an identified stock-client field or message that starts the clock, its units and whether it belongs to the mission or goal. A useful capture would show a known timed objective opening with the Mission panel visible, a second objective with a different limit or an untimed control, and the corresponding cleared state on phase change, completion or expiry. The timer payload must also distinguish a fresh start from a restored remaining time if the client displays either. Leave the wire path alone until one of those records is identified.
+- **`80 a5 <SecondsRemaining u32 LE>` (6 bytes total):** constructor/serializer at `0x6213a340` (`push 6`, header word `0xa580`, u32 at `+2`), diagnostic printer at `0x62150ff0` (`"SecondsRemaining:"` at `0x62880dec`), RPC switch dispatch at `0x62175570` (table entry `0x6217ec24` -> `0x621797fe`) ignores `0` and calls `MissionManager::OnTimer` at `0x6220d760`. That handler divides `SecondsRemaining` by `60`, formats `stringtable_client.sta` `0x6000004d` (`"Time Left: %i:%0.2i"`), and emits it through `MissionManager::EmitPortraitDialog` (`0x6220d370`) using the active mission's Operator portrait and name set by `80 9c`. There is no separate HUD countdown widget in `MissionStatus.uia` / `viewmissionstatus.cpp`; stock mission timers are server-pushed `80 a5` Operator notices.
+- **`80 a2` `MissionStatus` jump table (`0x622103a4`):** status `00` -> `0x7c00000f` (`"Mission Completed!"`), status `01` -> sound `0x8600023d` + `0x7c00001e` (`"Mission Failed!"`), status `02` -> sound `0x8600023d` + `0x7c00001f` (`"Time is up! Sorry, you've exceeded the mission's time limit and failed the mission."`), status `08` -> abort.
+
+Because no retail capture records the server's push schedule for `80 a5`, the cadence is **OURS**: `MissionProgress.NextTimerAnnouncement` pushes the initial remaining seconds when the soonest active timed goal starts (or after relog restore, since `timerAnnounced` is runtime-only and `GoalElapsed` is persisted), then pushes milestones `{ 1800, 1200, 900, 600, 300, 180, 120, 60, 30, 15, 10, 5 }` as each is crossed, skipping stale milestones on tick stalls and never emitting `0`. Teammates viewing the leader's mission via `MissionTeamHud` receive the same `80 a5` updates and `80 a2` failure status. `Overdue` failures send `80 a2` status `02` alongside the existing Operator `"You ran out of time."` dialog.
 
 ## What's built
 

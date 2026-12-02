@@ -357,22 +357,51 @@ namespace hds
         }
 
         /// <summary>
-        /// 80 a2 for a failed mission. Retail's statuses we have are 00 (complete) and 08 (aborted); 01 for a failure is a
-        /// guess, and the rest of the record is the abort's.
+        /// 80 a2 MissionStatus codes (client.dll 0x622103a4): 00 = complete (0x7c00000f), 01 = failed (0x7c00001e),
+        /// 02 = timed out (0x7c00001f: "Time is up! Sorry, you've exceeded the mission's time limit and failed the mission."),
+        /// 08 = aborted.
         /// </summary>
         public const byte MissionFailedStatus = 0x01;
+        public const byte MissionTimedOutStatus = 0x02;
 
-        public void SendMissionFailed(WorldClient client)
+        public static byte[] BuildMissionFailed(byte status = MissionFailedStatus)
+        {
+            PacketContent pak = new PacketContent();
+            pak.AddHexBytes("80a2");
+            pak.AddByte(status);
+            pak.AddHexBytes("00000000b4658db5000000000000000000000000000000");
+            return pak.ReturnFinalPacket();
+        }
+
+        public void SendMissionFailed(WorldClient client, byte status = MissionFailedStatus)
         {
             PacketContent clear = new PacketContent();
             clear.AddHexBytes("020002804000000000");
             client.messageQueue.addObjectMessage(clear.ReturnFinalPacket(), false);
+            client.messageQueue.addRpcMessage(BuildMissionFailed(status));
+        }
 
+        /// <summary>
+        /// 80 a5: mission time remaining (6 bytes: 80 a5 + u32 LE SecondsRemaining). Stock client.dll (0x6213a340,
+        /// dispatch 0x621797fe, handler 0x6220d760) ignores 0 and formats non-zero values with string 0x6000004d
+        /// ("Time Left: %i:%0.2i") through the active mission's Operator dialog.
+        /// </summary>
+        public static byte[] BuildMissionTimeRemaining(UInt32 secondsRemaining)
+        {
             PacketContent pak = new PacketContent();
-            pak.AddHexBytes("80a2");
-            pak.AddByte(MissionFailedStatus);
-            pak.AddHexBytes("00000000b4658db5000000000000000000000000000000");
-            client.messageQueue.addRpcMessage(pak.ReturnFinalPacket());
+            pak.AddUint16((UInt16)RPCResponseHeaders.SERVER_MISSION_TIME_REMAINING, 0);
+            pak.AddUint32(secondsRemaining, 1);
+            return pak.ReturnFinalPacket();
+        }
+
+        public void SendMissionTimeRemaining(WorldClient client, UInt32 secondsRemaining)
+        {
+            if (secondsRemaining == 0)
+            {
+                return;
+            }
+
+            client.messageQueue.addRpcMessage(BuildMissionTimeRemaining(secondsRemaining));
         }
 
         public void SendMissionAbort(WorldClient client)

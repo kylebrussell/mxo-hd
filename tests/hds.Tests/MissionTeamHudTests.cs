@@ -215,4 +215,36 @@ public class MissionTeamHudTests
         Assert.Empty(f.Progress.itemSlots);
         Assert.Empty(Rpcs(f.Helper)); Assert.Empty(Rpcs(f.Holder));
     }
+
+    [Fact]
+    public void TeammateHudReceivesTimersAndTimeoutFailureStatus()
+    {
+        using var f = new Fixture();
+        double now = 50.0;
+        f.Progress.clock = () => now;
+        f.Get.limit = 20;
+        f.Progress.DueSurvivals(); // starts 20s deadline
+
+        // Teammate joining mid-timer receives current remaining time via 80 a5.
+        now += 3.2; // 16.8s remaining -> 17s
+        MissionTeamHud.Refresh(f.Helper);
+        var joinedTimer = Assert.Single(Rpcs(f.Helper), r => Is(r, 0x80, 0xa5));
+        Assert.Equal(17u, BitConverter.ToUInt32(joinedTimer, 2));
+        Assert.Empty(Rpcs(f.Outsider));
+
+        // Subsequent leader timer broadcast forwards 80 a5 only to teammates viewing this mission.
+        Drain(f.Helper, f.Outsider);
+        MissionTeamHud.BroadcastTimer(f.Holder, 10);
+        var forwarded = Assert.Single(Rpcs(f.Helper), r => Is(r, 0x80, 0xa5));
+        Assert.Equal(10u, BitConverter.ToUInt32(forwarded, 2));
+        Assert.Empty(Rpcs(f.Outsider));
+
+        // Leader timeout ends the teammate's HUD with 80 a2 status=2 (timed out), not abort (status=8).
+        Drain(f.Helper);
+        MissionTeamHud.NoteFailed(f.Progress, ServerPackets.MissionTimedOutStatus);
+        f.Holder.playerData.activeMission = null; f.Holder.playerData.missionProgress = null;
+        MissionTeamHud.AfterCommit(f.Holder);
+        var ended = Assert.Single(Rpcs(f.Helper), r => Is(r, 0x80, 0xa2));
+        Assert.Equal(ServerPackets.MissionTimedOutStatus, ended[2]);
+    }
 }

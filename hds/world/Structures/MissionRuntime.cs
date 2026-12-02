@@ -192,6 +192,7 @@ namespace hds
             SendPhase(client,progress,false,true);
             foreach(var item in progress.itemSlots)
                 client.messageQueue.addRpcMessage(ServerPackets.BuildMissionItemAdd(item.Value,item.Key,ItemElement(progress,item.Key),client.playerData.missionInstanceCounter));
+            if (AnnounceTimers(client, progress)) client.FlushQueue();
         }
 
         /// <summary>Takes a mission NPC out of the world and off the clients that have it.</summary>
@@ -437,13 +438,13 @@ namespace hds
             return ofPhase && MissionProgress.Counts(defeatAll, wave);
         }
 
-        /// <summary>A protected NPC died: the mission is over.</summary>
-        public static void Fail(WorldClient client, MissionProgress progress, string reason)
+        /// <summary>A protected NPC died or a timed objective ran out: the mission is over.</summary>
+        public static void Fail(WorldClient client, MissionProgress progress, string reason, byte status = ServerPackets.MissionFailedStatus)
         {
-            MissionPersistence.Mutate(client,()=>FailCore(client, progress, reason));
+            MissionPersistence.Mutate(client,()=>FailCore(client, progress, reason, status));
         }
 
-        private static void FailCore(WorldClient client, MissionProgress progress, string reason)
+        private static void FailCore(WorldClient client, MissionProgress progress, string reason, byte status)
         {
             if (progress.failed)
             {
@@ -452,10 +453,21 @@ namespace hds
 
             progress.failed = true;
             client.messageQueue.addRpcMessage(ServerPackets.BuildDialog(OperatorImage, OperatorName, 0, 1, 0, "", reason));
-            new ServerPackets().SendMissionFailed(client);
-            Output.WriteDebugLog("[MISSION] Failed '" + progress.mission.title + "': " + reason);
+            new ServerPackets().SendMissionFailed(client, status);
+            Output.WriteDebugLog("[MISSION] Failed '" + progress.mission.title + "' (status " + status + "): " + reason);
+            MissionTeamHud.NoteFailed(progress, status);
             End(client);
             client.FlushQueue();
+        }
+
+        private static bool AnnounceTimers(WorldClient client, MissionProgress progress)
+        {
+            uint? seconds = progress.NextTimerAnnouncement();
+            if (!seconds.HasValue) return false;
+            new ServerPackets().SendMissionTimeRemaining(client, seconds.Value);
+            MissionTeamHud.BroadcastTimer(client, seconds.Value);
+            Output.WriteDebugLog("[MISSION] Timer update: " + seconds.Value + "s remaining");
+            return true;
         }
 
         /// <summary>A mission object was used (80 c7 on its view). Returns true if it's one of the mission's.</summary>
@@ -940,6 +952,11 @@ namespace hds
             MissionStaging.RefreshObjects(client, progress);
 
             Say(client, objective.doneLines);
+
+            if (!progress.AllDone)
+            {
+                AnnounceTimers(client, progress);
+            }
 
             // A kill goal that opens after its kill was made is done at once
             foreach (MissionObjective next in opened)
@@ -1540,11 +1557,12 @@ namespace hds
             MissionObjective overdue = progress.Overdue();
             if (overdue != null)
             {
-                Fail(client, progress, "You ran out of time.");
+                Fail(client, progress, "You ran out of time.", ServerPackets.MissionTimedOutStatus);
                 return;
             }
 
             sent |= CompleteDefeatAlls(client, progress);
+            sent |= AnnounceTimers(client, progress);
 
             foreach (MissionTrigger trigger in phase.triggers)
             {

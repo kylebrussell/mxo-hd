@@ -32,6 +32,7 @@ namespace hds
         private static readonly object sync = new object();
         private static readonly Dictionary<uint, Shown> shown = new Dictionary<uint, Shown>();
         private static readonly ConditionalWeakTable<MissionProgress, object> completed = new ConditionalWeakTable<MissionProgress, object>();
+        private static readonly ConditionalWeakTable<MissionProgress, StrongBox<byte>> failedStatuses = new ConditionalWeakTable<MissionProgress, StrongBox<byte>>();
 
         internal static Shown For(uint charId) { lock (sync) return shown.TryGetValue(charId, out var s) ? s : null; }
 
@@ -39,6 +40,40 @@ namespace hds
         internal static void NoteCompleted(MissionProgress progress)
         {
             if (progress != null) completed.AddOrUpdate(progress, progress);
+        }
+
+        /// <summary>The holder's mission failed (1 = failed, 2 = timed out): teammates get the same 80 a2 status.</summary>
+        internal static void NoteFailed(MissionProgress progress, byte status)
+        {
+            if (progress != null) failedStatuses.AddOrUpdate(progress, new StrongBox<byte>(status));
+        }
+
+        /// <summary>Forwards a stock 80 a5 timer notice to teammates currently viewing the leader's mission HUD.</summary>
+        internal static void BroadcastTimer(WorldClient holder, uint secondsRemaining)
+        {
+            if (holder?.playerData == null || secondsRemaining == 0) return;
+            try
+            {
+                uint leaderId = holder.playerData.getCharID();
+                var team = SocialGroups.Instance.FindTeamOf(leaderId);
+                if (team == null || team.LeaderCharId != leaderId) return;
+                var progress = holder.playerData.missionProgress;
+                if (progress == null) return;
+                var packets = new ServerPackets();
+                foreach (uint memberId in team.MemberIds().Where(id => id != leaderId))
+                {
+                    Shown s = For(memberId);
+                    if (s == null || s.Holder != leaderId || !ReferenceEquals(s.Progress, progress)) continue;
+                    var member = SocialHandler.FindOnlineByCharId(memberId);
+                    if (member == null || !member.Alive || !member.playerData.getOnWorld() || member.playerData.worldChangePending) continue;
+                    packets.SendMissionTimeRemaining(member, secondsRemaining);
+                    member.FlushQueue();
+                }
+            }
+            catch (Exception ex)
+            {
+                Output.WriteLine("[MISSION] Team HUD timer broadcast failed: " + ex.Message);
+            }
         }
 
         /// <summary>The leader of the member's team, while that leader has a mission a teammate can see.</summary>
@@ -157,6 +192,8 @@ namespace hds
                 s.Phase = progress.phaseIndex;
                 s.Rows.Clear();
                 MissionRuntime.SendTeamPhase(member, progress);
+                if (progress.CurrentTimerRemaining() is uint remaining)
+                    new ServerPackets().SendMissionTimeRemaining(member, remaining);
             }
 
             double now = Clock();
@@ -212,6 +249,10 @@ namespace hds
             {
                 uint seconds = (uint)Math.Max(0, TimeUtils.getUnixTimeUint32() - s.Progress.startedAt);
                 packets.SendMissionComplete(member, 0, 0, (ushort)Math.Min(s.Progress.kills, ushort.MaxValue), seconds);
+            }
+            else if (failedStatuses.TryGetValue(s.Progress, out var failed))
+            {
+                packets.SendMissionFailed(member, failed.Value);
             }
             else packets.SendMissionAbort(member);
             Output.WriteDebugLog($"[MISSION] Team HUD ended '{s.Progress.mission.title}' for {member.playerData.getCharID()}");

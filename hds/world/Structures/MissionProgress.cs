@@ -70,6 +70,13 @@ namespace hds
 
         // Timed goals (Survive, limit): when each began counting
         private readonly Dictionary<int, double> goalClock = new Dictionary<int, double>();
+        // Runtime-only: last SecondsRemaining value pushed via 80 a5 per goal (never persisted, so relog re-announces).
+        private readonly Dictionary<int, int> timerAnnounced = new Dictionary<int, int>();
+
+        /// <summary>
+        /// Countdown milestones (seconds) pushed via stock 80 a5 (OURS cadence; retail's push schedule is uncaptured).
+        /// </summary>
+        internal static readonly int[] TimerMilestones = { 5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800 };
 
         /// <summary>Seconds, for delays and timed goals. Tests set their own.</summary>
         public Func<double> clock = () => Watch.Elapsed.TotalSeconds;
@@ -316,6 +323,84 @@ namespace hds
             return null;
         }
 
+        private static double TimerDuration(MissionObjective objective)
+        {
+            if (objective == null) return 0;
+            if (objective.type == MissionGoalType.Survive && objective.seconds > 0)
+                return objective.limit > 0 ? Math.Min(objective.seconds, objective.limit) : objective.seconds;
+            return objective.limit > 0 ? objective.limit : 0;
+        }
+
+        /// <summary>Remaining seconds on the soonest active timed goal, or null when none is counting.</summary>
+        public uint? CurrentTimerRemaining()
+        {
+            if (failed) return null;
+            double now = clock();
+            double bestRemaining = double.MaxValue;
+            double bestDuration = 0;
+            foreach (MissionObjective objective in OpenObjectives())
+            {
+                double duration = TimerDuration(objective);
+                if (duration <= 0 || !goalClock.TryGetValue(objective.goal, out double since)) continue;
+                double remaining = duration - (now - since);
+                if (remaining <= 0) continue;
+                if (remaining < bestRemaining)
+                {
+                    bestRemaining = remaining;
+                    bestDuration = duration;
+                }
+            }
+
+            return bestDuration > 0 ? (uint)Math.Clamp((int)Math.Ceiling(bestRemaining), 1, Math.Max(1, (int)Math.Ceiling(bestDuration))) : (uint?)null;
+        }
+
+        /// <summary>
+        /// Next SecondsRemaining value to push via stock 80 a5 for the soonest active timed goal: immediately on start
+        /// (or after relog restore), then as each milestone in <see cref="TimerMilestones"/> is crossed.
+        /// </summary>
+        public uint? NextTimerAnnouncement()
+        {
+            if (failed) return null;
+            double now = clock();
+            MissionObjective soonest = null;
+            double soonestRemaining = double.MaxValue;
+            double soonestDuration = 0;
+            foreach (MissionObjective objective in OpenObjectives())
+            {
+                double duration = TimerDuration(objective);
+                if (duration <= 0 || !goalClock.TryGetValue(objective.goal, out double since)) continue;
+                double remaining = duration - (now - since);
+                if (remaining <= 0) continue;
+                if (remaining < soonestRemaining)
+                {
+                    soonest = objective;
+                    soonestRemaining = remaining;
+                    soonestDuration = duration;
+                }
+            }
+
+            if (soonest == null) return null;
+
+            if (!timerAnnounced.TryGetValue(soonest.goal, out int last))
+            {
+                int initial = Math.Clamp((int)Math.Ceiling(soonestRemaining), 1, Math.Max(1, (int)Math.Ceiling(soonestDuration)));
+                timerAnnounced[soonest.goal] = initial;
+                return (uint)initial;
+            }
+
+            for (int i = 0; i < TimerMilestones.Length; i++)
+            {
+                int milestone = TimerMilestones[i];
+                if (milestone < last && soonestRemaining <= milestone)
+                {
+                    timerAnnounced[soonest.goal] = milestone;
+                    return (uint)milestone;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>Whether this goal has ever completed, across phases: goal ids repeat between phases.</summary>
         public bool WasDoneInAnyPhase(int goal) => everDone.Contains(goal);
 
@@ -457,6 +542,7 @@ namespace hds
             reservedWaveSpots.Clear();
             hostileWave.Clear();
             goalClock.Clear();
+            timerAnnounced.Clear();
             reservedSpots.Clear();
             justArrived.RemoveAll(n => n.at != 0);
             justSwitched.Clear();
