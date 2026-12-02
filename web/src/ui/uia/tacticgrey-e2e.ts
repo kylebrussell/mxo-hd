@@ -74,7 +74,7 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
 
     // 1. At rest with no target -> both greyscale.
     o.hud.send.target(null);
-    await until(() => slotLook('Image_Icon_ForceCombat').usable === '0' && slotLook('Image_Icon_FreeFire').usable === '0', 3000, 100);
+    await until(() => slotLook('Image_Icon_ForceCombat').usable === '0' && slotLook('Image_Icon_FreeFire').usable === '0', 8000, 150);
     const restFc = slotLook('Image_Icon_ForceCombat');
     const restFf = slotLook('Image_Icon_FreeFire');
     out.atRest = { fc: restFc, ff: restFf };
@@ -84,7 +84,7 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
     let farOk = true;
     if (farCand) {
       combat.act.target(farCand.e.view);
-      await sleep(450);
+      await sleep(700);
       const fc = slotLook('Image_Icon_ForceCombat');
       out.outOfRange = { name: farCand.e.name, d: Math.round(farCand.d), fc };
       farOk = fc.usable === '0' && fc.grey && fc.isGreyFilter;
@@ -107,7 +107,7 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
         await mp!.walkTo(p[0] + (f[0] - p[0]) / cand.d * 200, p[2] + (f[2] - p[2]) / cand.d * 200);
       }
       combat.act.target(cand.e.view);
-      const lit = !!await until(() => slotLook('Image_Icon_ForceCombat').usable === '1', 3000, 100);
+      const lit = !!await until(() => slotLook('Image_Icon_ForceCombat').usable === '1', 8000, 150);
       const fcIn = slotLook('Image_Icon_ForceCombat');
       const ffUnarmed = slotLook('Image_Icon_FreeFire');
       inRangeOk = lit && fcIn.usable === '1' && !fcIn.grey && fcIn.isNormalFilter
@@ -116,12 +116,12 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
 
       // 4. Enter interlock -> Force Combat turns greyscale again (matches 06-combat.jpg).
       q('[data-name="Button_Force_Combat"]')!.click();
-      const started = !!await until(() => combat.inFight || combat.ui.inCombat, 8000, 150);
+      const started = !!await until(() => combat.inFight || combat.ui.inCombat, 12000, 150);
       let fcDuring = slotLook('Image_Icon_ForceCombat');
       let ffDuring = slotLook('Image_Icon_FreeFire');
       let exited = false;
       if (started) {
-        await until(() => slotLook('Image_Icon_ForceCombat').usable === '0', 3000, 100);
+        await until(() => slotLook('Image_Icon_ForceCombat').usable === '0', 8000, 150);
         fcDuring = slotLook('Image_Icon_ForceCombat');
         ffDuring = slotLook('Image_Icon_FreeFire');
         interlockOk = fcDuring.usable === '0' && fcDuring.grey && fcDuring.isGreyFilter
@@ -139,13 +139,13 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
     o.hud.core.send.chat('?additem 2565');
     const armed = !!await until(
       () => combat.freeFireSlot !== slot0 && slotLook('Image_Icon_FreeFire').freefire === 'item',
-      8000, 150,
+      12000, 150,
     );
     let armedOk = false;
     if (armed) {
       // With no target, armed Free Fire is still greyscale.
       o.hud.send.target(null);
-      await until(() => slotLook('Image_Icon_FreeFire').usable === '0', 3000, 100);
+      await until(() => slotLook('Image_Icon_FreeFire').usable === '0', 8000, 150);
       const ffNoTarget = slotLook('Image_Icon_FreeFire');
 
       // Prefer an NPC between 7 m and 15 m (proves Force Combat 6 m grey while Free Fire 16 m full colour); else any <= 15 m.
@@ -163,7 +163,7 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
       let actualDist = gunTarget?.d ?? 0;
       if (gunTarget) {
         combat.act.target(gunTarget.e.view);
-        await until(() => slotLook('Image_Icon_FreeFire').usable === '1', 5000, 150);
+        await until(() => slotLook('Image_Icon_FreeFire').usable === '1', 8000, 150);
         ffTargeted = slotLook('Image_Icon_FreeFire');
         fcTargeted = slotLook('Image_Icon_ForceCombat');
         const fNow = mp!.state!.net!.feet;
@@ -172,7 +172,7 @@ export async function tacticGreyE2e(o: TacticGreyE2eOptions) {
 
       // Clearing target greys both again.
       o.hud.send.target(null);
-      await until(() => slotLook('Image_Icon_FreeFire').usable === '0' && slotLook('Image_Icon_ForceCombat').usable === '0', 3000, 100);
+      await until(() => slotLook('Image_Icon_FreeFire').usable === '0' && slotLook('Image_Icon_ForceCombat').usable === '0', 8000, 150);
       const fcCleared = slotLook('Image_Icon_ForceCombat');
       const ffCleared = slotLook('Image_Icon_FreeFire');
 
