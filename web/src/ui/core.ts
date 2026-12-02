@@ -48,6 +48,8 @@ export interface HudGame {
   openSupport?(bug?: boolean): void;
   /** [parity] #18 Options popup -> Jackout (0x620feee4 -> 0x6214d180(1), 80 fc 02). */
   jackOut?(): void;
+  /** [parity] Intercept client-side abilities before sending 80 b9 (e.g. Hyper-Jump 11 / 566 click-aim mode). */
+  onAbilityCast?(id: number): boolean;
 }
 
 export type WindowName = 'abilities' | 'inventory' | 'team' | 'missions' | 'map' | 'character';
@@ -137,6 +139,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
       state.changed();
     },
     cast(id) {
+      if (game.onAbilityCast?.(id)) return;
       const en = state.target != null ? state.entities.get(state.target) : undefined;
       rpc(G.abilityCastRecord(id, en ? en.view : 2, en ? en.spawn : 0));
       data.ability(id).then((n) => { state.chat.push({ at: performance.now(), line: { kind: 'system', type: 0, channel: 'ability', charId: 0, from: null, text: `You use ${n.name}${en ? ' on ' + en.name : ''}.` } }); state.changed(); });

@@ -35,7 +35,20 @@ export const JUMP_REACH = 460;
 /** A walking jump carries a third of that (a guess: no walking jump in the captures). */
 export const WALK_JUMP_REACH = 150;
 export const HYPER_PEAK = 10300;
+/** Aimed Hyper Jump peak height above the chord (`client.dll HyperJumpAimedPeakHeight`, default `0x447a0000 = 1000.0`, `0x62b1d76c`). */
+export const HYPER_AIMED_PEAK = 1000;
 export const HYPER_RANGE = 8000;
+/** Maximum allowed vertical delta for a Hyper Jump (`client.dll HyperJumpMaxHeight`, default `0x469c4000 = 20000.0`). */
+export const HYPER_MAX_HEIGHT = 20000;
+/** Native Super Jump distance & height limits (`client.dll 0x62662e00`, defaults 900+100*s ≤ 8000 and 300+400*s ≤ 20000). */
+export function hyperJumpLimits(skillLevel?: number): { maxDist: number; maxHeight: number } {
+  if (skillLevel === undefined || !Number.isFinite(skillLevel)) return { maxDist: HYPER_RANGE, maxHeight: HYPER_MAX_HEIGHT };
+  const s = Math.max(0, skillLevel);
+  return {
+    maxDist: Math.max(900, Math.min(HYPER_RANGE, 900 + 100 * s)),
+    maxHeight: Math.max(300, Math.min(HYPER_MAX_HEIGHT, 300 + 400 * s)),
+  };
+}
 /** Below this a hyper jump counts as vertical (the server's TravelUnitsPerSecond / 2). */
 export const HYPER_MIN_TRAVEL = 400;
 export const HYPER_TRAVEL_UPS = 800;
@@ -195,8 +208,22 @@ export class MovementController {
     const target: V3 = [feet[0] + ux * reach, feet[1], feet[2] + uz * reach];
     const land = nav.landing(feet, target, peak);
     if (!land) { this.stats.refused++; return 'no floor to land on'; }
-    const horizontal = Math.hypot(land.pos[0] - feet[0], land.pos[2] - feet[2]);
-    const f: Flight = { kind, from: [...feet], to: land.pos, peak, nav: land.nav, tick: this.tick(), start: 0, seconds: jumpSeconds(peak, horizontal, kind === 'hyper'), echoed: false, server: null };
+    return this.launch(kind, feet, land.pos, land.nav, peak);
+  }
+
+  /**
+   * Start an aimed jump directly to a pre-validated landing point `dest` (floor + 95) and its `nav` polygon
+   * (`client.dll 0x62220450` → `0x6221ffe0`, `peak = HYPER_AIMED_PEAK = 1000.0`, `flag = 1`).
+   */
+  jumpTo(kind: JumpKind, feet: V3, dest: V3, nav: NavPoint, peak = kind === 'hyper' ? HYPER_AIMED_PEAK : JUMP_PEAK): JumpRecord | string {
+    if (this.busy) return 'already in the air';
+    if (kind === 'hyper') { const ok = this.o.canHyperJump?.() ?? true; if (ok !== true) { this.stats.refused++; return ok; } }
+    return this.launch(kind, feet, dest, nav, peak);
+  }
+
+  private launch(kind: JumpKind, feet: V3, dest: V3, nav: NavPoint, peak: number): JumpRecord {
+    const horizontal = Math.hypot(dest[0] - feet[0], dest[2] - feet[2]);
+    const f: Flight = { kind, from: [...feet], to: [...dest], peak, nav: { ...nav }, tick: this.tick(), start: 0, seconds: jumpSeconds(peak, horizontal, kind === 'hyper'), echoed: false, server: null };
     const sentAt = this.now();
     this.o.send(encodeJumpStart({ dest: f.to, nav: f.nav, peak, hyper: kind === 'hyper', tick: f.tick }));
     const rec: JumpRecord = { kind, from: f.from, to: f.to, peak, nav: f.nav, tick: f.tick, seconds: f.seconds, echoed: false, server: null, sentAt, startedAt: null };
@@ -204,7 +231,7 @@ export class MovementController {
     if (this.jumps.length > 50) this.jumps.shift();
     if (kind === 'hyper') { this.stats.hyperJumps++; this.pending = { ...f, sentAt }; }
     else { this.stats.jumps++; f.start = sentAt; rec.startedAt = sentAt; this.flight = f; }
-    this.o.log?.(`${kind === 'hyper' ? 'hyper jump' : 'jump'} to ${f.to.map((v) => v.toFixed(0)).join(', ')} (${horizontal.toFixed(0)} away, ${f.seconds.toFixed(2)} s, nav ${f.nav.sector}/${f.nav.region}/${f.nav.polygon})`);
+    this.o.log?.(`${kind === 'hyper' ? 'hyper jump' : 'jump'} to ${f.to.map((v) => v.toFixed(0)).join(', ')} (${horizontal.toFixed(0)} away, peak ${peak}, ${f.seconds.toFixed(2)} s, nav ${f.nav.sector}/${f.nav.region}/${f.nav.polygon})`);
     return rec;
   }
 
