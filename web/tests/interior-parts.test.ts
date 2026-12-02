@@ -257,8 +257,8 @@ describe('World per-placement interior streaming lifecycle', () => {
     const partJobs2 = submitted.filter((j) => j.type === 'intPart').map((j) => (j as any).index);
     expect(partJobs2).toEqual([0, 1, 2]); // p1 was NEVER requested a second time!
     expect(w.stats().uploads!.intCount).toBe(3);
-    expect(w.stats().intParts).toMatchObject({ resident: 2, kept: 1, uploaded: 3, unloaded: 1, indexReads: 1 });
-    expect(destroyedBuffers.length).toBeGreaterThan(0); // p0's GPU buffers were destroyed
+    expect(w.stats().intParts).toMatchObject({ resident: 2, kept: 1, uploaded: 3, unloaded: 1, indexReads: 1, parked: 1, cached: 1 });
+    expect(destroyedBuffers.length).toBe(0); // p0 is parked in the interior-part GPU LRU (round 20)
 
     // Step 3: camera leaves interior reach (x=50000) -> p1 & p2 unload, intIndex stays cached
     w.update([50000, 0, 200]);

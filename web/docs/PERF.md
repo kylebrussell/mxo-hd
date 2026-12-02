@@ -3020,3 +3020,67 @@ inside `render()`.
   CPU p50 at 120 Hz on desktop). Tests: `tests/character-preview-poll.test.ts` (`previewNextWaitMs`,
   `mutationAddsPreviewWidget`, and end-to-end `CharacterPreview` single-scan caching, portrait→Status cadence switch,
   detachment re-scan, and `dispose` observer cleanup).
+
+### Frame round 20 (2026-12-02) — bounded interior-placement GPU LRU cache (`&intcache=0`)
+
+**Where it went.** Even after round 16 split interiors per placement (cutting running interior uploads 295 → 73 MB)
+and round 18 added an exterior GPU LRU (cutting running exterior uploads 64 → 35 MB), running interior placements
+remained the largest single streaming geometry source on the laptop model: **127 uploads (72.69 MB)** during the
+running phase (twice the exterior volume), with **134 placements unloaded** as the route doubled back along the street
+and **69 of the 127 uploads (39.0 MB, 54%)** rebuilding and re-uploading recently-unloaded placements.
+
+**What changed** (`world/world.ts`, `play.ts`):
+
+- Added a bounded recently-unloaded interior-placement GPU LRU (`intPartCache`, capped at
+  `INT_CACHE_MAX_BYTES = 64 MiB` / `256` entries, keyed by `${sectorIndex}:${partIndex}:${variant}` so lightmap
+  toggles never collide, cleared on `setQuality`, `dispose`, and when disabled).
+- In `releaseInteriorPart` and `clearInteriorParts`, unloaded `L.shown` interior placement bundles park in
+  `intPartCache` (retaining their GPU buffers, textures, render bundles, and `GpuCuller` slots, and bumping
+  `extVersion`) instead of being destroyed immediately.
+- In `planInteriorParts`, newly in-reach placements check `takeInteriorPart` first and restore straight into
+  `slot.staged` (tracked in `stagedIntSectors`) with zero worker job, zero OPFS read, zero `createBuffer`/`writeBuffer`,
+  and their cached `GPURenderBundle` intact.
+- `World.reuseInteriorParts = false` (`&intcache=0`) disables the LRU for same-page A/B; `WorldStats.intParts` reports
+  `cacheHit`, `parked`, `evicted`, `cached`, `cacheBytes`, and `bytesSaved`.
+
+**Measured:**
+
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&intcache=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU, machine CPU 42.3% vs 42.6%). Median [min–max]:
+
+| | `&intcache=0` | Interior-part 64 MiB LRU (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running interior upload (MB) | 72.69 [72.69–72.69] | **33.70** [33.70–33.70] (−53.6%) | **5 / 5** |
+| Running interior uploads (#) | 127 [127–127] | **58** [58–58] (−54.3%) | **5 / 5** |
+| Total interior upload (MB) | 90.44 [90.44–90.44] | **51.45** [51.45–51.45] (−43.1%) | **5 / 5** |
+| `streaming` running (ms) | 1.91 [1.35–2.71] | **1.73** [1.21–3.40] (−9.7%) | **4 / 5** |
+| `render` running (ms) | 8.91 [6.48–10.92] | **8.66** [6.07–10.80] (−2.8%) | **4 / 5** |
+| `run` frame p99 (ms) | 91.60 [66.70–108.40] | **83.40** [58.30–116.70] (−9.0%) | **4 / 5** |
+| `run` CPU p99 (ms) | 37.30 [25.00–45.40] | **32.80** [24.90–42.20] (−12.1%) | **4 / 5** |
+| `run` hitches / min (>50 ms) | 176.0 [83.9–308.2] | **166.4** [51.6–293.7] (−5.5%) | **4 / 5** |
+| `run` longest frame (ms) | 141.6 [100.1–175.1] | **133.3** [99.9–175.0] (−5.9%) | 3 / 5 |
+| `run` `profile.busyMs` (ms) | 21,221 [20,611–21,286] | **20,681** [19,871–20,858] (−2.5%) | **4 / 5** |
+| `bufferBytes` at end (MB) | 95.70 [95.70–95.70] | 134.48 [134.48–136.13] (+38.8 MB parked) | — |
+| LRU hits / saved / evicted | — | **69 hits**, **39.0 MB saved**, **0 evicted** (65 cached) | — |
+| machine CPU (mean of the runs) | 42.3% [34.5–56.2] | 42.6% [35.4–51.2] | — |
+
+  On the quiet matched-CPU pair (R5, 36.4% vs 35.4% machine CPU), running hitches/min dropped `141.3 → 51.6` (−63.5%),
+  `run` frame p99 `100.0 → 58.3 ms`, `run` CPU p95 `20.5 → 15.4 ms`, and `run` longest `141.6 → 99.9 ms`.
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&intcache=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU 26.5% vs 30.2%). Median [min–max]:
+
+| | `&intcache=0` | Interior-part 64 MiB LRU (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| Running interior upload (MB) | 72.69 [72.43–72.69] | **33.70** [33.70–33.70] (−53.6%) | **5 / 5** |
+| Running interior uploads (#) | 127 [126–127] | **58** [58–58] (−54.3%) | **5 / 5** |
+| Total interior upload (MB) | 90.44 [90.18–90.44] | **51.45** [51.45–51.45] (−43.1%) | **5 / 5** |
+| `run` hitches / min (>50 ms) | 0.0 [0.0–1.9] | **0.0** [0.0–0.0] | 2 / 5 (eliminated R1/R2 spikes) |
+| `run` longest frame (ms) | 16.7 [16.6–75.1] | **16.7** [16.7–25.0] | — |
+| `run` frame p95 / p99 (ms) | 8.70 / 8.90 [8.70–16.60] | **8.60 / 8.90** [8.60–8.90] | — |
+| machine CPU (mean of the runs) | 26.5% [22.4–58.0] | 30.2% [22.0–32.5] | — |
+
+- **What a player sees:** identical interiors with instant re-entry when doubling back along a street (54% fewer running
+  interior uploads, −9.0% laptop frame p99, −12.1% laptop CPU p99, and 0 desktop hitches across all 5 rounds). Tests:
+  `tests/interior-part-cache.test.ts` (park on out-of-reach and sector exit, zero-worker/zero-upload restore on
+  re-entry, and buffer destruction on disable/dispose) and updated `tests/interior-parts.test.ts`.

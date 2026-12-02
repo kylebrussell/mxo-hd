@@ -401,8 +401,8 @@ export interface WorldStats {
   extReuse?: { tierSame: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; bytesSaved: number };
   /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
   uploads?: { extCount: number; extBytes: number; intCount: number; intBytes: number; slodCount: number; slodBytes: number };
-  /** docs/PERF.md frame round 16: per-placement interior streaming counters. */
-  intParts?: { resident: number; kept: number; uploaded: number; unloaded: number; indexReads: number };
+  /** docs/PERF.md frame round 16 & 20: per-placement interior streaming + GPU LRU cache counters. */
+  intParts?: { resident: number; kept: number; uploaded: number; unloaded: number; indexReads: number; cacheHit: number; parked: number; evicted: number; cached: number; cacheBytes: number; bytesSaved: number };
   /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
   drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** docs/PERF.md frame round 15: per-cascade shadow memo reuse and merged shadow recording counters (cumulative). */
@@ -451,6 +451,9 @@ export function sameExterior<G extends { hash?: string; bytes: number; batches: 
 /** docs/PERF.md frame round 18: max GPU buffer bytes held in the recently-unloaded exterior LRU cache. */
 export const EXT_CACHE_MAX_BYTES = 48 * 2 ** 20;
 const EXT_CACHE_MAX_ENTRIES = 256;
+/** docs/PERF.md frame round 20: max GPU buffer bytes held in the recently-unloaded interior placement LRU cache. */
+export const INT_CACHE_MAX_BYTES = 64 * 2 ** 20;
+const INT_CACHE_MAX_ENTRIES = 256;
 
 /** docs/PERF.md frame round 13: two 4x4 matrices exactly equal (the view hasn't moved). */
 export function sameMatrix(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
@@ -521,10 +524,16 @@ export class World implements Drawable {
   private extCacheBytes = 0;
   /** docs/PERF.md frame round 16: true builds and uploads each interior placement independently (&intparts=0 restores per-sector combined interior bundles). */
   perPlacementInteriors = true;
+  /** docs/PERF.md frame round 20: park recently-unloaded per-placement interior GPU bundles in a bounded LRU so re-entry needs zero worker/upload work (&intcache=0 disables for A/B). */
+  reuseInteriorParts = true;
   /** docs/PERF.md frame round 16: cumulative streaming GPU geometry uploads by layer. */
   readonly uploadStats = { extCount: 0, extBytes: 0, intCount: 0, intBytes: 0, slodCount: 0, slodBytes: 0 };
   /** docs/PERF.md frame round 16: per-placement interior streaming counters. */
   readonly intPartStats = { kept: 0, uploaded: 0, unloaded: 0, indexReads: 0 };
+  /** docs/PERF.md frame round 20: recently-unloaded interior placement GPU LRU cache and counters. */
+  readonly intPartCacheStats = { cacheHit: 0, parked: 0, evicted: 0, bytesSaved: 0 };
+  private intPartCache = new Map<string, GpuBundle>();
+  private intPartCacheBytes = 0;
   /** docs/PERF.md frame round 16: sectors that currently have at least one staged per-placement interior bundle. */
   private stagedIntSectors = new Set<SectorState>();
   /** docs/PERF.md frame round 17: cull 2x2 sector clusters before testing individual bundles (&clustercull=0 disables for A/B). */
@@ -658,6 +667,7 @@ export class World implements Drawable {
     this.q = resolveQuality(q);
     this.tiers = tierParams(this.q);
     this.clearExtCache();
+    this.clearIntPartCache();
     if (this.sky) this.sky.fogDistance = this.fogFor();
     this.lastPlan = [Infinity, 0, 0];
     this.planEpoch++;
@@ -808,6 +818,7 @@ export class World implements Drawable {
     const q = this.q, c = this.camera;
     this.plannedAt[0] = c[0]; this.plannedAt[1] = c[1]; this.plannedAt[2] = c[2];
     if (!this.reuseExteriors && this.extCache.size > 0) this.clearExtCache();
+    if ((!this.reuseInteriorParts || !this.perPlacementInteriors) && this.intPartCache.size > 0) this.clearIntPartCache();
     // Interiors follow a camera cell (INTERIOR_CELL wide, a storey high): only placements near the camera load.
     const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
     const cellKey = cell.join('_');
@@ -1220,7 +1231,7 @@ export class World implements Drawable {
       const L = parts?.get(i);
       if (!want) {
         if (L) {
-          this.releaseInteriorPart(s, L);
+          this.releaseInteriorPart(s, L, i);
           parts!.delete(i);
           this.intPartStats.unloaded++;
         }
@@ -1242,6 +1253,23 @@ export class World implements Drawable {
         }
         if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
       }
+      // docs/PERF.md frame round 20: if this placement was recently unloaded, restore its GPU buffers directly from the LRU
+      if (this.reuseInteriorParts) {
+        const hit = this.takeInteriorPart(s.info.index, i, partVariant);
+        if (hit) {
+          const slot: LayerState = L ?? {};
+          if (!L) (s.intParts ??= new Map()).set(i, slot);
+          if (slot.staged) this.destroy(slot.staged);
+          hit.fadeIn = undefined;
+          hit.stagedAt = performance.now();
+          hit.requestedAt = undefined;
+          slot.staged = hit;
+          this.stagedIntSectors.add(s);
+          this.intPartCacheStats.cacheHit++;
+          this.intPartCacheStats.bytesSaved += hit.bytes;
+          continue;
+        }
+      }
       const slot: LayerState = L ?? {};
       if (!L) (s.intParts ??= new Map()).set(i, slot);
       const key = `int:${s.info.index}:${i}`;
@@ -1259,20 +1287,68 @@ export class World implements Drawable {
     }
   }
 
-  private releaseInteriorPart(s: SectorState, L: LayerState): void {
+  private releaseInteriorPart(s: SectorState, L: LayerState, partIndex?: number): void {
     if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
     if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
-    if (L.shown) { this.destroy(L.shown); L.shown = undefined; this.markClusterDirty(s); }
+    if (L.shown) {
+      if (this.reuseInteriorParts && partIndex !== undefined) {
+        this.parkInteriorPart(s.info.index, partIndex, L.shown);
+        this.extVersion++;
+      } else {
+        this.destroy(L.shown);
+      }
+      L.shown = undefined;
+      this.markClusterDirty(s);
+    }
   }
 
   private clearInteriorParts(s: SectorState): void {
     this.stagedIntSectors.delete(s);
     if (!s.intParts) return;
-    for (const L of s.intParts.values()) {
-      this.releaseInteriorPart(s, L);
+    for (const [partIndex, L] of s.intParts) {
+      this.releaseInteriorPart(s, L, partIndex);
       this.intPartStats.unloaded++;
     }
     s.intParts.clear();
+  }
+
+  /** docs/PERF.md frame round 20: park an unloaded per-placement interior GpuBundle in a bounded LRU so re-entry needs zero upload. */
+  private parkInteriorPart(sectorIndex: number, partIndex: number, g: GpuBundle): void {
+    if (g.compiling || g.bytes > INT_CACHE_MAX_BYTES / 2) { this.destroy(g); return; }
+    const key = `${sectorIndex}:${partIndex}:${g.variant}`;
+    const prev = this.intPartCache.get(key);
+    if (prev) {
+      this.intPartCache.delete(key);
+      this.intPartCacheBytes -= prev.bytes;
+      this.destroy(prev);
+    }
+    this.intPartCache.set(key, g);
+    this.intPartCacheBytes += g.bytes;
+    this.intPartCacheStats.parked++;
+    while (this.intPartCacheBytes > INT_CACHE_MAX_BYTES || this.intPartCache.size > INT_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.intPartCache.keys().next().value as string;
+      const oldest = this.intPartCache.get(oldestKey)!;
+      this.intPartCache.delete(oldestKey);
+      this.intPartCacheBytes -= oldest.bytes;
+      this.intPartCacheStats.evicted++;
+      this.destroy(oldest);
+    }
+  }
+
+  private takeInteriorPart(sectorIndex: number, partIndex: number, variant: string): GpuBundle | undefined {
+    const key = `${sectorIndex}:${partIndex}:${variant}`;
+    const g = this.intPartCache.get(key);
+    if (!g) return undefined;
+    this.intPartCache.delete(key);
+    this.intPartCacheBytes -= g.bytes;
+    return g;
+  }
+
+  private clearIntPartCache(): void {
+    if (!this.intPartCache.size) return;
+    for (const g of this.intPartCache.values()) this.destroy(g);
+    this.intPartCache.clear();
+    this.intPartCacheBytes = 0;
   }
 
   /** docs/PERF.md frame round 18: park an unloaded exterior GpuBundle in a bounded LRU so re-entry needs zero upload. */
@@ -2364,7 +2440,7 @@ export class World implements Drawable {
       exteriorsKept: this.exteriorsKept,
       extReuse: { ...this.extReuseStats, cached: this.extCache.size, cacheBytes: this.extCacheBytes },
       uploads: { ...this.uploadStats },
-      intParts: { resident: intPartsRes, ...this.intPartStats },
+      intParts: { resident: intPartsRes, ...this.intPartStats, ...this.intPartCacheStats, cached: this.intPartCache.size, cacheBytes: this.intPartCacheBytes },
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
       shadowReuse: { ...this.shadowReuse, mergeMs: +this.shadowReuse.mergeMs.toFixed(1), mergeMaxMs: +this.shadowReuse.mergeMaxMs.toFixed(1) },
       clusterCull: { activeScene: this.activeClusters.length, activeShadow: this.activeExtClusters.length, ...this.clusterCullStats },
@@ -2398,6 +2474,7 @@ export class World implements Drawable {
     }
     this.stagedIntSectors.clear();
     this.clearExtCache();
+    this.clearIntPartCache();
     if (this.opts.executor) this.exec.cancelQueued(); else this.exec.dispose();
     for (const cl of this.clusters) if (cl.g) this.destroy(cl.g);
     for (const g of this.scenery) this.destroy(g);
