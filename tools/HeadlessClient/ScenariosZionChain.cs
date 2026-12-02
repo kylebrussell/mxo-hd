@@ -72,7 +72,11 @@ public static partial class Scenarios
                                 if((int?)npc.Attribute("at")==phase+1) {await ZionNpc(context,p,npc);await Task.Delay(800);}
                             }
                             string destination=(string?)goal.Attribute("to")??"exit";
-                            if(destination=="exit")await LeaveMissionArea(p);
+                            if(destination=="exit")
+                            {
+                                if(OnGeneratedFloor(context.Server.DebugLog()[logStart..],phase))await LeaveMissionAreaByFloorDoor(context,p,Done);
+                                else await LeaveMissionArea(p);
+                            }
                             else if(destination=="hardline")await ZionUpload(p);
                             else if(destination.StartsWith("npc:"))await ZionNpc(context,p,mission.Elements("npc").Single(n=>(string)n.Attribute("id")! == destination[4..]));
                             else throw new Exception("Unhandled escort destination "+destination);
@@ -94,7 +98,14 @@ public static partial class Scenarios
                 }
                 string Log()=>context.Server.DebugLog()[logStart..];
                 await p.WaitUntilAsync(()=>Log().Contains($"[MISSION] Phase {phase} goals done"),"phase goals complete",TimeSpan.FromSeconds(10));
-                if(Log().Contains($"[MISSION] Phase {phase} goals done; waiting"))await LeaveMissionArea(p);
+                if(Log().Contains($"[MISSION] Phase {phase} goals done; waiting"))
+                {
+                    // Ride down from the floor by its own door: since 0c24995f0 the last 80 9e may be the lobby car.
+                    int Departures()=>Regex.Matches(Log(),@"\[MISSION\] (Left the area|Completed ')").Count;
+                    int before=Departures();
+                    if(OnGeneratedFloor(Log(),phase))await LeaveMissionAreaByFloorDoor(context,p,()=>Departures()>before);
+                    else await LeaveMissionArea(p);
+                }
                 phase++;
                 if(phase<mission.Elements("phase").Count())
                     await p.WaitUntilAsync(()=>Regex.Matches(Log(),@"\[MISSION\] Phase \d+ at a").Count>phase,"next phase staged",TimeSpan.FromSeconds(15));

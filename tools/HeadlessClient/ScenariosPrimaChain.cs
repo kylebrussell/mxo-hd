@@ -242,7 +242,9 @@ public static partial class Scenarios
                         {
                             var names=new HashSet<string>(new[]{"Machine Program","Zion Soldier","Exile Soldier"});
                             foreach(var npc in mission.Elements("npc"))names.Add((string)npc.Attribute("handle")!);
-                            IEnumerable<ViewCreation> CurrentTargets()=>strictFollowupApproach?MervFollowupApproachFixture.CurrentGenerations(p.World.CreationSnapshot(),viewsStart):p.World.CreationSnapshot().Skip(viewsStart);
+                            IEnumerable<ViewCreation> CurrentTargets()=>strictFollowupApproach
+                                ? MervFollowupApproachFixture.CurrentGenerations(p.World.CreationSnapshot(),viewsStart)
+                                : LiveViewsSince(p.World.CurrentOwnViewLife(),sectionsStart);
                             List<ViewCreation> Targets()=>CurrentTargets()
                                 .Where(v=>v.Goid==599 && names.Contains(v.Name??"") && !killed.Contains((v.ViewId,v.SpawnId)) &&
                                     v.Attributes.TryGetValue("IsEnemy",out var e) && e[0]!=0 &&
@@ -395,5 +397,35 @@ public static partial class Scenarios
         List<ViewCreation> Candidates()=>p.World.CreationSnapshot().Skip(introducedThisPhase?viewsStart:0).Where(Matches).ToList();
         await p.WaitUntilAsync(()=>Candidates().Count>0,name+" current source-side view",TimeSpan.FromSeconds(15));
         return Candidates().Last();
+    }
+
+    private static List<ViewCreation> LiveViewsSince(OwnViewLifeSnapshot life,int sectionStart)
+    {
+        var live=new Dictionary<ushort,(ViewCreation View,int Section)>();
+        foreach(var e in life.Events)
+        {
+            if(e.Section<life.OwnBirthSection)continue;
+            byte[] bytes=e.Bytes;
+            var creations=WireFormat.FindCreationEvents(bytes);
+            int at=0;
+            while(at<bytes.Length)
+            {
+                var birth=creations.FirstOrDefault(c=>c.Offset==at);
+                if(birth!=null)
+                {
+                    live[birth.Creation.ViewId]=(birth.Creation,e.Section);
+                    at+=birth.Length;
+                    continue;
+                }
+                if(at+7<=bytes.Length&&bytes.AsSpan(at,5).SequenceEqual(new byte[]{1,0,1,1,0}))
+                {
+                    live.Remove(BitConverter.ToUInt16(bytes,at+5));
+                    at+=7;
+                    continue;
+                }
+                at++;
+            }
+        }
+        return live.Values.Where(v=>v.Section>=sectionStart).Select(v=>v.View).ToList();
     }
 }
