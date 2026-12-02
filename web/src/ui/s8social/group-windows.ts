@@ -16,36 +16,116 @@ import * as S from '../../net/social';
 import type { Hud } from '../index';
 import type { SocialModel } from './model';
 import { Win, colorOf, fmtInfo, listIn, row, type WinHost } from './win';
-import { confirmBox, promptText } from './dialogs';
+import { amountBox, confirmBox, promptText } from './dialogs';
 import { teamMemberColor } from '../uia/list-colors';
+import { layoutByRid } from '../parity/mount';
+import { BANK_START } from '../parity/faction-model';
 
 export interface GroupCtx { host: WinHost; hud: Hud; model: SocialModel; rpc(b: Uint8Array): void }
 
 const ORGS: Record<number, string> = { 0: 'None', 1: 'Zion', 2: 'Machines', 3: 'Merovingian', 4: 'EPN', 5: 'Cypherites' };
+const CREW_CREATE_ORGS = [
+  { id: 1, name: 'Zion' },
+  { id: 2, name: 'Machines' },
+  { id: 3, name: 'Merovingian' },
+] as const;
+const MAX_CREW_MEMBERS = 12;
+const CREW_POPUP_LAYOUT = { rid: 0x020000a1, root: 'Popup_Frame' } as const;
 
 /** The crew window: Crew.uia with a crew, CrewCreate.uia without. */
 export class CrewWindow {
   win: Win | null = null;
   create: Win | null = null;
+  menu: Win | null = null;
   sel: number | null = null;
   pendingName = '';
-  constructor(private c: GroupCtx) {}
+  selectedOrg = 1;
+  private popupLayout: () => Promise<import('../../formats/uia').UiaLayout | null>;
+  constructor(private c: GroupCtx) {
+    this.popupLayout = layoutByRid(() => c.host.store, CREW_POPUP_LAYOUT);
+  }
   get isOpen() { return !!(this.win?.isOpen || this.create?.isOpen); }
 
   // ---- actions (also the e2e's entry points)
   /** 80 84: a crew named `name` with `invitee` as its first member; founded when they accept. */
-  found(name: string, invitee: string, org = 0) { this.c.rpc(S.crewCreateRecord(invitee, name, org)); this.c.hud.state.sys(`You ask ${invitee} to found the crew ${name} with you.`); this.c.hud.state.changed(); }
-  recruit(handle: string) { this.c.rpc(S.groupInviteRecord(S.GROUP.crew, handle, this.c.model.crew?.name ?? '')); this.c.hud.state.sys(`You invite ${handle} to your crew.`); this.c.hud.state.changed(); }
-  leave() { this.c.rpc(S.groupLeaveRecord(S.GROUP.crew)); }
-  disband() { this.c.rpc(S.groupDisbandRecord(S.GROUP.crew)); }
-  kick(charId: number) { this.c.rpc(S.groupKickRecord(S.GROUP.crew, charId)); }
-  captain(charId: number) { this.c.rpc(S.groupLeaderRecord(S.GROUP.crew, charId)); }
-  firstMate(charId: number) { this.c.rpc(S.firstMateRecord(charId)); }
+  found(name: string, invitee: string, org = this.selectedOrg) {
+    this.c.rpc(S.crewCreateRecord(invitee, name, org));
+    this.c.hud.state.sys(`You ask ${invitee} to found the crew ${name} with you.`);
+    this.c.hud.state.changed();
+  }
+  recruit(handle: string) {
+    this.c.rpc(S.groupInviteRecord(S.GROUP.crew, handle, this.c.model.crew?.name ?? ''));
+    this.c.hud.state.sys(`You invite ${handle} to your crew.`);
+    this.c.hud.state.changed();
+  }
+  leave() {
+    this.closeMenu();
+    this.c.model.localLeave(S.GROUP.crew);
+    this.c.rpc(S.groupLeaveRecord(S.GROUP.crew));
+  }
+  disband() { this.closeMenu(); this.c.rpc(S.groupDisbandRecord(S.GROUP.crew)); }
+  kick(charId: number) { this.closeMenu(); this.c.rpc(S.groupKickRecord(S.GROUP.crew, charId)); }
+  captain(charId: number) { this.closeMenu(); this.c.rpc(S.groupLeaderRecord(S.GROUP.crew, charId)); }
+  firstMate(charId: number) { this.closeMenu(); this.c.rpc(S.firstMateRecord(charId)); }
   bank(amount: number, deposit: boolean) { this.c.rpc(S.bankRecord(2, amount, deposit)); }
+  closeMenu() { this.menu?.show(false); }
+
+  async deposit(onOpen?: (w: Win) => void) {
+    const total = this.c.hud.state.info;
+    const n = await amountBox(this.c.host, {
+      title: 'Crew Info Bank Deposit', totalLabel: 'Your Information total:', total,
+      amountLabel: 'Amount to deposit:', start: Math.min(total, BANK_START), onOpen,
+    });
+    if (!n) return false;
+    this.bank(n, true);
+    return true;
+  }
+  async withdraw(onOpen?: (w: Win) => void) {
+    const total = this.c.model.crew?.money ?? 0;
+    const n = await amountBox(this.c.host, {
+      title: 'Crew Info Bank Withdraw', totalLabel: 'Info Bank balance:', total,
+      amountLabel: 'Amount to withdraw:', start: Math.min(total, BANK_START), onOpen,
+    });
+    if (!n) return false;
+    this.bank(n, false);
+    return true;
+  }
+
+  async openMemberMenu(member: { charId: number; handle: string }) {
+    const crew = this.c.model.crew;
+    const me = this.c.hud.state.self.charId;
+    if (!crew || crew.captain !== me || member.charId === me) { this.closeMenu(); return []; }
+    const isFm = crew.firstMate === member.charId;
+    const actions: { id: string; label: string; run: () => void }[] = [
+      { id: 'remove', label: 'Remove', run: () => void this.askKick(member) },
+      { id: 'captain', label: 'Make Captain', run: () => void this.askCaptain(member) },
+      { id: isFm ? 'demote-fm' : 'first-mate', label: isFm ? 'Remove First Mate' : 'Make First Mate', run: () => this.firstMate(isFm ? 0 : member.charId) },
+    ];
+    const l = await this.popupLayout();
+    if (!l) return actions.map((a) => a.id);
+    if (!this.menu) {
+      this.menu = new Win(this.c.host, 'crew-membermenu', l, [CREW_POPUP_LAYOUT.root]);
+      this.menu.view.show('Popup_Icon_More', false);
+    }
+    const list = this.menu.view.content('Popup_List', 'uia-list s8-list')!;
+    list.replaceChildren(...actions.map((a) => {
+      const r = row(this.c.hud, a.label, { onclick: () => { this.closeMenu(); a.run(); } });
+      r.dataset.action = a.id;
+      return r;
+    }));
+    this.menu.show(true);
+    return actions.map((a) => a.id);
+  }
+  private async askKick(member: { charId: number; handle: string }) {
+    if (await confirmBox(this.c.host, 'Crew', `Are you sure you want to remove ${member.handle} from your crew?`)) this.kick(member.charId);
+  }
+  private async askCaptain(member: { charId: number; handle: string }) {
+    if (await confirmBox(this.c.host, 'Crew', `Make ${member.handle} captain of your crew?`)) this.captain(member.charId);
+  }
 
   async toggle(open?: boolean) {
     const v = open ?? !this.isOpen;
-    if (!v) { this.win?.show(false); this.create?.show(false); return; }
+    if (!v) { this.win?.show(false); this.create?.show(false); this.closeMenu(); return; }
     await this.sync(true);
   }
   async sync(forceOpen = false) {
@@ -57,15 +137,21 @@ export class CrewWindow {
         const l = await this.c.host.layout('crew'); if (!l) return;
         const w = (this.win = new Win(this.c.host, 'crew', l));
         w.closeOn('Crew_Button_Close');
-        w.view.onClick('Crew_Button_Leave', () => this.leave());
+        w.view.onClick('Crew_Button_Leave', async () => { if (await confirmBox(this.c.host, 'Crew', 'Are you sure you want to leave your crew?')) this.leave(); });
         w.view.onClick('Crew_Button_Disband', async () => { if (await confirmBox(this.c.host, 'Disband', 'Disband your crew?')) this.disband(); });
-        w.view.onClick('Crew_Button_Recruit', async () => { const h = await promptText(this.c.host, 'Recruit a player', this.targetName()); if (h) this.recruit(h); });
-        w.view.onClick('Crew_Button_Deposit', async () => { const v = await promptText(this.c.host, 'Deposit information', '', true); if (v) this.bank(Number(v), true); });
-        w.view.onClick('Crew_Button_Withdraw', async () => { const v = await promptText(this.c.host, 'Withdraw information', '', true); if (v) this.bank(Number(v), false); });
+        w.view.onClick('Crew_Button_Recruit', async () => {
+          const target = this.targetName();
+          if (target) { this.recruit(target); return; }
+          const h = await promptText(this.c.host, 'Recruit a player', '');
+          if (h) this.recruit(h);
+        });
+        w.view.onClick('Crew_Button_Deposit', () => void this.deposit());
+        w.view.onClick('Crew_Button_Withdraw', () => void this.withdraw());
       }
       this.win.show(true);
     } else {
       this.win?.show(false);
+      this.closeMenu();
       if (!this.create) {
         const l = await this.c.host.layout('crewCreate'); if (!l) return;
         const w = (this.create = new Win(this.c.host, 'crewcreate', l));
@@ -73,8 +159,9 @@ export class CrewWindow {
         w.view.onClick('Crew_Button_EditName', async () => { const n = await promptText(this.c.host, 'Crew name', this.pendingName); if (n !== null) { this.pendingName = n; this.render(); } });
         w.view.onClick('Crew_Button_Recruit', async () => {
           if (!this.pendingName) { this.pendingName = (await promptText(this.c.host, 'Crew name', '')) ?? ''; if (!this.pendingName) return; }
-          const h = await promptText(this.c.host, 'Recruit a player to form your crew', this.targetName());
-          if (h) this.found(this.pendingName, h);
+          const target = this.targetName();
+          const h = target || await promptText(this.c.host, 'Recruit a player to form your crew', '');
+          if (h) this.found(this.pendingName, h, this.selectedOrg);
         });
       }
       this.create.show(true);
@@ -91,18 +178,22 @@ export class CrewWindow {
       const v = this.win.view;
       v.text('Crew_Label_CrewName', crew.name);
       v.text('Crew_Label_Organization', ORGS[crew.org] ?? `org ${crew.org}`);
-      v.text('Crew_Label_Faction', model.faction?.name || (hud.state.self.factionId ? `faction ${hud.state.self.factionId}` : '—'));
+      const facId = model.faction?.factionId || hud.state.self.factionId;
+      v.text('Crew_Label_Faction', model.faction?.name || (facId ? model.factionNames.get(facId) || `faction ${facId}` : '—'));
       v.text('Crew_Label_BankBalance', fmtInfo(crew.money));
-      v.text('Crew_Label_Reputation', 'Rank');
+      v.text('Crew_Label_Reputation', `${crew.members.length}/${MAX_CREW_MEMBERS}`);
       const list = listIn(this.win, 'Crew_List_Members', 'Crew_Slider_Members');
       const captain = crew.captain === me;
+      const firstMate = crew.firstMate === me;
       list.replaceChildren(...crew.members.flatMap((m) => {
-        const role = m.charId === crew.captain ? 'Captain' : m.charId === crew.firstMate ? 'First Mate' : 'Member';
-        const r = row(hud, m.handle, { right: role, selected: this.sel === m.charId, color: m.online ? undefined : colorOf(hud, 'Text_Disabled', '#888'), onclick: () => { this.sel = m.charId; this.render(); } });
+        const suffix = m.charId === crew.captain ? ' - C' : m.charId === crew.firstMate ? ' - FM' : '';
+        const r = row(hud, m.handle + suffix, { selected: this.sel === m.charId, color: m.online ? undefined : colorOf(hud, 'Text_Disabled', '#888'), onclick: () => { this.sel = m.charId; this.render(); } });
+        r.dataset.charId = String(m.charId);
+        r.addEventListener('contextmenu', (e) => { e.preventDefault(); void this.openMemberMenu(m); });
         if (this.sel === m.charId && captain && m.charId !== me) {
           const bar = document.createElement('div');
           bar.className = 's8-actions';
-          for (const [label, f] of [['Captain', () => this.captain(m.charId)], [m.charId === crew.firstMate ? 'Demote' : 'First Mate', () => this.firstMate(m.charId === crew.firstMate ? 0 : m.charId)], ['Kick', () => this.kick(m.charId)]] as const) {
+          for (const [label, f] of [['Captain', () => this.captain(m.charId)], [m.charId === crew.firstMate ? 'Demote' : 'First Mate', () => this.firstMate(m.charId === crew.firstMate ? 0 : m.charId)], ['Remove', () => this.kick(m.charId)]] as const) {
             const b = hud.skin?.button(label, f, 64, 18) ?? Object.assign(document.createElement('button'), { textContent: label, onclick: f });
             bar.append(b);
           }
@@ -111,13 +202,19 @@ export class CrewWindow {
         return [r];
       }));
       v.disabled('Crew_Button_Disband', !captain);
+      v.disabled('Crew_Button_Withdraw', !(captain || firstMate));
+      v.disabled('Crew_Button_Recruit', crew.members.length >= MAX_CREW_MEMBERS);
     }
     if (this.create?.isOpen) {
       const v = this.create.view;
       v.text('Crew_Label_Name', this.pendingName || 'Name your crew (Modify)');
       const orgs = listIn(this.create, 'Crew_List_Organizations', 'Crew_Slider_Organizations');
-      orgs.replaceChildren(row(hud, 'Unaffiliated', { right: 'org 0' }));
-      v.text('Crew_Label_Organizations', 'A crew starts unaffiliated; the server takes the organization from your own.');
+      orgs.replaceChildren(...CREW_CREATE_ORGS.map((org) => {
+        const r = row(hud, org.name, { selected: this.selectedOrg === org.id, onclick: () => { this.selectedOrg = org.id; this.render(); } });
+        r.dataset.org = String(org.id);
+        return r;
+      }));
+      v.text('Crew_Label_Organizations', `Organization: ${ORGS[this.selectedOrg] ?? 'Zion'}`);
     }
   }
 }
@@ -247,11 +344,18 @@ export class TeamWindow {
       const l = await this.c.host.layout('team'); if (!l) return;
       const w = (this.win = new Win(this.c.host, 'team', l));
       w.closeOn('MissionBase_Button_Close');
-      w.view.onClick('MissionTeam_Button_Invite', async () => { const h = await promptText(this.c.host, 'Invite to your team', ''); if (h) this.invite(h); });
+      w.view.onClick('MissionTeam_Button_Invite', async () => {
+        const t = this.c.hud.state.target;
+        const target = t != null ? this.c.hud.state.entities.get(t) : undefined;
+        const targeted = target?.kind === 'player' ? target.name : '';
+        if (targeted) { this.invite(targeted); return; }
+        const h = await promptText(this.c.host, 'Invite to your team', '');
+        if (h) this.invite(h);
+      });
       w.view.onClick('MissionTeam_Button_Boot', () => { if (this.sel !== null) this.boot(this.sel); });
       w.view.onClick('MissionTeam_Button_MakeLeader', () => { if (this.sel !== null) this.promote(this.sel); });
-      w.view.onClick('MissionTeam_Button_ConfirmLeave', () => this.leave());
-      w.view.onClick('MissionTeam_Button_Disband', () => this.disband());
+      w.view.onClick('MissionTeam_Button_ConfirmLeave', async () => { if (await confirmBox(this.c.host, 'Mission Team', 'Leave your mission team?')) this.leave(); });
+      w.view.onClick('MissionTeam_Button_Disband', async () => { if (await confirmBox(this.c.host, 'Mission Team', 'Disband your mission team?')) this.disband(); });
       for (const [n, m] of [['MostDamage', S.LOOT_MODE.kill], ['Alphabetical', S.LOOT_MODE.alpha], ['Random', S.LOOT_MODE.random], ['ByLooter', S.LOOT_MODE.free]] as const) {
         w.view.onClick('MissionTeam_Option_' + n, () => this.loot(m)); w.view.onClick('MissionTeam_Label_' + n, () => this.loot(m));
       }

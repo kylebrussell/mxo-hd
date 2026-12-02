@@ -46,6 +46,8 @@ export class SocialModel {
   learned: { goid: number; complexity: number }[] = [];
   crew: S.CrewInfo | null = null;
   faction: { factionId: number; name: string; alignment: number; master: number; money: number; crews: Extract<S.FactionRecord, { mode: 2 }>['crews'] } | null = null;
+  /** Faction id → name cache populated from 7c mode 1 and 80 f5 replies (live nameplate tags). */
+  factionNames = new Map<number, string>();
   invites: Invite[] = [];
   /** The team leader (75 03 moves it; the Stage 5 state keeps the members). */
   teamLeader: number | null = null;
@@ -63,6 +65,8 @@ export class SocialModel {
   duelOpponent: number | null = null;
   /** Group replies and refusals worth a chat line: the mount turns these into system lines. */
   notices: { at: number; text: string }[] = [];
+  /** Stock OK refusal dialogs (MessageBox.uia) queued for 6f, 80 85, 80 81, 74 and 7b failures. */
+  dialogs: { at: number; kind: 'crew' | 'faction' | 'team'; title: string; text: string; status: number }[] = [];
   /** [parity] Crew member online/offline transitions (RPC 0x76, client.dll 0x621c09f0 -> 0x621a9d10), gated by crewNotices. */
   crewStatuses: { at: number; handle: string; online: boolean }[] = [];
   /** What the model decoded, for evidence. */
@@ -71,7 +75,11 @@ export class SocialModel {
   private listeners = new Set<() => void>();
   private off: () => void;
 
-  constructor(readonly client: ProxyClient, private self: () => { charId: number; name: string }) {
+  constructor(
+    readonly client: ProxyClient,
+    private self: () => { charId: number; name: string },
+    private str?: (id: number) => string | undefined,
+  ) {
     for (const r of client.rpcs) if (r.src === 'self') this.onRpc(r.bytes, r.at);
     this.off = client.on((e: ProxyEvent) => {
       if (e.t !== 'rpc' || e.src !== 'self') return;
@@ -83,6 +91,28 @@ export class SocialModel {
   on(f: () => void) { this.listeners.add(f); return () => this.listeners.delete(f); }
   changed() { this.version++; for (const f of this.listeners) f(); }
   note(text: string, at = performance.now()) { this.notices.push({ at, text }); }
+  refusal(kind: 'crew' | 'faction' | 'team', title: string, text: string, status: number, at = performance.now()) {
+    this.notices.push({ at, text });
+    this.dialogs.push({ at, kind, title, text, status });
+  }
+  /**
+   * Matches client.dll's local Leave sender (71 02 / 71 01): clears the local group immediately before waiting on the
+   * server (the server sends no 72 02 / 77 02 back to a crew leaver, only SetOwnGroupIds(0, 0); on refusal the server
+   * restores the committed roster via 80 86 / 7c).
+   */
+  localLeave(type: S.GroupType, at = performance.now()) {
+    if (type === S.GROUP.crew) {
+      const hadCrew = !!this.crew, hadFaction = !!this.faction;
+      this.crew = null;
+      this.faction = null;
+      if (hadCrew) this.note(S.socialText(S.SOCIAL_STR.crewCleared, this.str), at);
+      if (hadFaction) this.note(S.socialText(S.SOCIAL_STR.factionCleared, this.str), at);
+      this.changed();
+    } else if (type === S.GROUP.faction && this.faction) {
+      this.faction = null;
+      this.changed();
+    }
+  }
 
   /** Seeds the archive from a margin's archive list once per margin (a new login); later records keep it current. */
   syncArchive(margin: object | null | undefined, known: readonly { slot: number; descriptor: number }[]) {
@@ -203,31 +233,89 @@ export class SocialModel {
       case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); this.note(`${i.inviter} invites your crew to join the faction ${i.faction}.`, at); return true; }
       case 0x8085: {
         const c = S.parseCrewCreated(b); if (!c) return false;
-        this.note(c.status === 0 ? `Crew ${c.name || ''} created.` : `The crew could not be created: ${S.GROUP_RESULT[c.status] ?? '0x' + c.status.toString(16)}.`, at);
-        // Status 0 sets the crew up with the creator as its captain, as client.dll's 80 85 handler (0x621a9520) does
-        // through CrewManager::AddMember; the server then sends 70 02 for the recruit, not 80 86 (which would make the
-        // stock Crew window list the founder twice; hds SocialHandler.NotifyCrewFoundingToFounder, #1414).
         if (c.status === 0 && c.crewId) {
+          this.note(`Crew ${c.name || ''} created.`, at);
+          // Status 0 sets the crew up with the creator as its captain, as client.dll's 80 85 handler (0x621a9520) does
+          // through CrewManager::AddMember; the server then sends 70 02 for the recruit, not 80 86 (which would make the
+          // stock Crew window list the founder twice; hds SocialHandler.NotifyCrewFoundingToFounder, #1414).
           const me = this.self();
           this.crew = { crewId: c.crewId, org: c.org, captain: me.charId, firstMate: 0, money: 0, name: c.name, members: [{ charId: me.charId, handle: me.name, online: true }] };
+        } else {
+          this.refusal('crew', 'Crew', S.groupRefusalText(S.GROUP.crew, c.status, '', this.str, 'create'), c.status, at);
         }
         return true;
       }
       case 0x8087: { const id = S.parseFirstMate(b); if (id === null) return false; if (this.crew) this.crew.firstMate = id; return true; }
+      case 0x7b: {
+        const e = S.parseFactionCreateError(b); if (!e) return false;
+        if (e.status !== 0) this.refusal('faction', 'Faction', e.name ? `Unable to create faction "${e.name}".` : 'Unable to create faction.', e.status, at);
+        return true;
+      }
       case 0x7c: {
         const f = S.parseFaction(b); if (!f) return false;
         if (f.mode === 0) this.faction = null;
         else {
           this.faction ??= { factionId: f.factionId, name: '', alignment: 0, master: 0, money: 0, crews: [] };
           this.faction.factionId = f.factionId;
-          if (f.mode === 1) Object.assign(this.faction, { name: f.name, alignment: f.alignment, master: f.master, money: f.money });
-          else this.faction.crews = f.crews;
+          if (f.mode === 1) {
+            Object.assign(this.faction, { name: f.name, alignment: f.alignment, master: f.master, money: f.money });
+            if (f.name) this.factionNames.set(f.factionId, f.name);
+          } else this.faction.crews = f.crews;
+        }
+        return true;
+      }
+      case 0x7d: {
+        const added = S.parseFactionCrewAdded(b); if (!added) return false;
+        if (this.faction) {
+          const idx = this.faction.crews.findIndex((c) => c.crewId === added.crewId);
+          if (idx >= 0) this.faction.crews[idx] = added;
+          else this.faction.crews.push(added);
+        }
+        this.note(S.socialText(S.SOCIAL_STR.factionCrewJoined, this.str, added.name), at);
+        return true;
+      }
+      case 0x7e: {
+        const cap = S.parseFactionCrewCaptain(b); if (!cap) return false;
+        if (this.faction) {
+          const c = this.faction.crews.find((x) => x.crewId === cap.crewId);
+          if (c) {
+            const wasLeader = this.faction.master === c.master || c.rank === 1;
+            c.master = cap.master;
+            c.masterHandle = cap.masterHandle;
+            c.online = cap.online;
+            if (wasLeader) this.faction.master = cap.master;
+          }
         }
         return true;
       }
       case 0x7f: { const r = S.parseFactionRank(b); if (!r) return false; const c = this.faction?.crews.find((x) => x.crewId === r.crewId); if (c) c.rank = r.rank; return true; }
-      case 0x73: { const id = S.parseCrewRemoved(b); if (id === null) return false; if (this.faction) this.faction.crews = this.faction.crews.filter((c) => c.crewId !== id); return true; }
-      case 0x8081: { const r = S.parseRankRefused(b); if (!r) return false; this.note(`Rank change refused: ${S.GROUP_RESULT[r.status] ?? '0x' + r.status.toString(16)}.`, at); return true; }
+      case 0x73: {
+        const id = S.parseCrewRemoved(b); if (id === null) return false;
+        const removed = this.faction?.crews.find((c) => c.crewId === id);
+        if (this.crew && id === this.crew.crewId) {
+          this.faction = null;
+          this.note(S.socialText(S.SOCIAL_STR.factionCleared, this.str), at);
+        } else if (this.faction) {
+          this.faction.crews = this.faction.crews.filter((c) => c.crewId !== id);
+          if (removed?.name) this.note(`${removed.name} has left the faction.`, at);
+        }
+        return true;
+      }
+      case 0x74: {
+        const r = S.parseFactionRemoveFailed(b); if (!r) return false;
+        this.refusal('faction', 'Faction', S.groupRefusalText(S.GROUP.faction, r.status, '', this.str, 'remove'), r.status, at);
+        return true;
+      }
+      case 0x8081: {
+        const r = S.parseRankRefused(b); if (!r) return false;
+        this.refusal('faction', 'Faction', S.groupRefusalText(S.GROUP.faction, r.status, '', this.str, 'rank'), r.status, at);
+        return true;
+      }
+      case 0x80f5: {
+        const fn = S.parseFactionName(b); if (!fn) return false;
+        if (fn.factionId) this.factionNames.set(fn.factionId, fn.name);
+        return true;
+      }
       case 0x79: {
         const k = S.parseBank(b); if (!k) return false;
         const target = k.type === 1 ? this.faction : this.crew;
@@ -235,10 +323,31 @@ export class SocialModel {
         this.note(`${k.deposit ? 'Deposited' : 'Withdrew'} ${k.amount} information ${k.deposit ? 'into' : 'from'} the ${S.GROUP_NAME[k.type]} bank.`, at);
         return true;
       }
-      case 0x70: { const j = S.parseMemberJoined(b); if (!j) return false; if (j.type === 2 && this.crew && !this.crew.members.some((m) => m.charId === j.charId)) this.crew.members.push({ charId: j.charId, handle: j.handle, online: true }); return j.type === 2; }
+      case 0x70: {
+        const j = S.parseMemberJoined(b); if (!j) return false;
+        if (j.type === 2 && this.crew) {
+          if (!this.crew.members.some((m) => m.charId === j.charId)) this.crew.members.push({ charId: j.charId, handle: j.handle, online: true });
+          this.note(S.socialText(S.SOCIAL_STR.crewJoined, this.str, j.handle), at);
+        }
+        return j.type === 2;
+      }
       case 0x72: {
         const l = S.parseMemberLeft(b); if (!l) return false;
-        if (l.type === 2 && this.crew) { if (l.charId === this.self().charId) this.crew = null; else this.crew.members = this.crew.members.filter((m) => m.charId !== l.charId); }
+        if (l.charId === 0) return true; // 72 02/03 00 00 00 00: ReleaseCrewRosterInput / ReleaseTeamRosterInput
+        if (l.type === 2 && this.crew) {
+          if (l.charId === this.self().charId) {
+            const hadFaction = !!this.faction;
+            this.crew = null;
+            this.faction = null;
+            this.note(S.socialText(S.SOCIAL_STR.crewCleared, this.str), at);
+            if (hadFaction) this.note(S.socialText(S.SOCIAL_STR.factionCleared, this.str), at);
+          } else {
+            const name = this.handleOf(l.charId);
+            this.crew.members = this.crew.members.filter((m) => m.charId !== l.charId);
+            if (this.crew.firstMate === l.charId) this.crew.firstMate = 0;
+            if (name) this.note(S.socialText(S.SOCIAL_STR.crewLeft, this.str, name), at);
+          }
+        }
         if (l.type === 3 && l.charId === this.self().charId) this.teamLeader = null;
         return l.type === 2;
       }
@@ -246,7 +355,8 @@ export class SocialModel {
         const n = S.parseNewLeader(b); if (!n) return false;
         if (n.type === 3) this.teamLeader = n.charId;
         if (n.type === 2 && this.crew) { this.crew.captain = n.charId; if (this.crew.firstMate === n.charId) this.crew.firstMate = 0; }
-        this.note(`${n.type === 3 ? 'The team leader' : 'The crew captain'} is now ${this.handleOf(n.charId) ?? 'character ' + n.charId}.`, at);
+        const who = this.handleOf(n.charId) ?? 'character ' + n.charId;
+        this.note(n.type === 3 ? `${who} is now the leader of your mission team.` : `${who} is now captain of the crew.`, at);
         return true;
       }
       case 0x76: {
@@ -262,16 +372,32 @@ export class SocialModel {
       }
       case 0x77: {
         const d = S.parseDisbanded(b); if (!d) return false;
-        if (d.type === 2) this.crew = null;
-        if (d.type === 1) this.faction = null;
-        if (d.type === 3) this.teamLeader = null;
-        this.note(`Your ${S.GROUP_NAME[d.type]} was disbanded.`, at);
+        if (d.type === 2) {
+          // client.dll GroupManager::OnGroupDisbanded (0x621BF8F0 -> CrewManager::Clear 0x621A74D0):
+          // clears Crew and cascades to FactionManager::Clear (0x621B9690), with NO bogus "booted from your team" line.
+          const hadCrew = !!this.crew, hadFaction = !!this.faction;
+          this.crew = null;
+          this.faction = null;
+          if (hadCrew) this.note(S.socialText(S.SOCIAL_STR.crewCleared, this.str), at);
+          if (hadFaction) this.note(S.socialText(S.SOCIAL_STR.factionCleared, this.str), at);
+          if (!hadCrew && !hadFaction) this.note(S.socialText(S.SOCIAL_STR.crewCleared, this.str), at);
+        } else if (d.type === 1) {
+          this.faction = null;
+          this.note(S.socialText(S.SOCIAL_STR.factionCleared, this.str), at);
+        } else if (d.type === 3) {
+          this.teamLeader = null;
+          this.note(S.socialText(S.SOCIAL_STR.teamDisbanded, this.str), at);
+        }
         return true;
       }
       case 0x6f: {
         const a = S.parseGroupAnswer(b); if (!a) return false;
-        if (a.result) this.note(`${S.GROUP_NAME[a.type] ?? 'group'}: ${a.handle ? a.handle + ' — ' : ''}${S.GROUP_RESULT[a.result] ?? 'refused (0x' + a.result.toString(16) + ')'}.`, at);
-        return false; // the Stage 5 state prints its own decline line too
+        if (a.result) {
+          const kind = a.type === S.GROUP.faction ? 'faction' : a.type === S.GROUP.crew ? 'crew' : 'team';
+          const title = kind === 'faction' ? 'Faction' : kind === 'crew' ? 'Crew' : 'Mission Team';
+          this.refusal(kind, title, S.groupRefusalText(a.type, a.result, a.handle, this.str, 'invite'), a.result, at);
+        }
+        return true;
       }
       case 0x808d: { const t = G.parseTeamCreate(b); if (t?.teamId) this.teamLeader = this.self().charId; return false; }
       case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.teamLeader = j.leader; return false; }

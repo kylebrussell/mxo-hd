@@ -313,9 +313,10 @@ export async function socialE2e(o: SocialE2eOptions) {
     click(social.team.win!.view.node('MissionTeam_Button_MakeLeader')?.el, 'Promote');
     await until(() => m.teamLeader === scoutId && pm.teamLeader === scoutId, 'WebScout as leader on both (75 03)');
     P.social.team.boot(me);
-    await until(() => !st.team && pst.team && pst.team.members.size === 1, 'WebRunner booted (72 03)', 8000);
-    r.team = { formed: true, promoted: true, booted: true };
-    P.social.team.leave();
+    // Booting the 2nd member of a 2-member team without an active mission auto-disbands the sole survivor via 77 03 (PR #1495).
+    await until(() => !st.team && (!pst.team || pst.team.members.size === 1), 'WebRunner booted (72 03 / 77 03)', 8000);
+    r.team = { formed: true, promoted: true, booted: true, autoDisbanded: !pst.team };
+    if (pst.team) P.social.team.leave();
     social.team.toggle(false);
     // Crew: founded with WebScout as its first recruit (80 84 → 80 88 → 6f → 80 85 / 80 86).
     const crewName = `Web${tag}`.slice(0, 20);
