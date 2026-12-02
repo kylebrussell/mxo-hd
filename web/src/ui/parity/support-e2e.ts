@@ -140,8 +140,14 @@ export async function supportE2e(parity: () => ParityMount, hud: Hud, client: Pr
     await typeIn(area('comments', 'CS_Comments_Edit'), 'An e2e comment', 'comment');
     mark = out.length;
     clickWidget(page('comments', 'HELP_Button-submit'), 'Submit');
-    await until(() => shown('tickets') && m.selected === mine.id && !m.waiting, 'CS Tickets again with the ticket (81 b1)', 10000);
-    r.comment = { sent: sent(mark, 'b0').length, contents: text('tickets', 'HELP_CS_contents').slice(-30) };
+    await until(() => shown('tickets') && m.selected === mine.id && !m.waiting, 'CS Tickets again with the ticket (81 b1 / 81 b5 / 81 b6)', 10000);
+    const commentedText = text('tickets', 'HELP_CS_contents');
+    r.comment = {
+      sent: sent(mark, 'b0').length,
+      preservedDetails: commentedText.includes(details),
+      hasYourComment: commentedText.includes(':Your comment'),
+      contents: commentedText.slice(-60),
+    };
 
     // 7. Delete
     mark = out.length;
@@ -163,7 +169,7 @@ export async function supportE2e(parity: () => ParityMount, hud: Hud, client: Pr
     && r.kb.sent === 2 && r.kb.searchingOff && r.kb.rows >= 1 && /Reconstruct/.test(r.kb.article) && r.kb.none === 'No matching results found.'
     && (r.cleaned ?? true) && r.ticket.ticketShown && r.ticket.ticketChecked && r.ticket.sent.length === 1 && r.ticket.sent[0].startsWith('81 ae 01 00 00 00 02 00 00 00') && r.ticket.result === 0 && r.ticket.page === 'kb'
     && /Local server support/.test(r.list.contents) && /New/.test(r.list.row ?? '')
-    && r.comment.sent === 1 && /An e2e comment/.test(r.comment.contents)
+    && r.comment.sent === 1 && r.comment.preservedDetails && r.comment.hasYourComment && /An e2e comment/.test(r.comment.contents)
     && r.delete.sent.some((h: string) => h.endsWith('00 00 00 00 01')) && r.delete.deleting === 'Deleting ticket...' && !r.delete.listed;
   return { pass, ...r };
 }

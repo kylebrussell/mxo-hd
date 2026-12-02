@@ -51,7 +51,8 @@ public static partial class Scenarios
         other.SendRpc($"81 b4 {Le(id)}");await other.WaitForRpcAsync($"81 b5 {Le(id)} 01 00 00 00");
         other.SendRpc(PetitionWire(id,"foreign replacement"));await other.WaitForRpcAsync("81 b1 01 00 00 00");
         other.SendRpc(PetitionWire(id,"",true));await other.WaitForRpcAsync("81 b1 01 00 00 00");
-        p.SendRpc(PetitionWire(id,"Updated details"));await p.WaitForRpcAsync("81 b1 00 00 00 00");
+        p.SendRpc(PetitionWire(id,"First follow-up comment"));await p.WaitForRpcAsync("81 b1 00 00 00 00");
+        p.SendRpc(PetitionWire(id,"Second follow-up comment"));await p.WaitForRpcAsync("81 b1 00 00 00 00");
         p.SendRpc("81 b2");await p.WaitForRpcAsync("81 b3 00 00 00 00 00");
         await p.WaitForRpcAsync($"81 b3 00 {Le(id)}");
         p.SendRpc(new byte[]{0x81,0xb9,4,0}.Concat(Sized("stuck")).ToArray());await p.WaitForRpcAsync("81 ba 00 00 00 00");
@@ -60,12 +61,22 @@ public static partial class Scenarios
         other.SendRpc("81 57 02 00 00 00 01 01 01");await other.WaitForTextAsync("server-granted GM");
         other.SendChat("?clientactions petition bypass");await other.WaitForTextAsync("?clientactions is a dev command");
         Check.Equal(1L,await context.Database.LongAsync("SELECT COUNT(*) FROM local_support_tickets"),"Disabled helper cannot create tickets");
+        Check.Equal(2L,await context.Database.LongAsync($"SELECT COUNT(*) FROM local_support_comments WHERE ticketId={id}"),"Both comments persisted separately");
 
         string username=await context.Database.ScalarAsync($"SELECT username FROM users JOIN characters USING(userId) WHERE charId={p.CharId}");
         using var server=await ServerInstance.StartAsync(context.RepositoryRoot,context.Database.Name,new Dictionary<string,string>{{"MXO_DEV_COMMANDS","0"}});
         using var relog=await HeadlessPlayer.LoginAsync(server.Address,username,p.Handle);await relog.EnterWorldAsync();
         relog.SendRpc($"81 b4 {Le(id)}");var detail=await relog.WaitForRpcAsync($"81 b5 {Le(id)} 00 00 00 00");
-        Check.Equal("Updated details",StringAtOffset(detail.Bytes,10),"Ticket survives fresh server");
+        Check.Equal("A local petition with ' quotes",StringAtOffset(detail.Bytes,10),"Original ticket text preserved after comments");
+        Check.Equal(2u,BitConverter.ToUInt32(detail.Bytes,13),"Detail reports exact comment count");
+        var c1=await relog.WaitForRpcAsync($"81 b6 00 {Le(id)}");
+        var c2=await relog.WaitForRpcAsync($"81 b6 00 {Le(id)}");
+        Check.Equal(LocalSupport.AuthorTypePlayer,BitConverter.ToUInt32(c1.Bytes,11),"Comment 1 authorType is player");
+        Check.Equal("First follow-up comment",StringAtOffset(c1.Bytes,21),"Comment 1 body survives fresh server");
+        Check.Equal((byte)1,c1.Bytes[24],"Comment 1 sets HasMore=1");
+        Check.Equal(LocalSupport.AuthorTypePlayer,BitConverter.ToUInt32(c2.Bytes,11),"Comment 2 authorType is player");
+        Check.Equal("Second follow-up comment",StringAtOffset(c2.Bytes,21),"Comment 2 body survives fresh server");
+        Check.Equal((byte)0,c2.Bytes[24],"Comment 2 sets HasMore=0");
         relog.SendRpc(PetitionWire(id,"",true));await relog.WaitForRpcAsync("81 b1 00 00 00 00");
         Check.Equal(1L,await context.Database.LongAsync($"SELECT cancelled FROM local_support_tickets WHERE id={id}"),"Owned cancellation persists");
         relog.SendRpc(PetitionWire(id,"reopen"));await relog.WaitForRpcAsync("81 b1 01 00 00 00");

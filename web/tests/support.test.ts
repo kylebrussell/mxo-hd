@@ -21,7 +21,13 @@ const header = (t: { id: number; created: number; modified: number; cancelled?: 
   u32(b, 3, t.id); u32(b, 7, t.created); u32(b, 11, t.modified); u32(b, 15, t.cancelled ? 5 : 0); u32(b, 19, 1); u32(b, 23, 2);
   return str(b, 27, t.handle, 2);
 };
-const detail = (id: number, text: string, result = 0) => { const b = packet(0xb5, 17); u32(b, 2, id); u32(b, 6, result); return str(b, 10, text); };
+const detail = (id: number, text: string, result = 0, comments = 0) => { const b = packet(0xb5, 17); u32(b, 2, id); u32(b, 6, result); u32(b, 13, comments); return str(b, 10, text); };
+const commentRec = (c: { id: number; ticketId: number; authorType: number; timestamp: number; author: string; body: string }, more: boolean) => {
+  let b = packet(0xb6, 25); b[24] = more ? 1 : 0;
+  u32(b, 3, c.ticketId); u32(b, 7, c.id); u32(b, 11, c.authorType); u32(b, 15, c.timestamp);
+  b = str(b, 19, c.author, 2);
+  return str(b, 21, c.body, 0);
+};
 const categories = () => {
   let b = packet(0xb8, 31); b[2] = 0x81; b[3] = 0xad; u32(b, 6, 1); u16(b, 14, 17); u16(b, 17, 1); b[19] = 0x81; b[20] = 0xad; u32(b, 23, 2);
   b = str(b, 4, 'Local server support', 2);
@@ -77,7 +83,13 @@ describe('CS Assist records (client.dll 0x621b27c0 … 0x621ae2d0; mxo-hd LocalS
     expect(S.parseSupport(header({ id: 42, created: 100, modified: 200, handle: 'Owned' }, false))).toEqual({
       kind: 'header', more: false, ticket: { id: 42, created: 100, modified: 200, status: 0, category: 1, subcategory: 2, character: 'Owned' },
     });
-    expect(S.parseSupport(detail(42, 'Details'))).toEqual({ kind: 'detail', id: 42, result: 0, body: 'Details', chunked: false, comments: 0 });
+    expect(S.parseSupport(detail(42, 'Details', 0, 2))).toEqual({ kind: 'detail', id: 42, result: 0, body: 'Details', chunked: false, comments: 2 });
+    expect(S.parseSupport(commentRec({ id: 9, ticketId: 42, authorType: 2, timestamp: 300, author: 'Owned', body: 'Follow up' }, true))).toEqual({
+      kind: 'comment',
+      comment: { id: 9, ticketId: 42, authorType: 2, timestamp: 300, author: 'Owned', body: 'Follow up' },
+      chunked: false,
+      more: true,
+    });
     expect(S.parseSupport(categories())).toEqual({ kind: 'category', more: false, category: { id: 1, name: 'Local server support', subcategories: [{ id: 2, name: 'General assistance' }] } });
     expect(S.parseSupport(searchResult({ id: 'local-stuck', title: 'Stuck or defeated' }, true))).toEqual({ kind: 'searchResult', result: 0, title: 'Stuck or defeated', id: 'local-stuck', match: 100, more: true });
     expect(S.parseSupport(article('T', 'Body'))).toEqual({ kind: 'article', result: 0, title: 'T', body: 'Body', chunked: false });
@@ -199,12 +211,23 @@ describe('CS Assist (client.dll viewcscommon.cpp and its pages)', () => {
     m.onRpc(ack(0, 42, false));
     expect(m.page).toBe('tickets');
     expect(sent[sent.length - 1]).toBe('81 b4 2a 00 00 00');
-    m.onRpc(detail(42, 'More'));
+    // Server returns original ticket body in 81 b5 with commentCount=2, followed by 81 b6 records (0x621b2f43 / 0x621b2fa0)
+    m.onRpc(detail(42, 'Details', 0, 2));
+    expect(m.waiting).toBe(true); // waits until final 81 b6 (more: false)
+    m.onRpc(commentRec({ id: 1, ticketId: 42, authorType: 2, timestamp: 250, author: 'WebRunner', body: 'More' }, true));
+    expect(m.waiting).toBe(true);
+    m.onRpc(commentRec({ id: 2, ticketId: 42, authorType: 1, timestamp: 260, author: 'CSR', body: 'Investigating' }, false));
+    expect(m.waiting).toBe(false);
+    expect(m.ticketText).toBe(
+      `Category: Local server support\r\nSubcategory: General assistance\r\n\r\n[${asctimeText(100)}:Your request]\r\nDetails` +
+      `\r\n[${asctimeText(250)}:Your comment]\r\nMore\n` +
+      `\r\n[${asctimeText(260)}:CSR Comment]\r\nInvestigating\n`,
+    );
     expect(m.deleteTicket()).toBe(true);
     expect(sent[sent.length - 1]).toBe('81 b0 2a 00 00 00 00 00 00 01');
     expect(m.ticketText).toBe('Deleting ticket...');
     m.onRpc(ack(0, 42, true));
-    m.onRpc(detail(42, 'More'));
+    m.onRpc(detail(42, 'Details'));
     expect(m.refresh()).toBe(true);
     expect(sent[sent.length - 1]).toBe('81 b2');
     expect(m.tickets).toEqual([]);
