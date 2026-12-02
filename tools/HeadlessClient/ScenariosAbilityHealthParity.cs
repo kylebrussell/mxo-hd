@@ -453,4 +453,164 @@ public static partial class Scenarios
         Check.Equal(0, player.World.Problems.Count, "Out-of-combat buffs wire parsing");
         Console.WriteLine("Operative Upgrade activate/toggle-off, Soldier Upgrade in-combat 0xc6002776 deflection, and Hyper-Speed in-combat verified.");
     }
+
+    private static async Task AbilityStealthLines(ScenarioContext context)
+    {
+        static (ushort, ushort)[] BuildLoadout(params ushort[] targets)
+        {
+            var closure = new HashSet<ushort> { 2, 17 };
+            foreach (ushort t in targets)
+            {
+                closure.Add(t);
+                foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(t).Keys)
+                    closure.Add(req);
+            }
+            return closure.Order().Select(id => (id, (ushort)50)).ToArray();
+        }
+
+        static byte[] ToolCast(ushort ability, byte slot)
+        {
+            byte[] req = new byte[43];
+            req[0] = 0x80;
+            req[1] = 0xb9;
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(2), ability);
+            req[36] = 0x08;
+            req[37] = slot;
+            return req;
+        }
+
+        static async Task<RpcRecord> WaitForStealth8167Async(HeadlessPlayer player, int since, uint stringId,
+            byte flag, ushort ability, string expectedCaster, string expectedTarget, int[] expectedValues, string label)
+        {
+            RpcRecord? match = null;
+            await player.WaitUntilAsync(() =>
+            {
+                match = player.World.RpcSnapshot().Skip(since).FirstOrDefault(r =>
+                {
+                    if (r.Bytes.Length < 25 || r.Bytes[0] != 0x81 || r.Bytes[1] != 0x67) return false;
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) != stringId) return false;
+                    if (r.Bytes[10] != flag) return false;
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(11)) != ability) return false;
+                    if (r.Bytes[22] != 0x08) return false;
+                    ushort n1Off = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(2));
+                    ushort n2Off = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(4));
+                    ushort valOff = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(19));
+                    if (valOff + 2 + expectedValues.Length * 4 > r.Bytes.Length) return false;
+                    ushort len1 = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(n1Off));
+                    ushort len2 = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(n2Off));
+                    string n1 = System.Text.Encoding.ASCII.GetString(r.Bytes, n1Off + 2, len1 - 1);
+                    string n2 = System.Text.Encoding.ASCII.GetString(r.Bytes, n2Off + 2, len2 - 1);
+                    if (n1 != expectedCaster || n2 != expectedTarget) return false;
+                    if (BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(valOff)) != expectedValues.Length) return false;
+                    for (int i = 0; i < expectedValues.Length; i++)
+                        if (BinaryPrimitives.ReadInt32LittleEndian(r.Bytes.AsSpan(valOff + 2 + i * 4)) != expectedValues[i])
+                            return false;
+                    return true;
+                });
+                return match != null;
+            }, label, TimeSpan.FromSeconds(15));
+            return match!;
+        }
+
+        static async Task WaitForSilentRefusalAsync(HeadlessPlayer player, int since, ushort ability, string label)
+        {
+            byte[] expected = hds.AbilityRefusals.Encode(new hds.AbilityRefusals.Record(ability, hds.AbilityRefusals.NoClientMessage));
+            await player.WaitUntilAsync(() =>
+                player.World.RpcSnapshot().Skip(since).Any(r => r.Bytes.SequenceEqual(expected)),
+                label, TimeSpan.FromSeconds(10));
+        }
+
+        static void AssertNoBroadcastSince(HeadlessPlayer player, int since, string contextLabel)
+        {
+            bool anyBroadcast = player.World.RpcSnapshot().Skip(since).Any(r =>
+                r.Bytes.Length > 2 && r.Bytes[0] == 0x2e &&
+                System.Text.Encoding.ASCII.GetString(r.Bytes).Contains("BROADCAST", StringComparison.Ordinal));
+            Check.That(!anyBroadcast, $"{contextLabel}: no synthetic BROADCAST text");
+        }
+
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("StealthSpy")
+            {
+                X = 17000, Y = 495, Z = 6650, Rotation = 128, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1,
+                Items = new[] { (39, 615u, 1), (40, 460u, 1) },
+                OwnedLoadedAbilities = BuildLoadout(151, 120, 175, 366)
+            },
+            new CharacterSeed("StealthWatcher")
+            {
+                X = 17000, Y = 495, Z = 6400, Rotation = 0, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 2,
+                OwnedLoadedAbilities = BuildLoadout(293)
+            });
+        var spy = players[0];
+        var watcher = players[1];
+
+        await spy.WaitForViewNamedAsync(watcher.Handle);
+        await watcher.WaitForViewNamedAsync(spy.Handle);
+
+        // Wait for hidden grants 1111/1114/1116 on spy
+        foreach (string grant in new[] { "80 b2 57 04 ?? ?? 08 02", "80 b2 5a 04 ?? ?? 08 02", "80 b2 5c 04 ?? ?? 08 02" })
+        {
+            var pattern = BytePattern.Parse(grant);
+            await spy.WaitUntilAsync(() => spy.World.RpcSnapshot().Any(r => pattern.IsMatch(r.Bytes)),
+                "spy hidden grant " + grant, TimeSpan.FromSeconds(10));
+        }
+
+        // Activate Stealth Countermeasures (293) on watcher so SA=93 deterministically detects Sneak at 4m
+        Cast(watcher, 293);
+        await watcher.WaitForRpcAsync(ModPattern(293, 204));
+
+        // 1) In front of enemy watcher (4m): Disguise (1114) and Invisibility (1116) emit stock near-enemy 81 67 + silent 80 ba (10)
+        int at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(ToolCast(1114, 39));
+        await WaitForStealth8167Async(spy, at, 0x7a00014a, 1, 0, spy.Handle, watcher.Handle, new[] { 0 }, "Disguise near-enemy 0x7a00014a");
+        await WaitForSilentRefusalAsync(spy, at, 1114, "Disguise silent 80 ba");
+        AssertNoBroadcastSince(spy, at, "Disguise near-enemy");
+
+        at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(ToolCast(1116, 40));
+        await WaitForStealth8167Async(spy, at, 0x5e0000b0, 1, 0, spy.Handle, watcher.Handle, new[] { 0 }, "Invisibility near-enemy 0x5e0000b0");
+        await WaitForSilentRefusalAsync(spy, at, 1116, "Invisibility silent 80 ba");
+        AssertNoBroadcastSince(spy, at, "Invisibility near-enemy");
+
+        // 2) Impart Invisibility (366) on self -> 0xc6001e19 + silent 80 ba (10)
+        at = spy.World.RpcSnapshot().Count;
+        Cast(spy, 366);
+        await WaitForStealth8167Async(spy, at, 0xc6001e19, 1, 0, spy.Handle, "", new[] { 0 }, "Impart Invisibility self 0xc6001e19");
+        await WaitForSilentRefusalAsync(spy, at, 366, "Impart Invisibility silent 80 ba");
+        AssertNoBroadcastSince(spy, at, "Impart Invisibility self");
+
+        // 3) Move spy behind watcher (z=6100, 3m behind facing +Z): activate Disguise, Invisibility, and Sneak
+        await HelperDuelMoveAsync(spy, 17000, 495, 6100, "behind-watcher");
+
+        at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(ToolCast(1114, 39));
+        await WaitForStealth8167Async(spy, at, 0x7c000016, 1, 1114, spy.Handle, spy.Handle, new[] { 0 }, "Disguise activated 0x7c000016");
+        Cast(spy, 1114); // toggle off
+        await spy.WaitForRpcAsync(ModPattern(1114, 881, true));
+
+        at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(ToolCast(1116, 40));
+        await WaitForStealth8167Async(spy, at, 0xc6000056, 1, 1116, spy.Handle, spy.Handle, new[] { 0 }, "Invisibility activated 0xc6000056");
+        Cast(spy, 1116); // toggle off
+        await spy.WaitForRpcAsync(ModPattern(1116, 881, true));
+
+        at = spy.World.RpcSnapshot().Count;
+        Cast(spy, 1111);
+        await WaitForStealth8167Async(spy, at, 0x7c00000a, 1, 1111, spy.Handle, spy.Handle, new[] { 50, 0 }, "Sneak activated 0x7c00000a");
+
+        // 4) Walk spy back in front of watcher while sneaking (2.5m <= 3m L50 detection range) -> periodic SneakTest emits 0x7a00012e to watcher & 0x5e00005f to spy
+        int spyRevealAt = spy.World.RpcSnapshot().Count;
+        int watcherRevealAt = watcher.World.RpcSnapshot().Count;
+        await HelperDuelMoveAsync(spy, 17000, 495, 6650, "front-of-watcher");
+        await WaitForStealth8167Async(watcher, watcherRevealAt, 0x7a00012e, 1, 0, watcher.Handle, spy.Handle, new[] { 0 }, "Watcher caught sneaker 0x7a00012e");
+        await WaitForStealth8167Async(spy, spyRevealAt, 0x5e00005f, 0, 0, watcher.Handle, spy.Handle, new[] { 0 }, "Sneaker detected 0x5e00005f");
+
+        Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Stealth lines wire parsing");
+        Console.WriteLine("Disguise/Invisibility/Sneak activations, near-enemy & self-Impart refusals, and Sneak reveal 81 67 lines verified.");
+    }
 }

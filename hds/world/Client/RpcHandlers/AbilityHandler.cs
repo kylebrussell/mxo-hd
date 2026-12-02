@@ -1001,11 +1001,16 @@ namespace hds
                 Stealth.End(Store.currentClient, "switched off");
                 return;
             }
-            if (stealth && Stealth.Refusal(Store.currentClient, AbilityID, currentTargetViewId, out uint stealthRefusalReason) is string refusal)
+            if (stealth && Stealth.Refusal(Store.currentClient, AbilityID, currentTargetViewId, out uint stealthRefusalReason, out byte[] stealthMessage) is string refusal)
             {
                 bool clientReportsConcealmentGate = concealment &&
                     (stealthRefusalReason == AbilityRefusals.MustBeOutsideCombat || stealthRefusalReason == AbilityRefusals.WrongStyle);
                 if (ReferenceEquals(refusal, Stealth.BufferFullRefusal)) DenyBufferFull(AbilityID, new[] { Store.currentClient });
+                else if (stealthMessage != null)
+                {
+                    Store.currentClient.messageQueue.addRpcMessage(stealthMessage);
+                    Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: false);
+                }
                 else Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: !clientReportsConcealmentGate);
                 return;
             }

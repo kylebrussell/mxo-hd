@@ -325,6 +325,11 @@ public static partial class Scenarios
         new Scenario("ability-heal-lines", AbilityHealLines, StillNpcs),
         new Scenario("ability-health-parity", AbilityHealthParity, FreeCastViralLandingEnvironment(StillNpcs)),
         new Scenario("ability-buff-lines", AbilityBuffLines, StillNpcs),
+        new Scenario("ability-stealth-lines", AbilityStealthLines, new Dictionary<string, string>(StillNpcs)
+        {
+            ["MXO_PVP_SERVER"] = "1",
+            ["MXO_PVP_MAX_SAFE_LEVEL"] = "15"
+        }),
         new Scenario("ability-wire-record", AbilityWireRecord, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("mobius-free-attack-positive", MobiusPositive, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MOBIUS_QA"]="1"}),
         new Scenario("mobius-free-attack-negative", MobiusNegative, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MOBIUS_QA"]="1"}),
