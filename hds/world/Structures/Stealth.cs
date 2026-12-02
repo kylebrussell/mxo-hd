@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using hds.shared;
+using hds.world.Structures;
 
 namespace hds
 {
@@ -325,8 +326,9 @@ namespace hds
             if(id==SneakGrantAbility && StealthShieldAbilities.PendingRestealth(client))return "Sneak is waiting for Disable Evasion's restealth callback.";
             if (id == ImpartInvisibilityAbility)
             {
-                // ImpartInvisibility_Test (no self target) and ImpartInvisibilityInit (recipient not interlocked,
-                // not already carrying 1116/629). The stored selector is 8 m with ordinary sight.
+                // ImpartInvisibility_Test (no self target), CastValidTarget == 4 (team member), and
+                // ImpartInvisibilityInit (recipient not interlocked, not already carrying 1116/629).
+                // The stored selector is 8 m with ordinary sight.
                 WorldClient target = AbilitySupport.PlayerInView(client, targetView);
                 if (target == client)
                 {
@@ -340,6 +342,17 @@ namespace hds
                     reason = AbilityRefusals.InvalidTarget;
                     return "You cannot impart invisibility on yourself.";
                 }
+                var team = SocialGroups.Instance.FindTeamOf(client.playerData.getCharID());
+                if (team?.HasMember(target.playerData.getCharID()) != true)
+                {
+                    reason = AbilityRefusals.NotGroupTarget;
+                    return "Your target is not a member of your team.";
+                }
+                if (target.playerData.isDead || target.playerData.duelDeath)
+                {
+                    reason = AbilityRefusals.InvalidTarget;
+                    return "Your target is dead.";
+                }
                 if (!AbilityTargets.WithinSelectionRange(client, id, targetView))
                 {
                     reason = AbilityRefusals.TargetOutOfRange;
@@ -351,8 +364,20 @@ namespace hds
                     return "You cannot see your target.";
                 }
                 var targetCombat = CombatManager.GetHandler(target);
-                if (targetCombat.isCombatRunning || targetCombat.HasActiveInterlock) return "Your target is in combat.";
-                if ((BitsOf(target) & Invisible) != 0) return "Your target is already invisible.";
+                if (targetCombat.isCombatRunning || targetCombat.HasActiveInterlock)
+                {
+                    reason = AbilityRefusals.NoClientMessage;
+                    abilityMessage = AbilityMessages.AboutAbility(AbilityMessages.ImpartInvisibilityTargetInInterlock, true,
+                        InvisibilityImpartedAbility, TimedEffects.PlayerName(client), TimedEffects.PlayerName(target), 0);
+                    return "Your target is in combat.";
+                }
+                if ((BitsOf(target) & Invisible) != 0)
+                {
+                    reason = AbilityRefusals.NoClientMessage;
+                    abilityMessage = AbilityMessages.AboutAbility(AbilityMessages.ImpartInvisibilityAlreadyInvisible, true,
+                        InvisibilityImpartedAbility, TimedEffects.PlayerName(client), TimedEffects.PlayerName(target), 0);
+                    return "Your target is already invisible.";
+                }
                 return null;
             }
             if (id == InvisibilityImpartedAbility)
@@ -468,7 +493,10 @@ namespace hds
                     }
                     return;
                 }
-                Begin(target, Defs[InvisibilityImpartedAbility], AbilityLevel(client, id));
+                if (Begin(target, Defs[InvisibilityImpartedAbility], AbilityLevel(client, id)) != null)
+                {
+                    AbilityMessages.TellImpartInvisibility(client, target);
+                }
                 return;
             }
             if (id == ImprovedSneakAbility)
@@ -503,7 +531,13 @@ namespace hds
                 if (!(ownsBelt ?? SpyGroundBombs.HasInvisibilityBelt)(client))
                 {
                     Output.WriteDebugLog($"[VANISH] {TimedEffects.PlayerName(client)} has no carried Invisibility Belt");
-                    new ServerPackets().sendSystemChatMessage(client, "Vanish requires an Invisibility Belt.", "BROADCAST");
+                    if (client.messageQueue != null)
+                    {
+                        string name = TimedEffects.PlayerName(client);
+                        client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(
+                            AbilityMessages.SmokeBombMissingBelt, true, VanishAbility, name, name, 0));
+                        client.FlushQueue();
+                    }
                     return;
                 }
 

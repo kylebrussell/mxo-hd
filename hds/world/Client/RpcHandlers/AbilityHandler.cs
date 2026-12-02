@@ -1004,15 +1004,18 @@ namespace hds
             }
             if (stealth && Stealth.Refusal(Store.currentClient, AbilityID, currentTargetViewId, out uint stealthRefusalReason, out byte[] stealthMessage) is string refusal)
             {
-                bool clientReportsConcealmentGate = concealment &&
-                    (stealthRefusalReason == AbilityRefusals.MustBeOutsideCombat || stealthRefusalReason == AbilityRefusals.WrongStyle);
+                bool clientReportsGate = (concealment &&
+                    (stealthRefusalReason == AbilityRefusals.MustBeOutsideCombat || stealthRefusalReason == AbilityRefusals.WrongStyle)) ||
+                    (AbilityID == Stealth.ImpartInvisibilityAbility &&
+                    (stealthRefusalReason == AbilityRefusals.NotGroupTarget || stealthRefusalReason == AbilityRefusals.InvalidTarget ||
+                        stealthRefusalReason == AbilityRefusals.TargetOutOfRange || stealthRefusalReason == AbilityRefusals.TargetNotInSight));
                 if (ReferenceEquals(refusal, Stealth.BufferFullRefusal)) DenyBufferFull(AbilityID, new[] { Store.currentClient });
                 else if (stealthMessage != null)
                 {
                     Store.currentClient.messageQueue.addRpcMessage(stealthMessage);
                     Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: false);
                 }
-                else Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: !clientReportsConcealmentGate);
+                else Deny(AbilityID, refusal, stealthRefusalReason, sendServerText: !clientReportsGate);
                 return;
             }
             if (StealthShieldAbilities.Refusal(Store.currentClient,AbilityID,currentTargetViewId) is string freeRefusal)

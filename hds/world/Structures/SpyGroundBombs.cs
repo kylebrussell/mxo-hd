@@ -159,8 +159,13 @@ namespace hds
                 if (!hasBelt(caster))
                 {
                     Output.WriteDebugLog("[SPECIAL] Smoke Bomb: char " + owner.getCharID() + " missing Invisibility Belt (460)");
-                    new ServerPackets().sendSystemChatMessage(caster, "Smoke Bomb requires an Invisibility Belt to vanish.", "BROADCAST");
-                    caster.FlushQueue();
+                    if (caster.messageQueue != null)
+                    {
+                        string name = TimedEffects.PlayerName(caster);
+                        caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(
+                            AbilityMessages.SmokeBombMissingBelt, true, SmokeBomb, name, name, 0));
+                        caster.FlushQueue();
+                    }
                     return;
                 }
 

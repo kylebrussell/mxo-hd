@@ -711,4 +711,179 @@ public static partial class Scenarios
         Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Stock refusals wire parsing");
         Console.WriteLine("Stock 80 ba refusals 28 (NotFriendlyTarget), 29 (NotDeadFriendlyTarget), 34 (TargetOutOfRange), and 4 (DisabledByVirus) verified.");
     }
+
+    /// <summary>
+    /// End-to-end wire proof for Impart Invisibility (366) team-only enforcement (80 ba 32 NotGroupTarget),
+    /// stock 81 67 success/already-invisible lines (0xc60001a8 / 0xc60002bd / 0xc60020c1), and Smoke Bomb (364)
+    /// missing Invisibility Belt line (0xc60027fc).
+    /// </summary>
+    private static async Task AbilityImpartInvisibility(ScenarioContext context)
+    {
+        static (ushort, ushort)[] BuildLoadout(params ushort[] targets)
+        {
+            var closure = new HashSet<ushort> { 2, 17 };
+            foreach (ushort t in targets)
+            {
+                closure.Add(t);
+                foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(t).Keys)
+                    closure.Add(req);
+            }
+            return closure.Order().Select(id => (id, (ushort)50)).ToArray();
+        }
+
+        static byte[] TargetedCast(ushort abilityId, ushort viewId, ushort spawnId)
+        {
+            byte[] pak = new byte[43];
+            pak[0] = 0x80; pak[1] = 0xb9;
+            BinaryPrimitives.WriteUInt16LittleEndian(pak.AsSpan(2), abilityId);
+            BinaryPrimitives.WriteUInt16LittleEndian(pak.AsSpan(4), viewId);
+            BinaryPrimitives.WriteUInt16LittleEndian(pak.AsSpan(6), spawnId);
+            return pak;
+        }
+
+        static async Task WaitForRefusalAsync(HeadlessPlayer player, int since, ushort ability, uint reason, string label)
+        {
+            byte[] expected = hds.AbilityRefusals.Encode(new hds.AbilityRefusals.Record(ability, reason));
+            await player.WaitUntilAsync(() =>
+                player.World.RpcSnapshot().Skip(since).Any(r => r.Bytes.SequenceEqual(expected)),
+                label, TimeSpan.FromSeconds(10));
+        }
+
+        static async Task WaitFor8167Async(HeadlessPlayer player, int since, uint stringId, byte flag, uint ability,
+            string expectedCaster, string expectedTarget, int[] expectedValues, string label)
+        {
+            await player.WaitUntilAsync(() =>
+                player.World.RpcSnapshot().Skip(since).Any(r =>
+                {
+                    if (r.Bytes.Length < 25 || r.Bytes[0] != 0x81 || r.Bytes[1] != 0x67) return false;
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) != stringId) return false;
+                    if (r.Bytes[10] != flag) return false;
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(11)) != ability) return false;
+                    if (r.Bytes[22] != 0x08) return false;
+                    ushort n1Off = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(2));
+                    ushort n2Off = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(4));
+                    ushort valOff = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(19));
+                    if (valOff + 2 + expectedValues.Length * 4 > r.Bytes.Length) return false;
+                    ushort len1 = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(n1Off));
+                    ushort len2 = BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(n2Off));
+                    string n1 = System.Text.Encoding.ASCII.GetString(r.Bytes, n1Off + 2, len1 - 1);
+                    string n2 = System.Text.Encoding.ASCII.GetString(r.Bytes, n2Off + 2, len2 - 1);
+                    if (n1 != expectedCaster || n2 != expectedTarget) return false;
+                    if (BinaryPrimitives.ReadUInt16LittleEndian(r.Bytes.AsSpan(valOff)) != expectedValues.Length) return false;
+                    for (int i = 0; i < expectedValues.Length; i++)
+                        if (BinaryPrimitives.ReadInt32LittleEndian(r.Bytes.AsSpan(valOff + 2 + i * 4)) != expectedValues[i])
+                            return false;
+                    return true;
+                }),
+                label, TimeSpan.FromSeconds(15));
+        }
+
+        static void AssertNoBroadcastSince(HeadlessPlayer player, int since, string label)
+        {
+            bool anyBroadcast = player.World.RpcSnapshot().Skip(since).Any(r =>
+                r.Bytes.Length > 2 && r.Bytes[0] == 0x2e &&
+                System.Text.Encoding.ASCII.GetString(r.Bytes).Contains("BROADCAST", StringComparison.Ordinal));
+            Check.That(!anyBroadcast, $"{label}: no synthetic BROADCAST text");
+        }
+
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("ImpartSpy")
+            {
+                X = 17000, Y = 495, Z = 6650, Rotation = 128, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 3,
+                OwnedLoadedAbilities = BuildLoadout(366, 364, 1011)
+            },
+            new CharacterSeed("ImpartEnemy")
+            {
+                X = 17000, Y = 495, Z = 6400, Rotation = 0, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1,
+                OwnedLoadedAbilities = BuildLoadout(2)
+            },
+            new CharacterSeed("ImpartFriend")
+            {
+                X = 17250, Y = 495, Z = 6650, Rotation = 64, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 3,
+                OwnedLoadedAbilities = BuildLoadout(2)
+            },
+            new CharacterSeed("ImpartOther")
+            {
+                X = 16750, Y = 495, Z = 6650, Rotation = 192, Level = 50,
+                Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 3,
+                OwnedLoadedAbilities = BuildLoadout(2)
+            });
+
+        var spy = players[0];
+        var enemy = players[1];
+        var friend = players[2];
+        var other = players[3];
+
+        var enemyView = await spy.WaitForViewNamedAsync(enemy.Handle);
+        var friendView = await spy.WaitForViewNamedAsync(friend.Handle);
+        var otherView = await spy.WaitForViewNamedAsync(other.Handle);
+        await friend.WaitForViewNamedAsync(spy.Handle);
+
+        // 1) Hostile non-teammate -> 80 ba NotGroupTarget (32), zero BROADCAST
+        int at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(TargetedCast(366, enemyView.ViewId, enemyView.SpawnId));
+        await WaitForRefusalAsync(spy, at, 366, hds.AbilityRefusals.NotGroupTarget, "366 on hostile -> NotGroupTarget (32)");
+        AssertNoBroadcastSince(spy, at, "366 on hostile");
+
+        // 2) Friendly non-teammate -> 80 ba NotGroupTarget (32), zero BROADCAST
+        await Task.Delay(600);
+        at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(TargetedCast(366, otherView.ViewId, otherView.SpawnId));
+        await WaitForRefusalAsync(spy, at, 366, hds.AbilityRefusals.NotGroupTarget, "366 on non-team friend -> NotGroupTarget (32)");
+        AssertNoBroadcastSince(spy, at, "366 on non-team friend");
+
+        // 3) Form team (friend invites spy) -> 366 succeeds with 0xc60001a8 (caster) + 0xc60002bd (friend)
+        int invAt = spy.World.RpcSnapshot().Count;
+        friend.SendRpc(GroupInvite(Team, spy.Handle, ""));
+        await spy.WaitUntilAsync(() => spy.World.RpcSnapshot().Skip(invAt).Any(r =>
+            r.Bytes.Length >= 4 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0x8f && r.Bytes[2] == 0x0c && r.Bytes[3] == 0x00),
+            "spy receives team invite", TimeSpan.FromSeconds(8));
+        spy.SendRpc(InviteAnswer(Team, 0, friend.Handle));
+        await spy.WaitUntilAsync(() => spy.World.RpcSnapshot().Skip(invAt).Any(r =>
+            r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0x8e),
+            "spy joins team", TimeSpan.FromSeconds(8));
+
+        await Task.Delay(600);
+        int spyAt = spy.World.RpcSnapshot().Count;
+        int friendAt = friend.World.RpcSnapshot().Count;
+        spy.SendRpc(TargetedCast(366, friendView.ViewId, friendView.SpawnId));
+        await WaitFor8167Async(spy, spyAt, hds.AbilityMessages.ImpartInvisibilityCaster, 1, 629, spy.Handle, friend.Handle,
+            new[] { 0 }, "Caster 0xc60001a8 on teammate");
+        await WaitFor8167Async(friend, friendAt, hds.AbilityMessages.ImpartInvisibilityTarget, 0, 629, spy.Handle, friend.Handle,
+            new[] { 0 }, "Target 0xc60002bd on teammate");
+        AssertNoBroadcastSince(spy, spyAt, "366 success caster");
+        AssertNoBroadcastSince(friend, friendAt, "366 success target");
+
+        // 4) Wait 10 s reuse, repeat 366 on already-invisible teammate -> 0xc60020c1 + silent 80 ba (10), zero BROADCAST
+        await Task.Delay(10500);
+        at = spy.World.RpcSnapshot().Count;
+        spy.SendRpc(TargetedCast(366, friendView.ViewId, friendView.SpawnId));
+        await WaitFor8167Async(spy, at, hds.AbilityMessages.ImpartInvisibilityAlreadyInvisible, 1, 629, spy.Handle, friend.Handle,
+            new[] { 0 }, "Already invisible 0xc60020c1");
+        await WaitForRefusalAsync(spy, at, 366, hds.AbilityRefusals.NoClientMessage, "Already invisible silent 80 ba (10)");
+        AssertNoBroadcastSince(spy, at, "366 already invisible");
+
+        // 5) Smoke Bomb (364) in Spy Style (1011) without Invisibility Belt -> 0xc60027fc (ability 364), zero BROADCAST
+        Cast(spy, 1011);
+        await Task.Delay(600);
+        at = spy.World.RpcSnapshot().Count;
+        Cast(spy, 364);
+        await WaitFor8167Async(spy, at, hds.AbilityMessages.SmokeBombMissingBelt, 1, 364, spy.Handle, spy.Handle,
+            new[] { 0 }, "Smoke Bomb missing belt 0xc60027fc");
+        AssertNoBroadcastSince(spy, at, "Smoke Bomb missing belt");
+
+        Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Impart Invisibility wire parsing");
+        Console.WriteLine("Impart Invisibility team refusal (80 ba 32), stock 81 67 success/already-invisible, and Smoke Bomb missing-belt 81 67 verified.");
+    }
 }
