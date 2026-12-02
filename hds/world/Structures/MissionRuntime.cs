@@ -773,8 +773,8 @@ namespace hds
                 else if (objective.type == MissionGoalType.Escort && objective.escortTo == "hardline" &&
                          objective.Npcs.TrueForAll(id => Near(client, id, x, y, z, 1500)))
                 {
+                    ReleaseFinishedEscorts(progress, objective);
                     Complete(client, progress, objective);
-                    objective.Npcs.ForEach(id => progress.following.Remove(id));
                 }
             }
 
@@ -1913,11 +1913,7 @@ namespace hds
                     if (progress.objects.TryGetValue(objectId, out MissionObjectState state) &&
                         AtObject(client, progress, objective, state, x, y, z))
                     {
-                        foreach (ushort id in objective.Npcs)
-                        {
-                            progress.following.Remove(id);
-                        }
-
+                        ReleaseFinishedEscorts(progress, objective);
                         Complete(client, progress, objective);
                         sent = true;
                     }
@@ -1934,11 +1930,7 @@ namespace hds
 
                     if (arrived)
                     {
-                        foreach (ushort id in objective.Npcs)
-                        {
-                            progress.following.Remove(id);
-                        }
-
+                        ReleaseFinishedEscorts(progress, objective);
                         Complete(client, progress, objective);
                         sent = true;
                     }
@@ -1946,6 +1938,38 @@ namespace hds
             }
 
             return sent;
+        }
+
+        /// <summary>
+        /// Stops following only for NPCs that no other incomplete Escort goal in this phase or a later one still names.
+        /// Chained escorts (e.g. bringing Fissure to a junction box and then leading her out of the building) must keep
+        /// the NPC attached across the intermediate arrival so exit readiness and the saved checkpoint never drop it.
+        /// </summary>
+        internal static bool StillEscorted(MissionProgress progress, ushort npcId, MissionObjective completing = null)
+        {
+            if (progress?.mission?.phases == null) return false;
+            for (int p = progress.phaseIndex; p < progress.mission.phases.Count; p++)
+            {
+                foreach (MissionObjective other in progress.mission.phases[p].missionObjectives)
+                {
+                    if (other.type != MissionGoalType.Escort) continue;
+                    if (p == progress.phaseIndex && (progress.IsDone(other.goal) || ReferenceEquals(other, completing))) continue;
+                    if (other.Npcs.Contains(npcId)) return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void ReleaseFinishedEscorts(MissionProgress progress, MissionObjective completing)
+        {
+            foreach (ushort id in completing.Npcs)
+            {
+                if (!StillEscorted(progress, id, completing))
+                {
+                    progress.following.Remove(id);
+                }
+            }
         }
 
         /// <summary>How near the NPC or object an escort ends: 7 m.</summary>

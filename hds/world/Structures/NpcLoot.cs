@@ -362,8 +362,10 @@ namespace hds
                     {
                         if (missionCorpse)
                         {
+                            long before = client.playerData.getInfo();
                             corpse.Info = 0;
                             MissionPersistence.Save(client);
+                            credited = (UInt32)Math.Max(0, client.playerData.getInfo() - before);
                         }
                         else
                         {
