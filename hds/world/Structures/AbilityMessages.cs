@@ -49,6 +49,7 @@ namespace hds
         public const UInt32 BufferFullSelf = 0x7a00027d;    // ID_BUFFER_OVERFLOW_TARGET_IS_CASTER "Your buffer is full and cannot accept any more programs."
         public const UInt32 BuffRefreshedSelf = 0x7a00014f;   // "You have refreshed your already running %1z ability."
         public const UInt32 BuffRefreshedTarget = 0x7a000150; // "%2s has refreshed your already running %1z ability."
+        public const UInt32 NonCombatAbility = 0xc6002776;    // ID_ABILITY_NONCOMBAT_ABILITY "%1z may not be used while you are affected by the combat state."
 
         /// <summary>The ability id field of a line that names the ability by game-object id (damage lines).</summary>
         public const UInt32 ByGameObject = 0x1000;
@@ -101,6 +102,12 @@ namespace hds
             params Int32[] values)
         {
             return Build(stringId, toCaster, ability, 0, TypeAbility, caster, target, values);
+        }
+
+        /// <summary>generic_free_attacks.AbilityOutOfCombat (TestFunction 5): "%1z may not be used while you are affected by the combat state." with [0, 0, 0, 0].</summary>
+        public static byte[] NonCombatDeflected(UInt16 ability, string caster)
+        {
+            return AboutAbility(NonCombatAbility, true, AbilityCatalog.Canonical(ability), caster, caster, 0, 0, 0, 0);
         }
 
         // Vector26 SSEQ42 sends the break chance as the first argument. Both shots use

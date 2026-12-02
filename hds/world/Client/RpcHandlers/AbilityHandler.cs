@@ -1200,6 +1200,17 @@ namespace hds
             {
                 if (!ControlActions.CanUseAbilities(client)) return;
                 if (concealment && !AbilityPassives.IsLoaded(client, AbilityID)) return;
+                // generic_free_attacks.AbilityOutOfCombat (TestFunction 5): all 46 class upgrades deflect while
+                // ST_COMBAT_EFFECT (InCombatBit) is active — starting reuse and sending 0xc6002776 [0,0,0,0]
+                // without applying or replacing the buff (retail: 1064, 1084, 1087 across 6 captures).
+                if (AbilityBuffs.RequiresOutOfCombat(AbilityID) && AbilityBuffs.AffectedByCombatState(client))
+                {
+                    AbilityCooldowns.Start(client, AbilityID, TimeUtils.GetSimTimeSeconds());
+                    client.messageQueue.addRpcMessage(AbilityMessages.NonCombatDeflected(AbilityID, TimedEffects.PlayerName(client)));
+                    client.FlushQueue();
+                    Output.WriteDebugLog($"[ABILITY] {AbilityID} deflected: affected by combat state (AbilityOutOfCombat)");
+                    return;
+                }
                 // The archived class upgrades and Deflect Virus publish their own timer before exclusive-on.
                 bool activationTimerFirst = startingClassUpgrade || AbilityID == Virii.DeflectVirus1Ability;
                 if (activationTimerFirst)
