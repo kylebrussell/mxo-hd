@@ -1135,6 +1135,8 @@ namespace hds
                 if (heal > 0)
                 {
                     ushort after = AbilityHandler.HealSelf(client, (ushort)heal);
+                    AbilityMessages.TellHeal(mod.Caster, client, mod.Parent, heal, mod.CasterName);
+                    client.FlushQueue();
                     Output.WriteDebugLog($"[EFFECTS] {mod.Parent} heals {Name} for {heal}");
                     Output.WriteDebugLog($"[VITALS] char={client.playerData.getCharID()} ability={mod.Parent} HOT raw={damage} HP {before}->{after} max={maximum}");
                 }

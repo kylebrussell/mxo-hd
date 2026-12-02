@@ -72,6 +72,7 @@ public static partial class Scenarios
         Console.WriteLine($"Repair RSI +9 HP; Emergency Repairs five +2 HP ticks; Plague Zone five raw {raw}-damage ticks (applied total {total}).");
     }
 
+<<<<<<< HEAD
     private static async Task AbilityBuffLines(ScenarioContext context)
     {
         ushort[] baseAbilities = { 2, 17, 12, 1099, 1100, 314, 322 };
@@ -181,6 +182,84 @@ public static partial class Scenarios
 
         Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Buff-lines wire parsing");
         Console.WriteLine("ability-buff-lines PASS: Hyper-Speed activate/refresh, Hyper-Block->Hyper-Deflect swap, Upgrade Attacks activate+silent expiry, Bolster Health 2.0 ally activate/refresh.");
+    }
+
+    /// <summary>Stock 81 67 heal combat-log lines: self at full HP (7c00000c), other-player direct heal (7c00001c/7c00001d),
+    /// wounded HOT ticks (7c00001c/7c00001d), and full-HP HOT silence (tempmods.py:983).</summary>
+    private static async Task AbilityHealLines(ScenarioContext context)
+    {
+        var players = await context.AddPlayersInWorldAsync(
+            new CharacterSeed("HealLineCaster")
+            {
+                Level = 50, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50), Organization = 1,
+                Health = 500, MaxHealth = 500, InnerStrength = 1000, MaxInnerStrength = 1000,
+                OwnedLoadedAbilities = new ushort[] { 2, 17, 45, 52, 77, 169, 1006 }.Select(id => (id, (ushort)50)).ToArray()
+            },
+            new CharacterSeed("HealLineAlly")
+            {
+                X = 17120, Level = 50, Health = 100, MaxHealth = 1000, Organization = 1
+            });
+        var caster = players[0];
+        var ally = players[1];
+        var allyView = await caster.WaitForViewNamedAsync(ally.Handle);
+
+        // 1. Self-heal at full HP still sends 0x7c00000c with [9, 0] (retail Repair RSI 1.0 capture).
+        Cast(caster, 77, 2);
+        var selfLine = await caster.WaitForRpcAsync("81 67 17 00 ?? ?? 0c 00 00 7c 01 00 10 00 00 00 34 01 80", TimeSpan.FromSeconds(10));
+        CheckHealValues(selfLine.Bytes, 9, "Repair RSI 1.0 self-heal line");
+        Check.Equal(0, ally.Received("81 67 ?? ?? ?? ?? 1d 00 00 7c").Count, "Self-heal sends no target line to ally");
+        await caster.WaitForRpcAsync("80 bd 01 4d 00 04 00 00 80 40 00", TimeSpan.FromSeconds(10));
+
+        // 2. Direct heal on wounded ally sends 0x7c00001c to caster and 0x7c00001d to ally.
+        int casterAt = caster.World.RpcSnapshot().Count;
+        int allyAt = ally.World.RpcSnapshot().Count;
+        Cast(caster, 77, allyView.ViewId);
+        var casterLine = await WaitForRpcSinceAsync(caster, casterAt, "81 67 17 00 ?? ?? 1c 00 00 7c 01 00 10 00 00 00 34 01 80", TimeSpan.FromSeconds(10));
+        var targetLine = await WaitForRpcSinceAsync(ally, allyAt, "81 67 17 00 ?? ?? 1d 00 00 7c 00 00 10 00 00 00 34 01 80", TimeSpan.FromSeconds(10));
+        CheckHealValues(casterLine.Bytes, 9, "Repair RSI 1.0 caster line on ally");
+        CheckHealValues(targetLine.Bytes, 9, "Repair RSI 1.0 target line on ally");
+        await caster.WaitForRpcAsync("80 bd 01 4d 00 04 00 00 80 40 00", TimeSpan.FromSeconds(10));
+
+        // 3. Emergency Repairs 1.0 (169) on wounded ally emits 0x7c00001c / 0x7c00001d on ticks (0x8002a400).
+        casterAt = caster.World.RpcSnapshot().Count;
+        allyAt = ally.World.RpcSnapshot().Count;
+        Cast(caster, 169, allyView.ViewId);
+        var hotCaster = await WaitForRpcSinceAsync(caster, casterAt, "81 67 17 00 ?? ?? 1c 00 00 7c 01 00 10 00 00 00 a4 02 80", TimeSpan.FromSeconds(12));
+        var hotTarget = await WaitForRpcSinceAsync(ally, allyAt, "81 67 17 00 ?? ?? 1d 00 00 7c 00 00 10 00 00 00 a4 02 80", TimeSpan.FromSeconds(12));
+        CheckHealValues(hotCaster.Bytes, 2, "Emergency Repairs 1.0 HOT caster tick line");
+        CheckHealValues(hotTarget.Bytes, 2, "Emergency Repairs 1.0 HOT target tick line");
+
+        // 4. Emergency Repairs 1.0 on full-HP self emits no HOT tick line (tempmods.py:983 health < max_health).
+        await WaitForRpcSinceAsync(caster, casterAt, "80 bd 01 a9 00 04 00 00 50 41 00", TimeSpan.FromSeconds(20));
+        casterAt = caster.World.RpcSnapshot().Count;
+        Cast(caster, 169, 2);
+        await WaitForRpcSinceAsync(caster, casterAt, ModPattern(169, 1157), TimeSpan.FromSeconds(10));
+        await Task.Delay(3200);
+        var fullHpHot = BytePattern.Parse("81 67 17 00 ?? ?? 0c 00 00 7c 01 00 10 00 00 00 a4 02 80");
+        Check.Equal(0, caster.World.RpcSnapshot().Skip(casterAt).Count(r => fullHpHot.IsMatch(r.Bytes)),
+            "Full-HP HOT emits no 81 67 tick line");
+        Check.Equal(0, players.Sum(player => player.World.Problems.Count), "Heal lines protocol");
+
+        static void CheckHealValues(byte[] bytes, int expected, string label)
+        {
+            Check.Equal((byte)0x07, bytes[22], $"{label} type byte 07");
+            int offset = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(19));
+            Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset)), $"{label} carries [amount, 0]");
+            Check.Equal(expected, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 2)), $"{label} amount");
+            Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 6)), $"{label} second value is zero");
+        }
+
+        static async Task<RpcRecord> WaitForRpcSinceAsync(HeadlessPlayer player, int cursor, string patternHex, TimeSpan timeout)
+        {
+            var pattern = BytePattern.Parse(patternHex);
+            RpcRecord? match = null;
+            await player.WaitUntilAsync(() =>
+            {
+                match = player.World.RpcSnapshot().Skip(cursor).FirstOrDefault(r => pattern.IsMatch(r.Bytes));
+                return match != null;
+            }, $"RPC {patternHex}", timeout);
+            return match!;
+        }
     }
 
     // PR290 native CSR 54d32748b0ba:8305-8306, including the uninitialised byte the client happened to send.

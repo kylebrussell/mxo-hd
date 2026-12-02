@@ -110,6 +110,8 @@ namespace hds
                     {
                         var mobius=HealImmediate(caster,target,id,()=>AbilityHandler.HealSelf(target,amount));
                         MobiusCode.Land(mobius);
+                        if (amount > 0 && !target.playerData.isDead && !target.playerData.duelDeath)
+                            AbilityMessages.TellHeal(caster, target, id, amount);
                     }
                     Output.WriteDebugLog("[ABILITY] Heal " + id + " -> " + TimedEffects.PlayerName(target) + " for " + amount);
                 }
