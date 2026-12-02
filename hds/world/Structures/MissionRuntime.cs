@@ -665,10 +665,27 @@ namespace hds
                 ushort instance = client.playerData.missionInstanceCounter;
                 client.messageQueue.addRpcMessage(ContainerActions.BuildReply(objective.item,
                     ((uint)instance << 8) | 0x82000000u, 0));
-                ObjectStates.ShowOpened(client, state.entity, state.goid);
                 Complete(client, progress, objective);
                 return true;
             }
+        }
+
+        private static bool ContainerWillFinishSearch(MissionProgress progress, MissionObjectState state)
+        {
+            if (progress?.Phase == null || state?.def == null) return false;
+            ushort goid = state.PresentationGoid;
+            if (MissionStaging.IsComputer(goid) || ObjectStates.OpenedState(goid) == 0) return false;
+            HashSet<int> openSearch = new HashSet<int>(progress.OpenObjectives()
+                .Where(o => o.type == MissionGoalType.Search && o.objectId == state.def.id)
+                .Select(o => o.goal));
+            bool hadAny = false;
+            foreach (MissionObjective objective in progress.Phase.missionObjectives)
+            {
+                if (objective.objectId != state.def.id) continue;
+                hadAny = true;
+                if (!progress.IsDone(objective.goal) && !openSearch.Contains(objective.goal)) return false;
+            }
+            return hadAny;
         }
 
         /// <summary>Take All (81 1f) on a mission object's loot window. Returns true if it was one.</summary>
@@ -711,7 +728,11 @@ namespace hds
                             client.messageQueue.addRpcMessage(ServerPackets.BuildLootReceived(client.playerData.getCharID(), row.Item));
                         if (empty) client.messageQueue.addRpcMessage(ServerPackets.BuildLootClosed());
                     },
-                    () => ObjectStates.ShowOpened(client, state.entity, state.goid),
+                    () =>
+                    {
+                        if (ContainerWillFinishSearch(progress, state))
+                            MissionStaging.MarkContainerOpened(client, state);
+                    },
                     objective => Complete(client, progress, objective));
             }
 

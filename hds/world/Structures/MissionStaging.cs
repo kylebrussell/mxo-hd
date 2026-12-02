@@ -743,26 +743,63 @@ namespace hds
             return ComputerIdle;
         }
 
-        /// <summary>After goals change: each computer offers what its next goal needs, or nothing (CurrentState, update mask 01 08).</summary>
+        /// <summary>
+        /// True when a non-computer container with an OpenedState (0x834, which disables Open/use 3 in data/object_states.csv)
+        /// has at least one objective in the current phase and every objective targeting it is done.
+        /// </summary>
+        internal static bool ContainerFinished(MissionProgress progress, MissionObjectState state)
+        {
+            if (progress?.Phase == null || state?.def == null) return false;
+            ushort goid = state.PresentationGoid;
+            if (IsComputer(goid) || ObjectStates.OpenedState(goid) == 0) return false;
+            bool hadAny = false;
+            foreach (MissionObjective objective in progress.Phase.missionObjectives)
+            {
+                if (objective.objectId != state.def.id) continue;
+                if (!progress.IsDone(objective.goal)) return false;
+                hadAny = true;
+            }
+            return hadAny;
+        }
+
+        internal static bool MarkContainerOpened(WorldClient client, MissionObjectState state)
+        {
+            ushort goid = state.PresentationGoid;
+            UInt32 opened = ObjectStates.OpenedState(goid);
+            if (opened == 0 || state.shownState == opened) return false;
+            if (!ObjectStates.ShowOpened(client, state.entity, goid)) return false;
+            state.shownState = opened;
+            return true;
+        }
+
+        /// <summary>
+        /// After goals change: each computer offers what its next goal needs, or nothing (CurrentState, update mask 01 08);
+        /// each finished container moves to OpenedState (0x834, update mask 01 20 on AttributeClass46), disabling Open (use 3).
+        /// </summary>
         public static void RefreshObjects(WorldClient client, MissionProgress progress)
         {
             foreach (MissionObjectState state in progress.objects.Values)
             {
-                if (!IsComputer(state.goid))
+                ushort goid = state.PresentationGoid;
+                if (IsComputer(goid))
                 {
+                    UInt32 wanted = ComputerStateFor(progress, state);
+                    ClientView view = client.viewMan.FindViewForEntity(state.entity);
+                    if (wanted == state.shownState || view == null)
+                    {
+                        continue;
+                    }
+
+                    state.shownState = wanted;
+                    byte[] value = NumericalUtils.uint32ToByteArray(wanted, 1);
+                    client.messageQueue.addObjectMessage(WorldServer.BuildViewUpdate(view.ViewID, new byte[] { 0x01, 0x08 }.Concat(value).ToArray()), false);
                     continue;
                 }
 
-                UInt32 wanted = ComputerStateFor(progress, state);
-                ClientView view = client.viewMan.FindViewForEntity(state.entity);
-                if (wanted == state.shownState || view == null)
+                if (ContainerFinished(progress, state))
                 {
-                    continue;
+                    MarkContainerOpened(client, state);
                 }
-
-                state.shownState = wanted;
-                byte[] value = NumericalUtils.uint32ToByteArray(wanted, 1);
-                client.messageQueue.addObjectMessage(WorldServer.BuildViewUpdate(view.ViewID, new byte[] { 0x01, 0x08 }.Concat(value).ToArray()), false);
             }
         }
 
@@ -819,6 +856,13 @@ namespace hds
                 // In its default state a computer can't be selected
                 state.shownState = ComputerStateFor(progress, state);
                 SetAttribute(obj, "CurrentState", NumericalUtils.uint32ToByteArray(state.shownState, 1));
+            }
+            else if (ContainerFinished(progress, state))
+            {
+                // Already-completed containers respawn in OpenedState (0x834, Open disabled) across relogs.
+                UInt32 opened = ObjectStates.OpenedState(goid);
+                state.shownState = opened;
+                SetAttribute(obj, "CurrentState", NumericalUtils.uint32ToByteArray(opened, 1));
             }
             else if (state.def.locked && UtilityAbilities.IsLockable(goid) &&
                      !state.unlockedOnce)
