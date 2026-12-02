@@ -48,6 +48,7 @@ import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
+import { cooldownSweep } from './toolbar-cooldown';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { openLauncher } from './corner-buttons';
@@ -718,30 +719,81 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const ffBtn = toolbar.node('Button_Free_Fire');
   if (ffBtn && !ffBtn.el.title) ffBtn.el.title = 'Free Fire (R)';
   const casting = mount('casting', ['Casting_BG'], false);
+  // Stock CUIWipe cooldown radial sweep (client.dll 0x621064c7..0x62106504, ./toolbar-cooldown.ts): one overlay child
+  // inside each Image_Icon (covering the 32x32 icon, underneath Image_Number), driven by rAF only while active.
+  const cdWipes: (HTMLElement | undefined)[][] = [[], []];
+  const cdLastBg: string[][] = [Array(10).fill(''), Array(10).fill('')];
+  for (const row of [0, 1] as const) {
+    const sfx = row ? '_alt' : '';
+    for (let i = 1; i <= 10; i++) {
+      const icon = toolbar.node('Image_Icon' + i + sfx);
+      if (!icon) { cdWipes[row].push(undefined); continue; }
+      const wipe = h('div', { class: 'uia-cd-wipe uia-hidden', 'data-active': '0', 'data-remain-deg': '0' });
+      icon.el.append(wipe);
+      cdWipes[row].push(wipe);
+    }
+  }
+  let cdRaf = 0;
+  function renderCooldowns(now: number, loaded: [number, { id: number; level: number }][]) {
+    let anyActive = false;
+    const rows: (0 | 1)[] = second ? [0, 1] : [0];
+    for (const row of rows) {
+      const sfx = row ? '_alt' : '';
+      for (let i = 1; i <= 10; i++) {
+        const a = loaded[((pane + row) % PANES) * 10 + i - 1];
+        const cd = a ? state.cooldowns.get(a[1].id) : undefined;
+        const sweep = cooldownSweep(cd, now);
+        const wipe = cdWipes[row][i - 1];
+        const btn = toolbar.node('Button_Item' + i + sfx);
+        if (sweep.active) anyActive = true;
+        if (btn) btn.el.classList.toggle('uia-cooldown', sweep.active);
+        if (!wipe) continue;
+        const activeStr = sweep.active ? '1' : '0';
+        if (wipe.dataset.active !== activeStr) {
+          wipe.dataset.active = activeStr;
+          wipe.classList.toggle('uia-hidden', !sweep.active);
+        }
+        if (cdLastBg[row][i - 1] !== sweep.background) {
+          cdLastBg[row][i - 1] = sweep.background;
+          wipe.style.background = sweep.background;
+        }
+        if (sweep.active) {
+          wipe.dataset.remainDeg = String(sweep.remainDeg);
+          wipe.dataset.progress = sweep.progress.toFixed(3);
+        } else if (wipe.dataset.remainDeg !== '0') {
+          wipe.dataset.remainDeg = '0';
+          wipe.dataset.progress = '1.000';
+        }
+      }
+    }
+    if (anyActive) {
+      if (!cdRaf) cdRaf = requestAnimationFrame(stepCooldowns);
+    } else if (cdRaf) {
+      cancelAnimationFrame(cdRaf);
+      cdRaf = 0;
+    }
+  }
+  function stepCooldowns() {
+    cdRaf = 0;
+    renderCooldowns(performance.now(), allLoaded());
+  }
+  cleanups.push(() => { if (cdRaf) { cancelAnimationFrame(cdRaf); cdRaf = 0; } });
+
   function renderRow(row: 0 | 1, loaded: [number, { id: number; level: number }][]) {
     const sfx = row ? '_alt' : '';
-    const now = performance.now();
     toolbar.text('Text_ToolBar_Pane' + sfx, String(((pane + row) % PANES) + 1));
     for (let i = 1; i <= 10; i++) {
       const a = loaded[((pane + row) % PANES) * 10 + i - 1];
       const n = a ? named('ability', a[1].id) : undefined;
-      const cd0 = a ? state.cooldowns.get(a[1].id) : undefined;
-      const left0 = cd0 ? (cd0.until - now) / 1000 : 0;
-      // the slot's inputs: ability, its name and icon, and the cooldown's whole seconds left
-      if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, n?.description, left0 > 0 ? left0.toFixed(0) : '')) continue;
+      // the slot's inputs: ability, its name and icon (cooldown sweeps update independently via renderCooldowns)
+      if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, n?.description)) continue;
       toolbar.icon('Image_Icon' + i + sfx, n?.icon);
       // an empty slot shows only the strip and its number; the static animation is hidden (./toolbar-slots.ts)
       const parts = toolbarSlot(!!a);
       toolbar.show(row ? `Image_IconStatic_${i}_alt` : 'Image_IconStatic_' + i, parts.iconStatic);
       toolbar.show('Button_Item' + i + sfx, parts.button);
       const btn = toolbar.node('Button_Item' + i + sfx);
-      if (btn) {
-        btn.el.title = n ? `${n.name} (level ${a![1].level})${n.description ? '\n' + n.description : ''}` : '';
-        const cd = a ? state.cooldowns.get(a[1].id) : undefined;
-        const left = cd ? (cd.until - now) / 1000 : 0;
-        toolbar.text('Button_Item' + i + sfx, left > 0 ? left.toFixed(0) : '', '#ffd');
-        btn.el.classList.toggle('uia-cooldown', left > 0);
-      }
+      if (btn) btn.el.title = n ? `${n.name} (level ${a![1].level})${n.description ? '\n' + n.description : ''}` : '';
     }
   }
   function renderBar() {
@@ -752,6 +804,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const loaded = allLoaded();
     renderRow(0, loaded);
     if (second) renderRow(1, loaded);
+    renderCooldowns(now, loaded);
     if (casting) {
       const c = state.casting;
       const on = !!c && now - c.at < c.seconds * 1000;
@@ -1709,7 +1762,7 @@ const HUD_UIA_CSS = `
 .uia-co-mark { position: absolute; top: 0; bottom: 0; width: 6px; background: #cfe; box-shadow: 0 0 3px #000; pointer-events: none; }
 .uia-co-select { position: absolute; inset: 0; width: calc(100% - 16px); height: 100%; background: rgba(0, 0, 0, .6); color: #cfe; border: 0; font: 11px ui-sans-serif, system-ui, sans-serif; pointer-events: auto; }
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
-.uia-cooldown { filter: brightness(.55); }
+.uia-cd-wipe { position: absolute; inset: 0; pointer-events: none; }
 .uia-tactic-grey { filter: grayscale(1) brightness(.65); }
 .uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
 .uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
