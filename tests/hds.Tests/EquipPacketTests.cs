@@ -62,4 +62,23 @@ public class EquipPacketTests
         Assert.Equal("02000280808080080000" + "0000",
             StringUtils.bytesToString_NS(ServerPackets.BuildEquippedItemUpdate(0)).ToLowerInvariant());
     }
+
+    [Theory]
+    [InlineData("", 0x6b)]
+    [InlineData("TOOL", 0x6b)]
+    [InlineData("MALE SHIRT", 0x61)]
+    public void NonMatchingClothingEquipReturnsToolActivationGuidance(string category, byte destination)
+    {
+        Assert.Equal(InventoryHandler.CannotEquipRefusal,
+            hds.databases.MyWorldDbAccess.ValidateClothingEquipTarget(category, destination));
+    }
+
+    [Theory]
+    [InlineData("MALE SHIRT", 0x6b)]
+    [InlineData("MALE SHIRT", 0x63)]
+    [InlineData("1750286665", 0x63)]
+    public void MatchingClothingEquipIsAdmitted(string category, byte destination)
+    {
+        Assert.Null(hds.databases.MyWorldDbAccess.ValidateClothingEquipTarget(category, destination));
+    }
 }

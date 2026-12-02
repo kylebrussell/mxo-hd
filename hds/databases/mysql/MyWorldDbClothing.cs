@@ -31,7 +31,9 @@ namespace hds.databases
                 selectedId = selected.Id;
                 clothing = DataLoader.getInstance().getItemValues(goid);
                 part = ClothingPart(clothing.getClothesType());
-                if (part.Slot == 0 || destination != 0x6b && destination != part.Slot) return invalid;
+                string equipRefusal = ValidateClothingEquipTarget(clothing.getClothesType(), destination);
+                if (equipRefusal != null)
+                    return (0u, (ushort)0, (ushort)0, (ushort)0, (int[])null, equipRefusal);
                 wornSlot = part.Slot;
                 bagSlot = source;
             }
@@ -80,6 +82,16 @@ namespace hds.databases
 
             static (uint, ushort, ushort, ushort, int[], string) FullBag() =>
                 (0, 0, 0, 0, null, "Your inventory is full. Your clothes were kept.");
+        }
+
+        // Restores the pre-#1267 equipment refusal guidance when a non-clothing item (e.g. a double-clicked tool via
+        // 63 <slot> 6b) or a mismatched clothing slot reaches MoveClothing.
+        internal static string ValidateClothingEquipTarget(string category, byte destination)
+        {
+            var part = ClothingPart(category);
+            return part.Slot == 0 || (destination != 0x6b && destination != part.Slot)
+                ? InventoryHandler.CannotEquipRefusal
+                : null;
         }
 
         // The numeric and named categories are both present in the shipped clothing data.
