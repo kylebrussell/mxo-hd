@@ -72,7 +72,6 @@ public static partial class Scenarios
         Console.WriteLine($"Repair RSI +9 HP; Emergency Repairs five +2 HP ticks; Plague Zone five raw {raw}-damage ticks (applied total {total}).");
     }
 
-<<<<<<< HEAD
     private static async Task AbilityBuffLines(ScenarioContext context)
     {
         ushort[] baseAbilities = { 2, 17, 12, 1099, 1100, 314, 322 };

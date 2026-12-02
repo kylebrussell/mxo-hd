@@ -202,7 +202,8 @@ public class AbilityHealLineTests
         Assert.Contains((ushort)77, mode.Plan.Abilities);
         Assert.Contains((ushort)169, mode.Plan.Abilities);
         Assert.Equal(new ushort[] { 77, 169 }, mode.Plan.HotbarAbilities);
-        Assert.False(mode.Plan.DevCommands);
+        Assert.True(mode.Plan.DevCommands);
+        Assert.Equal("1", mode.Plan.EnvironmentOverrides["MXO_DESPERATION_QA_HOLD_HEALTH"]);
         Assert.Equal("0", mode.Plan.EnvironmentOverrides["MXO_AGGRO"]);
     }
 }
