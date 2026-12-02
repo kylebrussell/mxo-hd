@@ -83,11 +83,20 @@ if (mode === 'cookbook') {
 }
 
 if (mode === 'emoteclips') {
-  // How many emote commands resolve to a clip in animations.tbl (the rule in src/ui/s8social/emotes.ts).
+  // How many emote rows resolve to a clip via Monolith.ltp (emotes.pyc) + 0x3a0002fe ILDB + animations.tbl.
   const { parseAnimTable } = await import('../src/formats/animtbl');
-  const { emoteClipCoverage } = await import('../src/ui/s8social/emotes');
+  const { parseIldb } = await import('../src/formats/ilb');
+  const { MONOLITH_LTP_PATH, parsePycEmoteActions, readLtpEntry } = await import('../src/formats/ltp');
+  const { INTERACTIVE_EMOTES_ILDB, buildPairedEmoteClips, emoteClipCoverage, resolveEmoteClip } = await import('../src/ui/s8social/emotes');
   const t = parseAnimTable(await store.read(0x2400002d));
   const names = new Map([...t.ids.keys()].map((n) => [n.toLowerCase(), n]));
-  const c = emoteClipCoverage((id) => strings.get(id), names);
-  console.log(`${c.hit} of ${c.total} emote commands resolve to a clip; missing: ${c.missing.join(' ')}`);
+  const pyc = await readLtpEntry(await store.readPath(MONOLITH_LTP_PATH), 'emotes.pyc');
+  const actions = pyc ? parsePycEmoteActions(pyc) : [];
+  const paired = buildPairedEmoteClips(parseIldb(await store.read(INTERACTIVE_EMOTES_ILDB)), t.names);
+  const table = { names, actions, paired };
+  const c = emoteClipCoverage((id) => strings.get(id), table);
+  let actHit = 0;
+  for (let i = 1; i < actions.length; i++) if (resolveEmoteClip(i, table)) actHit++;
+  console.log(`${c.hit} of ${c.total} emote rows resolve (${actHit}/${actions.length - 1} actions, ${paired.size} paired ILDB entries); missing: ${c.missing.join(' ') || '(none)'}`);
+  process.exit(0);
 }

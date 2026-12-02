@@ -57,7 +57,7 @@ Small text parity items, done with the nearest feature PR:
 |---|---|---|---|
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump aiming by click isn't done (CTRL+Space jumps forward) | Hyper Jump click-aim (L, M) |
 | Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; Chat Options (#14, including all eight option checks and `/safechat`); the stock "Unrecognized command." line | — |
-| Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes, paired emotes, stances, the emote list window | Moods (#7); 46 emote rows without a resolved clip |
+| Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes (213/213 rows and 239/239 actions resolved via `Monolith.ltp` `emotes.pyc` + `0x3a0002fe` ILDB, `?e2e=emoteclips`), paired emotes (actor + partner clips), stances, moods (#7), the emote list window | — |
 | Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
 | Trade | Secure trade (`Trading.uia`) | Complete | — |
@@ -106,4 +106,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 19 corner buttons | #1561 | merged: `?e2e=cornerbuttons` |
 | 20 target window clear | #1545 | merged: `?e2e=targetclear` |
 | 21 Status Base art | #1572 | merged: `?e2e=statusart` |
-| 14b chat option checks | open | `?e2e=chatoptchecks`, `?e2e=parity&steps=chatoptions` |
+| 14b chat option checks | #1582 | merged: `?e2e=chatoptchecks`, `?e2e=parity&steps=chatoptions` |
+| emote clip coverage (213/213) | open | `?e2e=emoteclips` |

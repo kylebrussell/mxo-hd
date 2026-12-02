@@ -51,4 +51,11 @@ export async function inflateZlib(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/** Inflate a raw deflate stream (RFC 1951, used inside ZIP / LTPb entries). */
+export async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream('deflate-raw');
+  const stream = new Blob([data]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 export type Inflate = (data: Uint8Array) => Promise<Uint8Array>;
