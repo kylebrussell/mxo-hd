@@ -2956,3 +2956,67 @@ flipping back across a tier boundary after being unloaded and destroyed earlier 
   hitches on the laptop model. Tests: `tests/exterior-reuse.test.ts` (`bundleContentHash` cross-tier invariance and
   vertex/texture/style sensitivity, `sameExterior` matching rules, and end-to-end `World` tier-flip skip, LRU park and
   zero-worker re-entry hit, and `dispose` cleanup).
+
+### Frame round 19 (2026-12-02) — `CharacterPreview` cached widget discovery & cadence-aware timer (`&previewpoll=0`)
+
+**Where it went.** V8 CPU profiles of round 18 runs exposed `CharacterPreview.tick` (`src/game/character-preview.ts`)
+as the single largest main-thread self-time hotspot outside WebGPU command encoding: **11–14% of all main-thread busy
+CPU** on the laptop model (2.5–3.1 s per run) and **14–15%** on unthrottled desktop `1024x768` at 120 Hz. Because
+`Player_Image_Portrait` is always mounted, `CharacterPreview.tick` scheduled itself on every `requestAnimationFrame`
+(60–120 Hz) and ran `visibleWidgets()` — three full-document `querySelectorAll` scans plus `getClientRects`,
+`getBoundingClientRect`, and `checkVisibility` — *before* checking the `PORTRAIT_FPS = 10` (100 ms) render throttle,
+discarding 5 of every 6 frames on 60 Hz (and 11 of 12 on 120 Hz) and calling `getBoundingClientRect` a second time
+inside `render()`.
+
+**What changed** (`game/character-preview.ts`, `play.ts`):
+
+- Replaced the per-frame 3× `querySelectorAll` scan with a single combined selector cached in `candidates`, invalidated
+  only when a `MutationObserver` (`{ childList: true, subtree: true }`, no `attributes` observation) sees an added node
+  that is or contains one of the 3 preview widgets (`mutationAddsPreviewWidget`, ignoring our own `canvas.mxo-char-preview`
+  and unrelated HUD/chat nodes) or when a cached element detaches (`!el.isConnected`).
+- Replaced 60/120 Hz `requestAnimationFrame` busy-polling with cadence-aware `setTimeout` scheduling
+  (`previewNextWaitMs`): sleeps ~100 ms at `PORTRAIT_FPS = 10` (portrait-only) and ~33 ms at 30 fps (Status/Inventory
+  open), falling back to RAF only for >= 50 fps or overdue ticks, and wakes immediately if a widget mounts while hidden.
+- Passed each visible widget's `{ el, width, height }` from `visibleWidgets()` into `render()` to avoid the duplicate
+  `getBoundingClientRect()` layout read, and added `stats.ticks` / `stats.scans` plus `fastPoll` (`&previewpoll=0` A/B).
+
+**Measured:**
+
+- **Perf runs, laptop model** (`--cpu 4`, high, `stand=20`, `&previewpoll=0` vs default; 5 rotated rounds 45 s apart,
+  quiet wait <40% CPU, machine CPU 31.1% vs 31.2%). Median [min–max]:
+
+| | `&previewpoll=0` | Cached + cadence timer (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `CharacterPreview.tick` standing (V8 total ms) | 2,463 [2,426–2,902] | **0** [0–0] (−100%) | **5 / 5** |
+| `visibleWidgets` / `querySelectorAll` standing (ms) | 2,039 / 1,397 | **0 / 0** (−100%) | **5 / 5** |
+| `profile.busyMs` standing (ms) | 22,720 [21,995–23,099] | **21,671** [21,321–22,387] (−4.6%) | **5 / 5** |
+| `CharacterPreview.tick` running (V8 total ms) | 3,092 [2,911–3,160] | **0** [0–0] (−100%) | **5 / 5** |
+| `visibleWidgets` / `querySelectorAll` running (ms) | 2,633 / 1,383 | **0 / 0** (−100%) | **5 / 5** |
+| `profile.busyMs` running (ms) | 22,294 [21,672–22,947] | **20,469** [20,116–20,894] (−8.2%) | **5 / 5** |
+| `run` hitches / min (>50 ms) | 140.2 [124.8–149.3] | **117.7** [86.8–141.6] (−16.0%) | **4 / 5** |
+| `run` CPU p50 / p99 (ms) | 10.20 / 32.00 | **9.90 / 30.40** (−2.9% / −5.0%) | 4 / 5, 3 / 5 |
+| `run` frame p50 / fps p50 | 16.80 ms / 59.5 | **16.70 ms / 59.9** | 3 / 5 |
+| machine CPU (mean of the runs) | 31.1% [28.2–31.8] | 31.2% [29.4–35.1] | — |
+
+- **Perf runs, unthrottled `1024x768`** (`--preset high --size 1024x768`, `stand=15`, `&previewpoll=0` vs default; 5
+  rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU 28.2% vs 27.8%). Median [min–max]:
+
+| | `&previewpoll=0` | Cached + cadence timer (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `CharacterPreview.tick` standing (V8 total ms) | 805 [588–1,128] | **0** [0–0] (−100%) | **5 / 5** |
+| `visibleWidgets` / `querySelectorAll` standing (ms) | 712 / 480 | **0 / 0** (−100%) | **5 / 5** |
+| `profile.busyMs` standing (ms) | 8,297 [7,840–9,479] | **7,001** [5,948–7,990] (−15.6%) | **5 / 5** |
+| `stand` CPU p50 / p95 / p99 (ms) | 1.90 / 2.70 / 3.20 | **1.70 / 2.50 / 2.90** (−10.5% / −7.4% / −9.4%) | **5/5**, 4/5, 4/5 |
+| `stand` longest frame (ms) | 10.1 [9.4–16.5] | **9.2** [9.0–10.3] (−8.9%) | 4 / 5 |
+| `CharacterPreview.tick` running (V8 total ms) | 850 [778–1,104] | **0** [0–0] (−100%) | **5 / 5** |
+| `visibleWidgets` / `querySelectorAll` running (ms) | 820 / 484 | **0 / 0** (−100%) | **5 / 5** |
+| `profile.busyMs` running (ms) | 6,372 [5,573–7,564] | **6,039** [5,575–6,208] (−5.2%) | 3 / 5 |
+| `run` CPU p95 / hitches per min | 2.90 ms / 0.0 | **2.80 ms / 0.0** | 3 / 5 |
+| machine CPU (mean of the runs) | 28.2% [27.0–34.2] | 27.8% [24.0–34.3] | — |
+
+- **What a player sees:** identical 10 fps portrait and 30 fps Status/Inventory 3D character previews (`?e2e=portrait`
+  and `?e2e=statusart` both pass), with `CharacterPreview` DOM polling eliminated from main-thread profiles (−8.2%
+  running busy CPU and −16.0% running hitches/min on the laptop model; −15.6% standing busy CPU and −10.5% standing
+  CPU p50 at 120 Hz on desktop). Tests: `tests/character-preview-poll.test.ts` (`previewNextWaitMs`,
+  `mutationAddsPreviewWidget`, and end-to-end `CharacterPreview` single-scan caching, portrait→Status cadence switch,
+  detachment re-scan, and `dispose` observer cleanup).
