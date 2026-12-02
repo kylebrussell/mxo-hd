@@ -335,6 +335,11 @@ public static partial class Scenarios
         new Scenario("mobius-free-attack-negative", MobiusNegative, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MOBIUS_QA"]="1"}),
         new Scenario("hyperjump-resource-records", HyperjumpResourceRecords, StillNpcs),
         new Scenario("ability-refusal-feedback", AbilityRefusalFeedback, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
+        new Scenario("ability-stock-refusals", AbilityStockRefusals, new Dictionary<string, string>(StillNpcs)
+        {
+            ["MXO_PVP_SERVER"] = "1",
+            ["MXO_PVP_MAX_SAFE_LEVEL"] = "15"
+        }),
         new Scenario("typed-ability-resistance", TypedAbilityResistanceScenario, FreeCastViralLandingEnvironment(new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_TYPED_RESISTANCE_QA"]="1",["MXO_TYPED_RESISTANCE_QA_DAMAGE_DRAW"]="65"})),
         new Scenario("transmit-code-resistance",TransmitCodeWire,TransmitCodeFixture.Environment,Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("coder-pet-stock-buffs", CoderPetStockBuffs, StillNpcs),

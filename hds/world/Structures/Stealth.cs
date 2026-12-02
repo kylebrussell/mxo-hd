@@ -654,6 +654,10 @@ namespace hds
                 ushort before = AbilityHandler.CurrentInnerStrength(client);
                 if (before < ShadowDrain)
                 {
+                    string name = TimedEffects.PlayerName(client);
+                    if (client.messageQueue != null)
+                        client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(
+                            AbilityAuras.DrainDeactivated, true, state.Def.Ability, name, name, ShadowDrain - before));
                     EndCore(client, "out of Inner Strength", true, state.Generation);
                     return;
                 }

@@ -34,9 +34,12 @@ public static partial class Scenarios
         Check.That(ViewUpdateValues(ally, 2, "02 80 80 80 40").Any(v => v >= 109), "Selected ally receives the health update");
         Check.That(!context.Server.DebugLog().Contains("Heal 77 -> Healer"), "A targeted heal does not heal its caster instead");
 
-        // An NPC selection must be rejected before IS or cooldown is consumed.
+        // An NPC selection must be rejected before IS or cooldown is consumed with stock 80 ba InvalidTarget (24).
+        int denyAt = healer.World.RpcSnapshot().Count;
         Cast(healer, 77, npc.ViewId);
-        await healer.WaitForTextAsync("Choose a living friendly target within range");
+        byte[] invalidTarget = hds.AbilityRefusals.Encode(new hds.AbilityRefusals.Record(77, hds.AbilityRefusals.InvalidTarget));
+        await healer.WaitUntilAsync(() => healer.World.RpcSnapshot().Skip(denyAt).Any(r => r.Bytes.SequenceEqual(invalidTarget)),
+            "Repair RSI on NPC sends stock 80 ba InvalidTarget (24)", TimeSpan.FromSeconds(10));
         Check.Equal(0, ViewUpdateValues(healer, npc.ViewId, NpcHealthUpdate).Count, "A heal never damages the selected NPC");
         Cast(healer, 967, npc.ViewId);
         await healer.WaitUntilAsync(() => context.Server.DebugLog().Contains("Heal 967 -> Healer for 50"),

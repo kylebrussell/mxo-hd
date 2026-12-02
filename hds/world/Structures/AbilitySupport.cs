@@ -77,6 +77,27 @@ namespace hds
                 ? new List<WorldClient> { target } : new List<WorldClient>();
         }
 
+        internal static uint RefusalReason(WorldClient caster, UInt16 id, UInt16 view, UInt16? spawn = null)
+        {
+            var entry = AbilityCatalog.Find(id);
+            if (AbilityResurrection.Handles(id))
+                return AbilityResurrection.RefusalReason(caster, PlayerInView(caster, view, spawn), id);
+            if (entry?.Healing == true && !AbilityHealing.PlayerTarget(entry))
+                return AbilityRefusals.InvalidTarget;
+            if (entry?.Number("Ability/CastDirectObjects") == 9)
+                return AbilityRefusals.InvalidTarget;
+            bool selfOnly = entry?.Number("Ability/CastDirectObjects") == 1;
+            WorldClient target = !selfOnly && (entry?.FriendlyTarget == true || entry?.Healing == true)
+                ? PlayerInView(caster, view, spawn) : caster;
+            if (target == null) return AbilityRefusals.InvalidTarget;
+            if (!FriendlyRecipient(caster, target)) return AbilityRefusals.NotFriendlyTarget;
+            if (target.playerData.isDead || target.playerData.duelDeath) return AbilityRefusals.InvalidTarget;
+            if (caster.playerData.getDistrictId() == target.playerData.getDistrictId() &&
+                !InRange(caster, target, entry?.Number("Ability/SelectionRange", 20) ?? 20))
+                return AbilityRefusals.TargetOutOfRange;
+            return AbilityRefusals.InvalidTarget;
+        }
+
         public static void Land(WorldClient caster, UInt16 id, UInt16 view, Action<WorldClient> buffApplied = null, UInt16? spawn = null)
         {
             var entry = AbilityCatalog.Find(id);
