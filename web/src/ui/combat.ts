@@ -10,6 +10,7 @@
  */
 import type { EntityId, HudEvent, Vec3 } from '../combat/types';
 import { RoundResult, Tactic } from '../net/combat';
+import { formatAbilityRefusal } from '../net/combat-feedback';
 import { h } from './dom';
 import { healAmount, readabilityPrefs, showCombatText, type CombatTextKind } from './readability-prefs';
 import { COMBAT_ACTIONS_RECT } from './uia/combat-panels';
@@ -312,7 +313,10 @@ export class CombatHud {
       case 'death': this.seedHealth(e.entity, 0); this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'have' : 'has'} been defeated.`, e.entity === this.o.self ? 'got' : 'hit'); break;
       case 'revive': this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'are' : 'is'} back on their feet.`); break;
       case 'targetLock': if (e.locked) this.log(`Locked on ${n(e.target)}`); break;
-      case 'refused': this.ability(e.ability).then((a) => this.log(`${a} refused (error ${e.error})`, 'miss')); break;
+      case 'refused': this.ability(e.ability).then((a) => {
+        const text = formatAbilityRefusal({ abilityName: a, error: e.error });
+        if (text) this.log(text, 'refused');
+      }); break;
       case 'cast': this.ability(e.ability).then((a) => this.log(`Casting ${a} (${e.seconds.toFixed(1)} s)`, 'buff')); break;
       case 'modifier': this.modifier(e); break;
       case 'combatLog': this.log(e.text, e.hit ? (e.attackerIsYou ? 'hit' : 'got') : 'miss'); break;
@@ -344,6 +348,12 @@ export class CombatHud {
 
   gainExperience(amount: number) {
     if (amount > 0) this.floater(this.o.self, `+${amount} XP`, 'xp');
+  }
+
+  /** Floating combat text driven by an `81 67` ability message (DoT/viral damage or deflect). */
+  abilityFloater(entity: EntityId, text: string, kind: CombatTextKind, amount?: number) {
+    if (amount !== undefined && amount > 0) this.shown.damage.push({ entity, amount, at: performance.now() });
+    this.floater(entity, text, kind);
   }
 
   private updateHealth(entity: EntityId, health: number) {

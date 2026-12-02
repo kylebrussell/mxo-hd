@@ -6,6 +6,8 @@ import type { ProxyClient, ProxyEvent } from '../net/client';
 import { parsePosition, findStateUpdates } from '../net/protocol';
 import { decodeMargin, marginRecords, ATTRIBUTE_NAMES, type MarginCharacter, type InventoryEntry, type AbilityEntry } from '../net/margin';
 import * as G from '../net/game';
+import { parseAbilityMessage, type AbilityMessage } from '../net/ability-message';
+import { parseInfoDelta } from '../net/economy';
 import { parseBuddy, parsePing, BUDDY_STATUS } from './social';
 import { SELF_VIEW_ATTRS, PLAYER_VIEW_ATTRS, NPC_VIEW_ATTRS, findAttributeUpdates, findViewDeletes, attrUint, hexAttrUint, hexAttrText, type AttrValues } from '../net/attrs';
 
@@ -53,7 +55,10 @@ export class HudState {
   chat: ChatEntry[] = [];
   casting: { id: number; seconds: number; at: number } | null = null;
   cooldowns = new Map<number, { until: number; seconds: number }>();
-  refusals: { at: number; ability: number; error: number }[] = [];
+  refusals: { at: number; ability: number; error: number; isDeficit: number }[] = [];
+  abilityMessages: { at: number; msg: AbilityMessage }[] = [];
+  infoDeltas: { at: number; delta: number; reason: number }[] = [];
+  expGains: { at: number; gain: number; type: number }[] = [];
   offers = new Map<number, { txn: number; contact: number; nameId: number; list: MissionOffer[]; done: boolean }>();
   mission: Mission | null = null;
   missionInfo: { txn: number; index: number; org: number; description: string } | null = null;
@@ -227,9 +232,15 @@ export class HudState {
       case 0x2e: { const l = G.parseChatLine(b); if (l) { if (!this.chatFilters.some((f) => !f(l))) this.chat.push({ at, line: l }); } else ok = false; break; }
       case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: G.tellFailureText(r.status) } }); break; }
       case 0x80e5: { const x = G.parseExp(b); if (x) this.exp = x.exp; break; }
-      case 0x80e6: { const x = G.parseExpGain(b); if (x) this.sys(`You gained ${x.gain} experience${x.type === 2 ? ' (mission)' : ''}.`, at); break; }
+      case 0x80e6: { const x = G.parseExpGain(b); if (x) this.expGains.push({ at, gain: x.gain, type: x.type }); else ok = false; break; }
       case 0x80e4: { const x = G.parseInfo(b); if (x) this.info = x.info; break; }
-      case 0x80e7: { if (b.length >= 10) this.info = Math.max(0, this.info + Number(new DataView(b.buffer, b.byteOffset).getBigInt64(2, true))); break; }
+      case 0x80e7: {
+        const d = parseInfoDelta(b);
+        if (d) { this.info = Math.max(0, this.info + d.delta); this.infoDeltas.push({ at, delta: d.delta, reason: d.reason }); }
+        else if (b.length >= 10) this.info = Math.max(0, this.info + Number(new DataView(b.buffer, b.byteOffset).getBigInt64(2, true)));
+        else ok = false;
+        break;
+      }
       case 0x80b2: {
         for (const r of G.parseAbilityLoad(b) ?? []) {
           if (r.slot === G.HIDDEN_SLOT) { if (ATTRIBUTE_NAMES[r.id]) this.attributes.set(r.id, r.level); }
@@ -240,7 +251,8 @@ export class HudState {
       case 0x80b3: { for (const id of G.parseAbilityUnload(b) ?? []) for (const [slot, a] of this.loaded) if (a.id === id) this.loaded.delete(slot); break; }
       case 0x80ac: { const c = G.parseCastBar(b); if (c) this.casting = { ...c, at }; break; }
       case 0x80bd: { const c = G.parseCooldown(b); if (c) { if (c.start) this.cooldowns.set(c.id, { until: at + c.seconds * 1000, seconds: c.seconds }); else this.cooldowns.delete(c.id); } break; }
-      case 0x80ba: { const r = G.parseRefusal(b); if (r) this.refusals.push({ at, ability: r.ability, error: r.error }); break; }
+      case 0x80ba: { const r = G.parseRefusal(b); if (r) this.refusals.push({ at, ability: r.ability, error: r.error, isDeficit: r.isDeficit }); break; }
+      case 0x8167: { const m = parseAbilityMessage(b); if (m) this.abilityMessages.push({ at, msg: m }); else ok = false; break; }
       // Central storage adds (5e slot 00000000 value 00) and removes (5f slot 00) aren't bag items (src/ui/items).
       case 0x5e: { const i = G.parseItemAdd(b); if (i && i.goid) this.inventory.set(i.slot, { slot: i.slot, goid: i.goid, count: i.count, purity: 0 }); break; }
       case 0x5f: { const s = G.parseItemRemove(b); if (s !== null && b[3] !== 0) this.inventory.delete(s); break; }
@@ -333,7 +345,7 @@ export class HudState {
     else this.stats.unknownOps.set(op, (this.stats.unknownOps.get(op) ?? 0) + 1);
   }
 
-  sys(text: string, at = performance.now()) { this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text } }); }
+  sys(text: string, at = performance.now(), channel = 'system') { this.chat.push({ at, line: { kind: 'system', type: 7, channel, charId: 0, from: null, text } }); }
 
   /** Outgoing actions remember what they asked for, so the replies can be matched. */
   noteMissionInfo(txn: number, index: number, org: number) { this.pendingInfo = { txn, index, org }; }

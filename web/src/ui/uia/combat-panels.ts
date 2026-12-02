@@ -44,8 +44,8 @@ export function combatPanelMounted(id: CombatPanelId, stockHud: boolean, inComba
 /**
  * Whether a CombatHud log line (`cls`) should be forwarded to `Chat_Window_Main`'s System pane on the stock `.uia`
  * HUD. Suppresses the Stage 6 raw modifier debug lines (`buffl`: `Buff on: ability 17 (stat 524 +50)`), which native
- * `client.dll` never prints in chat.
+ * `client.dll` never prints in chat, and `refused` (`80 ba` refusals are formatted in stock wording by `core.ts`).
  */
 export function forwardCombatLogToSystem(cls: string): boolean {
-  return cls !== 'buffl';
+  return cls !== 'buffl' && cls !== 'refused';
 }

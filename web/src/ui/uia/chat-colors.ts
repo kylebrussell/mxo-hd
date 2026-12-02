@@ -21,4 +21,6 @@ export const CHAT_CHANNEL_COLORS: Record<string, string> = {
   // web-only kinds (not channels of that table)
   emote: 'Text_Chat_Area', broadcast: 'Text_Chat_System_Important', modal: 'Text_Chat_System_Important', self: 'Text_Chat_Self',
   ability: 'Text_Chat_System_Ability',
+  combat: 'Text_Chat_System_Combat', combat_hit: 'Text_Chat_System_Combat_Dmg_Other',
+  combat_got: 'Text_Chat_System_Combat_Dmg_Self', combat_miss: 'Text_Chat_System_Combat_Miss',
 };

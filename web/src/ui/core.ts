@@ -5,6 +5,8 @@
 import type { AssetStore } from '../assets';
 import type { ProxyClient } from '../net/client';
 import * as G from '../net/game';
+import { abilityIdFromGoid, abilityIdOf, formatAbilityMessage, type AbilityMessage } from '../net/ability-message';
+import { formatAbilityRefusal, formatExpGain, formatInfoDelta } from '../net/combat-feedback';
 import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
@@ -199,19 +201,92 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     else send.chat(text, CHANNEL_OF[channel] ?? G.CHANNEL.area);
   }
 
-  // The server's refusals (80 ba) become chat lines with the ability's name and reason.
-  let refusalsShown = state.refusals.length;
-  const offRefusals = state.on(() => {
+  // Stock combat, ability, refusal, and reward feedback lines (80 ba, 81 67, 80 e7, 80 e6).
+  let destroyed = false;
+  let refusalsShown = 0;
+  let abilityMessagesShown = 0;
+  let infoDeltasShown = 0;
+  let expGainsShown = 0;
+  const pushFeedback = (at: number, channel: string, text: string) => {
+    if (destroyed) return;
+    state.sys(text, at, channel);
+    schedule();
+  };
+  const emitAbilityMessage = (at: number, msg: AbilityMessage) => {
+    const abId = abilityIdOf(msg);
+    const goids = new Set<number>();
+    if (abId === null && msg.abilityObject) goids.add(msg.abilityObject >>> 0);
+    // Check if the template (once strings are ready) references any %<n>o object/ability values.
+    void data.ready.then(async () => {
+      if (destroyed) return;
+      const tpl = data.str(msg.stringId);
+      const abIds = new Set<number>();
+      if (abId !== null) abIds.add(abId);
+      if (tpl) {
+        for (const m of tpl.matchAll(/%(\d+)o/g)) {
+          const idx = Number(m[1]) - 4;
+          if (idx >= 0 && idx < msg.values.length) {
+            const raw = msg.values[idx] >>> 0;
+            const aid = abilityIdFromGoid(raw);
+            if (aid !== null) abIds.add(aid);
+            else if (raw) goids.add(raw);
+          }
+        }
+      }
+      const abNames = new Map<number, string>();
+      const objNames = new Map<number, string>();
+      await Promise.all([
+        ...[...abIds].map((id) => data.ability(id).then((n) => { abNames.set(id, n.name); }, () => {})),
+        ...[...goids].map((g) => data.item(g).then((n) => { objNames.set(g, n.name); }, () => {})),
+      ]);
+      if (destroyed) return;
+      const out = formatAbilityMessage(msg, {
+        str: (id) => data.str(id),
+        abilityName: (id) => abNames.get(id) ?? `ability ${id}`,
+        objectName: (g) => objNames.get(g >>> 0) ?? `item ${g >>> 0}`,
+      });
+      if (out) pushFeedback(at, out.channel, out.text);
+    });
+  };
+  const drainFeedback = () => {
     for (; refusalsShown < state.refusals.length; refusalsShown++) {
       const r = state.refusals[refusalsShown];
-      data.ability(r.ability).then((n) => { state.chat.push({ at: r.at, line: { kind: 'system', type: 0, channel: 'modal', charId: 0, from: null, text: `${n.name}: refused (${G.REFUSAL[r.error] ?? 'error ' + r.error}).` } }); schedule(); });
+      const cd = state.cooldowns.get(r.ability);
+      const cdRem = cd ? Math.max(0, (cd.until - r.at) / 1000) : undefined;
+      void data.ability(r.ability).then((n) => {
+        if (destroyed) return;
+        const text = formatAbilityRefusal({ abilityName: n.name, error: r.error, isDeficit: r.isDeficit, cooldownSeconds: cdRem }, (id) => data.str(id));
+        if (text) pushFeedback(r.at, 'ability', text);
+      });
     }
-  });
+    for (; abilityMessagesShown < state.abilityMessages.length; abilityMessagesShown++) {
+      const a = state.abilityMessages[abilityMessagesShown];
+      emitAbilityMessage(a.at, a.msg);
+    }
+    for (; infoDeltasShown < state.infoDeltas.length; infoDeltasShown++) {
+      const d = state.infoDeltas[infoDeltasShown];
+      const emit = () => {
+        const text = formatInfoDelta(d.delta, d.reason, (id) => data.str(id));
+        if (text) pushFeedback(d.at, 'system', text);
+      };
+      if (data.strings || !data.store) emit(); else void data.ready.then(emit);
+    }
+    for (; expGainsShown < state.expGains.length; expGainsShown++) {
+      const g = state.expGains[expGainsShown];
+      const emit = () => {
+        const text = formatExpGain(g.gain, g.type, (id) => data.str(id));
+        if (text) pushFeedback(g.at, 'system', text);
+      };
+      if (data.strings || !data.store) emit(); else void data.ready.then(emit);
+    }
+  };
+  const offFeedback = state.on(drainFeedback);
+  drainFeedback();
   const offState = state.on(schedule);
 
   return {
     client, game, state, data, send, named, clientString, nearby, barAbilities, submitChat, commands,
     onChange(f) { listeners.add(f); return () => listeners.delete(f); },
-    destroy() { offState(); offRefusals(); listeners.clear(); },
+    destroy() { destroyed = true; offState(); offFeedback(); listeners.clear(); },
   };
 }
