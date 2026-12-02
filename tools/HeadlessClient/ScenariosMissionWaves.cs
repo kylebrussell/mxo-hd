@@ -56,8 +56,7 @@ public static partial class Scenarios
         await UseMissionObject(context, player, "Computer", "04");
         await player.WaitForTextAsync("A secret party, eh?");
         await player.WaitForRpcAsync(GoalsCompleteLeaveLine);
-        await LeaveMissionArea(player);
-        await player.WaitForTextAsync("cheap booze-ups");
+        await LeaveMissionAreaByFloorDoor(context, player, "cheap booze-ups");
         await player.WaitForRpcAsync("80 9e 00");
         await EnterMissionArea(context, player);
 
@@ -84,8 +83,7 @@ public static partial class Scenarios
         Check.That(hostile.Attributes["Position"].SequenceEqual(boren.Attributes["Position"]), "Boren comes back where he stood");
 
         // Leading Andreas out still ends the phase
-        await LeaveMissionArea(player);
-        await player.WaitForRpcAsync(GoalsCompleteLine, TimeSpan.FromSeconds(15));
+        await LeaveMissionAreaByFloorDoor(context, player, () => player.Received(GoalsCompleteLine).Count >= 1);
         player.SendRpc("80 a6");
         await player.WaitForRpcAsync("80 a2 08");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT COUNT(*) FROM char_missions " +

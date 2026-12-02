@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace HeadlessClient;
 
 public static partial class Scenarios
@@ -38,12 +40,20 @@ public static partial class Scenarios
         Check.That(hostile.Attributes.ContainsKey("IsEnemy") && !hostile.Attributes.ContainsKey("TalkDefaultable"),
             "The replacement creation offers combat after the side change");
         await DefeatMissionNpc(player, hostile);
+        // The wave announcement (80 a1) can arrive before the kill's loot window (81 19) that DefeatMissionNpc waits on,
+        // advancing the receive cursor past it (same ordering as ScenariosMissionWaves). Scan from before the kill.
+        int waveRpc = player.World.RpcSnapshot().Count;
         await DefeatMissionNpc(player, first);
-        await player.WaitForTextAsync("Second wave arrives.");
+        byte[] secondWaveLine = Encoding.Latin1.GetBytes("Second wave arrives.");
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(waveRpc).Any(r => BytePattern.IndexOf(r.Bytes, secondWaveLine, 0) >= 0),
+            "Second wave arrives.", TimeSpan.FromSeconds(10));
         ViewCreation second = await player.WaitForViewNamedAsync("Zion Soldier");
         Check.Equal(0, player.Received("80 a0 03 06 00 01").Count, "The second wave is still required");
+        int holdoutRpc = player.World.RpcSnapshot().Count;
         await DefeatMissionNpc(player, second);
-        await player.WaitForTextAsync("Hold-out completed.", TimeSpan.FromSeconds(15));
+        byte[] holdoutLine = Encoding.Latin1.GetBytes("Hold-out completed.");
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(holdoutRpc).Any(r => BytePattern.IndexOf(r.Bytes, holdoutLine, 0) >= 0),
+            "Hold-out completed.", TimeSpan.FromSeconds(15));
         ViewCreation witness = await player.WaitForViewNamedAsync("Witness");
         ViewCreation mainframe = await MissionObjectView(context, player, "Mainframe");
         byte[] at = witness.Attributes["Position"], target = mainframe.Attributes["Position"];
@@ -56,7 +66,10 @@ public static partial class Scenarios
         double[] placed = PositionOf(witness), reference = PositionOf(turncoat);
         Check.That(hds.NavMesh.Locate(1, placed[0], placed[1], placed[2], out var floor) &&
             Math.Abs(placed[1] - floor.floorY - 95) < 0.01, "The delayed witness stands on walkable floor");
-        Check.That(hds.NavMesh.Project(1, placed[0], placed[1], placed[2], out _, 1, reference),
+        // Open-floor MissionPlacement.ForSpawn places arrivals on the full walkable polygon via MissionInteriorSites.Project,
+        // whereas NavMesh.Project projects to polygon insets shrunk by NavMesh.SpawnInset (20 cm, up to ~28.3 cm at a 90-deg corner).
+        Check.That(hds.NavMesh.Project(1, placed[0], placed[1], placed[2], out var reachable, 30, reference) &&
+            Math.Abs(reachable.location.floorY - floor.floorY) < 1,
             "The delayed witness is reachable from the site's original NPC");
         Check.That(dx * dx + dz * dz < 800 * 800 || context.Server.DebugLog().Contains("Arrival uses a walkable site NPC spot"),
             "The delayed witness arrives near the object or uses the walkable site fallback");
