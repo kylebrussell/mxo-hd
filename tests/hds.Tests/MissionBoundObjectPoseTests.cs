@@ -189,9 +189,9 @@ public class MissionBoundObjectPoseTests
         obj.DisableAllAttributes();MissionStaging.ApplyObjectPose(obj,state);
         byte[] section=new byte[]{1,0}.Concat(new ObjectManager().GenerateCreationPacket(obj,7,2).getBytes()).Concat(new byte[]{7,0,0}).ToArray();
         var view=WireFormat.FindCreations(section).Single();Assert.Equal((ushort)7,view.ViewId);Assert.Equal((byte)2,view.SpawnId);
-        Assert.Equal(Convert.ToHexString(section),MissionBoundCabinetFixture.RequireBoundRecord(new[]{section},view));
+        Assert.Equal(Convert.ToHexString(section),MissionBoundCabinetFixture.RequireBoundRecord(new[]{section},view,0x0d1001a2u));
         obj.UnsetRelatedStaticObjId();byte[] free=new byte[]{1,0}.Concat(new ObjectManager().GenerateCreationPacket(obj,7,2).getBytes()).Concat(new byte[]{7,0,0}).ToArray();
-        Assert.Throws<ScenarioFailure>(()=>MissionBoundCabinetFixture.RequireBoundRecord(new[]{free},view));
+        Assert.Throws<ScenarioFailure>(()=>MissionBoundCabinetFixture.RequireBoundRecord(new[]{free},view,0x0d1001a2u));
         var near=typeof(MissionRuntime).GetMethod("Near",BindingFlags.Static|BindingFlags.NonPublic,null,
             new[]{typeof(WorldClient),typeof(MissionProgress),typeof(string),typeof(double),typeof(double),typeof(double),typeof(double)},null)!;
         Assert.True((bool)near.Invoke(null,new object[]{null!,p,"object:1",600d,28160d,1295d,11435d})!);

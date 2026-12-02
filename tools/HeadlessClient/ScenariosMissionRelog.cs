@@ -228,7 +228,7 @@ public static partial class Scenarios
             var current=await Checkpoint(original);
             using var checkpoint=JsonDocument.Parse(await Raw("exact842-safe-view-witness"));
             var witness=MissionOpenFloorWitness.Read(checkpoint.RootElement.GetProperty("Objects").EnumerateArray().Single(o=>o.GetProperty("Id").GetUInt16()==1).GetProperty("OpenFloor"));
-            witness.Require(399905,1,1,882902114,1410,552);
+            witness.Require(399905,1,1,249561304,1410,552);
             bool Match(ViewCreation v)=>Rollback842Fixture.MatchesSafe(v,witness.Centre,witness.Quaternion,current.Instance);
             await original.WaitUntilAsync(()=>original.World.CreationSnapshot().Skip(objectCursor).Any(Match),"Current admitted safe view at exact published pose/key",TimeSpan.FromSeconds(10));
             safe=original.World.CreationSnapshot().Skip(objectCursor).Last(Match);

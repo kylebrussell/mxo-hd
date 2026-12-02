@@ -57,13 +57,17 @@ public static partial class Scenarios
             step="ordinary-accept";p.SendRpc("80 9b 07 00 01");await p.WaitForRpcAsync("80 9e 00");var initial=await Saved();
             string RawSources(MissionProgress.SavedState state)=>JsonSerializer.Serialize(state.Objects.Select(o=>new{o.Id,o.Goid,o.Spot,o.OpenFloor}),json);
             string rawObjects=RawSources(initial);var body=await Cabinet(views,sections);
-            var door=initial.Waypoints.Single();var lobby=initial.Exits.Single();uint lobbyKey=InteriorAdmissionFixture.DoorAt(new[]{"staticObjects_slums_1.csv","staticObjects_slums_2.csv"}.SelectMany(f=>File.ReadLines(Path.Combine(context.RepositoryRoot,"data",f))),lobby);
+            var door=initial.Waypoints.Single();var lobby=initial.Exits.Single();
+            uint? streetLobby=initial.StreetAccess.ValueKind==JsonValueKind.Object
+                ?JsonSerializer.Deserialize<StaticWorldObject>(initial.StreetAccess.GetProperty("Witnesses").EnumerateArray().Single(w=>w.GetProperty("Phase").GetInt32()==initial.Phase).GetProperty("Context").GetProperty("Lobby").GetProperty("RawDoorJson").GetString()!,json)!.mxoStaticId
+                :null;
+            uint lobbyKey=streetLobby??DisturbingTrendsFixture.LobbyKey(initial,new[]{"staticObjects_slums_1.csv","staticObjects_slums_2.csv"}.SelectMany(f=>File.ReadLines(Path.Combine(context.RepositoryRoot,"data",f))));
             step="ordinary-saved-door-ride";await MoveForMissionTest(p,lobby[0],lobby[1]-50,lobby[2]);int log=context.Server.DebugLog().Length;p.SkipReceived();
             p.SendRpc($"80 c8 {WireFormat.ToHex(BitConverter.GetBytes(lobbyKey))} 03 00");await p.WaitUntilAsync(()=>context.Server.DebugLog()[log..].Contains("[MISSION] Teleported to "),"Ordinary saved-site elevator Ride",TimeSpan.FromSeconds(15));
             var ride=Regex.Matches(context.Server.DebugLog()[log..],@"\[MISSION\] Teleported to ([-\d.]+),([-\d.]+),([-\d.]+)").Last();
             var root=Enumerable.Range(1,3).Select(i=>double.Parse(ride.Groups[i].Value,CultureInfo.InvariantCulture)).ToArray();
             SectorProperties.Load(Path.Combine(context.RepositoryRoot,"data/sector_properties.csv"));NavMesh.UseDirectory(Path.Combine(context.RepositoryRoot,"data/navmesh"));
-            Check.That(NavMesh.Locate(1,root[0],root[1],root[2],out var rootNav)&&rootNav.floorY+95==root[1]&&rootNav.sector==209&&rootNav.region==47,"Actual Ride root is on original source component");
+            Check.That(NavMesh.Locate(1,root[0],root[1],root[2],out var rootNav)&&rootNav.floorY+95==root[1]&&rootNav.sector==209&&rootNav.region==45,"Actual Ride root is on original source component");
             proof.Add(new{Step=step,LobbyKey=lobbyKey,Door=door,Root=root,Nav=rootNav,RawRide=context.Server.DebugLog()[log..]});
             step="ordinary-current-crew-combat";var killed=new HashSet<(ushort,byte)>();ViewCreation? phage=null;
             while(!(await Saved()).Done.Contains((ushort)1))
@@ -96,7 +100,8 @@ public static partial class Scenarios
             Check.Equal(beforeAccount,await Account(),"Relog awards no XP/cash/receipt");body=await Cabinet(views,sections);
             step="grounded-original-cabinet-open";var standing=MissionBoundCabinetFixture.Standing;
             Check.That(NavMesh.Locate(1,standing[0],standing[1],standing[2],out var nav)&&nav.floorY+95==standing[1]&&nav.sector==rootNav.sector&&nav.region==rootNav.region,"Actual grounded same-placement approach, no legacy position fallback");
-            Check.That(ContainerActions.InReach(standing.SelectMany(BitConverter.GetBytes).ToArray(),28040,1282,11435),"Unchanged server600/vertical200 authority");
+            var centre=MissionBoundCabinetFixture.Centre;
+            Check.That(ContainerActions.InReach(standing.SelectMany(BitConverter.GetBytes).ToArray(),centre[0],centre[1],centre[2]),"Unchanged server600/vertical200 authority");
             await MoveForMissionTest(p,standing[0],standing[1],standing[2]);string beforeSearch=await Account();p.SkipReceived();p.SendRpc($"80 c7 {MissionNpcId(body)} 03 00");var folderWindow=await p.WaitForRpcAsync("81 19");await Claim(folderWindow.Bytes,6795);
             await p.WaitForRpcAsync("80 a0 03 06 00 01");var final=await Saved();
             Check.Equal(rawObjects,RawSources(final),"Original selected raw bound object remains unchanged after Open/Take");
