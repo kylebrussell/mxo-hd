@@ -35,6 +35,10 @@ public static partial class Scenarios
             ["MXO_FREECAST_VIRAL_QA"] = "1",
             ["MXO_FREECAST_VIRAL_QA_ATTACK15"] = "32766", ["MXO_FREECAST_VIRAL_QA_DEFENSE15"] = "0"
         }),
+        new Scenario("ability-out-of-combat-buffs", AbilityOutOfCombatBuffs, new Dictionary<string, string>(StillNpcs)
+        {
+            ["MXO_DEV_COMMANDS"] = "1"
+        }),
         new Scenario(AccountSignupScenario,AccountSignup,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(4)),
         new Scenario(NativeBoundFurnitureFixture.Name,NativeBoundFurniture,new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("native-furniture-admission-timing",NativeFurnitureAdmissionTiming,new Dictionary<string,string>(StillNpcs){["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),

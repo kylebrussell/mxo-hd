@@ -92,6 +92,18 @@ namespace hds
             return entry?.Number("Ability/StackingType") == ClassUpgradeStackingType &&
                 entry.Number("Ability/IsAToggleAbility") == 1;
         }
+        /// <summary>generic_free_attacks.AbilityOutOfCombat: abilities with TestFunction 5 (all 46 class upgrades).</summary>
+        public static bool RequiresOutOfCombat(ushort id) =>
+            AbilityCatalog.Find(id)?.Number("Ability/TestFunction", -1) == 5;
+
+        /// <summary>Whether the player carries ST_COMBAT_EFFECT (PvpFlag.InCombatBit) or an active combat/interlock.</summary>
+        public static bool AffectedByCombatState(WorldClient client)
+        {
+            if (client?.playerData == null) return false;
+            if ((client.playerData.conditionStateFlags & PvpFlag.InCombatBit) != 0) return true;
+            var fight = CombatManager.FindHandler(client);
+            return fight != null && (fight.isCombatRunning || fight.HasActiveInterlock);
+        }
         private const ushort MovementAccelerator = 62;
 
         private static Modifier Stat(UInt16 stat, Int32 value) => new Modifier(KindStat, stat, value);

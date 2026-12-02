@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.RegularExpressions;
+using MxoHd.PacketResearch;
 
 namespace HeadlessClient;
 
@@ -372,5 +373,84 @@ public static partial class Scenarios
 
         Check.Equal(0, players.Sum(p => p.World.Problems.Count), "Hostile lines wire parsing");
         Console.WriteLine("Slow 1.0 (-50), Overload 1.0 (-10), and Neuro-Dart (-57) paired 81 67 lines verified.");
+    }
+
+    private static async Task AbilityOutOfCombatBuffs(ScenarioContext context)
+    {
+        var closure = new HashSet<ushort> { 2, 17, 12, 143, 154, 1060, 1061 };
+        foreach (ushort id in closure.ToArray())
+            foreach (ushort req in hds.AbilityPrerequisites.Current.Closure(id).Keys)
+                closure.Add(req);
+        var loaded = closure.Order().Select(id => (id, (ushort)50)).ToArray();
+
+        var (player, opponent, oppView, _) = await TwoNearby(context,
+            new CharacterSeed("OocBuffTester")
+            {
+                Level = 50, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 1, OwnedLoadedAbilities = loaded
+            },
+            new CharacterSeed("OocBuffSpar")
+            {
+                X = 17120, Level = 50, Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
+                Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
+                Organization = 2
+            });
+        opponent.SendChat("?pvpflag on");
+        await opponent.WaitForViewUpdateAsync(2, OwnPvpFlagOn);
+        await player.WaitForViewUpdateAsync(oppView.ViewId, OtherPvpFlagOn);
+
+        static byte[] SelfCast(ushort ability)
+        {
+            byte[] req = WireFormat.FromHex(
+                "80 b9 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 6b 00 00 00 00 00");
+            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(2), ability);
+            return req;
+        }
+
+        // 1) Out of combat: Operative Upgrade (1060) activates normally.
+        int at = player.World.RpcSnapshot().Count;
+        player.SendRpc(SelfCast(1060));
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(at).Any(r =>
+            ManageBonusRecord.TryDecode(r.Bytes, out var m) && m is { SourceId: 1060, AddRemoveType: 0 }),
+            "Operative Upgrade activates out of combat", TimeSpan.FromSeconds(10));
+
+        // 2) Enter PvP close combat with OocBuffSpar (sets ConditionStateFlags InCombatBit 0x00100000).
+        player.SendRpc($"40 {HandleOf(oppView)} 01 6b");
+        await player.WaitForRpcAsync("46", TimeSpan.FromSeconds(12));
+
+        // 3) In combat: Soldier Upgrade (1061, TestFunction 5) deflects with 30s reuse + 0xc6002776 [0,0,0,0], no 80 bc.
+        at = player.World.RpcSnapshot().Count;
+        player.SendRpc(SelfCast(1061));
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(at).Any(r =>
+            r.Bytes.Length >= 25 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x67 &&
+            BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) == 0xc6002776u &&
+            r.Bytes[10] == 1 && BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(11)) == 1061u &&
+            r.Bytes[22] == 0x08),
+            "Soldier Upgrade 0xc6002776 deflection line in combat", TimeSpan.FromSeconds(10));
+        var snap = player.World.RpcSnapshot().Skip(at).ToList();
+        int idxReuse = snap.FindIndex(r => BytePattern.Parse("80 bd 01 25 04 04 00 00 f0 41 01").Occurs(r.Bytes));
+        int idxLine = snap.FindIndex(r => r.Bytes.Length >= 15 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x67 &&
+            BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) == 0xc6002776u);
+        Check.That(idxReuse >= 0 && idxLine > idxReuse, $"Expected 30s reuse ({idxReuse}) before 0xc6002776 ({idxLine})");
+        Check.That(!snap.Any(r => ManageBonusRecord.TryDecode(r.Bytes, out var m) && m is { SourceId: 1061, AddRemoveType: 0 }),
+            "Soldier Upgrade must not apply 80 bc while in combat");
+
+        // 4) Still in combat: toggling OFF Operative Upgrade (1060) succeeds, and Hyper-Speed (12) still activates.
+        at = player.World.RpcSnapshot().Count;
+        player.SendRpc(SelfCast(1060));
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(at).Any(r =>
+            ManageBonusRecord.TryDecode(r.Bytes, out var m) && m is { SourceId: 1060, AddRemoveType: 1 }),
+            "Operative Upgrade toggles off in combat", TimeSpan.FromSeconds(10));
+
+        at = player.World.RpcSnapshot().Count;
+        player.SendRpc(SelfCast(12));
+        await player.WaitUntilAsync(() => player.World.RpcSnapshot().Skip(at).Any(r =>
+            r.Bytes.Length >= 15 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x67 &&
+            BinaryPrimitives.ReadUInt32LittleEndian(r.Bytes.AsSpan(6)) == 0x7c0000e6u),
+            "Hyper-Speed still activates in combat", TimeSpan.FromSeconds(10));
+
+        Check.Equal(0, player.World.Problems.Count, "Out-of-combat buffs wire parsing");
+        Console.WriteLine("Operative Upgrade activate/toggle-off, Soldier Upgrade in-combat 0xc6002776 deflection, and Hyper-Speed in-combat verified.");
     }
 }
