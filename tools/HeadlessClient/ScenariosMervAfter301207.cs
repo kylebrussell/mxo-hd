@@ -94,6 +94,9 @@ public static partial class Scenarios
             await MervAfterNpcRoute(context,p,checkpoint,id,evidence);
             await MoveForMissionTest(p,owned.X+100,owned.Y,owned.Z);
             var afterApproach=await Saved();
+            if(!afterApproach.Flags.GetValueOrDefault("entered"))
+                await p.WaitUntilAsync(()=>(afterApproach=Saved().GetAwaiter().GetResult()).Flags.GetValueOrDefault("entered"),
+                    "Mission tick marks entered after approach",TimeSpan.FromSeconds(5));
             Check.That(acceptance!=null&&MervAfterProgressProof.Owns(acceptance,afterApproach),"NPC approach keeps actual accepted owner");
             var scope=MervAfterCurrentNpc.CaptureAfterApproach(checkpoint,afterApproach,id);checkpoint=afterApproach;
             owned=checkpoint.Mobs.Single(m=>m.Npc==id&&(corpse||!m.Dead));MervAfterCurrentNpc.CurrentView? observed=null;
