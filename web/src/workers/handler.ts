@@ -13,7 +13,7 @@ import type { InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
 import { DerivedStore, bundleCacheKey } from '../cache/opfs';
 import { SectorBundle, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
-import { BuildContext, buildExterior, buildInterior, buildSlod, createBuildContext } from '../world/sector-build';
+import { BuildContext, buildExterior, buildInterior, buildInteriorIndex, buildInteriorPart, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
@@ -90,6 +90,25 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           // docs/PERF.md frame round 12: `-p`: entries made since bundles carry their picks (stats.picks)
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-${job.cell}-${job.radius}-${job.vradius}-p`,
             async () => buildInterior(await open(), job.sector, { lightmaps: job.lightmaps, props: true, centre: job.centre, radius: job.radius, vradius: job.vradius })));
+        case 'intIndex': {
+          // docs/PERF.md frame round 16: packed placement AABBs (6 f32s per placement), cached once per sector
+          const key = bundleCacheKey(job.metr, job.sector.index, 'int', 0) + '-idx';
+          if (cache) {
+            const hit = await cache.get(key);
+            if (hit && hit.byteLength % 24 === 0) {
+              const boxes = new Float32Array(hit.byteLength / 4);
+              new Uint8Array(boxes.buffer).set(hit);
+              return { result: { type: 'intIndex', boxes }, transfer: [boxes.buffer] };
+            }
+          }
+          const boxes = await buildInteriorIndex(await open(), job.sector);
+          if (cache) void cache.put(key, new Uint8Array(boxes.buffer.slice(boxes.byteOffset, boxes.byteOffset + boxes.byteLength)));
+          return { result: { type: 'intIndex', boxes }, transfer: [boxes.buffer] };
+        }
+        case 'intPart':
+          // docs/PERF.md frame round 16: one placement cached independently of camera cell / radius
+          return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'int', job.lightmaps ? 1 : 0) + `-part-${job.index}`,
+            async () => buildInteriorPart(await open(), job.sector, job.index, { lightmaps: job.lightmaps, props: true })));
         case 'slod':
           return reply(await bundle(bundleCacheKey(job.metr, job.sector.index, 'slod', 0),
             async () => buildSlod(await open(), job.sector, job.rid)));

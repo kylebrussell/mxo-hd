@@ -26,6 +26,10 @@ export type Job =
   | { type: 'ext'; sector: SectorInfo; tier: number; params: TierParams; metr: string }
   /** Interiors near `centre` (a camera cell); `cell` names it for the cache. */
   | { type: 'int'; sector: SectorInfo; lightmaps: boolean; metr: string; centre: [number, number, number]; radius: number; vradius: number; cell: string }
+  /** docs/PERF.md frame round 16: packed placement AABBs (6 floats/placement) of a sector's .sidi. */
+  | { type: 'intIndex'; sector: SectorInfo; metr: string }
+  /** docs/PERF.md frame round 16: one interior placement of a sector, built and cached independently of camera cell. */
+  | { type: 'intPart'; sector: SectorInfo; index: number; lightmaps: boolean; metr: string }
   | { type: 'slod'; sector: SectorInfo; rid: number; metr: string }
   | { type: 'textures'; rids: number[] }
   | { type: 'lightmaps'; keys: string[] }
@@ -56,6 +60,7 @@ export interface SkyAssets {
 
 export type JobResult =
   | { type: 'bundle'; bundle: SectorBundle }
+  | { type: 'intIndex'; boxes: Float32Array }
   | { type: 'textures'; textures: DecodedTexture[] }
   | { type: 'slodIndex'; index: [string, number][] }
   | { type: 'sky'; sky: SkyAssets }
