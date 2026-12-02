@@ -141,6 +141,8 @@ namespace hds
             public int BreakChance;
             public bool ProtectFirstHealthChange;
             public double Interval = DotIntervalSeconds;
+            /// <summary>Catalog ActivationStringSubject / ActivationStringTarget for this modifier (0: none).</summary>
+            public UInt32 CasterLine, TargetLine;
 
             public override string ToString()
             {
@@ -357,7 +359,9 @@ namespace hds
                     Seconds = m.Seconds, Proc = m.Proc, Chance = rule?.Chance ?? m.Chance,
                     Break = rule?.Break ?? (m.Target == MezAbility ? BreakRule.Damage : m.Break),
                     BreakChance = rule?.BreakChance ?? m.BreakChance, ProtectFirstHealthChange = rule?.ProtectFirstHealthChange ?? m.ProtectFirstHealthChange,
-                    Interval = typedDot ? rule.Interval : m.Interval, DamageType = typedDot ? rule.DamageType : -1 });
+                    Interval = typedDot ? rule.Interval : m.Interval, DamageType = typedDot ? rule.DamageType : -1,
+                    CasterLine = captured.Virus ? 0 : (rule?.CasterLine ?? m.CasterLine),
+                    TargetLine = captured.Virus ? 0 : (rule?.TargetLine ?? m.TargetLine) });
             }
             // The Tomo Nage capture did not show the separate ballistic resistance proc.
             if (id == 412 && source != null)
@@ -370,7 +374,9 @@ namespace hds
             // The Wounding Shot capture preserves the observed DOT. Its separate GOB term proc still applies.
             if (id == 253 && source != null)
                 mods.AddRange(source.Mods.Where(m => m.Proc == Proc.Terminal));
-            effect = new Effect { Ability = id, Mods = mods.ToArray(), Virus = captured.Virus, ImmunitySeconds = captured.ImmunitySeconds };
+            effect = new Effect { Ability = id, Mods = mods.ToArray(), Virus = captured.Virus, ImmunitySeconds = captured.ImmunitySeconds,
+                CasterLine = captured.Virus ? 0 : (source?.CasterLine ?? captured.CasterLine),
+                TargetLine = captured.Virus ? 0 : (source?.TargetLine ?? captured.TargetLine) };
             return true;
         }
     }

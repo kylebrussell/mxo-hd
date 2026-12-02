@@ -62,6 +62,12 @@ namespace hds
             !string.IsNullOrEmpty(m.Text("StatModHealthChangedFunc")) || !allowUpdate && !string.IsNullOrEmpty(m.Text("StatModUpdateFunc"));
         private static bool Timed(AbilityCatalog.Modifier m) => m.Number("DurationType", -1) == 0 && m.Number("Duration") > 0;
 
+        private static uint ActivationLine(AbilityCatalog.Modifier m, string field)
+        {
+            uint line = (uint)m.Number(field);
+            return line == 0x01000003u ? 0u : line; // blank whitespace placeholder (e.g. CancelUpgrade2 488)
+        }
+
         /// <summary>One modifier of a hostile template as a tempmod, or null when it is not a numeric/DOT/buffer modifier.</summary>
         public static TempMods.Mod ModOf(ushort ability, AbilityCatalog.Modifier m)
         {
@@ -72,13 +78,16 @@ namespace hds
             if(AbilitySeverArteryStates.Modifier(ability,m))return new TempMods.Mod { Kind=TempMods.KindFx,Target=710,MinValue=10,MaxValue=10,Seconds=30,Interval=2.5,Proc=TempMods.Proc.SeverState };
             float seconds = (float)m.Number("Duration");
             int value = (int)m.Number("MinValue");
+            uint casterLine = ActivationLine(m, "ActivationStringSubject");
+            uint targetLine = ActivationLine(m, "ActivationStringTarget");
             if (m.Text("StatModUpdateFunc").EndsWith("DOT", StringComparison.Ordinal) && !Scripted(m, true) && Fixed(m))
                 return new TempMods.Mod { Kind = TempMods.KindLinked, Target = TempMods.DOTPlaceHolderAbility, MinValue = value, MaxValue = value,
-                    Seconds = seconds, Proc = TempMods.Proc.Dot, Interval = m.Number("UpdateFuncInterval", TempMods.DotIntervalSeconds), DamageType = TypedAbilityResistance.ModifierType(m,true) };
+                    Seconds = seconds, Proc = TempMods.Proc.Dot, Interval = m.Number("UpdateFuncInterval", TempMods.DotIntervalSeconds), DamageType = TypedAbilityResistance.ModifierType(m,true),
+                    CasterLine = casterLine, TargetLine = targetLine };
             // BufferOverflowInit/Update/Term fill the target's native buff buffer; the tempmod and its record are kept here
             if (m.Text("StatModInitFunc") == "BufferOverflowInit" && Fixed(m))
                 return new TempMods.Mod { Kind = TempMods.KindFx, Target = ability, MinValue = value, MaxValue = value, Seconds = seconds,
-                    Proc = TempMods.Proc.State };
+                    Proc = TempMods.Proc.State, CasterLine = casterLine, TargetLine = targetLine };
             ushort target = m.Target;
             // Controls separately read the immunity callback. Its presence must not discard Freeze's resistance modifier.
             bool immunityInit = (ability == 47 || ability == 48 || ability == 352 || ability == FreezeSystem3 ||
@@ -87,7 +96,8 @@ namespace hds
             if (target == 0 || target == 108 || target == TempMods.DOTPlaceHolderAbility ||
                 Scripted(m, allowInit: immunityInit) || !Fixed(m)) return null;
             return new TempMods.Mod { Kind = TempMods.KindStat, Target = target, MinValue = value, MaxValue = value, Seconds = seconds,
-                Proc = TempMods.Proc.Stat, Chance = ability == 274 || ability == 412 || ability == 502 || ability == 870 ? (float)m.Number("ProcTriggerChance", 1) : 1 };
+                Proc = TempMods.Proc.Stat, Chance = ability == 274 || ability == 412 || ability == 502 || ability == 870 ? (float)m.Number("ProcTriggerChance", 1) : 1,
+                CasterLine = casterLine, TargetLine = targetLine };
         }
 
         /// <summary>Numeric and DOT tempmods of UDB0 templates and Body Shot's reviewed attack template.</summary>
@@ -96,17 +106,30 @@ namespace hds
             var entry = AbilityCatalog.Find(id);
             if (entry == null || entry.Id != 105 && entry.Number("Ability/StatusCategory") != DebuffCategory) return null;
             var mods = new List<TempMods.Mod>();
-            uint subject = 0, target = 0;
+            bool hasVirusLine = false;
             foreach (var m in entry.Modifiers)
             {
                 if (m.Number("WhenEnabled", -1) != 2) continue;
-                if (subject == 0) subject = (uint)m.Number("ActivationStringSubject");
-                if (target == 0) target = (uint)m.Number("ActivationStringTarget");
+                if ((uint)m.Number("ActivationStringTarget") == AbilityMessages.InfectsTarget) hasVirusLine = true;
                 var mod = ModOf(entry.Id, m);
                 if (mod != null) mods.Add(mod);
             }
             if (mods.Count == 0) return null;
-            bool virus = target == AbilityMessages.InfectsTarget && !entry.DirectDamage;
+            bool virus = hasVirusLine && !entry.DirectDamage;
+            uint subject = 0, target = 0;
+            foreach (var mod in mods)
+            {
+                if (virus)
+                {
+                    mod.CasterLine = 0;
+                    mod.TargetLine = 0;
+                }
+                else
+                {
+                    if (subject == 0) subject = mod.CasterLine;
+                    if (target == 0) target = mod.TargetLine;
+                }
+            }
             return new TempMods.Effect { Ability = entry.Id, Mods = mods.ToArray(), Virus = virus,
                 CasterLine = virus ? 0 : subject, TargetLine = virus ? 0 : target };
         }
@@ -128,12 +151,26 @@ namespace hds
             if (caster?.messageQueue == null || caster == victim || added.Count == 0) return;
             string name = TimedEffects.PlayerName(caster);
             if (effect.Virus)
+            {
                 caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(AbilityMessages.InfectsCaster, true, effect.Ability, name,
                     victimName, added[added.Count - 1].Value, 0));
-            else if (effect.CasterLine != 0)
-                caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(effect.CasterLine, true, effect.Ability, name, victimName, 0, 0));
-            else return;
-            caster.FlushQueue();
+                caster.FlushQueue();
+                return;
+            }
+            bool sent = false;
+            foreach (TimedEffects.Active m in added)
+            {
+                if (m.Proc == TempMods.Proc.State && AbilityMessages.CasterStateLine(m.Target, out _) != 0) continue;
+                if (m.CasterLine == 0) continue;
+                caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(m.CasterLine, true, effect.Ability, name, victimName, m.Value, 0));
+                sent = true;
+            }
+            if (!sent && effect.CasterLine != 0 && !added.Any(m => m.Proc == TempMods.Proc.State && AbilityMessages.CasterStateLine(m.Target, out _) != 0))
+            {
+                caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(effect.CasterLine, true, effect.Ability, name, victimName, added[added.Count - 1].Value, 0));
+                sent = true;
+            }
+            if (sent) caster.FlushQueue();
         }
 
         // ---- instant scripted effects ----

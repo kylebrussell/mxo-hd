@@ -51,6 +51,8 @@ namespace hds
             public int BreakChance;
             public bool ProtectFirstHealthChange;
             public double Interval = TempMods.DotIntervalSeconds;
+            /// <summary>Catalog ActivationStringSubject / ActivationStringTarget for this modifier (0: none).</summary>
+            public UInt32 CasterLine, TargetLine;
             public UInt16 RecordId;
             /// <summary>States: the state's own record (the state ability as parent, 0 s), sent after the state's.</summary>
             public UInt16 LinkedRecordId;
@@ -580,7 +582,8 @@ namespace hds
                     value = m.MaxValue > m.MinValue ? random.Next(m.MinValue, m.MaxValue + 1) : m.MinValue;
                 }
                 mods.Add(new Active { Kind = m.Kind, Target = m.Target, Value = value, Seconds = m.Seconds, Proc = m.Proc,
-                    Break = m.Break, BreakChance = m.BreakChance, ProtectFirstHealthChange = m.ProtectFirstHealthChange, Interval = m.Interval, DamageType = m.Proc == TempMods.Proc.Dot ? m.DamageType : -1 });
+                    Break = m.Break, BreakChance = m.BreakChance, ProtectFirstHealthChange = m.ProtectFirstHealthChange, Interval = m.Interval,
+                    DamageType = m.Proc == TempMods.Proc.Dot ? m.DamageType : -1, CasterLine = m.CasterLine, TargetLine = m.TargetLine });
             }
             return mods;
         }
@@ -1027,15 +1030,19 @@ namespace hds
                 }
             }
             PresentDashRestrictions(added.Concat(replaced));
-            // A virus says "infects you" only (Vector, Zone of Powerlessness); other abilities name the state
-            // ("Madbent's Spinning Flower has rendered you powerless!", entilsar lastday2 143646)
+            // A virus says "infects you" only (Vector, Zone of Powerlessness); other abilities name each landed state or
+            // stat-modifier activation string with its signed value (Tomo Nage 412: 0xc6002856 [-140, 0] then Enrage;
+            // Pistol Execution 502: 0xc6002849 [-44, 0] / 0xc6002847 [-34, 0]; Neuro Dart 141 / Deadly Throw 279: 0x7a000039 [-57, 0]).
+            bool sentTargetLine = false;
             foreach (TimedEffects.Active m in added)
             {
-                if (m.Proc == TempMods.Proc.State && !effect.Virus)
+                if (effect.Virus) continue;
+                if (m.Proc == TempMods.Proc.State)
                 {
                     if (AbilityMessages.RootWithBreakChance(m, false, caster, Name) is { } rootOutput)
                     {
                         client.messageQueue.addRpcMessage(rootOutput);
+                        sentTargetLine = true;
                         if (m.Caster is WorldClient source && source != client)
                         {
                             source.messageQueue.addRpcMessage(AbilityMessages.RootWithBreakChance(m, true, caster, Name));
@@ -1047,6 +1054,12 @@ namespace hds
                     if (line != 0)
                     {
                         client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(line, flag, effect.Ability, caster, Name, values));
+                        sentTargetLine = true;
+                    }
+                    else if (m.TargetLine != 0)
+                    {
+                        client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(m.TargetLine, false, effect.Ability, caster, Name, m.Value, 0));
+                        sentTargetLine = true;
                     }
                     bool pairedStateNotice = (effect.Ability == CombatSpecials.DualPistolPointBlank && m.Target == TempMods.PowerlessAbility) ||
                         (effect.Ability == CombatSpecials.DualPistolDash && m.Target == TempMods.EnrageAbility);
@@ -1056,6 +1069,11 @@ namespace hds
                         shooter.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(casterLine, true, effect.Ability, caster, Name, casterValues));
                         shooter.FlushQueue();
                     }
+                }
+                else if (m.TargetLine != 0)
+                {
+                    client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(m.TargetLine, false, effect.Ability, caster, Name, m.Value, 0));
+                    sentTargetLine = true;
                 }
             }
             if (linkedStun)
@@ -1077,12 +1095,9 @@ namespace hds
                 client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(AbilityMessages.InfectsTarget, false,
                     effect.Ability, caster, Name, added[added.Count - 1].Value, 0));
             }
-            else if (effect.TargetLine != 0 && added.Count > 0)
+            else if (!sentTargetLine && effect.TargetLine != 0 && added.Count > 0)
             {
-                int value = effect.Ability == CombatSpecials.CripplingShot
-                    ? added.FirstOrDefault(modifier => modifier.Proc == TempMods.Proc.Stat && modifier.Target == TempMods.MovementSpeedAbility)?.Value ?? 0
-                    : 0;
-                client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(effect.TargetLine, false, effect.Ability, caster, Name, value, 0));
+                client.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(effect.TargetLine, false, effect.Ability, caster, Name, added[added.Count - 1].Value, 0));
             }
             AbilityHostile.TellCaster(added.Count > 0 ? added[0].Caster : null, client, effect, added, Name);
             if (AbilityHostile.ChangesVitals(added) || AbilityHostile.ChangesVitals(replaced)) AbilityBuffs.RefreshVitals(client);
@@ -1237,24 +1252,36 @@ namespace hds
             LogModifiers(added, added: true);
             if (immunity != null) LogModifier(immunity, "add");
 
+            bool sentCasterLine = false;
             foreach (TimedEffects.Active m in added)
             {
-                if (m.Proc != TempMods.Proc.State)
+                if (m.Proc == TempMods.Proc.State)
                 {
-                    continue;
+                    uint flag = CombatInterlock.TacticStateFlag(m.Target);
+                    if (flag != 0) mob.ApplyCondition(flag, m.Seconds);
+                    if (effect.Virus) continue;
+                    if (AbilityMessages.RootWithBreakChance(m, true, casterName, name) is { } rootOutput)
+                    {
+                        Tell(caster, rootOutput);
+                        sentCasterLine = true;
+                        continue;
+                    }
+                    UInt32 line = AbilityMessages.CasterStateLine(m.Target, out Int32[] values);
+                    if (line != 0)
+                    {
+                        Tell(caster, AbilityMessages.AboutAbility(line, true, effect.Ability, casterName, name, values));
+                        sentCasterLine = true;
+                    }
+                    else if (m.CasterLine != 0)
+                    {
+                        Tell(caster, AbilityMessages.AboutAbility(m.CasterLine, true, effect.Ability, casterName, name, m.Value, 0));
+                        sentCasterLine = true;
+                    }
                 }
-                uint flag = CombatInterlock.TacticStateFlag(m.Target);
-                if (flag != 0) mob.ApplyCondition(flag, m.Seconds);
-                if (effect.Virus) continue;
-                if (AbilityMessages.RootWithBreakChance(m, true, casterName, name) is { } rootOutput)
+                else if (!effect.Virus && m.CasterLine != 0)
                 {
-                    Tell(caster, rootOutput);
-                    continue;
-                }
-                UInt32 line = AbilityMessages.CasterStateLine(m.Target, out Int32[] values);
-                if (line != 0)
-                {
-                    Tell(caster, AbilityMessages.AboutAbility(line, true, effect.Ability, casterName, name, values));
+                    Tell(caster, AbilityMessages.AboutAbility(m.CasterLine, true, effect.Ability, casterName, name, m.Value, 0));
+                    sentCasterLine = true;
                 }
             }
             if (immunity != null)
@@ -1269,9 +1296,9 @@ namespace hds
                 Tell(caster, AbilityMessages.AboutAbility(AbilityMessages.InfectsCaster, true, effect.Ability, casterName,
                     name, added[added.Count - 1].Value, 0));
             }
-            else if (effect.CasterLine != 0 && added.Count > 0)
+            else if (!sentCasterLine && effect.CasterLine != 0 && added.Count > 0)
             {
-                Tell(caster, AbilityMessages.AboutAbility(effect.CasterLine, true, effect.Ability, casterName, name, 0, 0));
+                Tell(caster, AbilityMessages.AboutAbility(effect.CasterLine, true, effect.Ability, casterName, name, added[added.Count - 1].Value, 0));
             }
             caster?.FlushQueue();
             Output.WriteDebugLog("[EFFECTS] " + effect.Ability + " on " + name + ": " +
