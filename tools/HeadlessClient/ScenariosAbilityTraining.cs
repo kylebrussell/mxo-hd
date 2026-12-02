@@ -72,7 +72,7 @@ public static partial class Scenarios
             //Real owned-database transactions; no queue/test callback runs inside the production transaction.
             race=await context.AddPlayerAsync(new CharacterSeed("TrainingRace"){Level=50,Experience=(int)PlayerProgression.ExperienceForLevel(50),Info=800});
             await context.Database.ExecuteAsync($"DELETE FROM char_abilities WHERE char_id={race.CharId}; INSERT INTO char_abilities(char_id,slot,ability_id,level,is_loaded) VALUES({race.CharId},300,2147485696,1,0)");
-            var config=new ServerConfig(Path.Combine(context.RepositoryRoot,"hds","bin","Debug","net8.0","Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
+            var config=new ServerConfig(Path.Combine(Path.GetDirectoryName(context.Server.SourceAssembly)!,"Config.xml.dist"));config.LoadDbParams();config.dbParams.DatabaseName=context.Database.Name;
             var previousConfig=Store.config;Store.config=config;
             try
             {

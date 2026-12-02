@@ -14,6 +14,8 @@ public static partial class Scenarios
     public static async Task ProveLuggableLifecycleParityAsync(HeadlessPlayer owner, HeadlessPlayer partner,
         ThrowawayDatabase db)
     {
+        // Wait for the first visibility pass so DataMining.Check creates world_luggables before querying it.
+        await owner.WaitForViewNamedAsync(partner.Handle);
         Check.Equal(1L, await db.LongAsync(
             $"SELECT COALESCE(SUM(count),0) FROM inventory WHERE charId={owner.CharId} AND slot={LuggableBagSlot} AND goid={LuggableTapGoid}"),
             "Owner starts with Datamine Tap 1 in bag slot 1");

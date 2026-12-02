@@ -90,6 +90,8 @@ public static partial class Scenarios
         Check.Equal((byte)0, locatorPings.Single().Relationship, "Locator emits one yellow position");
         Cast(p,621); await p.WaitForRpcAsync("80 ce 00 00"); await p.WaitForRpcAsync("80 bd 05 6d 02 00 00 00 00 00 00"); await p.WaitForRpcAsync(AbilityLine(0x7c000012));
         await context.Database.ExecuteAsync($"UPDATE inventory SET goid=423 WHERE charId={p.CharId} AND slot=30");
+        // Wait out the server's 0.5 s duplicate-ability debounce (530627ada) before re-activating 621.
+        await Task.Delay(TimeSpan.FromMilliseconds(600));
         Cast(p,621); await p.WaitForRpcAsync("80 bd 05 6d 02 00 00 00 00 00 01"); await p.WaitForRpcAsync(AbilityLine(0x7c000011));
         await p.WaitForRpcAsync("80 cd 00 00 62 04 00 28");
         await p.WaitForRpcAsync("80 cd 80 00 f9 04 00 28"); // See Luggables world aura
@@ -105,6 +107,7 @@ public static partial class Scenarios
         await context.Database.ExecuteAsync($"DELETE FROM inventory WHERE charId={p.CharId} AND slot=30");
         await p.WaitForRpcAsync("80 ce 80 00"); // Removing the tool cleans up the goggles
         await p.WaitForRpcAsync("80 bd 05 6d 02 00 00 00 00 00 00");
+        await Task.Delay(TimeSpan.FromMilliseconds(600));
         Cast(p,621); await p.WaitForRpcAsync("2e 67 00 00 00 00 00 00 00 00 00 00 00 2e 00 00 60");
         Check.Equal(0,p.World.Problems.Count,"locator protocol");
     }
