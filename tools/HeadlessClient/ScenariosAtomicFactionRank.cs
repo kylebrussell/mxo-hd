@@ -58,7 +58,7 @@ public static partial class Scenarios
 
         await ProveAtomicFactionRankAsync(leader, peer, db, targetCrew, faction);
         await member.WaitForRpcAsync($"7f {target} 04");
-        await member.WaitForRpcAsync($"7f {target} 05");
+        await member.WaitForRpcAsync($"7f {target} 03");
     }
 
     public static async Task ProveAtomicFactionRankAsync(HeadlessPlayer leader, HeadlessPlayer peer,
@@ -82,10 +82,15 @@ public static partial class Scenarios
         await peer.WaitForRpcAsync($"{rankDelta} 04");
         await CheckStoredRankAsync(4, 1);
 
+        // With only 1 crew at Rank 4 (<= 2^(4-1)=8), demote is refused per client.dll 0x620b2160; promoting from lowestRank=4 is legal.
         leader.SendRpc($"80 80 {target} 00");
-        await leader.WaitForRpcAsync($"{rankDelta} 05");
-        await peer.WaitForRpcAsync($"{rankDelta} 05");
-        await CheckStoredRankAsync(5, 1);
+        await leader.WaitForRpcAsync($"80 81 {target} 00 15 00 00 0d");
+        await CheckStoredRankAsync(4, 1);
+
+        leader.SendRpc(promote);
+        await leader.WaitForRpcAsync($"{rankDelta} 03");
+        await peer.WaitForRpcAsync($"{rankDelta} 03");
+        await CheckStoredRankAsync(3, 1);
 
         async Task CheckStoredRankAsync(int rank, int bank)
         {
