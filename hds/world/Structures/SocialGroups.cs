@@ -98,6 +98,57 @@ namespace hds.world.Structures
         }
 
         /// <summary>
+        /// Retail client.dll ViewFactionMore::CountRanks (0x620b1ff0), CanPromote (0x620b2070), and CanDemote
+        /// (0x620b2160) enforce the faction rank pyramid: every rank r with crews strictly below it must hold at least
+        /// 2^(r - 1) crews. Promote requires counts[targetRank] &gt; 2^(targetRank - 1) OR targetRank == lowestRank;
+        /// Demote requires counts[targetRank] &gt; 2^(targetRank - 1) with no lowestRank exemption.
+        /// </summary>
+        public static uint Change(
+            ushort actorRank,
+            ushort targetRank,
+            bool promote,
+            IReadOnlyCollection<ushort> allCrewRanks,
+            out ushort newRank)
+        {
+            uint basic = Change(actorRank, targetRank, promote, out ushort candidate);
+            if (basic != SocialPackets.ResultOk)
+            {
+                newRank = targetRank;
+                return basic;
+            }
+
+            if (allCrewRanks != null)
+            {
+                int[] counts = new int[SocialPackets.BottomFactionRank + 1];
+                int lowestRank = 0;
+                foreach (ushort r in allCrewRanks)
+                {
+                    int clamped = r < SocialPackets.TopFactionRank
+                        ? SocialPackets.TopFactionRank
+                        : (r > SocialPackets.BottomFactionRank ? SocialPackets.BottomFactionRank : r);
+                    counts[clamped]++;
+                    if (clamped > lowestRank)
+                    {
+                        lowestRank = clamped;
+                    }
+                }
+
+                int minRequired = 1 << (targetRank - 1);
+                bool legal = promote
+                    ? (counts[targetRank] > minRequired || targetRank == lowestRank)
+                    : (counts[targetRank] > minRequired);
+                if (!legal)
+                {
+                    newRank = targetRank;
+                    return SocialPackets.FactionIllegalRanks;
+                }
+            }
+
+            newRank = candidate;
+            return SocialPackets.ResultOk;
+        }
+
+        /// <summary>
         /// Retail client.dll ViewFactionMore::BuildContextMenu (0x620b36c0..0x620b370f) offers Remove (73) only when
         /// actorRank == 1 and actorRank &lt; targetRank. The faction leader's own crew can never be ejected (it must
         /// disband the faction instead; otherwise factions.master_player_handle would be permanently orphaned).
