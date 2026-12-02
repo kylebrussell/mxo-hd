@@ -36,6 +36,7 @@ import {
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
 import { combatPanelMounted, forwardCombatLogToSystem, type CombatPanelId } from '../ui/uia/combat-panels';
 import { parseExpGain, parseItemAdd } from '../net/game';
+import { formatAbilityMessage, parseAbilityMessage } from '../net/ability-message';
 import { attrUint } from '../net/attrs';
 import type { Hud } from '../ui';
 import { CombatHud } from '../ui/combat';
@@ -302,7 +303,11 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     anchor: (e) => { const p = posOf(e); if (!p) return undefined; const top = avatars.headTop(e); return [p[0], (top ?? p[1] + 85) + 20, p[2]]; },
     actions: { engage: () => { act.engage(); }, tactic: (t) => act.tactic(t), withdraw: () => act.withdraw(), fire: () => { act.fire(); }, standDown: () => act.standDown() },
     onLog: hud ? (text, cls) => {
-      if (hud.mode === 'uia' && forwardCombatLogToSystem(cls)) { hud.state.sys(text); hud.state.changed(); }
+      if (hud.mode === 'uia' && forwardCombatLogToSystem(cls)) {
+        const ch = cls === 'hit' ? 'combat_hit' : cls === 'got' ? 'combat_got' : cls === 'miss' ? 'combat_miss' : cls === 'round' ? 'combat' : cls === 'buff' ? 'ability' : 'system';
+        hud.state.sys(text, performance.now(), ch);
+        hud.state.changed();
+      }
     } : undefined,
   });
   const mountedPanels = new Map<CombatPanelId, () => void>();
@@ -439,6 +444,23 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     controller.rpcRecord(r.bytes);
     const xp = parseExpGain(r.bytes);
     if (xp) ui.gainExperience(xp.gain);
+    // 81 67 ability/DoT damage and viral/ranged deflects float over the target or self (heals already float on Health delta).
+    const abMsg = parseAbilityMessage(r.bytes);
+    if (abMsg) {
+      const fl = formatAbilityMessage(abMsg, { str: (id) => hud?.data.str(id) })?.floater;
+      if (fl) {
+        let entity: EntityId | undefined = fl.isSelf ? o.selfId : undefined;
+        if (entity === undefined) {
+          const cur = lastTarget();
+          if (cur !== undefined && (!fl.targetName || world.entities.get(cur)?.name === fl.targetName)) entity = cur;
+          else if (fl.targetName) {
+            for (const e of world.entities.values()) if (e.name === fl.targetName) { entity = e.view; break; }
+          }
+          entity ??= cur;
+        }
+        if (entity !== undefined) ui.abilityFloater(entity, fl.text, fl.kind, fl.amount);
+      }
+    }
     // Retail picks a newly arrived gun as the Free Fire weapon when none is chosen (ranged notes: 5e → 3f <slot>).
     const add = parseItemAdd(r.bytes);
     if (add && freeFireSlot === 0x6b && hud) {
