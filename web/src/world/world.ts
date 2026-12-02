@@ -139,6 +139,84 @@ export function sceneMergeReady(sinceMs: number, nowMs: number, settleMs = SCENE
   return nowMs - sinceMs >= settleMs;
 }
 
+/** docs/PERF.md frame round 15: clip-space padding on each shadow cascade's cached frustum (covers slow sun drift). */
+export const SHADOW_CULL_PAD = 0.05;
+/** How long (ms) the camera and cascade must stay settled before starting a per-cascade merged shadow recording. */
+export const SHADOW_MERGE_SETTLE_MS = 500;
+/** Visible exterior caster bundles encoded per cascade draw into its merged shadow recording. */
+export const SHADOW_MERGE_STEP = 12;
+
+export interface ShadowMergeState {
+  pipe: GPURenderPipeline | undefined;
+  mg: GPUBindGroup | undefined;
+}
+
+/**
+ * docs/PERF.md frame round 15: true when the orthographic shadow cascade frustum `current` (clip [-1,1]^2 x [0,1])
+ * lies wholly inside `cached` padded by `pad` in clip space. Because `cached` culled casters against those padded
+ * planes, every caster visible in `current` is guaranteed to be in `cached`'s list.
+ */
+export function orthoFrustumInside(cached: ArrayLike<number>, current: ArrayLike<number>, pad: number): boolean {
+  const r0x = current[0], r0y = current[4], r0z = current[8];
+  const r1x = current[1], r1y = current[5], r1z = current[9];
+  const r2x = current[2], r2y = current[6], r2z = current[10];
+  const s0 = r0x * r0x + r0y * r0y + r0z * r0z;
+  const s1 = r1x * r1x + r1y * r1y + r1z * r1z;
+  const s2 = r2x * r2x + r2y * r2y + r2z * r2z;
+  if (s0 === 0 || s1 === 0 || s2 === 0) return false;
+  const i0 = 1 / s0, i1 = 1 / s1, i2 = 1 / s2;
+  const eXx = r0x * i0, eXy = r0y * i0, eXz = r0z * i0;
+  const eYx = r1x * i1, eYy = r1y * i1, eYz = r1z * i1;
+  const eZx = r2x * (0.5 * i2), eZy = r2y * (0.5 * i2), eZz = r2z * (0.5 * i2);
+  const k0 = -current[12] * i0, k1 = -current[13] * i1, k2 = (0.5 - current[14]) * i2;
+  const cx = k0 * r0x + k1 * r1x + k2 * r2x;
+  const cy = k0 * r0y + k1 * r1y + k2 * r2y;
+  const cz = k0 * r0z + k1 * r1z + k2 * r2z;
+  for (let row = 0; row < 3; row++) {
+    const a = cached[row], b = cached[4 + row], c = cached[8 + row], d = cached[12 + row];
+    const mid = a * cx + b * cy + c * cz + d;
+    const rad = Math.abs(a * eXx + b * eXy + c * eXz) + Math.abs(a * eYx + b * eYy + c * eYz) + Math.abs(a * eZx + b * eZy + c * eZz);
+    const lo = row === 2 ? -pad : -1 - pad;
+    const hi = 1 + pad;
+    if (mid - rad < lo || mid + rad > hi) return false;
+  }
+  return true;
+}
+
+/**
+ * docs/PERF.md frame round 15: encodes the shadow-casting batches of `visible[start..stop)` into one depth-only render
+ * bundle encoder, skipping redundant caster pipeline and material bind-group switches across bundles while rebinding
+ * each bundle's vertex/index buffers.
+ */
+export function recordShadowRange(
+  enc: GPURenderBundleEncoder,
+  visible: readonly GpuBundle[],
+  start: number,
+  stop: number,
+  state: ShadowMergeState,
+  casterPipeline: (b: GpuBatch) => GPURenderPipeline,
+  bindBuffers: (pass: GPURenderBundleEncoder, g: GpuBundle, layout: number) => void,
+  resolveMaterial: (b: GpuBatch) => GPUBindGroup,
+): void {
+  let { pipe, mg } = state;
+  for (let i = start; i < stop; i++) {
+    const g = visible[i];
+    const batches = g.batches;
+    let boundV = -1;
+    for (let k = 0; k < batches.length; k++) {
+      const b = batches[k];
+      if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+      const p = casterPipeline(b);
+      if (p !== pipe) { enc.setPipeline(p); pipe = p; }
+      if (boundV !== b.layout) { bindBuffers(enc, g, b.layout); boundV = b.layout; }
+      const m = resolveMaterial(b);
+      if (m !== mg) { enc.setBindGroup(1, m); mg = m; }
+      enc.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+    }
+  }
+  state.pipe = pipe; state.mg = mg;
+}
+
 export interface SceneMergeState {
   pipe: GPURenderPipeline | undefined;
   mg: GPUBindGroup | undefined;
@@ -255,6 +333,8 @@ export interface WorldStats {
   interiorsKept?: number;
   /** docs/PERF.md frame rounds 13-14: draw-list reuse and merged scene recording counters (cumulative). */
   drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
+  /** docs/PERF.md frame round 15: per-cascade shadow memo reuse and merged shadow recording counters (cumulative). */
+  shadowReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** Request -> visible latency of recent loads (ms). */
   latency: { p50: number; p95: number; max: number; n: number };
   uploadMsLastFrame: number; updateMs: number;
@@ -1372,6 +1452,34 @@ export class World implements Drawable {
   shadowMode = -1;
   /** Test switch for same-page A/B: the shadow pass walks every sector as before frame round 5. */
   walkAll = false;
+  /** docs/PERF.md frame round 15: false walks shownExt every cascade draw (before that round); a test switch for A/B. */
+  reuseShadow = true;
+  /** docs/PERF.md frame round 15: false keeps per-sector shadow recordings in the cascade memo without merging them. */
+  mergeShadow = true;
+  /** Per-cascade shadow memo reuse and merge counters (cumulative across cascades). */
+  readonly shadowReuse = { reused: 0, walked: 0, merged: 0, mergeRecords: 0, mergeStarted: 0, mergeDiscarded: 0, mergeMs: 0, mergeMaxMs: 0 };
+  /** Per-cascade frustum-culled shadow memos (round 15). */
+  private shadowMemo: {
+    ok: boolean; vp: Float32Array; version: number; group: GPUBindGroup | null; epoch: number; texVer: number;
+    recorded: GPURenderBundle[]; visible: GpuBundle[]; draws: number; tris: number;
+    since: number; merged: GPURenderBundle | null;
+    building: { enc: GPURenderBundleEncoder; next: number; state: ShadowMergeState } | null;
+  }[] = [];
+  private shadowRecordedScratch: GPURenderBundle[] = [];
+  private shadowOne: [GPURenderBundle] = [undefined as unknown as GPURenderBundle];
+  private shadowPadPlanes: Float32Array[] = Array.from({ length: 6 }, () => new Float32Array(4));
+  /** Camera position + timestamp used to ensure per-cascade shadow merges only start when the camera itself is still. */
+  private shadowEye: [number, number, number] = [Infinity, 0, 0];
+  private shadowStillSince = 0;
+  private readonly casterPipeBound = (b: GpuBatch) => (b.caster ??= this.r.casterPipeline(b.layout, b.desc));
+  private readonly shadowMatBound = (b: GpuBatch) => {
+    const t = this.r.textures;
+    if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
+      const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
+      b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
+    }
+    return b.mg;
+  };
   /** Where and since when the eye has been still (merged shadow recordings are made only while it is). */
   private still = { at: [0, 0, 0] as number[], since: 0, version: -1 };
   /** A merged recording per cascade being encoded a few sectors per frame (MERGE_STEP). */
@@ -1381,20 +1489,75 @@ export class World implements Drawable {
     const mode = this.shadowMode >= 0 ? this.shadowMode : this.r.settings?.settings.worldBundles ? 2 : 0;
     if (this.useBundles && mode === 2 && this.drawShadowMerged(ctx)) return;
     const pass = ctx.pass;
+    const t = this.r.textures;
+    const now = performance.now();
+    if (ctx.cascade === 0) {
+      const eye = this.camera;
+      if (Math.abs(eye[0] - this.shadowEye[0]) > 1 || Math.abs(eye[1] - this.shadowEye[1]) > 1 || Math.abs(eye[2] - this.shadowEye[2]) > 1) {
+        this.shadowEye[0] = eye[0]; this.shadowEye[1] = eye[1]; this.shadowEye[2] = eye[2];
+        this.shadowStillSince = now;
+      }
+    }
+    // docs/PERF.md frame round 15: per-cascade frustum-culled shadow memo + incremental merged recording while still
+    let m = this.shadowMemo[ctx.cascade];
+    if (!m) {
+      m = this.shadowMemo[ctx.cascade] = {
+        ok: false, vp: new Float32Array(16), version: -1, group: null, epoch: -1, texVer: -1,
+        recorded: [], visible: [], draws: 0, tris: 0, since: now, merged: null, building: null,
+      };
+    }
+    const useMemo = this.reuseShadow && this.useBundles && !this.walkAll;
+    if (useMemo && m.ok && m.version === this.extVersion && m.group === ctx.group
+      && m.epoch === t.epoch && m.texVer === t.version && orthoFrustumInside(m.vp, ctx.viewProj, SHADOW_CULL_PAD)) {
+      if (this.mergeShadow && !m.merged && m.visible.length > 1
+        && sceneMergeReady(m.since, now, SHADOW_MERGE_SETTLE_MS)
+        && sceneMergeReady(this.shadowStillSince, now, SHADOW_MERGE_SETTLE_MS)) {
+        this.stepShadowMerge(m, ctx);
+      }
+      if (this.mergeShadow && m.merged) {
+        this.shadowOne[0] = m.merged;
+        pass.executeBundles(this.shadowOne);
+        this.shadowReuse.merged++;
+      } else if (m.recorded.length) {
+        pass.executeBundles(m.recorded);
+      }
+      ctx.stats.drawCalls += m.draws; ctx.stats.triangles += m.tris;
+      this.shadowReuse.reused++;
+      return;
+    }
+    if (m.building) this.shadowReuse.mergeDiscarded++;
+    m.ok = false; m.merged = null; m.building = null; m.since = now;
     pass.setBindGroup(0, ctx.group);
     let cur: GPURenderPipeline | undefined;
-    const recorded: GPURenderBundle[] = [];
+    const recorded = useMemo ? m.recorded : this.shadowRecordedScratch;
+    recorded.length = 0;
+    if (useMemo) m.visible.length = 0;
     // docs/PERF.md frame round 5: the shown exteriors, listed once per change (not all ~1,500 sectors per cascade)
     if (this.shownExt.version !== this.extVersion) {
       this.shownExt = { version: this.extVersion, list: this.sectors.map((s) => s.ext.shown).filter((g): g is GpuBundle => !!g && g.batches.length > 0) };
     }
+    let padPlanes: Float32Array[] | null = null;
+    if (useMemo) {
+      padPlanes = this.shadowPadPlanes;
+      for (let j = 0; j < 6; j++) {
+        const s = ctx.planes[j], d = padPlanes[j];
+        d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3] + SHADOW_CULL_PAD;
+      }
+    }
     const list = this.shownExt.list, all = this.walkAll;
     const n = all ? this.sectors.length : list.length;
+    let draws = 0, tris = 0, direct = false;
     for (let i = 0; i < n; i++) {
       const g = all ? this.sectors[i].ext.shown : list[i];
-      if (!g || !g.batches.length || !ctx.visible(g.min, g.max)) continue;
+      if (!g || !g.batches.length) continue;
+      if (padPlanes ? !aabbVisible(padPlanes, g.min, g.max) : !ctx.visible(g.min, g.max)) continue;
       const sb = this.useBundles ? this.shadowBundle(g, ctx) : null;
-      if (sb) { recorded.push(sb.bundle); ctx.stats.drawCalls += sb.draws; ctx.stats.triangles += sb.tris; continue; }
+      if (sb) {
+        recorded.push(sb.bundle); draws += sb.draws; tris += sb.tris;
+        if (useMemo && sb.draws > 0) m.visible.push(g);
+        continue;
+      }
+      direct = true;
       const many = g.batches.length > 4;
       let boundV = -1;
       for (const b of g.batches) {
@@ -1403,17 +1566,45 @@ export class World implements Drawable {
         const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc); // docs/PERF.md: one lookup per batch, not per draw
         if (p !== cur) { pass.setPipeline(p); cur = p; }
         if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
-        const t = this.r.textures;
-        if (!b.mg || b.mgEpoch !== t.epoch || (!b.mgOk && b.mgVer !== t.version)) {
-          const m = this.r.materialGroup(b.texture, b.env, b.bump ?? 0);
-          b.mg = m.group; b.mgOk = m.complete; b.mgEpoch = t.epoch; b.mgVer = t.version;
-        }
-        pass.setBindGroup(1, b.mg);
+        pass.setBindGroup(1, this.shadowMatBound(b));
         pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
-        ctx.stats.drawCalls++; ctx.stats.triangles += b.indexCount / 3;
+        draws++; tris += b.indexCount / 3;
       }
     }
+    ctx.stats.drawCalls += draws; ctx.stats.triangles += tris;
+    this.shadowReuse.walked++;
+    if (useMemo && !direct) {
+      m.ok = true; m.vp.set(ctx.viewProj); m.version = this.extVersion; m.group = ctx.group;
+      m.epoch = t.epoch; m.texVer = t.version; m.draws = draws; m.tris = tris;
+    }
     if (recorded.length) pass.executeBundles(recorded);
+  }
+
+  /**
+   * docs/PERF.md frame round 15: encode the next SHADOW_MERGE_STEP visible caster bundles of cascade memo `m` into one
+   * depth-only render bundle; a final step calls `finish()` so `finish()` never stacks on top of a bundle-encoding chunk.
+   */
+  private stepShadowMerge(m: World['shadowMemo'][number], ctx: ShadowContext): void {
+    const t0 = performance.now();
+    let b = m.building;
+    if (!b) {
+      const enc = this.r.device.createRenderBundleEncoder({ colorFormats: [], depthStencilFormat: SHADOW_FORMAT, sampleCount: 1 });
+      enc.setBindGroup(0, ctx.group);
+      b = m.building = { enc, next: 0, state: { pipe: undefined, mg: undefined } };
+      this.shadowReuse.mergeStarted++;
+    }
+    if (b.next < m.visible.length) {
+      const stop = Math.min(m.visible.length, b.next + SHADOW_MERGE_STEP);
+      recordShadowRange(b.enc, m.visible, b.next, stop, b.state, this.casterPipeBound, bindBundleBuffers, this.shadowMatBound);
+      b.next = stop;
+    } else {
+      m.merged = b.enc.finish();
+      m.building = null;
+      this.shadowReuse.mergeRecords++;
+    }
+    const stepMs = performance.now() - t0;
+    this.shadowReuse.mergeMs += stepMs;
+    if (stepMs > this.shadowReuse.mergeMaxMs) this.shadowReuse.mergeMaxMs = stepMs;
   }
 
   /**
@@ -1596,6 +1787,7 @@ export class World implements Drawable {
       gpuBytes: this.r.gpuBytes, bufferBytes: this.r.bufferBytes, textureBytes: this.r.textures.bytes, textures: this.r.textures.count,
       built: this.built, cached: this.cachedN, buildMsAvg: this.built ? +(this.buildMs / this.built).toFixed(1) : 0, interiorsKept: this.interiorsKept,
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
+      shadowReuse: { ...this.shadowReuse, mergeMs: +this.shadowReuse.mergeMs.toFixed(1), mergeMaxMs: +this.shadowReuse.mergeMaxMs.toFixed(1) },
       latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
       uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
       nearMissing: this.nearMissing(),
@@ -1625,6 +1817,7 @@ export class World implements Drawable {
     for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
     this.culler?.dispose(); this.culler = null;
     this.memo.ok = false; this.memo.merged = null; this.memo.building = null; this.memo.recorded.length = 0; this.memo.visible.length = 0;
+    for (const sm of this.shadowMemo) { sm.ok = false; sm.merged = null; sm.building = null; sm.recorded.length = 0; sm.visible.length = 0; }
   }
 }
 
