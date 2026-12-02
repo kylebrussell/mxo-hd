@@ -16,7 +16,7 @@
 import type { SectorInfo } from '../formats/metr';
 import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
-import { aabbVisible } from '../render/math';
+import { aabbClassify, aabbVisible } from '../render/math';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
 import { GpuCuller } from '../render/cull/gpu-cull';
 import { clusterOf, placeBundle, type Placement } from './hlod';
@@ -105,6 +105,62 @@ interface GpuBundle {
 }
 
 interface Cluster { id: string; min: number[]; max: number[]; sectors: SectorState[]; g?: GpuBundle; pending?: boolean; active: boolean }
+
+/** docs/PERF.md frame round 17: side length (in sectors) of spatial draw-culling clusters (2x2 sectors). */
+export const DRAW_CLUSTER_SIDE = 2;
+
+interface DrawCluster {
+  sectors: SectorState[];
+  infoMin: [number, number, number];
+  infoMax: [number, number, number];
+  sceneMin: [number, number, number];
+  sceneMax: [number, number, number];
+  sceneSectors: SectorState[];
+  sceneBundles: GpuBundle[];
+  hasFadeIn: boolean;
+  extMin: [number, number, number];
+  extMax: [number, number, number];
+  extBundles: GpuBundle[];
+  activeSceneIdx: number;
+  activeExtIdx: number;
+}
+
+/** Upper bound on XZ distance from `p` to any point in [min..max] (conservative dual of boxDistanceXZ). */
+export function maxBoxDistanceXZ(p: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>): number {
+  const dx = Math.max(Math.abs(p[0] - min[0]), Math.abs(p[0] - max[0]));
+  const dz = Math.max(Math.abs(p[2] - min[2]), Math.abs(p[2] - max[2]));
+  return Math.hypot(dx, dz);
+}
+
+/** docs/PERF.md frame round 17: group sectors into `side x side` spatial clusters with static info AABBs. */
+export function groupIntoClusters<S extends { info: Pick<SectorInfo, 'min' | 'max'> }>(
+  sectors: readonly S[],
+  side = DRAW_CLUSTER_SIDE,
+): { sectors: S[]; infoMin: [number, number, number]; infoMax: [number, number, number] }[] {
+  if (!sectors.length) return [];
+  const size = sectors[0].info.max[0] - sectors[0].info.min[0] || 10000;
+  const span = size * side;
+  const by = new Map<string, { sectors: S[]; infoMin: [number, number, number]; infoMax: [number, number, number] }>();
+  for (let i = 0; i < sectors.length; i++) {
+    const s = sectors[i];
+    const key = `${Math.floor(s.info.min[0] / span)},${Math.floor(s.info.min[2] / span)}`;
+    let cl = by.get(key);
+    if (!cl) {
+      cl = {
+        sectors: [],
+        infoMin: [Infinity, Infinity, Infinity],
+        infoMax: [-Infinity, -Infinity, -Infinity],
+      };
+      by.set(key, cl);
+    }
+    cl.sectors.push(s);
+    for (let a = 0; a < 3; a++) {
+      if (s.info.min[a] < cl.infoMin[a]) cl.infoMin[a] = s.info.min[a];
+      if (s.info.max[a] > cl.infoMax[a]) cl.infoMax[a] = s.info.max[a];
+    }
+  }
+  return [...by.values()];
+}
 
 /** [lod] How far the fog ends with the city to the horizon on (world units; ~4 km). */
 export const HORIZON = 400000;
@@ -323,6 +379,8 @@ interface SectorState {
   band?: [number, number]; planEpoch?: number; planCl?: number;
   /** [lod] Bundles fading out (cross-fade); `keep`: still the sector's (a silhouette under an exterior), not destroyed. */
   outs?: { g: GpuBundle; start: number; keep: boolean }[];
+  /** docs/PERF.md frame round 17: owning 2x2 draw cluster for O(1) incremental updates. */
+  drawCluster?: DrawCluster;
 }
 
 export interface WorldStats {
@@ -344,6 +402,8 @@ export interface WorldStats {
   drawReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
   /** docs/PERF.md frame round 15: per-cascade shadow memo reuse and merged shadow recording counters (cumulative). */
   shadowReuse?: { reused: number; walked: number; merged: number; mergeRecords: number; mergeStarted: number; mergeDiscarded: number; mergeMs: number; mergeMaxMs: number };
+  /** docs/PERF.md frame round 17: spatial sector cluster culling counters (cumulative). */
+  clusterCull?: { activeScene: number; activeShadow: number; sceneCulled: number; sceneInside: number; sceneIntersect: number; shadowCulled: number; shadowInside: number; shadowIntersect: number; rebuilds: number };
   /** Request -> visible latency of recent loads (ms). */
   latency: { p50: number; p95: number; max: number; n: number };
   uploadMsLastFrame: number; updateMs: number;
@@ -409,6 +469,8 @@ export class World implements Drawable {
   private exec!: Executor;
   private camera: [number, number, number] = [0, 0, 0];
   private lastPlan: [number, number, number] = [Infinity, 0, 0];
+  /** Exact camera position `s.d` was computed against in the last `plan()` (never reset to Infinity). */
+  private plannedAt: [number, number, number] = [0, 0, 0];
   private lastPlanAt = 0;
   private readyBundles: { s: SectorState; b: SectorBundle; at: number; variant: string; partIndex?: number }[] = [];
   private readyTextures: DecodedTexture[] = [];
@@ -434,6 +496,15 @@ export class World implements Drawable {
   readonly intPartStats = { kept: 0, uploaded: 0, unloaded: 0, indexReads: 0 };
   /** docs/PERF.md frame round 16: sectors that currently have at least one staged per-placement interior bundle. */
   private stagedIntSectors = new Set<SectorState>();
+  /** docs/PERF.md frame round 17: cull 2x2 sector clusters before testing individual bundles (&clustercull=0 disables for A/B). */
+  clusterCull = true;
+  /** docs/PERF.md frame round 17: spatial draw clusters, updated incrementally per dirty cluster. */
+  private drawClusters: DrawCluster[] = [];
+  private activeClusters: DrawCluster[] = [];
+  private activeExtClusters: DrawCluster[] = [];
+  private dirtyClusters = new Set<DrawCluster>();
+  private outsSectors = new Set<SectorState>();
+  readonly clusterCullStats = { sceneCulled: 0, sceneInside: 0, sceneIntersect: 0, shadowCulled: 0, shadowInside: 0, shadowIntersect: 0, rebuilds: 0 };
   private lastUploadMs = 0; private lastUpdateMs = 0;
   private drawn = { drawCalls: 0, triangles: 0 };
   /** docs/PERF.md: replay each sector's opaque and shadow batches from GPU render bundles (false: encode them each frame). */
@@ -514,8 +585,27 @@ export class World implements Drawable {
     w.sectors = infos.map((info) => ({
       info, d: Infinity, ext: {}, int: {}, slod: {}, extWant: -1, intWant: null, slodWant: false,
       intBoxes: undefined, intIndexPending: false, intParts: undefined, intPlanKey: undefined,
-      band: undefined, planEpoch: undefined, planCl: undefined, outs: undefined,
+      band: undefined, planEpoch: undefined, planCl: undefined, outs: undefined, drawCluster: undefined,
     }));
+    w.drawClusters = groupIntoClusters(w.sectors, DRAW_CLUSTER_SIDE).map((g) => {
+      const cl: DrawCluster = {
+        sectors: g.sectors,
+        infoMin: g.infoMin,
+        infoMax: g.infoMax,
+        sceneMin: [0, 0, 0],
+        sceneMax: [0, 0, 0],
+        sceneSectors: [],
+        sceneBundles: [],
+        hasFadeIn: false,
+        extMin: [0, 0, 0],
+        extMax: [0, 0, 0],
+        extBundles: [],
+        activeSceneIdx: -1,
+        activeExtIdx: -1,
+      };
+      for (const s of g.sectors) s.drawCluster = cl;
+      return cl;
+    });
     w.exec = exec;
     const [sky, slod] = await Promise.all([
       Sky.create(r, w.exec, opts.env ?? '').catch((e) => { w.log('sky: ' + (e as Error).message); return undefined; }),
@@ -684,6 +774,7 @@ export class World implements Drawable {
 
   private plan(): void {
     const q = this.q, c = this.camera;
+    this.plannedAt[0] = c[0]; this.plannedAt[1] = c[1]; this.plannedAt[2] = c[2];
     // Interiors follow a camera cell (INTERIOR_CELL wide, a storey high): only placements near the camera load.
     const cell = [Math.round(c[0] / INTERIOR_CELL), Math.round(c[1] / INTERIOR_STOREY), Math.round(c[2] / INTERIOR_CELL)];
     const cellKey = cell.join('_');
@@ -750,6 +841,7 @@ export class World implements Drawable {
   /** [lod] A bundle leaving: drawn fading out for FADE_MS (`keep`: it stays the sector's, just not drawn after). */
   private fadeOut(s: SectorState, g: GpuBundle, keep: boolean): void {
     (s.outs ??= []).push({ g, start: performance.now(), keep });
+    this.outsSectors.add(s);
     this.extVersion++;
   }
 
@@ -817,7 +909,7 @@ export class World implements Drawable {
       for (const b of this.bgBakes) if (b.g) this.destroy(b.g);
       this.bgBakes.length = 0;
       for (const s of this.sectors) {
-        if (s.slod.shown) { this.destroy(s.slod.shown); s.slod.shown = undefined; }
+        if (s.slod.shown) { this.destroy(s.slod.shown); s.slod.shown = undefined; this.markClusterDirty(s); }
         if (s.slod.staged) { this.destroy(s.slod.staged); s.slod.staged = undefined; }
         if (s.ext.shown && on) this.bakeQueue.push({ s, g: s.ext.shown, tries: 0 });
       }
@@ -998,6 +1090,7 @@ export class World implements Drawable {
         if (L.shown && this.inMerged.has(L.shown)) this.shownVersion++;
         this.extVersion++;
         L.shown = undefined;
+        this.markClusterDirty(s);
       }
       return;
     }
@@ -1081,7 +1174,7 @@ export class World implements Drawable {
       const L = parts?.get(i);
       if (!want) {
         if (L) {
-          this.releaseInteriorPart(L);
+          this.releaseInteriorPart(s, L);
           parts!.delete(i);
           this.intPartStats.unloaded++;
         }
@@ -1120,17 +1213,17 @@ export class World implements Drawable {
     }
   }
 
-  private releaseInteriorPart(L: LayerState): void {
+  private releaseInteriorPart(s: SectorState, L: LayerState): void {
     if (L.pending) { this.exec.cancel(L.pending.key); L.pending = undefined; }
     if (L.staged) { this.destroy(L.staged); L.staged = undefined; }
-    if (L.shown) { this.destroy(L.shown); L.shown = undefined; }
+    if (L.shown) { this.destroy(L.shown); L.shown = undefined; this.markClusterDirty(s); }
   }
 
   private clearInteriorParts(s: SectorState): void {
     this.stagedIntSectors.delete(s);
     if (!s.intParts) return;
     for (const L of s.intParts.values()) {
-      this.releaseInteriorPart(L);
+      this.releaseInteriorPart(s, L);
       this.intPartStats.unloaded++;
     }
     s.intParts.clear();
@@ -1217,6 +1310,7 @@ export class World implements Drawable {
     L.shown = g; L.staged = undefined; g.stagedAt = undefined;
     this.cullScan = true;
     this.extVersion++;
+    this.markClusterDirty(s);
     if (this.inReach(g)) this.shownVersion++;
     if (this.far && layer === 'ext') this.bakeQueue.push({ s, g, tries: 0 });
     const req = g.requestedAt;
@@ -1384,7 +1478,95 @@ export class World implements Drawable {
 
   /** Opaque and alpha-tested geometry; collects blended batches for drawTransparent. */
   /** docs/PERF.md frame round 11: draw's per-frame lists, reused. */
+  private markClusterDirty(s: SectorState): void {
+    if (s.drawCluster) this.dirtyClusters.add(s.drawCluster);
+  }
+
+  /** docs/PERF.md frame round 17: incrementally update only dirty 2x2 clusters (O(1) per changed sector). */
+  private ensureDrawClusters(): void {
+    if (this.dirtyClusters.size === 0) return;
+    for (const cl of this.dirtyClusters) {
+      this.clusterCullStats.rebuilds++;
+      cl.sceneSectors.length = 0;
+      cl.sceneBundles.length = 0;
+      cl.extBundles.length = 0;
+      cl.hasFadeIn = false;
+      let sMin0 = Infinity, sMin1 = Infinity, sMin2 = Infinity;
+      let sMax0 = -Infinity, sMax1 = -Infinity, sMax2 = -Infinity;
+      let eMin0 = Infinity, eMin1 = Infinity, eMin2 = Infinity;
+      let eMax0 = -Infinity, eMax1 = -Infinity, eMax2 = -Infinity;
+      const secs = cl.sectors;
+      for (let si = 0; si < secs.length; si++) {
+        const s = secs[si];
+        let hasScene = false;
+        const ext = s.ext.shown;
+        const vis = ext ?? s.slod.shown;
+        if (vis && vis.batches.length > 0) {
+          hasScene = true;
+          cl.sceneBundles.push(vis);
+          const mn = vis.min, mx = vis.max;
+          if (mn[0] < sMin0) sMin0 = mn[0]; if (mn[1] < sMin1) sMin1 = mn[1]; if (mn[2] < sMin2) sMin2 = mn[2];
+          if (mx[0] > sMax0) sMax0 = mx[0]; if (mx[1] > sMax1) sMax1 = mx[1]; if (mx[2] > sMax2) sMax2 = mx[2];
+          if (vis.fadeIn !== undefined) cl.hasFadeIn = true;
+        }
+        const intB = s.int.shown;
+        if (intB && intB.batches.length > 0) {
+          hasScene = true;
+          cl.sceneBundles.push(intB);
+          const mn = intB.min, mx = intB.max;
+          if (mn[0] < sMin0) sMin0 = mn[0]; if (mn[1] < sMin1) sMin1 = mn[1]; if (mn[2] < sMin2) sMin2 = mn[2];
+          if (mx[0] > sMax0) sMax0 = mx[0]; if (mx[1] > sMax1) sMax1 = mx[1]; if (mx[2] > sMax2) sMax2 = mx[2];
+        }
+        if (s.intParts?.size) {
+          for (const L of s.intParts.values()) {
+            const g = L.shown;
+            if (g && g.batches.length > 0) {
+              hasScene = true;
+              cl.sceneBundles.push(g);
+              const mn = g.min, mx = g.max;
+              if (mn[0] < sMin0) sMin0 = mn[0]; if (mn[1] < sMin1) sMin1 = mn[1]; if (mn[2] < sMin2) sMin2 = mn[2];
+              if (mx[0] > sMax0) sMax0 = mx[0]; if (mx[1] > sMax1) sMax1 = mx[1]; if (mx[2] > sMax2) sMax2 = mx[2];
+            }
+          }
+        }
+        if (hasScene) cl.sceneSectors.push(s);
+        if (ext && ext.batches.length > 0) {
+          cl.extBundles.push(ext);
+          const mn = ext.min, mx = ext.max;
+          if (mn[0] < eMin0) eMin0 = mn[0]; if (mn[1] < eMin1) eMin1 = mn[1]; if (mn[2] < eMin2) eMin2 = mn[2];
+          if (mx[0] > eMax0) eMax0 = mx[0]; if (mx[1] > eMax1) eMax1 = mx[1]; if (mx[2] > eMax2) eMax2 = mx[2];
+        }
+      }
+      if (cl.sceneBundles.length > 0) {
+        cl.sceneMin[0] = sMin0; cl.sceneMin[1] = sMin1; cl.sceneMin[2] = sMin2;
+        cl.sceneMax[0] = sMax0; cl.sceneMax[1] = sMax1; cl.sceneMax[2] = sMax2;
+        if (cl.activeSceneIdx < 0) {
+          cl.activeSceneIdx = this.activeClusters.length;
+          this.activeClusters.push(cl);
+        }
+      } else if (cl.activeSceneIdx >= 0) {
+        const last = this.activeClusters.pop()!;
+        if (last !== cl) { this.activeClusters[cl.activeSceneIdx] = last; last.activeSceneIdx = cl.activeSceneIdx; }
+        cl.activeSceneIdx = -1;
+      }
+      if (cl.extBundles.length > 0) {
+        cl.extMin[0] = eMin0; cl.extMin[1] = eMin1; cl.extMin[2] = eMin2;
+        cl.extMax[0] = eMax0; cl.extMax[1] = eMax1; cl.extMax[2] = eMax2;
+        if (cl.activeExtIdx < 0) {
+          cl.activeExtIdx = this.activeExtClusters.length;
+          this.activeExtClusters.push(cl);
+        }
+      } else if (cl.activeExtIdx >= 0) {
+        const last = this.activeExtClusters.pop()!;
+        if (last !== cl) { this.activeExtClusters[cl.activeExtIdx] = last; last.activeExtIdx = cl.activeExtIdx; }
+        cl.activeExtIdx = -1;
+      }
+    }
+    this.dirtyClusters.clear();
+  }
+
   private drawScratch: GpuBundle[] = [];
+  private insideScratch: GpuBundle[] = [];
   private recordedScratch: GPURenderBundle[] = [];
   private visibleScratch: GpuBundle[] = [];
   private fadingScratch: { g: GpuBundle; t: number; incoming: boolean }[] = [];
@@ -1458,33 +1640,100 @@ export class World implements Drawable {
       if (m.building) this.drawReuse.mergeDiscarded++;
       m.merged = null; m.building = null; m.since = now; m.decalDraws = 0; m.decalTris = 0;
       let outs = false;
-      for (const s of this.sectors) {
-        // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
-        if (s.outs?.length) {
-          s.outs = s.outs.filter((o) => {
-            const t = (now - o.start) / FADE_MS;
-            if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
-            if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
-            return true;
-          });
-          if (s.outs.length) outs = true;
-        }
-        if (s.d > maxD && !this.horizon) continue;
-        const ext = s.ext.shown;
-        const vis = ext ?? s.slod.shown;
-        if (vis) {
-          const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
-          if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
-          else list.push(vis);
-        }
-        if (s.int.shown) list.push(s.int.shown);
-        if (s.intParts?.size) {
-          for (const L of s.intParts.values()) if (L.shown) list.push(L.shown);
-        }
-      }
       dc.direct = false;
       this.visibleScratch.length = 0;
-      this.drawList(f, list, decals, baseKey, cullKey, this.visibleScratch);
+      if (this.clusterCull) {
+        // Tick active outgoing cross-fades (tracked in outsSectors so idle frames never scan all 1,500 sectors)
+        if (this.outsSectors.size) {
+          for (const s of this.outsSectors) {
+            if (!s.outs?.length) { this.outsSectors.delete(s); continue; }
+            s.outs = s.outs.filter((o) => {
+              const t = (now - o.start) / FADE_MS;
+              if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
+              if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
+              return true;
+            });
+            if (s.outs.length) outs = true;
+            else this.outsSectors.delete(s);
+          }
+        }
+        this.ensureDrawClusters();
+        const active = this.activeClusters;
+        const cs = this.clusterCullStats;
+        const hzOn = this.horizon;
+        const lp = this.plannedAt;
+        const hasPlan = this.planStats.plans > 0;
+        const insideList = this.insideScratch;
+        insideList.length = 0;
+        for (let ci = 0; ci < active.length; ci++) {
+          const cl = active[ci];
+          if (!hzOn && hasPlan && boxDistanceXZ(lp, cl.infoMin, cl.infoMax) > maxD) { cs.sceneCulled++; continue; }
+          const cls = aabbClassify(f.planes, cl.sceneMin, cl.sceneMax);
+          if (cls === 0) { cs.sceneCulled++; continue; }
+          const allIn = cls === 2;
+          if (allIn) cs.sceneInside++; else cs.sceneIntersect++;
+          if (!cl.hasFadeIn && (hzOn || (hasPlan && maxBoxDistanceXZ(lp, cl.infoMin, cl.infoMax) <= maxD))) {
+            this.drawList(f, cl.sceneBundles, decals, baseKey, cullKey, this.visibleScratch, allIn);
+          } else {
+            const target = allIn ? insideList : list;
+            let stillFading = false;
+            const secs = cl.sceneSectors;
+            for (let si = 0; si < secs.length; si++) {
+              const s = secs[si];
+              if (s.d > maxD && !hzOn) continue;
+              const vis = s.ext.shown ?? s.slod.shown;
+              if (vis && vis.batches.length > 0) {
+                if (vis.fadeIn !== undefined) {
+                  const t = (now - vis.fadeIn) / FADE_MS;
+                  if (t < 1) {
+                    stillFading = true;
+                    if (allIn || aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
+                  } else {
+                    vis.fadeIn = undefined;
+                    target.push(vis);
+                  }
+                } else {
+                  target.push(vis);
+                }
+              }
+              if (s.int.shown && s.int.shown.batches.length > 0) target.push(s.int.shown);
+              if (s.intParts?.size) {
+                for (const L of s.intParts.values()) if (L.shown && L.shown.batches.length > 0) target.push(L.shown);
+              }
+            }
+            if (!stillFading) cl.hasFadeIn = false;
+          }
+        }
+        if (list.length) this.drawList(f, list, decals, baseKey, cullKey, this.visibleScratch, false);
+        if (insideList.length) this.drawList(f, insideList, decals, baseKey, cullKey, this.visibleScratch, true);
+      } else {
+        for (const s of this.sectors) {
+          // [lod] cross-fades: bundles leaving draw fading out until FADE_MS; then they go (or stay, unseen, if kept)
+          if (s.outs?.length) {
+            s.outs = s.outs.filter((o) => {
+              const t = (now - o.start) / FADE_MS;
+              if (t >= 1 || !o.g.batches.length) { if (!o.keep) this.destroy(o.g); return false; }
+              if (aabbVisible(f.planes, o.g.min, o.g.max)) fading.push({ g: o.g, t, incoming: false });
+              return true;
+            });
+            if (s.outs.length) outs = true;
+            else this.outsSectors.delete(s);
+          }
+          if (s.d > maxD && !this.horizon) continue;
+          const ext = s.ext.shown;
+          const vis = ext ?? s.slod.shown;
+          if (vis) {
+            const t = vis.fadeIn !== undefined ? (now - vis.fadeIn) / FADE_MS : 1;
+            if (t < 1 && aabbVisible(f.planes, vis.min, vis.max)) fading.push({ g: vis, t, incoming: true });
+            else list.push(vis);
+          }
+          if (s.int.shown) list.push(s.int.shown);
+          if (s.intParts?.size) {
+            for (const L of s.intParts.values()) if (L.shown) list.push(L.shown);
+          }
+        }
+        this.drawList(f, list, decals, baseKey, cullKey, this.visibleScratch);
+      }
       this.drawReuse.walked++;
       m.ok = !dc.direct && !outs && !fading.length;
       if (m.ok) {
@@ -1580,18 +1829,22 @@ export class World implements Drawable {
    * The bundles of `list` that are in view: replayed from their scene recordings (collected into recordedScratch), their
    * blended and decal batches collected, or drawn batch by batch while they can't be recorded (dc.direct).
    */
-  private drawList(f: FrameContext, list: GpuBundle[], decals: boolean, baseKey: string, cullKey: string, visible?: GpuBundle[]): void {
+  private drawList(f: FrameContext, list: GpuBundle[], decals: boolean, baseKey: string, cullKey: string, visible?: GpuBundle[], skipCull = false): void {
     const pass = f.pass, eye = f.eye, recorded = this.recordedScratch, dc = this.dc;
     let curPipe: GPURenderPipeline | undefined;
-    for (const g of list) {
-      if (!g.batches.length || !aabbVisible(f.planes, g.min, g.max)) continue;
-      const many = g.batches.length > 4;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i];
+      if (!g.batches.length) continue;
+      if (!skipCull && !aabbVisible(f.planes, g.min, g.max)) continue;
+      const many = !skipCull && g.batches.length > 4;
       const rb = this.useBundles && !g.compiling ? this.sceneBundle(g, f, this.culling && g.slot0 !== undefined ? cullKey : baseKey) : null;
       if (rb) {
         // docs/PERF.md: the opaque batches replay from the bundle; only the blended and decal ones are walked
         recorded.push(rb.bundle); dc.draws += rb.draws; dc.tris += rb.tris;
         if (visible && rb.draws > 0) visible.push(g);
-        for (const b of g.special!) {
+        const spec = g.special!;
+        for (let k = 0; k < spec.length; k++) {
+          const b = spec[k];
           if (many && !aabbVisible(f.planes, b.min, b.max)) continue;
           if (b.desc.decal) { if (decals) this.decalList.push({ b, g }); continue; }
           this.blendedList.push({ b, g, d: dist2(eye, b.centre) });
@@ -1703,10 +1956,6 @@ export class World implements Drawable {
     const recorded = useMemo ? m.recorded : this.shadowRecordedScratch;
     recorded.length = 0;
     if (useMemo) m.visible.length = 0;
-    // docs/PERF.md frame round 5: the shown exteriors, listed once per change (not all ~1,500 sectors per cascade)
-    if (this.shownExt.version !== this.extVersion) {
-      this.shownExt = { version: this.extVersion, list: this.sectors.map((s) => s.ext.shown).filter((g): g is GpuBundle => !!g && g.batches.length > 0) };
-    }
     let padPlanes: Float32Array[] | null = null;
     if (useMemo) {
       padPlanes = this.shadowPadPlanes;
@@ -1715,31 +1964,56 @@ export class World implements Drawable {
         d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3] + SHADOW_CULL_PAD;
       }
     }
-    const list = this.shownExt.list, all = this.walkAll;
-    const n = all ? this.sectors.length : list.length;
+    const all = this.walkAll;
     let draws = 0, tris = 0, direct = false;
-    for (let i = 0; i < n; i++) {
-      const g = all ? this.sectors[i].ext.shown : list[i];
-      if (!g || !g.batches.length) continue;
-      if (padPlanes ? !aabbVisible(padPlanes, g.min, g.max) : !ctx.visible(g.min, g.max)) continue;
-      const sb = this.useBundles ? this.shadowBundle(g, ctx) : null;
-      if (sb) {
-        recorded.push(sb.bundle); draws += sb.draws; tris += sb.tris;
-        if (useMemo && sb.draws > 0) m.visible.push(g);
-        continue;
+    if (this.clusterCull && !all) {
+      this.ensureDrawClusters();
+      const planes = padPlanes ?? ctx.planes;
+      const extClusters = this.activeExtClusters;
+      const cs = this.clusterCullStats;
+      const useB = this.useBundles;
+      for (let ci = 0; ci < extClusters.length; ci++) {
+        const cl = extClusters[ci];
+        const cls = aabbClassify(planes, cl.extMin, cl.extMax);
+        if (cls === 0) { cs.shadowCulled++; continue; }
+        const allIn = cls === 2;
+        if (allIn) cs.shadowInside++; else cs.shadowIntersect++;
+        const bundles = cl.extBundles;
+        for (let bi = 0; bi < bundles.length; bi++) {
+          const g = bundles[bi];
+          if (!allIn && !aabbVisible(planes, g.min, g.max)) continue;
+          const sb = useB ? this.shadowBundle(g, ctx) : null;
+          if (sb) {
+            recorded.push(sb.bundle); draws += sb.draws; tris += sb.tris;
+            if (useMemo && sb.draws > 0) m.visible.push(g);
+            continue;
+          }
+          direct = true;
+          const r = this.drawShadowDirect(pass, g, ctx, allIn, cur);
+          cur = r.cur; draws += r.draws; tris += r.tris;
+        }
       }
-      direct = true;
-      const many = g.batches.length > 4;
-      let boundV = -1;
-      for (const b of g.batches) {
-        if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
-        if (many && !ctx.visible(b.min, b.max)) continue;
-        const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc); // docs/PERF.md: one lookup per batch, not per draw
-        if (p !== cur) { pass.setPipeline(p); cur = p; }
-        if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
-        pass.setBindGroup(1, this.shadowMatBound(b));
-        pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
-        draws++; tris += b.indexCount / 3;
+    } else {
+      // docs/PERF.md frame round 5: the shown exteriors, listed once per change (not all ~1,500 sectors per cascade)
+      if (this.shownExt.version !== this.extVersion) {
+        this.shownExt = { version: this.extVersion, list: this.sectors.map((s) => s.ext.shown).filter((g): g is GpuBundle => !!g && g.batches.length > 0) };
+      }
+      const list = this.shownExt.list;
+      const n = all ? this.sectors.length : list.length;
+      const useB = this.useBundles;
+      for (let i = 0; i < n; i++) {
+        const g = all ? this.sectors[i].ext.shown : list[i];
+        if (!g || !g.batches.length) continue;
+        if (padPlanes ? !aabbVisible(padPlanes, g.min, g.max) : !ctx.visible(g.min, g.max)) continue;
+        const sb = useB ? this.shadowBundle(g, ctx) : null;
+        if (sb) {
+          recorded.push(sb.bundle); draws += sb.draws; tris += sb.tris;
+          if (useMemo && sb.draws > 0) m.visible.push(g);
+          continue;
+        }
+        direct = true;
+        const r = this.drawShadowDirect(pass, g, ctx, false, cur);
+        cur = r.cur; draws += r.draws; tris += r.tris;
       }
     }
     ctx.stats.drawCalls += draws; ctx.stats.triangles += tris;
@@ -1749,6 +2023,28 @@ export class World implements Drawable {
       m.epoch = t.epoch; m.texVer = t.version; m.draws = draws; m.tris = tris;
     }
     if (recorded.length) pass.executeBundles(recorded);
+  }
+
+  private drawShadowDirect(
+    pass: GPURenderPassEncoder,
+    g: GpuBundle,
+    ctx: ShadowContext,
+    allIn: boolean,
+    cur: GPURenderPipeline | undefined,
+  ): { cur: GPURenderPipeline | undefined; draws: number; tris: number } {
+    const many = !allIn && g.batches.length > 4;
+    let boundV = -1, draws = 0, tris = 0;
+    for (const b of g.batches) {
+      if (b.blended || b.desc.flat || !b.desc.depthWrite) continue;
+      if (many && !ctx.visible(b.min, b.max)) continue;
+      const p = b.caster ??= this.r.casterPipeline(b.layout, b.desc); // docs/PERF.md: one lookup per batch, not per draw
+      if (p !== cur) { pass.setPipeline(p); cur = p; }
+      if (boundV !== b.layout) { this.bindBuffers(pass, g, b.layout); boundV = b.layout; }
+      pass.setBindGroup(1, this.shadowMatBound(b));
+      pass.drawIndexed(b.indexCount, 1, b.firstIndex, b.baseVertex);
+      draws++; tris += b.indexCount / 3;
+    }
+    return { cur, draws, tris };
   }
 
   /**
@@ -1971,6 +2267,7 @@ export class World implements Drawable {
       intParts: { resident: intPartsRes, ...this.intPartStats },
       drawReuse: { ...this.drawReuse, mergeMs: +this.drawReuse.mergeMs.toFixed(1), mergeMaxMs: +this.drawReuse.mergeMaxMs.toFixed(1) },
       shadowReuse: { ...this.shadowReuse, mergeMs: +this.shadowReuse.mergeMs.toFixed(1), mergeMaxMs: +this.shadowReuse.mergeMaxMs.toFixed(1) },
+      clusterCull: { activeScene: this.activeClusters.length, activeShadow: this.activeExtClusters.length, ...this.clusterCullStats },
       latency: { p50: pct(0.5), p95: pct(0.95), max: lat.length ? Math.round(lat[lat.length - 1]) : 0, n: lat.length },
       uploadMsLastFrame: +this.lastUploadMs.toFixed(2), updateMs: +this.lastUpdateMs.toFixed(2),
       nearMissing: this.nearMissing(),
@@ -2008,6 +2305,10 @@ export class World implements Drawable {
     for (const o of this.otherFar) o.far.dispose();
     this.otherFar = [];
     for (const s of this.sectors) for (const o of s.outs ?? []) if (!o.keep) this.destroy(o.g);
+    this.outsSectors.clear();
+    this.dirtyClusters.clear();
+    this.activeClusters.length = 0;
+    this.activeExtClusters.length = 0;
     this.culler?.dispose(); this.culler = null;
     this.memo.ok = false; this.memo.merged = null; this.memo.building = null; this.memo.recorded.length = 0; this.memo.visible.length = 0;
     for (const sm of this.shadowMemo) { sm.ok = false; sm.merged = null; sm.building = null; sm.recorded.length = 0; sm.visible.length = 0; }
