@@ -684,6 +684,13 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   toolbar.onClick('Button_ToolBar_Next', () => step(1));
   toolbar.onClick('Button_ToolBar_Previous_alt', () => step(-1));
   toolbar.onClick('Button_ToolBar_Next_alt', () => step(1));
+  // ToolBar.uia tactic slots: Button_Force_Combat (0x62103680) and Button_Free_Fire (0x62103570).
+  toolbar.onClick('Button_Force_Combat', () => game.forceCombatAct?.());
+  toolbar.onClick('Button_Free_Fire', () => game.freeFireAct?.());
+  const fcBtn = toolbar.node('Button_Force_Combat');
+  if (fcBtn && !fcBtn.el.title) fcBtn.el.title = 'Close Combat (G)';
+  const ffBtn = toolbar.node('Button_Free_Fire');
+  if (ffBtn && !ffBtn.el.title) ffBtn.el.title = 'Free Fire (R)';
   const casting = mount('casting', ['Casting_BG'], false);
   function renderRow(row: 0 | 1, loaded: [number, { id: number; level: number }][]) {
     const sfx = row ? '_alt' : '';
@@ -1675,6 +1682,7 @@ const HUD_UIA_CSS = `
 .uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
 .uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
+.uia-panel-body:has(> .mxo-cp.cbar) { overflow: visible; }
 .uia-artbtn .uia-text { position: absolute; justify-content: center; align-items: center; }
 .uia-w.uia-tip { pointer-events: auto; }
 .uia-notext > .uia-text { display: none; }

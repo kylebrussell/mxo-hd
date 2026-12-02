@@ -12,6 +12,7 @@ import type { EntityId, HudEvent, Vec3 } from '../combat/types';
 import { RoundResult, Tactic } from '../net/combat';
 import { h } from './dom';
 import { healAmount, readabilityPrefs, showCombatText, type CombatTextKind } from './readability-prefs';
+import { COMBAT_ACTIONS_RECT } from './uia/combat-panels';
 
 export const COMBAT_CSS = `
 .mxo-combat { position: fixed; inset: 0; pointer-events: none; z-index: 11; }
@@ -26,8 +27,9 @@ export const COMBAT_CSS = `
 .mxo-cp .hit { color: #ff9a7a; } .mxo-cp .got { color: #ff5a5a; } .mxo-cp .miss { color: #8a9a8a; }
 .mxo-cp .round { color: #e0e090; } .mxo-cp .buffl { color: #8fd0ff; } .mxo-cp .sys { color: #b0c0b0; }
 .mxo-combat > .cbar { left: 50%; bottom: 92px; transform: translateX(-50%); }
-.mxo-cp.cbar { display: flex; gap: 4px; padding: 4px 6px; align-items: center; }
-.mxo-cp button { font: inherit; color: #d8f5da; background: #0c2414; border: 1px solid #3a7a48; border-radius: 3px; padding: 2px 7px; cursor: pointer; }
+.mxo-cp.cbar { display: flex; gap: 4px; padding: 3px 6px; align-items: center; justify-content: center; flex-wrap: nowrap; white-space: nowrap; }
+.mxo-cp.cbar.in-uia :is([data-act="engage"], [data-act="fire"]) { display: none; }
+.mxo-cp button { font: inherit; color: #d8f5da; background: #0c2414; border: 1px solid #3a7a48; border-radius: 3px; padding: 2px 7px; cursor: pointer; white-space: nowrap; }
 .mxo-cp button:hover { background: #164226; } .mxo-cp button.on { background: #2a6a3a; border-color: #8fe39b; }
 .mxo-combat > .cround { left: 50%; top: 96px; transform: translateX(-50%); }
 .mxo-cp.cround { padding: 3px 10px; text-align: center; min-width: 260px; }
@@ -64,6 +66,8 @@ export interface CombatHudOptions {
   actions?: {
     engage?(): void; tactic?(t: Tactic): void; withdraw?(): void; fire?(): void; standDown?(): void;
   };
+  /** Optional sink for combat log lines (e.g. Chat_Window_Main's System pane on the stock `.uia` HUD). */
+  onLog?(text: string, cls: string): void;
 }
 
 interface Floater { el: HTMLElement; entity: EntityId; at: number; kind: CombatTextKind }
@@ -204,15 +208,15 @@ export class CombatHud {
     this.buffsEl = h('div', { class: 'mxo-cp buffs' });
     const a = o.actions ?? {};
     const bar = this.barEl = h('div', { class: 'mxo-cp cbar' },
-      h('button', { title: 'Close combat with the target (G, 40)', onclick: () => a.engage?.() }, 'Engage'),
+      h('button', { 'data-act': 'engage', title: 'Close combat with the target (G, 40)', onclick: () => a.engage?.() }, 'Engage'),
       ...([Tactic.Speed, Tactic.Power, Tactic.Grab, Tactic.Block] as Tactic[]).map((t) => {
-        const b = h('button', { title: `${TACTIC_NAMES[t]} tactic (T cycles, 42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
+        const b = h('button', { 'data-act': TACTIC_NAMES[t].toLowerCase(), title: `${TACTIC_NAMES[t]} tactic (T cycles, 42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
         this.tacticButtons.set(t, b);
         return b;
       }),
-      h('button', { title: 'Withdraw (Q, 44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
-      h('button', { title: 'Free fire at the target (R, 3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
-      h('button', { title: 'Stand down (X, 3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
+      h('button', { 'data-act': 'withdraw', title: 'Withdraw (Q, 44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
+      h('button', { 'data-act': 'fire', title: 'Free fire at the target (R, 3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
+      h('button', { 'data-act': 'stand-down', title: 'Stand down (X, 3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
     this.root.append(this.logEl, this.roundEl, this.buffsEl, bar);
   }
 
@@ -225,7 +229,7 @@ export class CombatHud {
       { id: 'combat-log', el: this.logEl, rect: { x: 4, y: 330, w: 250, h: 110 }, title: 'Combat' },
       { id: 'combat-round', el: this.roundEl, rect: { x: 260, y: 70, w: 280, h: 22 } },
       { id: 'combat-buffs', el: this.buffsEl, rect: { x: 210, y: 46, w: 190, h: 28 } },
-      { id: 'combat-actions', el: this.barEl, rect: { x: 230, y: 505, w: 340, h: 26 } },
+      { id: 'combat-actions', el: this.barEl, rect: { ...COMBAT_ACTIONS_RECT } },
     ];
   }
 
@@ -243,6 +247,7 @@ export class CombatHud {
       el.style.fontSize = skin ? skin.font.small + 'px' : '';
     }
     this.logEl.classList.toggle('framed', !!skin);
+    this.barEl.classList.toggle('in-uia', !!skin);
     this.logEl.querySelector('h3')!.style.display = skin ? 'none' : '';
   }
   private colors: Record<string, string> | null = null;
@@ -260,6 +265,7 @@ export class CombatHud {
     this.lines.scrollTop = this.lines.scrollHeight;
     this.shown.log.push(text);
     if (this.shown.log.length > 500) this.shown.log.shift();
+    this.o.onLog?.(text, cls);
   }
 
   setTactic(t: Tactic | null) {

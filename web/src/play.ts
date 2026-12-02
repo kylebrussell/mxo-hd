@@ -535,6 +535,7 @@ function remountHud() {
   gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return gfx?.settings; }, chain: () => (backend instanceof WorkerBackend ? backend.chain as never : renderer?.host?.chain),
     opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; },
     conditions: (view) => attrUint(world.entities.get(view)?.attrs.ConditionStateFlags), freeFireSlot: () => combat?.freeFireSlot, forceCombat: () => combat?.forceCombat,
+    forceCombatAct: () => { combat?.act.engage(); }, freeFireAct: () => { combat?.act.fire(); },
     openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); } }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
