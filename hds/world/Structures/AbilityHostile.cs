@@ -445,6 +445,9 @@ namespace hds
                         CombatSight.Clear(caster, x, y, z, mob.getXPos(), mob.getYPos(), mob.getZPos()))
                         found.Add((mob, view.ViewID));
                 }
+            // Area effects skip other players' mission hostiles, which are not the caster's opponents (MissionOpponents).
+            // Checked outside the mob list lock: the check reads the client list.
+            found.RemoveAll(hit => !MissionOpponents.Allows(caster, hit.Item1));
             return found;
         }
 

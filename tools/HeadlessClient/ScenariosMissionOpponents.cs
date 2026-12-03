@@ -1,3 +1,5 @@
+using MxoHd.PacketResearch;
+using hds;
 namespace HeadlessClient;
 
 public static partial class Scenarios
@@ -9,7 +11,9 @@ public static partial class Scenarios
     {
         const string Guard = "Keyed Guard";
         var holderSeed=new CharacterSeed("KeyHolder"){Level=50,Organization=3,X=23828,Y=495,Z=10984};
-        var players=await context.AddPlayersInWorldAsync(holderSeed,holderSeed with {Handle="KeyOutsider",Z=14234});
+        var players=await context.AddPlayersInWorldAsync(holderSeed,holderSeed with {Handle="KeyOutsider",Z=14234,
+            Experience=(int)PlayerProgression.ExperienceForLevel(50),Health=5000,MaxHealth=5000,InnerStrength=2000,MaxInnerStrength=2000,
+            OwnedLoadedAbilities=new ushort[]{2,17,158,330,493,1006}.Select(id=>(id,(ushort)50)).ToArray()});
         var holder=players[0];var outsider=players[1];
         int logStart=context.Server.DebugLog().Length;
         holder.SendRpc("80 94 05 00 03");await holder.WaitForTextAsync("Mission Outsider Fixture");await holder.WaitForRpcAsync("80 97 05 00");
@@ -28,6 +32,13 @@ public static partial class Scenarios
         outsider.SendRpc($"40 {Le(seen.ViewId)} {Le((ushort)seen.SpawnId)} 00 00 00 00 00 00 00");
         await outsider.WaitForRpcAsync($"4d 18 00 00 00 {Le(seen.ViewId)} {Le((ushort)seen.SpawnId)}");
         Check.That(!context.Server.DebugLog()[logStart..].Contains("Round 1",StringComparison.Ordinal),"No interlock starts for the passer-by");
+
+        // An attack ability is refused the same way, and lands nothing.
+        outsider.SendRpc(new AbilityUseRecord(330,DuelPackets.Handle(seen.ViewId,seen.SpawnId),0,0,0,0,0x6b,0x6b,0,0).Encode());
+        await outsider.WaitForRpcAsync($"4d 18 00 00 00 {Le(seen.ViewId)} {Le((ushort)seen.SpawnId)}",TimeSpan.FromSeconds(15));
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Check.That(!context.Server.DebugLog()[logStart..].Contains($"[ABILITY] 330 lands on view {seen.ViewId} ",StringComparison.Ordinal),
+            "The passer-by's attack ability does not land on another player's mission hostile");
 
         var mine=await holder.WaitForViewNamedAsync(Guard);
         Check.That(mine.Attributes.TryGetValue("MissionKey",out var own)&&own.SequenceEqual(key),"Holder and passer-by see the same key");

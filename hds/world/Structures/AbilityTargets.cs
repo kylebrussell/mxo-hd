@@ -83,6 +83,16 @@ namespace hds
             // is invalid before the contest and cannot supply the centre of that area.
             if (!primaryView.viewCreated || primaryView.viewNeedsToBeDeleted || primary.getIsDead() || primary.isFriendly)
                 return false;
+            // Another player's mission hostile is not this caster's opponent (MissionOpponents): refused as PvpCombat
+            // refuses a non-opponent player, 4d reason 24, before any effect lands.
+            if (!MissionOpponents.Allows(client, primary))
+            {
+                Output.WriteDebugLog($"[ABILITY] {ability.getAbilityID()} refused: {primary.getName()} belongs to another player's mission");
+                client.messageQueue.addRpcMessage(PvpCombat.BuildCombatRefused(PvpCombat.RefusedNotOpponent, false,
+                    (UInt32)(targetViewId | (primaryView.spawnId << 16))));
+                client.FlushQueue();
+                return true;
+            }
             if (!CombatSight.Between(client, primary))
             {
                 Output.WriteDebugLog($"[ABILITY] Sight blocked ability {ability.getAbilityID()} on view {targetViewId}");
