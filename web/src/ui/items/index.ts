@@ -15,6 +15,8 @@ import { buildAbilities } from './abilities';
 import { buildLevelUp } from './levelup';
 import { buildLoot } from './loot';
 import { buildStorage } from './storage';
+import { buildInfoPanel, INFO_PANEL_LAYOUT, type InfoPanelWindow } from './info-panel';
+import type { PopupMenuEntry } from './split-window';
 import { h } from '../dom';
 import { CHOOSE_AMOUNT_LAYOUT, ITEM_MENU_LAYOUT } from './split';
 
@@ -24,8 +26,8 @@ export const ITEM_LAYOUTS: ModuleLayout[] = [
   { key: 'levelup', rid: 0xb2001642, file: 'LevelUp', root: 'LevelUp_MainFrame' },
   { key: 'levelupItem', rid: 0x020000bf, file: 'LevelUpAbilityListItem', root: 'BG' },
   { key: 'storage', rid: 0x280006aa, file: 'LoadingArea_CentralStorage_Items', root: 'Tan' },
-  // The bag's split (./split.ts): the right-click menu and "Choose Amount".
-  { ...ITEM_MENU_LAYOUT }, { ...CHOOSE_AMOUNT_LAYOUT },
+  // The bag's split (./split.ts): the right-click menu and "Choose Amount", plus stock Details (InfoPanel.uia).
+  { ...ITEM_MENU_LAYOUT }, { ...CHOOSE_AMOUNT_LAYOUT }, { ...INFO_PANEL_LAYOUT },
 ];
 
 export interface ItemsWindows {
@@ -35,6 +37,10 @@ export interface ItemsWindows {
   levelup?: ReturnType<typeof buildLevelUp>;
   loot?: ReturnType<typeof buildLoot>;
   storage?: ReturnType<typeof buildStorage>;
+  infoPanel?: InfoPanelWindow;
+  /** Opens the shared stock PopupMenu.uia (itemMenu) with custom entries (used by Inventory, Abilities, Loot, Vendor). */
+  openItemMenu?: (entries: PopupMenuEntry[], at?: { x: number; y: number }) => boolean;
+  closeItemMenu?: () => void;
   toasts: { at: number; text: string }[];
   /** Opens or closes one of the HUD's windows by name (the lane A ones too: storage, upgrade, loot). */
   toggle(name: string, open?: boolean): void;
@@ -59,10 +65,14 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   const rerender = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; render(); }, 16); } };
   const cx = createItemsContext(host.core, rerender);
   const w: ItemsWindows = { cx, toasts: [], toggle: (n, open) => host.toggle(n, open) };
-  w.inventory = buildInventory(host, cx);
+  w.infoPanel = buildInfoPanel(host, cx);
+  w.inventory = buildInventory(host, cx, w.infoPanel);
+  const openMenu = (entries: PopupMenuEntry[], at?: { x: number; y: number }) => w.inventory?.split.openEntries(entries, at) ?? false;
+  w.openItemMenu = openMenu;
+  w.closeItemMenu = () => w.inventory?.split.closeMenu();
   w.levelup = buildLevelUp(host, cx);
-  w.abilities = buildAbilities(host, cx, (id) => w.levelup?.open(id));
-  w.loot = buildLoot(host, cx);
+  w.abilities = buildAbilities(host, cx, (id) => w.levelup?.open(id), w.infoPanel, openMenu);
+  w.loot = buildLoot(host, cx, w.infoPanel, openMenu);
   w.storage = buildStorage(host, cx);
   // The inventory's way to central storage (the Loading Area's Equipment page in retail).
   const invBase = w.inventory?.view.node('Inventory_Info_BG');
@@ -101,7 +111,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     }
     // The advice (81 8c) goes to the stock PDA message box (src/ui/parity/pda-box.ts), as client.dll shows it, not a toast.
     seenAdvice = m.advice.length;
-    w.inventory?.render(); w.abilities?.render(); w.levelup?.render(); w.loot?.render(); w.storage?.render();
+    w.inventory?.render(); w.abilities?.render(); w.levelup?.render(); w.loot?.render(); w.storage?.render(); w.infoPanel?.render();
   }
   currentItems = w;
   (window as any).mxoItems = w;
@@ -112,6 +122,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   if (w.levelup) windows.upgrade = w.levelup.win;
   if (w.loot) windows.loot = w.loot.win;
   if (w.storage) windows.storage = w.storage.win;
+  if (w.infoPanel) windows.infoPanel = w.infoPanel.win;
   return {
     windows,
     render,
@@ -119,7 +130,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       if (toastUntil && performance.now() > toastUntil) { toast.style.opacity = '0'; toastUntil = 0; }
       if (cx.notice && cx.notice.until < performance.now()) { cx.notice = null; w.inventory?.render(); }
     },
-    close() { cx.dispose(); w.inventory?.split.dispose(); toast.remove(); if (currentItems === w) currentItems = undefined; },
+    close() { cx.dispose(); w.inventory?.split.dispose(); w.infoPanel?.dispose(); toast.remove(); if (currentItems === w) currentItems = undefined; },
   };
 }
 

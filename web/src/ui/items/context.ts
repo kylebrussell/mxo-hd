@@ -39,6 +39,10 @@ export interface ItemsContext {
   fields(id: number): Promise<Record<string, number>>;
   /** Fields already loaded (synchronous), or undefined while they load (a re-render follows). */
   fieldsNow(id: number): Record<string, number> | undefined;
+  /** GOB fields of an item/tool GOID (BaseDamage, Range, NonTradeable, ActivatedAbility …). */
+  itemFields(goid: number): Promise<Record<string, number>>;
+  /** Item fields already loaded (synchronous), or undefined while they load. */
+  itemFieldsNow(goid: number): Record<string, number> | undefined;
   /** A short-lived notice for the windows (the server's refusal, "click again to recycle" …). */
   notice: { text: string; until: number } | null;
   log: { at: number; text: string; rpc: string }[];
@@ -58,10 +62,16 @@ export function createItemsContext(core: HudCore, rerender: () => void): ItemsCo
     if (log.length > 200) log.shift();
   };
   const ready = new Map<number, Record<string, number>>();
+  const readyItem = new Map<number, Record<string, number>>();
   const fields = async (id: number) => {
     // the page's one GOB field reader (GameData.abilityFields; the buff bar reads it too)
     const f = await core.data.abilityFields(id);
     if (!ready.has(id)) { ready.set(id, f); rerender(); }
+    return f;
+  };
+  const itemFields = async (goid: number) => {
+    const f = await core.data.itemFields(goid);
+    if (!readyItem.has(goid)) { readyItem.set(goid, f); rerender(); }
     return f;
   };
   const send: ItemsSend = {
@@ -89,7 +99,9 @@ export function createItemsContext(core: HudCore, rerender: () => void): ItemsCo
     unloadBatch: (e) => rpc(abilityLoadRecord(e.map((x) => ({ ...x, level: 0 })), true), `unload ${e.map((x) => `${x.id}@${x.slot}`).join(' + ')}`),
   };
   return {
-    core, model, send, fields, fieldsNow: (id) => { const f = ready.get(id); if (!f) void fields(id); return f; },
+    core, model, send,
+    fields, fieldsNow: (id) => { const f = ready.get(id); if (!f) void fields(id); return f; },
+    itemFields, itemFieldsNow: (goid) => { const f = readyItem.get(goid); if (!f) void itemFields(goid); return f; },
     notice: null, log,
     dispose() { offModel(); model.dispose(); },
   };
