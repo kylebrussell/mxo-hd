@@ -3434,3 +3434,42 @@ Mara, then the route; about 11.5 minutes in the world), cold profile each run, a
 - Tests: `tests/client-history.test.ts` covers `History` against `Array` semantics, wrap, unbounded mode, a push during
   iteration, the `ProxyClient` caps with the listener idiom, `waitFor(slice(mark))` across wraps, replay on a later
   build, and `&clientcap=0` / `&clientcaps`.
+### Frame round 26 (2026-12-03) — character record bytes no longer kept for the session (`&charbytes=0`)
+
+**Where it went.** A heap snapshot of the main thread after `?e2e=perf&stand=120` (CDP `HeapProfiler`, grouped by
+retainer path) showed 19.5 MiB of ArrayBuffer backing stores held by promise maps. 16.5 MiB of that is the dev
+`/install/` route's block cache (`HttpRangeFS`, up to 64 × 512 KiB per thread; a hosted install reads records, not
+blocks). The rest was `CharacterLibrary.bytes`: every `.moa`, `.mga`, skeleton, `.ana`, animation table and
+texture record any avatar, door or prop had read, kept as raw bytes for the whole session. Except for textures, each
+of those also has a parsed form with its own cache, so the raw bytes were a second copy, and they grew with every new
+NPC type, outfit and clip met. There are six such libraries (avatars, render-worker avatars, objects, props, creation
+data, the char viewer).
+
+**What changed** (`src/character/library.ts`): `RecordBytes` replaces the map.
+
+- Concurrent reads of a record still share one fetch.
+- Bytes that something still holds, such as a model's textures, are reused through a `WeakRef`, so there is never a
+  second copy. A `FinalizationRegistry` drops the entry once they are collected.
+- The most recent 4 MiB (`RECENT_BYTES`) stay strongly held for quick re-reads: the next model in a crowd, or a clip
+  bound to another rig.
+- `&charbytes=0` (`setCharacterBytesKept(true)`) keeps everything, as before.
+
+**Measured** (same build and server, `?e2e=perf&stand=120` with the route, cold profile, alternating `&charbytes=0` /
+default, 2 runs each; machine 84–91 % CPU):
+
+| run | main ArrayBuffers after GC | main V8 heap after GC |
+|---|---:|---:|
+| cb-off1 (`&charbytes=0`) | 108.97 MiB | 59.95 MiB |
+| cb-on1 | **101.07 MiB** | 60.07 MiB |
+| cb-off2 (`&charbytes=0`) | 109.00 MiB | 61.20 MiB |
+| cb-on2 | **101.10 MiB** | 59.72 MiB |
+
+- **−7.9 MiB of the main thread's ArrayBuffers (−7.3 %) after 4 minutes**, the same in both pairs. The V8 heap is
+  unchanged: the bytes are backing stores. More importantly, the library no longer grows with every new character
+  look and clip over a session; what it holds itself is at most 4 MiB. A snapshot during the stand shows 89 recent
+  records (0.92 MiB) where there were ~270.
+- e2e on this build: `base` (avatars and NPCs), `travel` (a second world's characters) and `fight` (combat clips bound to
+  rigs) pass with `problems: []`.
+- Tests: `tests/record-bytes.test.ts` covers shared concurrent reads, the recent budget (oldest out, the newest
+  always kept), a record bigger than the budget, reuse of held bytes without a second read, failed reads not kept,
+  and `keepAll`.
