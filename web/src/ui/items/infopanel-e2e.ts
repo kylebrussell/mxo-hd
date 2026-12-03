@@ -16,7 +16,8 @@ import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
 import type { PlayHooks } from '../../e2e/registry';
 import { currentItems } from './index';
-import { isBag, isWorn } from '../../net/items';
+import { EQUIP, isBag, isWorn } from '../../net/items';
+import { decodeRsi } from '../../formats/rsil';
 import { useVendorRecord } from '../s8social/mount';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -58,8 +59,9 @@ export async function infoPanelE2e(o: {
   const HOME_SPOT: [number, number, number] = [17020, 495, 2693];
   const out: Record<string, unknown> = {};
   let addedCompiler = false;
-  let unequippedWornSlot: number | null = null;
-  let unequippedGoid: number | null = null;
+  let addedCoatGoid: number | null = null;
+  let restoreWornSlot: number | null = null;
+  let restoreWornGoid: number | null = null;
 
   try {
     wm?.moveTo(SAFE_SPOT);
@@ -139,32 +141,48 @@ export async function infoPanelE2e(o: {
     };
 
     // ------------------------------------------------------------ 2. Worn paper-doll right-click -> Details & Unequip
-    const wornEntry = [...st.inventory.values()].find((i) => isWorn(i.slot));
-    if (!wornEntry) throw new Error('no worn item on paper doll');
-    const wornEl = await until(() => inv.view.el.querySelector<HTMLElement>(`.uia-doll[data-slot="${wornEntry.slot}"]`), `worn doll slot ${wornEntry.slot}`, 3000);
+    let wornEntry = [...st.inventory.values()].find((i) => isWorn(i.slot));
+    const hadPreexistingWorn = !!wornEntry;
+    if (!wornEntry) {
+      const female = !!(items.cx.model.rsi && decodeRsi(items.cx.model.rsi).sex);
+      const coatGoid = female ? 10698 : 47260;
+      if (!findBag(coatGoid)) {
+        client.chat(`?additem ${coatGoid}`);
+        await until(() => findBag(coatGoid), `coat ${coatGoid} in bag`, 8000);
+        addedCoatGoid = coatGoid;
+      }
+      const coatBag = findBag(coatGoid)!;
+      inv.activate(coatBag.slot);
+      wornEntry = await until(() => st.inventory.get(EQUIP.coat), `coat ${coatGoid} equipped on paper doll`, 8000);
+      await sleep(250);
+    }
+    const wornEl = await until(() => inv.view.el.querySelector<HTMLElement>(`.uia-doll[data-slot="${wornEntry!.slot}"]`), `worn doll slot ${wornEntry.slot}`, 3000);
     const evWorn = rightClickEl(wornEl);
     await until(() => sp.menuOpen, 'PopupMenu.uia on worn slot right-click', 3000);
     const wornMenu = sp.menuItems();
     const wornDetailsRow = sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="details"]');
     wornDetailsRow!.click();
-    await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === wornEntry.goid, 'InfoPanel.uia for worn item', 4000);
+    await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === wornEntry!.goid, 'InfoPanel.uia for worn item', 4000);
     const wornInfoName = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     // Close via X button (CUIButton-0)
     panel.view.node('CUIButton-0')!.el.click();
     await until(() => !panel.isOpen, 'InfoPanel.uia close on CUIButton-0', 2000);
 
-    // Now test Unequip from the right-click menu, then re-equip it for clean reruns
+    // Now test Unequip from the right-click menu
     rightClickEl(wornEl);
     await until(() => sp.menuOpen, 'PopupMenu.uia on worn slot for Unequip', 3000);
     sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="unequip"]')!.click();
-    await until(() => !st.inventory.has(wornEntry.slot), `worn slot 0x${wornEntry.slot.toString(16)} unequipped`, 8000);
-    unequippedWornSlot = wornEntry.slot;
-    unequippedGoid = wornEntry.goid;
-    const backInBag = await until(() => findBag(wornEntry.goid), `unequipped goid ${wornEntry.goid} in bag`, 5000);
-    inv.activate(backInBag.slot);
-    await until(() => st.inventory.get(wornEntry.slot)?.goid === wornEntry.goid, `re-equipped goid ${wornEntry.goid}`, 8000);
-    unequippedWornSlot = null;
-    unequippedGoid = null;
+    await until(() => !st.inventory.has(wornEntry!.slot), `worn slot 0x${wornEntry.slot.toString(16)} unequipped`, 8000);
+    const unequippedOk = !st.inventory.has(wornEntry.slot);
+    if (hadPreexistingWorn) {
+      restoreWornSlot = wornEntry.slot;
+      restoreWornGoid = wornEntry.goid;
+      const backInBag = await until(() => findBag(wornEntry!.goid), `unequipped goid ${wornEntry.goid} in bag`, 5000);
+      inv.activate(backInBag.slot);
+      await until(() => st.inventory.get(wornEntry!.slot)?.goid === wornEntry!.goid, `re-equipped goid ${wornEntry.goid}`, 8000);
+      restoreWornSlot = null;
+      restoreWornGoid = null;
+    }
 
     out.wornMenu = {
       slot: wornEntry.slot,
@@ -173,7 +191,7 @@ export async function infoPanelE2e(o: {
       menu: wornMenu,
       wornInfoName,
       closedByX: !panel.isOpen,
-      reEquipped: st.inventory.get(wornEntry.slot)?.goid === wornEntry.goid,
+      unequippedOk,
       pass:
         evWorn.defaultPrevented &&
         wornMenu.some((m) => m.action === 'unequip' && m.text === 'Unequip') &&
@@ -181,7 +199,7 @@ export async function infoPanelE2e(o: {
         !wornMenu.some((m) => m.action === 'recycle') &&
         wornInfoName.length > 0 &&
         !panel.isOpen &&
-        st.inventory.get(wornEntry.slot)?.goid === wornEntry.goid,
+        unequippedOk,
     };
 
     // ------------------------------------------------------------ 3. Abilities window right-click -> Details -> InfoPanel.uia with Level: N
@@ -291,9 +309,13 @@ export async function infoPanelE2e(o: {
     const items = currentItems;
     items?.infoPanel?.close();
     items?.closeItemMenu?.();
-    if (unequippedWornSlot != null && unequippedGoid != null) {
-      const b = [...st.inventory.values()].find((i) => isBag(i.slot) && i.goid === unequippedGoid);
+    if (restoreWornSlot != null && restoreWornGoid != null) {
+      const b = [...st.inventory.values()].find((i) => isBag(i.slot) && i.goid === restoreWornGoid);
       if (b) items?.inventory?.activate(b.slot);
+    }
+    if (addedCoatGoid != null) {
+      const c = [...st.inventory.values()].find((i) => isBag(i.slot) && i.goid === addedCoatGoid);
+      if (c) items?.cx.send.recycle(c.slot);
     }
     if (addedCompiler) {
       const c = [...st.inventory.values()].find((i) => isBag(i.slot) && i.goid === COMPILER_GOID);
