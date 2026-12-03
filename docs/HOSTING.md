@@ -24,7 +24,7 @@ Stop the server only through a graceful shutdown. It saves every online player f
    Your progress will be saved." With a wait of 0 the line ends "now".
 3. It waits out the grace period. A long wait repeats the line 10 s before the end. A second `shutdown`, Ctrl+C or
    `SIGTERM` skips the rest of the wait.
-4. It stops the world threads, so no autosave or idle reap races the final pass, then world traffic (UDP and margin).
+4. It stops the world threads, so no autosave or idle reap races the final pass, then world traffic (UDP).
 5. For every online player it saves the position and appearance, and the active mission checkpoint.
 6. It marks everyone offline, flushes the log and exits.
 

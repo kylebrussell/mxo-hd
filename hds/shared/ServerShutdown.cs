@@ -210,8 +210,10 @@ namespace hds
             Wait = delay => skipGrace.Wait(delay),
             StopNetwork = () =>
             {
+                // Only the world socket. MarginServer.StopServer interrupts its client threads, which can then die with an
+                // unhandled ThreadInterruptedException inside UnregisterClient and end the process before the save. New
+                // margin sessions need an auth ticket, and the auth listener is already closed; the exit closes the rest.
                 Store.world?.StopServer();
-                Store.margin?.StopServer();
             },
             StopWorldThreads = () => Store.worldThreads == null || Store.worldThreads.Stop(TimeSpan.FromSeconds(10)),
             OnlineClients = () => WorldServer.Clients == null ? Array.Empty<WorldClient>() : WorldServer.ClientSnapshot(),

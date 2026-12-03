@@ -63,19 +63,21 @@ public static partial class Scenarios
         await MoveWithGotopos(bob, 182, 7, 31);
         alice.SkipReceived();
 
-        // Straight after the move: only a save made by the shutdown itself can hold the new positions.
-        bool exited = await context.Server.ShutdownGracefullyAsync(TimeSpan.FromSeconds(30));
+        // Straight after the move and well before the first 20 s autosave (staggered by charId): only a save made by the
+        // shutdown itself can hold the new positions. A server that ignores the command is killed after 8 s.
+        bool exited = await context.Server.ShutdownGracefullyAsync(TimeSpan.FromSeconds(8));
         string output = context.Server.FullOutput();
         if (!exited) context.Server.Dispose(); // what an operator's kill would do; the rows show what that loses
-        Check.That(exited, "Console 'shutdown' stops the server by itself within 30 s");
+        // The rows first: after a kill (no graceful path) they show exactly what a stop loses.
+        CheckPosition(await StoredPosition(context, aliceId), 171, 6, 27, "Alice's last position saved by the shutdown");
+        CheckPosition(await StoredPosition(context, bobId), 182, 7, 31, "Bob's last position saved by the shutdown");
+        Check.That(exited, "Console 'shutdown' stops the server by itself within 8 s");
         Check.Equal(0, context.Server.ExitCode ?? -1, "Clean exit code when every player saved");
         await alice.WaitForTextAsync("shutting down for maintenance", TimeSpan.FromSeconds(1));
         Check.Equal(0, alice.World.Problems.Count + bob.World.Problems.Count, "Shutdown announcement framed cleanly");
         Check.That(output.Contains("[SHUTDOWN] Saved 2 of 2 online players (0 skipped, 0 failed)"),
             "Shutdown saved both players: " + string.Join(" | ", output.Split('\n').Where(l => l.Contains("[SHUTDOWN]"))));
 
-        CheckPosition(await StoredPosition(context, aliceId), 171, 6, 27, "Alice's last position saved by the shutdown");
-        CheckPosition(await StoredPosition(context, bobId), 182, 7, 31, "Bob's last position saved by the shutdown");
         Check.Equal(0L, await context.Database.LongAsync($"SELECT SUM(is_online) FROM characters WHERE charId IN ({aliceId},{bobId})"),
             "Shutdown marks everyone offline");
         alice.Dispose();
