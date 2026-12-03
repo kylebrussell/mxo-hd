@@ -88,6 +88,12 @@ export function parseStorageAdd(rec: Uint8Array): { slot: number; value: number 
  * ConsumableItems and uses it through the same InventoryHandler.UseItem as the cast path.
  */
 export const pillRecord = (slot: number) => cat([0x80, 0xc6], u16(slot));
+/**
+ * [parity] PARITY-GAPS #27 `59 <bag slot u8>`: a mission ticket used from the bag. client.dll 0x621ed550 sends it, before
+ * any other use, for an item whose `Info/GoldenTicketRule` is set ("GoldenTicketStartMission" on the Merovingian
+ * tickets 48125 / 48128 / 48131); the server starts the ticket's mission or says why not (hds MissionTickets.Use).
+ */
+export const missionTicketRecord = (slot: number) => new Uint8Array([0x59, slot & 0xff]);
 
 /**
  * Client 80 b9 cast with an item (ConsumableItems.cs 99-106, docs/ABILITY-USE-RECORD.md): the 41-byte body with the

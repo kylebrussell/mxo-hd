@@ -15,6 +15,8 @@
  */
 import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { BAGS, bagSlots, EQUIP, PILLS, isWorn, type EquipName } from '../../net/items';
+/** [parity] #27 the GoldenTicketRule flag (../install/gob-fields.ts STRING_FLAG_FIELDS). */
+export const isTicket = (f: Record<string, number>) => !!(f['Info/GoldenTicketRule'] || f.GoldenTicketRule);
 import type { ItemsContext } from './context';
 import { h } from '../dom';
 import { buildSplit } from './split-window';
@@ -50,9 +52,14 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext, infoPanel?
     else cx.send.move(from, to);
     select(null);
   }
-  function activate(s: number) {
+  async function activate(s: number) {
     const it = state.inventory.get(s);
     if (!it) return;
+    // [parity] #27 client.dll 0x621ed550 asks first whether the item is a mission ticket (GoldenTicketRule): 59 <slot>
+    if (!isWorn(s) && isTicket(await cx.itemFields(it.goid).catch(() => ({})))) {
+      if (state.inventory.get(s)?.goid === it.goid) cx.send.ticket(s);
+      return;
+    }
     if (isWorn(s)) cx.send.unequip(s);
     else if (PILLS[it.goid] || it.ability) cx.send.use(s);
     else cx.send.equip(s);

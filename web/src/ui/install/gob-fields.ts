@@ -48,7 +48,11 @@ export const ITEM_FIELDS = [
   'Info/StoryLayoutType', 'StoryLayoutType',
   // client.dll IsStackable (0x625d9f90): IsAConsumable (0x625d9d10), a CodeFragment component (0x625d93e0) or IsStackable
   'InvItem/IsStackable', 'CodeObj/IsStackable', 'IsStackable', 'InvItem/IsAConsumable', 'IsAConsumable', 'CodeFragment/FragmentType',
+  // [parity] #27 a mission ticket: client.dll 0x625d9920 tests the GoldenTicketRule string (64 bytes, type 16); 1 when set
+  'Info/GoldenTicketRule', 'GoldenTicketRule',
 ] as const;
+/** String fields read as a flag (1 when the string is set, else 0) instead of being skipped. */
+export const STRING_FLAG_FIELDS: ReadonlySet<string> = new Set(['Info/GoldenTicketRule', 'GoldenTicketRule']);
 
 export const ALL_GOB_FIELDS = [...ABILITY_FIELDS, ...ITEM_FIELDS] as const;
 /**
@@ -120,6 +124,7 @@ export function readRecordFields(b: Uint8Array, tables: FieldTable[]): Record<st
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   for (const [name, f] of t) {
     const at = storage + f.offset, w = f.width;
+    if (STRING_FLAG_FIELDS.has(name)) { out[name] = f.offset < stored && at < b.length && b[at] !== 0 ? 1 : 0; continue; }
     if (f.offset + w > stored || at + w > b.length || ![1, 2, 4].includes(w)) continue;
     const signed = SIGNED_TYPES.has(f.type);
     out[name] = f.type === FLOAT_TYPE && w === 4 ? +dv.getFloat32(at, true).toFixed(6)
