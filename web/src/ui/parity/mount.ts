@@ -14,7 +14,7 @@ import type { ProxyClient, ProxyEvent } from '../../net/client';
 import type { Hud } from '../index';
 import { parseUia, type UiaLayout } from '../../formats/uia';
 import { parseSubwayNets, subwayWorld, subwayWorldOfMetr, SUBWAY_STRINGS, type SubwayLine } from '../../formats/nets';
-import { parseSta } from '../install/sta';
+import { loadSta } from '../install/sta';
 import { registerUsables } from '../../world/interact';
 import { S8_CSS, layoutLoader, ownCtx, type WinHost } from '../s8social/win';
 import type { UiaCtx } from '../uia/render';
@@ -103,7 +103,7 @@ export function mountParity(o: ParityOptions) {
     if (subwayNames.has(rid)) return;
     subwayNames.set(rid, new Map());
     const s = store();
-    if (s?.has(rid)) void s.read(rid).then(parseSta).then((m) => { subwayNames.set(rid, m); subwayWin.render(); }).catch(() => {});
+    if (s?.has(rid)) void loadSta(s, rid).then((m) => { subwayNames.set(rid, m); subwayWin.render(); }).catch(() => {});
   };
   const subway = new SubwayMap({
     send: (b, note) => rpc(b, note),
