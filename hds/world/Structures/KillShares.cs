@@ -30,6 +30,8 @@ namespace hds
             public uint TeamId;
             /// <summary>Alive, in the district and in range: may receive a team share without having dealt damage.</summary>
             public bool InRange;
+            /// <summary>Total experience before this kill, for <see cref="KillExperience.Bounded(uint, int, long, int)"/>.</summary>
+            public long Experience;
         }
 
         /// <summary>
@@ -37,7 +39,7 @@ namespace hds
         /// ledger (health lowered by something unattributed) gives the killer the whole kill, as before.
         /// </summary>
         public static Dictionary<uint, uint> Plan(IReadOnlyDictionary<uint, long> damage, uint killer, int npcLevel,
-            IReadOnlyDictionary<uint, Candidate> candidates, int rankMultiplier = KillExperience.WeaklingMultiplier)
+            IReadOnlyDictionary<uint, Candidate> candidates, int rankMultiplier = KillExperience.WeaklingMultiplier, int levelCap = 0)
         {
             var awards = new Dictionary<uint, uint>();
             // totalDamage counts everyone who hit it; a contributor who has since logged off forfeits their share.
@@ -61,7 +63,8 @@ namespace hds
                 double each = share * KillExperience.GroupBonus(recipients.Count) / recipients.Count;
                 foreach (var recipient in recipients)
                 {
-                    uint amount = KillExperience.ForKill(npcLevel, recipient.Level, rankMultiplier, each);
+                    uint amount = KillExperience.Bounded(KillExperience.ForKill(npcLevel, recipient.Level, rankMultiplier, each),
+                        recipient.Level, recipient.Experience, levelCap);
                     if (amount > 0) awards[recipient.CharId] = amount;
                 }
             }
@@ -106,7 +109,8 @@ namespace hds
                 uint id = client.playerData.getCharID();
                 var team = SocialGroups.Instance.FindTeamOf(id);
                 byte[] level = client.playerInstance.Level.getValue();
-                candidates[id] = new Candidate { CharId = id, Level = level != null && level.Length > 0 ? level[0] : 1, TeamId = team?.Id ?? 0, InRange = inRange };
+                candidates[id] = new Candidate { CharId = id, Level = level != null && level.Length > 0 ? level[0] : 1, TeamId = team?.Id ?? 0, InRange = inRange,
+                    Experience = client.playerData.getExperience() };
             }
             foreach (uint id in ledger.Keys.Append(killerId).Distinct())
                 if (clients.TryGetValue(id, out WorldClient contributor)) Add(contributor, true);
@@ -115,7 +119,15 @@ namespace hds
                     if (!candidates.ContainsKey(member) && clients.TryGetValue(member, out WorldClient mate))
                         Add(mate, InRange(mate, district, x, y, z));
 
-            var awards = Plan(ledger, killerId, npcLevel, candidates, rankMultiplier);
+            int levelCap = KillExperience.ConfiguredLevelCap();
+            var awards = Plan(ledger, killerId, npcLevel, candidates, rankMultiplier, levelCap);
+            if (levelCap > 0)
+            {
+                var uncapped = Plan(ledger, killerId, npcLevel, candidates, rankMultiplier);
+                foreach (var award in uncapped.Where(a => !awards.TryGetValue(a.Key, out uint paid) || paid != a.Value))
+                    Output.WriteDebugLog("[COMBAT] Kill XP safeguard (" + KillExperience.LevelCapVariable + "): char " + award.Key +
+                        " earned " + award.Value + ", paid " + (awards.TryGetValue(award.Key, out uint held) ? held : 0));
+            }
             foreach (var award in awards)
             {
                 PlayerRewards.GrantExperience(clients[award.Key], award.Value);

@@ -60,4 +60,56 @@ public class KillExperienceTests
     {
         Assert.Equal(bonus, KillExperience.GroupBonus(players));
     }
+    [Fact]
+    public void LevelCapIsOffInDevAndTwoInProduction()
+    {
+        Assert.Equal(0, KillExperience.ParseLevelCap(null, production: false));
+        Assert.Equal(KillExperience.ProductionLevelCap, KillExperience.ParseLevelCap(null, production: true));
+        Assert.Equal(2, KillExperience.ParseLevelCap(" ", production: true));
+        Assert.Equal(0, KillExperience.ParseLevelCap("off", production: true));
+        Assert.Equal(0, KillExperience.ParseLevelCap("0", production: true));
+        Assert.Equal(3, KillExperience.ParseLevelCap("3", production: false));
+        Assert.Equal(KillExperience.ProductionLevelCap, KillExperience.ParseLevelCap("-1", production: true));
+        Assert.Equal(0, KillExperience.ParseLevelCap("lots", production: false));
+    }
+
+    [Fact]
+    public void ALevel79BossNoLongerTakesLevelTenToFifty()
+    {
+        uint raw = KillExperience.ForKill(79, 10, KillExperience.BossMultiplier);
+        Assert.Equal(358_722_675u, raw); // 135 x 3^10 x 45, PR1688
+        Assert.Equal(PlayerProgression.MaxLevel, PlayerProgression.LevelForExperience(10, PlayerProgression.ExperienceForLevel(10) + raw));
+
+        long start = PlayerProgression.ExperienceForLevel(10) + 1234;
+        uint held = KillExperience.Bounded(raw, 10, start, 2);
+        Assert.Equal((uint)(PlayerProgression.ExperienceForLevel(12) - start), held);
+        Assert.Equal(12, PlayerProgression.LevelForExperience(10, start + held));
+        Assert.Equal(raw, KillExperience.Bounded(raw, 10, start, 0)); // off: retail's formula untouched
+    }
+
+    [Fact]
+    public void OrdinaryKillsAreNeverHeldBack()
+    {
+        // Every level from 2 (the tutorial's level 1 kills pay nothing) below the cap, at the very start of the level (the
+        // least room), NPCs from 10 below to 15 above.
+        for (int level = 2; level < PlayerProgression.MaxLevel; level++)
+        {
+            long experience = PlayerProgression.ExperienceForLevel(level);
+            for (int npc = Math.Max(1, level - 10); npc <= level + 15; npc++)
+            foreach (int rank in new[] { KillExperience.WeaklingMultiplier, KillExperience.ToughMultiplier, KillExperience.BossMultiplier })
+            {
+                uint raw = KillExperience.ForKill(npc, level, rank);
+                Assert.Equal(raw, KillExperience.Bounded(raw, level, experience, KillExperience.ProductionLevelCap));
+            }
+        }
+    }
+
+    [Fact]
+    public void TheCapStopsAtTheLevelCapAndLeavesLevelFiftyAlone()
+    {
+        long at48 = PlayerProgression.ExperienceForLevel(48);
+        Assert.Equal((uint)(PlayerProgression.ExperienceForLevel(50) - at48), KillExperience.Bounded(uint.MaxValue, 48, at48, 5));
+        uint atFifty = KillExperience.ForKill(79, 50, KillExperience.BossMultiplier);
+        Assert.Equal(atFifty, KillExperience.Bounded(atFifty, 50, PlayerProgression.ExperienceForLevel(50), 2));
+    }
 }

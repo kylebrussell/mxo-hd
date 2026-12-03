@@ -32,6 +32,8 @@ A team's damage is pooled. That share, times `GroupBonus` for the teammates who 
 
 NPC rank comes from the retail spawns. Every captured NPC creation carries NPCRank, where 1 is boss, 2 is tough and 3 is weakling: Chopper Runners are 3, Chopper Jumpers 2, and A.S.P. Majors and Special Agents 1. `mob_parsed.csv` keeps it in column 17. Each world NPC now spawns with its captured rank, instead of 1 for all, and pays that rank's multiplier ([KillExperience.cs](../hds/world/Structures/KillExperience.cs) `RankMultiplier`). A level 1 Chopper Jumper killed at level 2 pays 675, the captured tough reward.
 
+**Safeguard (OURS, production only).** Nothing in the scripts or captures bounds the formula, so a level 10 character's kill of a level 79 boss would pay 358,722,675 (level 50). With `MXO_KILL_XP_LEVEL_CAP` (default 2 with `MXO_ENV=production`, off otherwise) a kill pays at most what reaches the start of level + N. Ordinary kills are untouched ([KillExperience.cs](../hds/world/Structures/KillExperience.cs) `Bounded`; [HOSTING.md](HOSTING.md); headless `kill-xp-level-cap`).
+
 No kill of a rank 1 NPC was captured, and `BossKillMultiplier` was a console variable. Bosses take the tough 135, which is OURS. NPCs without a captured spawn, such as mission NPCs, pay as weaklings, as `ComputeExperience` does when the rank is unset.
 
 **Tests.**
