@@ -18,6 +18,26 @@ New output from an owned mission operation waits for its checkpoint. Other queue
 
 Disconnect retains inventory and durable state while removing runtime actors. Abandon/failure/replacement clean exact recorded ownership. World/Loading Area entry rebuilds local views without accepting another mission. Only the current killer's owned pending mission loot permits an ordinary dead actor to be newly introduced, using the existing death presentation; no global world-corpse policy changes.
 
+## Outside its district
+
+The active mission is announced in every district. When a player logs in, or arrives by hardline, outside the mission's
+district, they get the mission's accept (`80 9c`: name, contact and Operator), its goal rows (`80 a0`, replayed after
+loading as above) and its owned items. That fills Mission Status. The site, mission actors, waypoints (`80 9e`), briefing
+area (`80 a3`) and timer notices stay in the mission's own district. Entering that district again announces the mission
+in full, as before.
+
+Before this change, `MissionRuntime.Reannounce` sent nothing outside the district. A player who logged out in Downtown
+with a Slums mission came back to an empty Mission Status, with no hint, until they went back. The retail captures have no
+log-in or hardline trip with an open mission in another district, so this behaviour is **OURS**. It follows the existing
+quarantined-restore announce, which also sends accept, goals and items but no site.
+
+Evidence:
+- HeadlessClient `mission-relog-other-district` covers a hardline trip to Downtown, then a logout and login there: the
+  accept and both goal rows arrive, with no `80 9e` and no `80 a3`. Back in the Slums by hardline, the waypoint and
+  briefing return. It fails on master at the first accept and passes on head.
+- `MissionObjectiveUiReplayTests.RowsReplayOutsideTheMissionsDistrict`.
+- The web `?e2e=firsthour` relog step logs back in in Downtown with a Richland mission open.
+
 ## Disposable QA and Claude-only checklist
 
 NativeQa mode mission-relog is discovered from its own file. It seeds the preceding Agent Gray mission and owns abilities2/17. The fixed setup command ?missionpersist start accepts known mission2202 normally; ?missionpersist status reports the checkpoint. Both require exact dev1, strict mxotest database and a live in-world character, exclude TheNeo/characters0/2, Loading Area and pending world changes. No combat/health/general RNG override is added.

@@ -186,7 +186,19 @@ namespace hds
                 return; // Never publish unsafe objects, actors, waypoints or automatic goal/item grants.
             }
             EnsureTimer();
-            if(client.playerData.getDistrictId()!=progress.mission.district)return;
+            if(client.playerData.getDistrictId()!=progress.mission.district)
+            {
+                // OURS (no retail capture covers it): outside its district the mission is still the player's. Mission
+                // Status gets its name, contact and goal rows, and its items stay in the bag, so a player who logs in or
+                // travels elsewhere still sees it. Its site, actors, waypoints, briefing area and timers stay in its own
+                // district; entering that district again announces them as before.
+                new ServerPackets().sendMissionAccept(client,0,client.playerData.missionInstanceCounter,progress.mission);
+                MissionObjectiveReplay.Arm(client,progress);
+                foreach(var item in progress.itemSlots)
+                    client.messageQueue.addRpcMessage(ServerPackets.BuildMissionItemAdd(item.Value,item.Key,ItemElement(progress,item.Key),client.playerData.missionInstanceCounter));
+                client.FlushQueue();
+                return;
+            }
             new ServerPackets().sendMissionAccept(client,0,client.playerData.missionInstanceCounter,progress.mission);
             MissionStaging.RestoreObjects(client,progress);
             SendPhase(client,progress,false,true);

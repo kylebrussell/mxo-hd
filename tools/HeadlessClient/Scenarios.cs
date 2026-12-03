@@ -176,6 +176,7 @@ public static partial class Scenarios
         new Scenario("mission-relog-object-rollback", MissionRelogObjectsAndRollback, StillNpcs, "mission-persistence.xml"),
         new Scenario("mission-relog-object-rollback-842", MissionRelogObjectsAndRollback842, new Dictionary<string,string>(StillNpcs){["MXO_MISSION_SITE_QA_SEED"]=Rollback842Fixture.InitialSeed.ToString()}, "mission-persistence.xml"),
         new Scenario("mission-relog-persistence", MissionRelogPersistence, StillNpcs),
+        new Scenario("mission-relog-other-district", MissionRelogOtherDistrict, StillNpcs),
         new Scenario("mission-presentation", MissionPresentation, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("machines-prima-chain",MachinesPrimaChain,new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]="220110"}),
         new Scenario("resist-damage-radius", ResistDamageRadius, StillNpcs),

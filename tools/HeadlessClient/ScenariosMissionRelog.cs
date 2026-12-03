@@ -389,4 +389,53 @@ public static partial class Scenarios
         Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={p.CharId} AND goid=6791"),"Reopen cannot duplicate mission card");
     }
 
+    /// <summary>A hardline trip between districts: request, reset, load, own view, loading-complete marker.</summary>
+    private static async Task HardlineToDistrict(HeadlessPlayer player,uint fromHl,uint fromDistrict,uint toHl,uint toDistrict)
+    {
+        long life=player.World.CurrentOwnViewLife().Life;
+        player.SkipReceived();
+        player.SendRpc($"81 8e {Le(fromHl)} {Le(fromDistrict)} {Le(toHl)} {Le(toDistrict)}");
+        await player.WaitForRpcAsync("81 07");
+        player.SendRpc("81 08 00 00 00 00");
+        await player.WaitForRpcAsync($"06 0e 00 {Le(toDistrict)}");
+        player.SendRpc("05");
+        await player.WaitUntilAsync(()=>{var l=player.World.CurrentOwnViewLife();return l.Life!=life&&l.OwnViewReady;},$"own view in district {toDistrict}",TimeSpan.FromSeconds(20));
+        player.SendRpc("0c 01");
+    }
+
+    /// <summary>
+    /// docs/MISSION-PERSISTENCE.md "Outside its district": a Slums mission stays announced in Downtown, after a hardline trip
+    /// and after logging out there and back in (name and goal rows, no waypoint); back in the Slums it is announced in full.
+    /// </summary>
+    private static async Task MissionRelogOtherDistrict(ScenarioContext context)
+    {
+        var original=await StartRelogMission(context); // 2202 in the Slums (district 1): two Get goals
+        int accepts=original.Received("80 9c").Count;
+        await HardlineToDistrict(original,49,1,7,2);
+        await original.WaitForRpcAsync("80 9c");
+        await original.WaitForRpcAsync("80 a0 01 06 00 00");
+        Check.Equal(2L,await context.Database.LongAsync($"SELECT districtId FROM characters WHERE charId={original.CharId}"),"In Downtown");
+        Check.That(original.Received("80 9c").Count>accepts,"Mission announced after the hardline trip out of its district");
+
+        original.SendChat("?save");await original.WaitForRpcAsync("2e 07");
+        string username=await context.Database.ScalarAsync($"SELECT username FROM users JOIN characters USING(userId) WHERE charId={original.CharId}");
+        original.SendRpc("80 fe 00");await original.WaitForRpcAsync("80 fd");original.Dispose();
+        await Task.Delay(TimeSpan.FromSeconds(33)); // the margin reservation is released after 30 s without UDP
+
+        using var p=await HeadlessPlayer.LoginAsync(context.Server.Address,username,original.Handle);
+        await p.EnterWorldAsync();
+        Check.Equal(2L,await context.Database.LongAsync($"SELECT districtId FROM characters WHERE charId={p.CharId}"),"Logged back in in Downtown");
+        await p.WaitForRpcAsync("80 9c");
+        await p.WaitForRpcAsync("80 a0 01 06 00 00");
+        await p.WaitForRpcAsync("80 a0 02 06 00 00");
+        await Task.Delay(1500);
+        Check.Equal(0,p.Received("80 9e").Count,"No waypoint outside the mission's district");
+        Check.Equal(0,p.Received("80 a3").Count,"No briefing area outside the mission's district");
+        Check.That(!string.IsNullOrEmpty(await context.Database.ScalarAsync($"SELECT payload FROM char_active_missions WHERE charId={p.CharId}")),"Checkpoint kept");
+
+        await HardlineToDistrict(p,7,2,49,1);
+        await p.WaitForRpcAsync("80 a3"); // in its district again: briefing, waypoint and site as before
+        await p.WaitForRpcAsync("80 9e 00");
+        Check.Equal(0,p.World.Problems.Count,"Framing clean");
+    }
 }

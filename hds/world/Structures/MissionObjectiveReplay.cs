@@ -25,14 +25,14 @@ namespace hds
                     World=client.playerData.worldGeneration, Life=client.playerData.lifeGeneration });
             }
         }
+        // Goal rows are text, so they replay in any district (MissionRuntime.Reannounce announces the mission anywhere).
         private static bool Current(WorldClient client, Pending replay)
         {
             var data=client.playerData;
             return pending.TryGetValue(client,out Pending current) && ReferenceEquals(current,replay) &&
                 data.getOnWorld() && !data.worldChangePending && !data.isDead &&
                 data.worldGeneration==replay.World && data.lifeGeneration==replay.Life &&
-                ReferenceEquals(data.missionProgress,replay.Progress) && replay.Progress.phaseIndex==replay.Phase &&
-                data.getDistrictId()==replay.Progress.mission.district;
+                ReferenceEquals(data.missionProgress,replay.Progress) && replay.Progress.phaseIndex==replay.Phase;
         }
         // A separate completion stage permits a flush and client UI work between the two batches.
         internal static Func<bool> Begin(WorldClient client, byte[] payload)
