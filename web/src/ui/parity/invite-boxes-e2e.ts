@@ -4,6 +4,8 @@
  *             Do you accept?", no chat line and no chat popup; No declines (6f 03): WebScout has no team member
  *             WebScout's own line is "Mission Team invitation sent." (0xaa000020)
  *   team-yes  invited again, Yes: a two-member team on both; we leave
+ *   team-wait we invite WebScout; again before the answer: "You need to wait %I seconds before inviting WebScout again."
+ *             and no second box (0x62215a90, 0x02000091); WebScout's No (6f 03) clears it and the next invitation goes out
  *   crew-no   WebScout founds a crew with us (80 84 -> 80 88): our box "Crew" / "... Do you accept?\r\nWARNING: This will
  *             reduce your reputation in all organizations except <org> below zero!"; No declines (6f 02)
  */
@@ -70,6 +72,29 @@ export async function inviteBoxesE2e(o: InviteBoxesE2eOptions) {
       if (P.hud.state.team) P.social.team.leave();
       return { pass: true };
     });
+    await step('team-wait', async () => {
+      // [parity] #34 client.dll 0x62215a90: a second invitation before the answer waits (0x02000091); the answer clears it
+      await sleep(1500);
+      const pn0 = P.social.invites.asked.length, c0 = st.chat.length;
+      hud.send.invite('WebScout');
+      const theirs = await until(() => P.social.invites.asked.slice(pn0).find((a: any) => a.kind === 'team' && a.win?.isOpen), "WebScout's team invitation box", 12000);
+      hud.send.invite('WebScout');
+      await sleep(400);
+      const lines = st.chat.slice(c0).map((c) => c.line.text);
+      const wait = lines.find((t) => /^You need to wait \d+ seconds before inviting WebScout again\.$/.test(t)) ?? null;
+      const oneBox = P.social.invites.asked.slice(pn0).filter((a: any) => a.kind === 'team').length === 1;
+      press(theirs.win, 'MB_Button_No');
+      await until(() => !P.hud.state.invites.length && !P.social.invites.asked.slice(pn0).some((a: any) => a.win?.isOpen), "WebScout's answer (6f 03)", 8000);
+      await sleep(1000);
+      const c1 = st.chat.length, pn1 = P.social.invites.asked.length;
+      hud.send.invite('WebScout');
+      const again = await until(() => P.social.invites.asked.slice(pn1).find((a: any) => a.kind === 'team' && a.win?.isOpen), 'a new box after the answer', 12000).catch(() => null);
+      const sentAgain = st.chat.slice(c1).some((c) => c.line.text === 'Mission Team invitation sent.');
+      if (again) press(again.win, 'MB_Button_No');
+      await sleep(1000);
+      if (st.team) { social.team.leave(); await until(() => !st.team, 'out of the team', 8000).catch(() => null); }
+      return { pass: !!wait && oneBox && !!again && sentAgain, wait, oneBox, again: !!again, sentAgain, lines };
+    });
     await step('crew-no', async () => {
       const n0 = social.invites.asked.length, c0 = st.chat.length;
       await P.social.crew.toggle(true);
@@ -90,7 +115,7 @@ export async function inviteBoxesE2e(o: InviteBoxesE2eOptions) {
     await Promise.race([w?.mxoPlay?.actions?.logout?.(), sleep(30000)]).catch(() => null);
     frame?.remove();
   }
-  out.pass = !out.error && Object.keys(steps).length === 3 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 4 && Object.values(steps).every((s) => s.pass);
   log(`invites e2e: ${JSON.stringify(out)}`);
   return out;
 }

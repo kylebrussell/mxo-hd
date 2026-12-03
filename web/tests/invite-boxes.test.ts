@@ -24,3 +24,29 @@ describe('invitation boxes as client.dll asks them (0x621c2da0, 0x621aa140)', ()
     expect([sentText('team'), sentText('crew'), sentText('crewCreate'), sentText('faction')]).toEqual(['Mission Team invitation sent.', 'Crew invitation sent.', 'Crew create invitation sent.', 'Faction invitation sent.']);
   });
 });
+
+describe('pending invitations (client.dll 0x621c2b70 / 0x621c18e0 / 0x621c17c0)', () => {
+  it('waits 120 s for a handle already invited, until its answer clears it', async () => {
+    const { PendingInvites, inviteWaitText, teamInviteRefusal } = await import('../src/ui/parity/invite-boxes');
+    const p = new PendingInvites();
+    expect(p.seconds(3, 'Neo', 0)).toBe(0);
+    p.add(3, 'Neo', 1000);
+    expect(p.seconds(3, 'neo', 1000)).toBe(120);
+    expect(p.seconds(3, 'Neo', 120_500)).toBe(1); // at least 1
+    expect(p.seconds(2, 'Neo', 1000)).toBe(0); // each group its own
+    expect(teamInviteRefusal('Neo', 'Me', [], undefined, p.seconds(3, 'Neo', 61_000))).toBe('You need to wait 60 seconds before inviting Neo again.');
+    p.clear(3, 'NEO');
+    expect(p.seconds(3, 'Neo', 2000)).toBe(0);
+    p.add(3, 'Neo', 0);
+    expect(p.seconds(3, 'Neo', 121_000)).toBe(0); // expired
+    expect(inviteWaitText(5, 'A$&B')).toBe('You need to wait 5 seconds before inviting A$&B again.');
+  });
+
+  it('refuses a crew invitation as 0x621a9250 does: member, wait, full', async () => {
+    const { crewInviteRefusal, MAX_CREW } = await import('../src/ui/parity/invite-boxes');
+    expect(crewInviteRefusal('Trin', ['Me', 'trin'], 0)).toBe('Trin is already a member of your crew.');
+    expect(crewInviteRefusal('Trin', ['Me'], 30)).toBe('You need to wait 30 seconds before inviting Trin again.');
+    expect(crewInviteRefusal('Trin', Array.from({ length: MAX_CREW }, (_, i) => 'm' + i), 0)).toBe('Crew invitation could not be sent. Crew size is already at maximum.');
+    expect(crewInviteRefusal('Trin', ['Me'], 0)).toBeNull();
+  });
+});

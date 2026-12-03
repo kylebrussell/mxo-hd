@@ -20,7 +20,7 @@ import { amountBox, confirmBox, promptText } from './dialogs';
 import { teamMemberColor } from '../uia/list-colors';
 import { layoutByRid } from '../parity/mount';
 import { BANK_START } from '../parity/faction-model';
-import { inviteBox, sentText } from '../parity/invite-boxes'; // [parity] the stock invitation boxes and lines
+import { crewInviteRefusal, inviteBox, inviteWaitText, pendingInvites, sentText } from '../parity/invite-boxes'; // [parity] the stock invitation boxes and lines
 
 export interface GroupCtx { host: WinHost; hud: Hud; model: SocialModel; rpc(b: Uint8Array): void }
 
@@ -55,8 +55,13 @@ export class CrewWindow {
     this.c.hud.state.changed();
   }
   recruit(handle: string) {
+    // [parity] #34 client.dll 0x621a9250's own refusals first: a member already, the 120 s wait, a full crew (12)
+    const str = (id: number) => this.c.hud.data.str(id);
+    const no = crewInviteRefusal(handle, (this.c.model.crew?.members ?? []).map((m) => m.handle), pendingInvites.seconds(S.GROUP.crew, handle, performance.now()), str);
+    if (no) { this.c.hud.state.sys(no); this.c.hud.state.changed(); return; }
     this.c.rpc(S.groupInviteRecord(S.GROUP.crew, handle, this.c.model.crew?.name ?? ''));
-    this.c.hud.state.sys(sentText('crew', (id) => this.c.hud.data.str(id))); // [parity] 0xaa000004
+    pendingInvites.add(S.GROUP.crew, handle, performance.now());
+    this.c.hud.state.sys(sentText('crew', str)); // [parity] 0xaa000004
     this.c.hud.state.changed();
   }
   leave() {
@@ -243,7 +248,15 @@ export class FactionWindow {
   }
   get isOpen() { return !!(this.win?.isOpen || this.create?.isOpen); }
   found(name: string, invitee = '') { this.c.rpc(S.factionCreateRecord(name, invitee)); }
-  recruit(captainHandle: string) { this.c.rpc(S.groupInviteRecord(S.GROUP.faction, captainHandle, this.c.model.faction?.name ?? '')); this.c.hud.state.sys(sentText('faction', (id) => this.c.hud.data.str(id))); this.c.hud.state.changed(); }
+  recruit(captainHandle: string) {
+    // [parity] #34 client.dll 0x621bb8d0: the 120 s wait for a captain already invited
+    const str = (id: number) => this.c.hud.data.str(id);
+    const wait = pendingInvites.seconds(S.GROUP.faction, captainHandle, performance.now());
+    if (wait) { this.c.hud.state.sys(inviteWaitText(wait, captainHandle, str)); this.c.hud.state.changed(); return; }
+    this.c.rpc(S.groupInviteRecord(S.GROUP.faction, captainHandle, this.c.model.faction?.name ?? ''));
+    pendingInvites.add(S.GROUP.faction, captainHandle, performance.now());
+    this.c.hud.state.sys(sentText('faction', str)); this.c.hud.state.changed();
+  }
   leave() { this.c.rpc(S.groupLeaveRecord(S.GROUP.faction)); }
   disband() { this.c.rpc(S.groupDisbandRecord(S.GROUP.faction)); }
   bank(amount: number, deposit: boolean) { this.c.rpc(S.bankRecord(1, amount, deposit)); }

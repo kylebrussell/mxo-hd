@@ -10,6 +10,7 @@ import { parseAbilityMessage, type AbilityMessage } from '../net/ability-message
 import { parseInfoDelta } from '../net/economy';
 import { parseBuddy, parsePing } from './social';
 import { applyBuddyRecord, applyIgnoreRecord, type Buddy } from './parity/buddy-list';
+import { pendingInvites } from './parity/invite-boxes';
 import { parseIgnore } from '../net/social';
 import { SELF_VIEW_ATTRS, PLAYER_VIEW_ATTRS, NPC_VIEW_ATTRS, findAttributeUpdates, findViewDeletes, attrUint, hexAttrUint, hexAttrText, type AttrValues } from '../net/attrs';
 
@@ -374,6 +375,8 @@ export class HudState {
         break;
       }
       case 0x6f: {
+        // [parity] #34 the answer for a handle ends its pending invitation (client.dll 0x621c17c0 -> 0x621c1950)
+        if (b.length >= 10) { const h = G.readSized(b, new DataView(b.buffer, b.byteOffset).getUint16(2, true)); if (h) pendingInvites.clear(b[1], h.text); }
         if (!this.socialHandlesGroupReplies) {
           const h = G.readSized(b, 8);
           this.sys(`${h?.text ?? 'The player'} declined your invitation.`, at);

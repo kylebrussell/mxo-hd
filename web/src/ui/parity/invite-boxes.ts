@@ -53,13 +53,54 @@ export const TEAM_INVITE_REFUSAL = {
   full: { id: 0x80000078, text: 'Team invitation could not be sent.  Team size is already at maximum.' },
 } as const;
 export const MAX_TEAM = 6;
+/**
+ * [parity] PARITY-GAPS #34: each group manager keeps the handles it invited (map at +0x44): 0x621c2b70 stamps an
+ * invitation with now + 120 s when it is sent, the server's 6f answer for that handle clears it (0x621c17c0 ->
+ * 0x621c1950), and until then another invitation is refused with "You need to wait %I seconds before inviting %s
+ * again." (0x02000091; 0x621c18e0 gives the seconds left, at least 1). Team (0x62215c0c), crew (0x621a931c) and
+ * faction (0x621bb91a) each check their own.
+ */
+export const INVITE_WAIT = { id: 0x02000091, text: 'You need to wait %I seconds before inviting %s again.', ms: 120_000 } as const;
+export class PendingInvites {
+  private m = new Map<string, number>();
+  private key = (type: number, handle: string) => `${type}:${handle.toLowerCase()}`;
+  add(type: number, handle: string, now: number) { this.m.set(this.key(type, handle), now + INVITE_WAIT.ms); }
+  clear(type: number, handle: string) { this.m.delete(this.key(type, handle)); }
+  /** Seconds left before `handle` may be invited again (0x621c18e0), 0 when it may. */
+  seconds(type: number, handle: string, now: number): number {
+    const k = this.key(type, handle), until = this.m.get(k);
+    if (until === undefined) return 0;
+    if (until <= now) { this.m.delete(k); return 0; }
+    return Math.max(1, Math.floor((until - now) / 1000));
+  }
+}
+/** The page's pending invitations (crew 2, faction 1, team 3: the group types of 6e / 6f). */
+export const pendingInvites = new PendingInvites();
+export const inviteWaitText = (seconds: number, handle: string, str?: Str) => {
+  const t = str?.(INVITE_WAIT.id) ?? INVITE_WAIT.text;
+  return t.replace(/%I/g, () => String(seconds)).replace(/%s/g, () => handle);
+};
+/** 0x621a9250's crew refusals: a member already 0x02000092, the wait, a full crew (12) 0x760002a1. */
+export const CREW_INVITE_REFUSAL = {
+  member: { id: 0x02000092, text: '%s is already a member of your crew.' },
+  full: { id: 0x760002a1, text: 'Crew invitation could not be sent. Crew size is already at maximum.' },
+} as const;
+export const MAX_CREW = 12;
+export function crewInviteRefusal(handle: string, members: Iterable<string>, waitSeconds: number, str?: Str): string | null {
+  const lc = handle.toLowerCase(), list = [...members];
+  if (list.some((m) => m.toLowerCase() === lc)) return fill(str?.(CREW_INVITE_REFUSAL.member.id) ?? CREW_INVITE_REFUSAL.member.text, [handle]);
+  if (waitSeconds > 0) return inviteWaitText(waitSeconds, handle, str);
+  if (list.length >= MAX_CREW) return str?.(CREW_INVITE_REFUSAL.full.id) ?? CREW_INVITE_REFUSAL.full.text;
+  return null;
+}
 export const sentText = (k: keyof typeof INVITE_SENT, str?: Str) => str?.(INVITE_SENT[k].id) ?? INVITE_SENT[k].text;
-/** 0x62215a90's refusal of a team invitation before any request, or null to send 80 8c. */
-export function teamInviteRefusal(handle: string, self: string, members: Iterable<string> | null, str?: Str): string | null {
+/** 0x62215a90's refusal of a team invitation before any request (yourself, a member, the wait, a full team), or null to send 80 8c. */
+export function teamInviteRefusal(handle: string, self: string, members: Iterable<string> | null, str?: Str, waitSeconds = 0): string | null {
   const lc = handle.toLowerCase();
   if (self && lc === self.toLowerCase()) return str?.(TEAM_INVITE_REFUSAL.self.id) ?? TEAM_INVITE_REFUSAL.self.text;
   const list = members ? [...members] : [];
   if (list.some((m) => m.toLowerCase() === lc)) return fill(str?.(TEAM_INVITE_REFUSAL.member.id) ?? TEAM_INVITE_REFUSAL.member.text, [handle]);
+  if (waitSeconds > 0) return inviteWaitText(waitSeconds, handle, str); // [parity] #34
   if (list.length >= MAX_TEAM) return str?.(TEAM_INVITE_REFUSAL.full.id) ?? TEAM_INVITE_REFUSAL.full.text;
   return null;
 }
