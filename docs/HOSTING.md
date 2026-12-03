@@ -464,6 +464,26 @@ The log gets at most one line per player every 10 s:
 `log` is a good first week setting on a new server: it shows whether anything legitimate trips the checks before they
 act. Checks: `MovementChecksTests`, HeadlessClient `movement-speed-hack`.
 
+## Kill experience safeguard
+
+Retail's kill formula (`experience.ComputeExperience`) grows as 3^(level gap / 7) with no ceiling, and nothing in the
+decompiled scripts or the captures bounds it. Unbounded, a level 10 character that lands the last blow on a level 79
+boss (or shares a level 50 teammate's kill of one) gets 358,722,675 experience and goes straight to level 50. So hds
+holds one kill to what takes the character to the start of a level N above their own. This is **our safeguard, not a
+retail rule**. It only bites far outside ordinary play: no kill of an NPC up to 15 levels above, at any level from 2 to
+49, is touched, and a level 50 character's kills are never held back. On by default only with `MXO_ENV=production`;
+development and QA keep retail's uncapped formula.
+
+It applies to every kill payout: open-world kills and team shares (each recipient against their own level and
+experience), mission kills, and `?progression kill`. The log line when it holds a kill back:
+`[COMBAT] Kill XP safeguard (MXO_KILL_XP_LEVEL_CAP): char 1234 at level 10 earned 358722675, paid 1440000`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MXO_KILL_XP_LEVEL_CAP` | `2` in production, `0` otherwise | the most levels one kill can give; `0` or `off` turns it off |
+
+Checks: `KillExperienceTests`, `KillSharesTests`, HeadlessClient `kill-xp-level-cap`.
+
 ## Keys
 
 The native login protocol's RSA keys must be this deployment's own. The keys committed in the repository are dev and test

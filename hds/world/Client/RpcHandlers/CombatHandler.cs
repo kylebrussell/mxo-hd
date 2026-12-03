@@ -1134,8 +1134,10 @@ namespace hds
             // Retail's formula (KillExperience), by the NPC's captured NPCRank (weakling when unknown)
             UInt16 mobLevel = mob.getLevel();
             byte[] killerLevel = attacker.playerInstance.Level.getValue();
-            UInt32 expGained = KillExperience.ForKill(mobLevel, killerLevel != null && killerLevel.Length > 0 ? killerLevel[0] : 1,
-                KillExperience.RankMultiplier(mob.CapturedRank));
+            int killerLevelValue = killerLevel != null && killerLevel.Length > 0 ? killerLevel[0] : 1;
+            // OURS: the configured safeguard on levels per kill (KillExperience.Bounded; off unless MXO_ENV=production)
+            UInt32 expGained = KillExperience.Bounded(KillExperience.ForKill(mobLevel, killerLevelValue,
+                KillExperience.RankMultiplier(mob.CapturedRank)), killerLevelValue, attacker.playerData.getExperience(), attacker.playerData.getCharID());
             // Retail gave no XP or info for the tutorial's fights: its only XP is the 501 from its script
             bool inTutorial = TutorialMission.Of(attacker) != null;
             bool ownedMission=ReferenceEquals(missionOwner,attacker);

@@ -1,4 +1,5 @@
 using System;
+using hds.shared;
 
 namespace hds
 {
@@ -50,6 +51,60 @@ namespace hds
             int level = playerLevel != 1 ? playerLevel - 1 : playerLevel;
             experience = experience + XPKnob * (level * experience * XPConstantMultiplier - experience);
             return (UInt32)Math.Max(0, Math.Min(UInt32.MaxValue, experience));
+        }
+
+        /// <summary>
+        /// OURS, a safeguard and not a retail rule: the most levels one kill may carry a character. ComputeExperience grows
+        /// as 3^(gap / 7) with no ceiling, and neither the decompiled scripts (experience.py, rshooks.py, serverrules.py)
+        /// nor the captures show one: the only level-gap rule is rshooks' GreysGiveNoLoot for loot, and the 15 captured kill
+        /// rewards are all within 3 levels. So a level 10 character landing the last blow on a level 79 boss (135 x 3^10 x
+        /// 45 = 358,722,675) would jump to level 50, and a high-level teammate weakening it is a power-levelling service.
+        /// With a cap of N, a kill pays at most what takes the character to the start of level + N; ordinary kills are far
+        /// below that (at level 20 a boss 20 levels up pays about 350,000 of the roughly 6,000,000 two levels need).
+        /// <see cref="LevelCapVariable"/> sets N; 0 or "off" turns it off. It defaults to <see cref="ProductionLevelCap"/>
+        /// with MXO_ENV=production and to off otherwise, so dev and QA keep retail's uncapped formula.
+        /// </summary>
+        public const string LevelCapVariable = "MXO_KILL_XP_LEVEL_CAP";
+
+        /// <summary>The production default for <see cref="LevelCapVariable"/>.</summary>
+        public const int ProductionLevelCap = 2;
+
+        /// <summary>The configured cap: <see cref="LevelCapVariable"/>, else the deployment's default.</summary>
+        public static int ConfiguredLevelCap() =>
+            ParseLevelCap(Environment.GetEnvironmentVariable(LevelCapVariable), DeploymentEnvironment.IsProduction);
+
+        /// <summary>A whole number of levels, 0 / "off" for none; blank or unreadable takes the deployment's default.</summary>
+        public static int ParseLevelCap(string value, bool production)
+        {
+            int fallback = production ? ProductionLevelCap : 0;
+            if (string.IsNullOrWhiteSpace(value)) return fallback;
+            string trimmed = value.Trim();
+            if (string.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase)) return 0;
+            return int.TryParse(trimmed, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                out int levels) ? levels : fallback;
+        }
+
+        /// <summary>
+        /// A kill's <paramref name="amount"/> for a character at <paramref name="level"/> with <paramref name="experience"/>,
+        /// held to what reaches level + <paramref name="levelCap"/> (the level cap at most). Unchanged when the cap is off or
+        /// the character is already at the level cap.
+        /// </summary>
+        public static UInt32 Bounded(UInt32 amount, int level, long experience, int levelCap)
+        {
+            if (levelCap <= 0 || level >= PlayerProgression.MaxLevel) return amount;
+            long ceiling = PlayerProgression.ExperienceForLevel(Math.Min(PlayerProgression.MaxLevel, Math.Max(1, level) + levelCap));
+            long room = Math.Max(0, ceiling - Math.Max(0, experience));
+            return (UInt32)Math.Min(amount, room);
+        }
+
+        /// <summary><see cref="Bounded(uint, int, long, int)"/> with the configured cap, logging when it holds a kill back.</summary>
+        public static UInt32 Bounded(UInt32 amount, int level, long experience, uint charId)
+        {
+            UInt32 held = Bounded(amount, level, experience, ConfiguredLevelCap());
+            if (held != amount)
+                Output.WriteDebugLog("[COMBAT] Kill XP safeguard (" + LevelCapVariable + "): char " + charId + " at level " + level +
+                    " earned " + amount + ", paid " + held);
+            return held;
         }
 
         /// <summary>

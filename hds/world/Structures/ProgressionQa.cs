@@ -113,7 +113,8 @@ namespace hds
                     {
                         break;
                     }
-                    uint killGain = KillExperience.ForKill(npcLevel, level, KillExperience.RankMultiplier(rank));
+                    uint killGain = KillExperience.Bounded(KillExperience.ForKill(npcLevel, level, KillExperience.RankMultiplier(rank)),
+                        level, data.getExperience(), data.getCharID());
                     Output.WriteDebugLog("[PROGRESSION QA] char=" + data.getCharID() + " kill npc level " + npcLevel + " rank " + rank + " gain " + killGain);
                     PlayerRewards.GrantExperience(client, killGain);
                     Notice(client, "Kill XP for a level " + npcLevel + " " + RankName(rank) + " at level " + level + ": " + killGain + ".");

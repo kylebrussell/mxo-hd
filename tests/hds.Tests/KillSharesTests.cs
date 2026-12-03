@@ -97,4 +97,28 @@ public class KillSharesTests
         Assert.Equal(awards[1], awards[2]);
         Assert.Equal(KillExperience.ForKill(2, 2, KillExperience.WeaklingMultiplier, 0.5), awards[3]);
     }
+    [Fact]
+    public void ALowLevelTeammateOfABossKillerIsHeldToTwoLevels()
+    {
+        // A level 80-ish friend does all the damage to a level 79 boss; the level 10 teammate shares it.
+        var friend = C(1, 50, team: 7);
+        var lowbie = C(2, 10, team: 7);
+        lowbie.Experience = PlayerProgression.ExperienceForLevel(10);
+        friend.Experience = PlayerProgression.ExperienceForLevel(50);
+        var damage = new Dictionary<uint, long> { [1] = 4050 };
+
+        var retail = KillShares.Plan(damage, 1, 79, All(friend, lowbie), KillExperience.BossMultiplier);
+        Assert.Equal(KillExperience.ForKill(79, 10, KillExperience.BossMultiplier, 0.6), retail[2]);
+        var capped = KillShares.Plan(damage, 1, 79, All(friend, lowbie), KillExperience.BossMultiplier, levelCap: 2);
+        Assert.Equal((uint)(PlayerProgression.ExperienceForLevel(12) - lowbie.Experience), capped[2]);
+        Assert.Equal(retail[1], capped[1]); // the level 50 friend gains no level, so is not held back
+    }
+
+    [Fact]
+    public void TheCapLeavesOrdinaryTeamKillsAlone()
+    {
+        var awards = KillShares.Plan(new Dictionary<uint, long> { [1] = 120 }, 1, 2, All(C(1, 2, team: 3), C(2, 2, team: 3)), levelCap: 2);
+        Assert.Equal(KillExperience.ForKill(2, 2, KillExperience.WeaklingMultiplier, 0.6), awards[1]);
+        Assert.Equal(KillExperience.ForKill(2, 2, KillExperience.WeaklingMultiplier, 0.6), awards[2]);
+    }
 }
