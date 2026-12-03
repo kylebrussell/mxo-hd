@@ -18,7 +18,7 @@ namespace hds
                 MaxDegreeOfParallelism = Math.Min(4, Math.Max(2, Environment.ProcessorCount / 2))
             };
 
-            while (true)
+            while (!StopRequested)
             {
                 long tickStart = Environment.TickCount64;
                 try

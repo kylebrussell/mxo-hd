@@ -13,10 +13,10 @@ namespace hds
         {
             Output.WriteLine("[WORLD SERVER]TimersThread started");
             List<WorldClient> clients = new List<WorldClient>();
-            while (true)
+            while (!StopRequested)
             {
                 // ToDo: This should update "timers" like Buffs, Skill Execution or something
-                Thread.Sleep(2000);
+                SleepUnlessStopping(2000);
                 try
                 {
                     SnapshotClientsForTimers(clients);

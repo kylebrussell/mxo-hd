@@ -15,6 +15,7 @@ namespace hds{
 				Environment.ExitCode = AccountCommands.RekeyAccounts(Array.IndexOf(args, "--all") >= 0);
 				return;
 			}
+			ServerLifecycle.InstallCrashLogging();
 			var customCulture = (System.Globalization.CultureInfo)System.Threading.Thread.CurrentThread.CurrentCulture.Clone();
 			customCulture.NumberFormat.NumberDecimalSeparator = ".";
 			System.Threading.Thread.CurrentThread.CurrentCulture = customCulture;
@@ -78,22 +79,9 @@ namespace hds{
 
                 // Check if execution keeps going after starting
                 Output.WriteLine("Im'running :D");
-				
 
-				// Capture Ctrl C key to clean and then end the program
-				Console.CancelKeyPress += delegate
-				{
-					Output.WriteLine("Closing Auth server and threads");
-					Store.auth.stopServer();
-					
-					Output.WriteLine("Closing Margin server and threads");
-                    Store.margin.StopServer();
-					
-					Output.WriteLine("Closing World server and threads");
-                    Store.world.StopServer();
-					
-					Output.WriteLine("Server exited");
-                };
+				// SIGTERM/Ctrl+C/console shutdown: announce, refuse logins, save everyone, stop threads, exit.
+				ServerLifecycle.RunUntilShutdown();
 
 			}
 			else{
