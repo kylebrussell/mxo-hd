@@ -17,6 +17,7 @@ import type { SectorInfo } from '../formats/metr';
 import { parseMetr } from '../formats/metr';
 import { AssetStore } from '../assets';
 import { isCompactRezMapEnabled } from '../formats/rezmap';
+import { buildCacheByCount } from './sector-build';
 import { aabbClassify, aabbVisible } from '../render/math';
 import { readDeviceMemoryGB, worldCacheBudgets, type WorldCacheBudgets, type WorldCacheTier } from '../render/gpu-class';
 import type { ComputeContext, Drawable, FrameContext, Renderer } from '../render/renderer';
@@ -2559,7 +2560,7 @@ async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOption
   const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
   if (src) {
     const n = o.workers ?? Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
-    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false, derived: o.derived ? new URL(o.derived, location.href).href : undefined, compactRezMap: isCompactRezMapEnabled(), blockIdleMs: getBlockIdleMs() }, n); } catch (e) {
+    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false, derived: o.derived ? new URL(o.derived, location.href).href : undefined, compactRezMap: isCompactRezMapEnabled(), blockIdleMs: getBlockIdleMs(), buildCacheByCount: buildCacheByCount() }, n); } catch (e) {
       console.warn('[mxo] workers unavailable, running in-thread:', e);
     }
   }

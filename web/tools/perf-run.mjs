@@ -230,13 +230,24 @@ try {
     const main = await used();
     const mainMiB = main?.mib ?? null, mainBuffersMiB = main?.buffersMiB ?? null;
     const byWorker = [];
+    // docs/PERF.md frame round 27: each asset worker's build caches (entries, bytes, hits, misses, evicted), before the GC
+    const caches = {};
+    for (const [sid] of workerSessions) {
+      const r = await c.send('Runtime.evaluate', { expression: 'JSON.stringify(globalThis.__mxoWorkerStats?.() ?? null)', returnByValue: true }, sid).catch(() => null);
+      const st = r?.result?.value ? JSON.parse(r.result.value) : null;
+      for (const [k, v] of Object.entries(st ?? {})) {
+        if (!v) continue;
+        const a = (caches[k] ??= { entries: 0, bytes: 0, hits: 0, misses: 0, evicted: 0 });
+        for (const f of Object.keys(a)) a[f] += v[f] ?? 0;
+      }
+    }
     for (const [sid, name] of workerSessions) { const u = await used(sid); if (u) byWorker.push({ name, ...u }); }
     const workersMiB = +byWorker.reduce((a, w) => a + w.mib, 0).toFixed(2);
     const workerBuffersMiB = +byWorker.reduce((a, w) => a + (w.buffersMiB ?? 0), 0).toFixed(2);
     // grouped by script (hashed bundle names: asset-worker-<hash>.js and the render worker)
     const kinds = {};
     for (const w of byWorker) { const k = w.name.replace(/-[\w-]{8}(?=\.js$)/, ''); (kinds[k] ??= { n: 0, mib: 0, buffersMiB: 0 }); kinds[k].n++; kinds[k].mib = +(kinds[k].mib + w.mib).toFixed(2); kinds[k].buffersMiB = +(kinds[k].buffersMiB + (w.buffersMiB ?? 0)).toFixed(2); }
-    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds };
+    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds, caches };
   }
   const cdnStats = cdn ? await fetch(cdn + '/__stats?log=1').then((r) => r.json()).catch(() => null) : null;
   const unthrottled = throttled.filter((t) => !t.network);
@@ -254,9 +265,11 @@ try {
     const gpuLine = gm || rw ? `\n  gpu:   total ${gm?.totalMiB ?? '?'} MiB (buf ${gm?.bufferMiB ?? '?'}, tex ${gm?.textureMiB ?? '?'}; world ${mib(rw?.gpuBytes)} MiB [buf ${mib(rw?.bufferBytes)}, tex ${mib(rw?.textureBytes)}], extCache ${mib(rw?.extReuse?.cacheBytes)}/${mib(rw?.extReuse?.capBytes)}, intCache ${mib(rw?.intParts?.cacheBytes)}/${mib(rw?.intParts?.capBytes)}, tier ${rw?.cacheBudget?.tier ?? '?'}; jsHeap ${jh ?? '?'} MiB)` : '';
     const kinds = heap ? Object.entries(heap.kinds).map(([k, v]) => `${v.n}x ${k} ${v.mib} + ${v.buffersMiB}`).join(', ') : '';
     const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC; buffers main ${heap.mainBuffersMiB ?? '?'} + workers ${heap.workerBuffersMiB} MiB` : '';
+    const cs = heap?.caches && Object.keys(heap.caches).length ? Object.entries(heap.caches).map(([k, v]) => `${k} ${v.entries} ${(v.bytes / 1048576).toFixed(1)} MiB (${v.misses} miss, ${v.hits} hit, ${v.evicted} out)`).join(', ') : '';
+    const cacheLine = cs ? `\n  caches (all workers): ${cs}` : '';
     const hs = (x) => x ? `${x.held}/${x.total} ${(x.bytes / 1048576).toFixed(2)} MiB` : '?';
     const histLine = history ? `\n  history: rpcs ${hs(history.rpcs)}, views ${hs(history.views)}, creations ${hs(history.creations)}, problems ${hs(history.problems)} (held/received, payload)` : '';
-    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${histLine}`);
+    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${cacheLine}${histLine}`);
   }
   await c.send('Browser.close').catch(() => null);
   c.close();

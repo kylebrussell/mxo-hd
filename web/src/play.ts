@@ -14,6 +14,7 @@
 import { AssetStore } from './assets';
 import { setCompactRezMapEnabled } from './formats/rezmap';
 import { setCharacterBytesKept } from './character/library';
+import { setBuildCacheByCount } from './world/sector-build';
 import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient, selectRetryable, setClientHistoryCaps } from './net/client';
 import { proxyHttpBase, resolveProxyUrl } from './net/proxy-url';
@@ -127,6 +128,7 @@ if (params.get('clientcap') === '0') setClientHistoryCaps(false);
 else if (params.get('clientcaps')) setClientHistoryCaps(Object.fromEntries((params.get('clientcaps') ?? '').split(',').map((kv) => kv.split(':')).filter(([k, v]) => k && Number(v) > 0).map(([k, v]) => [k, Number(v)])));
 if (params.get('charbytes') === '0') setCharacterBytesKept(true); // docs/PERF.md frame round 26: every record's bytes kept (A/B)
 if (params.get('blockidle') === '0') setBlockIdleMs(0); // docs/PERF.md frame round 26: install blocks kept until the LRU drops them (A/B)
+if (params.get('workercache') === 'count') setBuildCacheByCount(true); // docs/PERF.md frame round 27: build caches capped by count (A/B)
 /**
  * The host's mxo-config.json ({} without one): asset locations, account API, contact (src/frontdoor/config.ts). Read only
  * with the front door: the dev page probes its install at once, as before.

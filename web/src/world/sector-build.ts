@@ -5,6 +5,7 @@
  * Placement is the client's (see docs/FORMATS.md): prefab and interior vertices are quarter-turned, offset by the
  * pivot and the sector corner (min.x, 0, min.z); props use their quaternion pose under the parent.
  */
+import { ByteLru, cachedBy } from './byte-lru';
 import type { AssetStore } from '../assets';
 import { Material } from '../formats/mla';
 import { Eprf, Prop, StaticMesh, parseEprf, parseProp } from '../formats/mesh';
@@ -61,15 +62,32 @@ export interface BuildContext {
   store: AssetStore;
   wasm: MxoWasm | null;
   materials: Map<string, Material>;
-  eprfs: Lru<number, Promise<Eprf | null>>;
-  props: Lru<number, Promise<Prop | null>>;
-  iprfs: Lru<number, Promise<Iprf | null>>;
-  sidis: Lru<number, Promise<InteriorInstance[] | null>>;
+  eprfs: ByteLru<number, Promise<Eprf | null>>;
+  props: ByteLru<number, Promise<Prop | null>>;
+  iprfs: ByteLru<number, Promise<Iprf | null>>;
+  sidis: ByteLru<number, Promise<InteriorInstance[] | null>>;
   styles: Map<number, StyleDesc>;
 }
 
+/**
+ * docs/PERF.md frame round 27: what each build context (every asset worker has one) may hold of parsed prefabs, props,
+ * interiors and sector interior lists, in bytes (estimateBytes). They are reused across the sectors one worker builds;
+ * the built bundles go to the derived cache, so a re-parse costs only on a rebuild in the same stretch.
+ */
+export const BUILD_CACHE_BUDGETS = { eprfs: 4 << 20, props: 4 << 20, iprfs: 3 << 20, sidis: 3 << 20 } as const;
+/** Interiors' nav polygons kept by an asset worker that packs sector nav (handler.ts). */
+export const NAV_INTERIORS_BUDGET = 2 << 20;
+/** The count caps before round 27 (`&workercache=count`, the A/B). */
+export const BUILD_CACHE_COUNTS = { eprfs: 600, props: 1200, iprfs: 160, sidis: 128 } as const;
+let cacheByCount = false;
+export function setBuildCacheByCount(on: boolean): void { cacheByCount = on; }
+export function buildCacheByCount(): boolean { return cacheByCount; }
+
+const buildCache = <V>(k: keyof typeof BUILD_CACHE_BUDGETS) =>
+  cacheByCount ? new ByteLru<number, V>(Infinity, BUILD_CACHE_COUNTS[k]) : new ByteLru<number, V>(BUILD_CACHE_BUDGETS[k]);
+
 export function createBuildContext(store: AssetStore, materials: Map<string, Material>, wasm: MxoWasm | null): BuildContext {
-  return { store, wasm, materials, eprfs: new Lru(600), props: new Lru(1200), iprfs: new Lru(160), sidis: new Lru(128), styles: new Map() };
+  return { store, wasm, materials, eprfs: buildCache('eprfs'), props: buildCache('props'), iprfs: buildCache('iprfs'), sidis: buildCache('sidis'), styles: new Map() };
 }
 
 // ---------------------------------------------------------------- render styles
@@ -112,11 +130,7 @@ async function materialLook(ctx: BuildContext, token: string): Promise<{ texture
 
 // ---------------------------------------------------------------- asset caches
 
-function cached<T>(lru: Lru<number, Promise<T | null>>, rid: number, load: () => Promise<T>): Promise<T | null> {
-  let p = lru.get(rid);
-  if (!p) { p = load().catch(() => null); lru.set(rid, p); }
-  return p;
-}
+const cached = <T>(lru: ByteLru<number, Promise<T | null>>, rid: number, load: () => Promise<T>) => cachedBy(lru, rid, load);
 const eprf = (ctx: BuildContext, rid: number) => cached(ctx.eprfs, rid, async () => {
   if (!ctx.store.has(rid)) throw new Error('missing');
   return parseEprf(await ctx.store.read(rid));
@@ -125,7 +139,7 @@ const prop = (ctx: BuildContext, rid: number) => cached(ctx.props, rid, async ()
   if (!ctx.store.has(rid)) throw new Error('missing');
   return parseProp(await ctx.store.read(rid));
 });
-const iprf = (ctx: BuildContext, rid: number) => cached(ctx.iprfs, rid, async () => {
+export const iprf = (ctx: BuildContext, rid: number) => cached(ctx.iprfs, rid, async () => {
   if (!ctx.store.has(rid)) throw new Error('missing');
   return parseIprf(await ctx.store.read(rid));
 });
