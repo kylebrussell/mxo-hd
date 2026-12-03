@@ -362,6 +362,8 @@ try
                     result = await NativeQa.Modes.TeamBreadthMode.SendActionAsync(actor, q);
                 else if (fixtureMode is NativeQa.Modes.TeamHelperMode && action == "team-helper")
                     result = await NativeQa.Modes.TeamHelperMode.SendActionAsync(actor, q);
+                else if (fixtureMode is NativeQa.Modes.TeamHelperTalkMode && action == "team-helper-talk")
+                    result = await NativeQa.Modes.TeamHelperTalkMode.SendActionAsync(actor, q);
                 else if ((fixtureMode is NativeQa.Modes.HackerParitySweepMode or NativeQa.Modes.HackerSecondPassMode) && action == "hacker-group-arrive")
                     result = await NativeQa.Modes.HackerParitySweepMode.ArriveAsync(helpers,
                         fixtureMode is NativeQa.Modes.HackerSecondPassMode ? NativeQa.Modes.HackerSecondPassMode.Stands : null);
