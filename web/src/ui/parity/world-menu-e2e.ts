@@ -9,10 +9,10 @@ import type { PlayHooks } from '../../e2e/registry';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function until<T>(fn: () => T | null | undefined | false, what: string, ms = 6000): Promise<T> {
+async function until<T>(fn: () => T | Promise<T | null | undefined | false> | null | undefined | false, what: string, ms = 6000): Promise<T> {
   const end = performance.now() + ms;
   while (performance.now() < end) {
-    const v = fn();
+    const v = await fn();
     if (v) return v;
     await sleep(60);
   }
@@ -53,18 +53,24 @@ export async function worldMenuE2e(o: {
     const f0 = wm.feet() ?? SAFE_SPOT;
     const pickLivingNpc = () => [...state.entities.values()]
       .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.pos && e.goid !== 6520)
-      .filter((e) => Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]) <= 2400)
+      .filter((e) => {
+        const d = Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]);
+        return d >= 250 && d <= 2400;
+      })
       .sort((a, b) => {
         const aAgent = /^Agent\b/i.test(a.name) ? 1 : 0;
         const bAgent = /^Agent\b/i.test(b.name) ? 1 : 0;
         if (aAgent !== bAgent) return aAgent - bAgent;
         return Math.hypot(a.pos![0] - f0[0], a.pos![2] - f0[2]) - Math.hypot(b.pos![0] - f0[0], b.pos![2] - f0[2]);
       })[0];
-    const npc = await until(pickLivingNpc, 'a living NPC within 2400u of WebRunner', 8000);
-    wm.lookAt(npc.pos!);
-    await wm.tick(3);
-
-    const npcPt = await until(() => menu.projectEntity(npc.view), `projected screen point for NPC ${npc.name}`, 4000);
+    const npc = await until(pickLivingNpc, 'a living NPC within 250..2400u of WebRunner', 8000);
+    const frameNpc = async (yBias = 0) => {
+      const p = state.entities.get(npc.view)?.pos ?? npc.pos!;
+      wm.lookAt([p[0], p[1] + yBias, p[2]]);
+      await wm.tick(2);
+      return menu.projectEntity(npc.view);
+    };
+    const npcPt = await until(async () => frameNpc(0), `projected screen point for NPC ${npc.name}`, 5000);
     const ev1 = new MouseEvent('contextmenu', {
       bubbles: true, cancelable: true, button: 2, clientX: npcPt.x, clientY: npcPt.y,
     });
@@ -120,10 +126,7 @@ export async function worldMenuE2e(o: {
       await until(() => !isLootOpen(), 'Container.uia closed before corpse Search', 3000);
       await sleep(300);
     }
-    const deadPos = state.entities.get(npc.view)?.pos ?? npc.pos!;
-    wm.lookAt([deadPos[0], deadPos[1] - 60, deadPos[2]]);
-    await wm.tick(3);
-    const corpsePt = await until(() => menu.projectEntity(npc.view), `projected screen point for corpse ${npc.name}`, 4000);
+    const corpsePt = await until(async () => frameNpc(-60), `projected screen point for corpse ${npc.name}`, 5000);
     const evCorpse = new MouseEvent('contextmenu', {
       bubbles: true, cancelable: true, button: 2, clientX: corpsePt.x, clientY: corpsePt.y,
     });
@@ -175,9 +178,11 @@ export async function worldMenuE2e(o: {
           wm.moveTo([nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180]);
           await sleep(350);
         }
-        wm.lookAt([nearV.pos[0], nearV.pos[1] + 95, nearV.pos[2]]);
-        await wm.tick(3);
-        const vPt = await until(() => menu.projectWorld(nearV.pos, 90), `projected screen point for vendor ${nearV.label}`, 4000);
+        const vPt = await until(async () => {
+          wm.lookAt([nearV.pos[0], nearV.pos[1] + 95, nearV.pos[2]]);
+          await wm.tick(2);
+          return menu.projectWorld(nearV.pos, 90);
+        }, `projected screen point for vendor ${nearV.label}`, 5000);
         wm.canvas.dispatchEvent(new MouseEvent('contextmenu', {
           bubbles: true, cancelable: true, button: 2, clientX: vPt.x, clientY: vPt.y,
         }));
