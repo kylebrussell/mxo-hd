@@ -693,9 +693,22 @@ async function createCharacter(c: { handle: string; first: string; last: string;
 }
 // [/world8 create]
 
+// The stock loading screen (Splash.uia, src/ui/uia/loading-splash.ts) from choosing a character to control.
+let splash: import('./ui/uia/loading-splash').LoadingSplash | null | undefined;
+async function loadingSplash() {
+  if (splash === undefined && store && params.get('hud') !== 'css') {
+    const st = store;
+    splash = await Promise.all([import('./ui/uia/hud'), import('./ui/uia/loading-splash')])
+      .then(async ([h, m]) => new m.LoadingSplash(await h.loadHudLayouts(st))).catch(() => null);
+  }
+  return splash ?? null;
+}
+const splashAt = (stage: import('./ui/uia/loading-splash').SplashStage, frac: number) => splash?.progress(stage, frac);
+
 async function enterWorld(charId: number, handle: string) {
   if (!client || !store || !gfx || !wasm) throw new Error('connect and open an install first');
   net.charId = charId; net.handle = handle;
+  (await loadingSplash())?.show('negotiating');
   perfMark('select');
   log(`select ${handle}: margin load…`);
   const t0 = performance.now();
@@ -727,7 +740,7 @@ async function enterLoaded(mark: number) {
   perfMark('rpc06');
   const district = SN.loadWorldDistrict(rec.bytes);
   select?.hide();
-  try { await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA }); } finally { openHudGate(); }
+  try { await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA }); } finally { openHudGate(); splash?.hide(); }
   session.entered();
   if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
   $<HTMLButtonElement>('jackout').disabled = false;
@@ -742,12 +755,20 @@ async function enterLoaded(mark: number) {
  */
 async function loadInto(w: LoadWorld) {
   if (!client || !store || !gfx) throw new Error('not connected');
+  // a travel opens the loading screen here (a select opened it already)
+  if (!splash?.shown) (await loadingSplash())?.show('loadingWorld');
+  try { await loadIntoWorld(w); } finally { splash?.hide(); }
+}
+async function loadIntoWorld(w: LoadWorld) {
+  if (!client || !store || !gfx) throw new Error('not connected');
   const c = client;
+  splashAt('loadingWorld', 0);
   net.metr = w.metr; net.env = w.env; net.district = w.district;
   log(`server says load ${w.metr}${w.env ? ' (' + w.env + ')' : ''}, district ${w.district}`);
   if (w.loadingArea) return loadLoadingArea(w);
   net.sectors = await loadWorldIndex(store, w.metr);
   perfMark('worldIndex');
+  splashAt('loadingWorld', 0.1);
   // Stage 1 streaming world: sectors load/unload around the camera in workers (src/world/world.ts). docs/PERF.md: it opens
   // (sky, silhouette index) while the server spawns us, and combat mounts alongside (its data was preloaded at install).
   streaming?.dispose(); streaming = undefined;
@@ -761,6 +782,7 @@ async function loadInto(w: LoadWorld) {
   const spawn = parsePosition(self.attrs.Position);
   if (!spawn) throw new Error('self creation has no Position');
   perfMark('spawn');
+  splashAt('loadingWorld', 0.3);
   net.spawn = spawn; net.feet = [...spawn]; net.inWorld = false; net.lastSent = [...spawn];
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
@@ -803,6 +825,7 @@ async function loadInto(w: LoadWorld) {
     else if (mapped && mapped in WORLD_CACHE_TIERS) streaming.setCacheTier(mapped as WorldCacheTier);
   }
   perfMark('worldCreated');
+  splashAt('loadingWorld', 0.5);
   // docs/PERF.md: controllable once the sectors within 1500 of the spawn show; the rest of the near ring streams in after.
   // docs/PERF.md "Laptop load": only the near ring's jobs start until it's shown (`&hold=0` lets everything run, as before)
   const wk = backend instanceof WorkerBackend ? backend : null; // docs/RENDER-WORKER.md: its asset workers stream the world
@@ -813,7 +836,9 @@ async function loadInto(w: LoadWorld) {
     .finally(() => { if (ex) ex.holdAbove = Infinity; if (wk && params.get('hold') !== '0') wk.hold(Infinity); });
   const t2 = performance.now();
   const navCount = await navP;
+  splashAt('loadingWorld', 0.7);
   await readyP;
+  splashAt('creatingRsi', 0);
   const g = { stats: { triangles: streaming.stats().triangles } };
   net.navRest = loadNavGradually(pick);
   net.loaded = { sector: here.name, sectors: pick.length, triangles: g.stats.triangles, ms: Math.round(t2 - t1), navSectors: navCount, navMs: Math.round(performance.now() - t2) };
@@ -824,6 +849,7 @@ async function loadInto(w: LoadWorld) {
   log(hit ? `spawn on nav: sector ${hit.sector.info.index} region ${hit.region} polygon ${hit.polygon} floor ${hit.floorY.toFixed(1)} (position − 95 = ${(spawn[1] - POSITION_ABOVE_FLOOR).toFixed(1)})` : 'spawn is on no nav polygon');
 
   c.rpc(RPC.loadingComplete);
+  splashAt('startingWorld', 0);
   await combatP;
   perfMark('combat');
   startSocial(); // [s8social]

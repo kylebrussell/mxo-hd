@@ -445,8 +445,10 @@ export class UiaView {
     }
     if (w.className === 'Window') { this.frame(n); return; }
     if (w.className === 'Progress') {
+      // a block with no texture draws its corner colours (Splash_Progress: black, a blue left-to-right fade)
       const bg = this.img(w, 0);
       if (bg) this.paint(el, bg, W, H);
+      else { const f = this.fill(w, 0); if (f) el.style.background = f; }
       const fill = document.createElement('div');
       fill.className = 'uia-fill';
       fill.style.width = '0%';
@@ -455,6 +457,7 @@ export class UiaView {
       inner.style.width = W + 'px';
       inner.style.height = H + 'px';
       if (im) this.paint(inner, im, W, H);
+      else { const f = this.fill(w, 9); if (f) inner.style.background = f; }
       fill.append(inner);
       el.append(fill);
       n.fill = fill;
