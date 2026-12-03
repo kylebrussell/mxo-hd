@@ -22,6 +22,8 @@ export interface InitOptions {
   derived?: string;
   /** docs/PERF.md frame round 24: compact typed-array RezMap in workers (false for `&compactrez=0` A/B). */
   compactRezMap?: boolean;
+  /** docs/PERF.md frame round 26: idle release of the install's read blocks (0 for `&blockidle=0` A/B). */
+  blockIdleMs?: number;
 }
 
 export type Job =

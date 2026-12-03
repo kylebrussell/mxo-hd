@@ -69,6 +69,16 @@ export class DirectoryHandleFS implements InstallFS {
 
 import { reportAsset } from './platform/asset-health';
 
+/**
+ * docs/PERF.md frame round 26: a block nobody has read for this long is let go (a sector load reads its blocks within a
+ * second or two of each other; after it they only held memory: up to 32 MiB per thread, the page and each asset worker).
+ * 0 keeps blocks until the LRU pushes them out, as before (`&blockidle=0`, the A/B).
+ */
+export const BLOCK_IDLE_MS = 15000;
+let blockIdleMs = BLOCK_IDLE_MS;
+export function setBlockIdleMs(ms: number): void { blockIdleMs = ms; }
+export function getBlockIdleMs(): number { return blockIdleMs; }
+
 /** Browser: the dev server's read-only /install/ route (HTTP Range requests against the local install). */
 export class HttpRangeFS implements InstallFS {
   /**
@@ -77,20 +87,44 @@ export class HttpRangeFS implements InstallFS {
    * count, not the bytes, bounded a cold load; a sector's models fall in about a dozen 1 MB blocks of its packs.
    */
   private blocks = new Map<string, Promise<Uint8Array>>();
-  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64) {}
+  /** When each block was last read (performance.now()), for the idle release. */
+  private used = new Map<string, number>();
+  private sweeper: ReturnType<typeof setInterval> | null = null;
+  /** docs/PERF.md frame round 26: blocks fetched, reads served from a kept block, blocks let go for idleness. */
+  readonly blockStats = { fetched: 0, hits: 0, released: 0 };
+  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64, readonly idleMs = blockIdleMs) {}
   get label(): string { return `dev server ${this.base}`; }
 
   private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
     const key = i + ' ' + url;
     let p = this.blocks.get(key);
-    if (p) { this.blocks.delete(key); this.blocks.set(key, p); return p; }
+    if (this.idleMs > 0) this.used.set(key, performance.now());
+    if (p) { this.blocks.delete(key); this.blocks.set(key, p); this.blockStats.hits++; return p; }
     const start = i * this.blockSize, end = Math.min(size, start + this.blockSize);
     p = rangeRead(url, path, start, end - start);
-    p.catch(() => this.blocks.delete(key));
+    p.catch(() => { this.blocks.delete(key); this.used.delete(key); });
     this.blocks.set(key, p);
-    while (this.blocks.size > this.maxBlocks) this.blocks.delete(this.blocks.keys().next().value!);
+    this.blockStats.fetched++;
+    while (this.blocks.size > this.maxBlocks) { const k = this.blocks.keys().next().value!; this.blocks.delete(k); this.used.delete(k); }
+    if (this.idleMs > 0 && !this.sweeper) {
+      this.sweeper = setInterval(() => this.sweep(), Math.max(1000, this.idleMs / 3));
+      (this.sweeper as { unref?: () => void }).unref?.(); // a Node tool isn't kept running for it
+    }
     return p;
   }
+
+  /** Lets go of the blocks not read for `idleMs` (the LRU order is the read order, so the idle ones come first). */
+  private sweep() {
+    const old = performance.now() - this.idleMs;
+    for (const k of this.blocks.keys()) {
+      if ((this.used.get(k) ?? 0) > old) break;
+      this.blocks.delete(k); this.used.delete(k); this.blockStats.released++;
+    }
+    if (!this.blocks.size && this.sweeper) { clearInterval(this.sweeper); this.sweeper = null; }
+  }
+
+  /** Blocks held now (tests, docs/PERF.md). */
+  get heldBlocks(): number { return this.blocks.size; }
 
   protected url(path: string): string { return this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/'); }
 

@@ -3434,7 +3434,7 @@ Mara, then the route; about 11.5 minutes in the world), cold profile each run, a
 - Tests: `tests/client-history.test.ts` covers `History` against `Array` semantics, wrap, unbounded mode, a push during
   iteration, the `ProxyClient` caps with the listener idiom, `waitFor(slice(mark))` across wraps, replay on a later
   build, and `&clientcap=0` / `&clientcaps`.
-### Frame round 26 (2026-12-03) — character record bytes no longer kept for the session (`&charbytes=0`)
+### Frame round 26 (2026-12-03) — raw bytes let go once used: character records (`&charbytes=0`) and install blocks (`&blockidle=0`)
 
 **Where it went.** A heap snapshot of the main thread after `?e2e=perf&stand=120` (CDP `HeapProfiler`, grouped by
 retainer path) showed 19.5 MiB of ArrayBuffer backing stores held by promise maps. 16.5 MiB of that is the dev
@@ -3473,3 +3473,33 @@ default, 2 runs each; machine 84–91 % CPU):
 - Tests: `tests/record-bytes.test.ts` covers shared concurrent reads, the recent budget (oldest out, the newest
   always kept), a record bigger than the budget, reuse of held bytes without a second read, failed reads not kept,
   and `keepAll`.
+
+**Install blocks** (`src/vfs.ts`, `HttpRangeFS`). Round 25's `heap:` line showed ~330 MiB of ArrayBuffers in the six
+asset workers. A worker snapshot put 25 MiB of each in the block cache: up to 64 aligned 512 KiB blocks per thread,
+kept to cut the request count of a cold sector load. The main thread had another 27.5 MiB. The blocks only serve the
+burst of reads while a sector builds, but they stayed until the LRU pushed them out, which on a quiet spot is never.
+Each block now records when it was last read, and a sweep every 5 s lets go of blocks idle for 15 s
+(`BLOCK_IDLE_MS`). The LRU order is the read order, so the sweep stops at the first recent block. `&blockidle=0`
+keeps the old behaviour, and the asset workers get the setting through `InitOptions.blockIdleMs`. This applies to
+the raw install, read by ranges: the dev `/install/` route and `assets.raw`, which is also the fallback of a hosted
+install. A hosted install reads records whole and never fills the cache.
+
+Measured through `tools/cdn-serve.mjs` (raw install only, for its request and byte counts), same build and server,
+`?e2e=perf&stand=120` with the route, cold, alternating `&blockidle=0` / default, 2 runs each (character bytes on in
+both arms):
+
+| run | main ArrayBuffers | workers' ArrayBuffers | install requests (bytes) | controllable / settled |
+|---|---:|---:|---:|---:|
+| bi-off1 (`&blockidle=0`) | 101.07 MiB | 330.58 MiB | 3,532 (1,897 MiB) | 5,508 / 22,633 ms |
+| bi-on1 | **83.11 MiB** | **175.02 MiB** | 3,508 (1,878 MiB) | 4,616 / 22,292 ms |
+| bi-off2 (`&blockidle=0`) | 101.06 MiB | 326.55 MiB | 3,456 (1,828 MiB) | 4,038 / 19,760 ms |
+| bi-on2 | **83.07 MiB** | **186.39 MiB** | 3,578 (1,941 MiB) | 3,054 / 17,200 ms |
+
+- **−18.0 MiB on the main thread and −140 to −156 MiB across the six asset workers**, measured right after the
+  route, when its last sectors' blocks are still recent. The request count is unchanged (mean +0.3 %, within the
+  run-to-run spread): a sector's reads come within seconds of each other, and what is built goes to the OPFS
+  derived cache, so a released block is rarely needed again. Load time shows no change beyond the machine's noise.
+- **Round 26 together:** the main thread's ArrayBuffers drop from ~109 to ~83 MiB (−24 %), and the page and its
+  workers together from ~440 to ~265 MiB.
+- Tests: `tests/block-idle.test.ts` (fake timers) checks that a re-read block stays, idle blocks go, a later read
+  fetches again with the right bytes, and `idleMs` 0 keeps blocks until the LRU cap, as before.
