@@ -10,6 +10,11 @@ namespace hds{
 	public static class MainClass{
 
 		public static void Main(string[] args){
+			if (Array.IndexOf(args, "--issue-reset-token") >= 0)
+			{
+				Environment.ExitCode = AccountCommands.IssueResetToken(args);
+				return;
+			}
 			if (Array.IndexOf(args, "--rekey-accounts") >= 0)
 			{
 				Environment.ExitCode = AccountCommands.RekeyAccounts(Array.IndexOf(args, "--all") >= 0);

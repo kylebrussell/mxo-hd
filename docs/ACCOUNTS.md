@@ -171,6 +171,51 @@ The API is hosted inside hds and is off unless `MXO_SIGNUP_HTTP=1`.
   - Passwords are 10-64 printable ASCII characters (space to `~`) and can't equal the username.
   - Email is optional.
 
+## Password change and reset
+
+Both endpoints ride on the sign-up API (same host, `MXO_SIGNUP_HTTP=1`, same CORS and Cloudflare settings). Code:
+`AccountSelfService` (rules, apart from HTTP) and `SignupHost` (HTTP).
+
+- `POST /api/account/password` takes JSON `{"username","currentPassword","newPassword"}`. The current password goes
+  through `AccountLogin`, the auth server's own check, with `LoginThrottle.Shared`: a wrong guess here counts toward the same
+  per-account and per-address lockout as a wrong login, and a legacy MD5 row migrates as on login. Replies:
+  - `200 {"ok":true}`
+  - `400 invalid_password` (the sign-up rules: 10-64 printable ASCII, not the username; checked before the account is touched)
+  - `401 bad_credentials` (wrong password and unknown user look the same)
+  - `403 account_unavailable` (banned or disabled; only after the right password)
+  - `429 locked` with `Retry-After`, or `429 rate_limited`
+  - `503 unavailable`
+- `POST /api/account/reset` takes JSON `{"username","token","newPassword"}` with a token the host issued. Replies `200`,
+  `400 invalid_password`, `401 invalid_token` (unknown user, wrong token, another account's token, used, replaced or expired:
+  one answer for all), `429 rate_limited`, `503 unavailable`. A successful reset also clears the account's login lockout.
+- Both have their own per-address window: `MXO_ACCOUNT_PER_IP_LIMIT` requests (default 20) per `MXO_SIGNUP_WINDOW_SECONDS`
+  (default 600), separate from the sign-up limit.
+- A changed or reset password is written like a migrated one: `password_digest` set, `passwordmd5`, `passwordHash` and
+  `passwordSalt` cleared, and any pending reset token dropped. hds logs `Accounts: account <id> password changed`, nothing else.
+- Sessions already in the world aren't touched; the new password applies from the next login.
+
+### Reset tokens (no email)
+
+This server never sends email. A player who forgot their password asks the host through whatever channel the host uses
+(Discord, forum), the host decides whether it's really them, and then runs, from the server's folder (it reads `Config.xml`
+and `MXO_DB_NAME` like hds):
+
+```
+dotnet hds.dll --issue-reset-token <username> [--ttl-hours N]
+```
+
+It prints a one-time token such as `7KQ2-M9XD-...` (six groups of four), valid 24 hours by default and at most 7 days, and
+exits 2 when there's no such account. Issuing a new token replaces the old one. The player enters it on the web front door's
+"Forgot password" form, which calls `/api/account/reset`.
+
+- **Token.** 120 random bits as 24 Crockford base32 characters. Case, dashes and spaces don't matter, and `O`/`I`/`L` read as
+  `0`/`1`/`1`.
+- **Storage.** Table `account_password_resets` (`userId` primary key, `token_sha256 BINARY(32)`, `expires_at`, `created_at`,
+  InnoDB), created by `AccountStore.EnsureSchema()` at startup and by the command. Only SHA-256 of the canonical token is
+  stored: the token is random, so a slow hash adds nothing. Using it is one `DELETE ... WHERE token matches AND not expired`,
+  so two requests racing with the same token can't both win.
+- **Never logged.** Neither hds nor the command logs the token after printing it once to the host's terminal.
+
 ## Test fixtures and the user-28 contract
 
 HeadlessClient scenarios, NativeQa modes and mxo-web's proxy `DevServer` create accounts by copying user 28's `publicModulus`,
@@ -192,6 +237,11 @@ They still log in under `MXO_DEV_ANY_PASSWORD=1`, but not with a real password u
   - key generation, checked against margin's .NET encryptor and HeadlessClient's decryptor
   - ticket signing and verification, forgery and expiry
   - sign-up validation
+- `tests/hds.Tests/AccountSelfServiceTests.cs` covers password change (lockout shared with auth, bans, validation), reset tokens
+  (format, single use, expiry, replacement, another account's token) and both endpoints over HTTP with their rate limit.
+- HeadlessClient scenario `account-password` (`--filter account-password`), with password checks on: sign up, change the
+  password (auth then takes only the new one), issue a token with the real `--issue-reset-token` command against the scenario's
+  database, reset with it (single use), and enter the world with the reset password.
 - HeadlessClient scenario `account-signup` (`dotnet run --project tools/HeadlessClient -- --filter account-signup`), with password
   checks on. It covers:
   - signing up over HTTP
