@@ -12,7 +12,7 @@ import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
 import { ignoreRecord } from '../net/social';
-import { ignoreRefusal } from './parity/buddy-list';
+import { friendRefusal, ignoreRefusal } from './parity/buddy-list';
 import { pendingInvites, sentText, teamInviteRefusal } from './parity/invite-boxes';
 
 /** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
@@ -190,7 +190,11 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     moveItem(from, to) { rpc(G.itemMoveRecord(from, to)); },
     whereAmI() { rpc(G.whereAmIRecord()); },
     leaveTeam() { rpc(G.leaveGroupRecord(3)); },
-    addBuddy(handle) { rpc(buddyAddRecord(handle)); },
+    addBuddy(handle) {
+      const no = friendRefusal(handle, state.self.name, state.buddies); // [parity] #35 0x622513d0's refusals
+      if (no) { state.sys(no); state.changed(); return; }
+      rpc(buddyAddRecord(handle.trim()));
+    },
     // [parity] the row goes when 80 db says so (client.dll 0x62251c5f), with its "Removed %s from contact list." line
     removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); },
     unignore(handle) { rpc(ignoreRecord(handle, false)); },
