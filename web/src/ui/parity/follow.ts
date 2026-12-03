@@ -101,7 +101,7 @@ export class FollowController {
     const lc = name.toLowerCase();
     if (this.host.selfName && lc === this.host.selfName().toLowerCase()) return this.start(this.host.selfView());
     const t = [...entities].find((e) => (e.kind === 'player' || e.kind === 'npc') && e.name.toLowerCase() === lc);
-    if (!t) { this.host.sys(followStr(FOLLOW_STR.namedNotFound, this.host.str).replace('%s', name)); return false; }
+    if (!t) { this.host.sys(followStr(FOLLOW_STR.namedNotFound, this.host.str).replace('%s', () => name)); return false; }
     return this.start(t.view);
   }
 
