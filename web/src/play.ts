@@ -91,6 +91,7 @@ import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8socia
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mountParity, type ParityMount } from './ui/parity/mount'; // [parity]
 import { FollowController, following } from './ui/parity/follow'; // [parity] PARITY-GAPS #36 Follow
+import { canMoveSelf } from './game/dead-gate'; // [parity] PARITY-GAPS #37 no walking while dead
 import { PVP_FLAG } from './ui/state';
 import { missionsOf } from './game/missions';
 import { hasPlayE2e, runPlayE2e, type PlayHooks } from './e2e/registry';
@@ -2339,6 +2340,7 @@ const moves = mountMovement({
   input, log, nav, serverRegion: (h) => NavWorld.serverRegion(h as NavHit),
   send: (r) => client?.rpc(r),
   feet: () => net.feet, inWorld: () => net.inWorld, flyMode: () => fly, inFight: () => !!combat?.inFight,
+  canMove: () => canMoveSelf(gameHud?.state.self), // [parity] #37
   forward: () => { const { f } = cameraBasis(cam); const l = Math.hypot(f[0], f[2]) || 1; return [f[0] / l, f[2] / l]; },
   moveInput: () => {
     const mi = input.move(), { f, r } = cameraBasis(cam);
@@ -2440,10 +2442,14 @@ function move(dt: number) {
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
   if (combat?.inFight || combat?.inOpener) { dx = 0; dz = 0; } // interlocked (or an opener's move): the round places us
+  // [parity] #37 (src/game/dead-gate.ts): dead, the keys walk nothing until Reconstruct (client.dll 0x62224ab7)
+  const dead = !canMoveSelf(gameHud?.state.self);
+  if (dead) { dx = 0; dz = 0; }
   // [parity] #36 Follow: a movement key, a fight or a jump cancels it; otherwise it steers us toward the target
   let tilt = m.tilt;
   if (follow.active) {
-    if (Math.hypot(dx, dz) > 0 || combat?.inFight || combat?.inOpener) follow.stop('moved');
+    if (dead) follow.stop('dead');
+    else if (Math.hypot(dx, dz) > 0 || combat?.inFight || combat?.inOpener) follow.stop('moved');
     else {
       const d = follow.step(performance.now() / 1000);
       if (d) { dx = d[0]; dz = d[1]; tilt = 1; cam.yaw = Math.atan2(d[0], d[1]); }
