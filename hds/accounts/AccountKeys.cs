@@ -34,6 +34,22 @@ namespace hds.accounts
         public const ushort PublicExponent = 17;
 
         private static readonly BigInteger E = PublicExponent;
+
+        /// <summary>
+        /// The account key SQL/reality_hd.sql gives every seed account (n only; its d is in the same file). Its private
+        /// half is public, so an account with it can have its session key read off the wire: --rekey-accounts replaces
+        /// it even when only one account still has it, and MXO_ENV=production refuses to start while any account does.
+        /// </summary>
+        private static readonly byte[] PublishedSeedModulus = Convert.FromHexString(
+            "ed7707ab64f87a51dd9020f73752e9455386a402bb539c64f8a4310ec211499dd503da74187ee109c325cf07ec0a2fcf904c15cf38" +
+            "918b9782578d589294b6bc0033802ee099e8a8163d3a1d8e1a7b3238ce4b58a20c01b47180823c3adc0b1d");
+
+        /// <summary>True for an account modulus whose private exponent is published in the repository.</summary>
+        public static bool IsPublished(byte[] modulus) =>
+            modulus != null && modulus.Length == PublishedSeedModulus.Length &&
+            CryptographicOperations.FixedTimeEquals(modulus, PublishedSeedModulus);
+
+        internal static byte[] PublishedSeedModulusForTests() => (byte[])PublishedSeedModulus.Clone();
         private static readonly int[] SmallPrimes = BuildSmallPrimes(2000);
 
         public static AccountKey Generate()

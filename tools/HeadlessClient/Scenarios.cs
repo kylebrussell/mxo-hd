@@ -42,6 +42,7 @@ public static partial class Scenarios
         new Scenario(AccountSignupScenario,AccountSignup,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(4)),
         new Scenario(AccountPasswordScenario,AccountPassword,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(3)),
         new Scenario(AuthForwardedAddressScenario,AuthForwardedAddress,AccountSignupEnvironment,Timeout:TimeSpan.FromMinutes(3)),
+        new Scenario(ServerKeysScenario,ServerKeys,StillNpcs,Timeout:TimeSpan.FromMinutes(5)),
         new Scenario(NativeBoundFurnitureFixture.Name,NativeBoundFurniture,new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("native-furniture-admission-timing",NativeFurnitureAdmissionTiming,new Dictionary<string,string>(StillNpcs){["MXO_PACKET_LOG"]="1"},Timeout:TimeSpan.FromMinutes(4)),
         new Scenario("corpse-loot-ui-reopen",CorpseLootUiReopen,StillNpcs),

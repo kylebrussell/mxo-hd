@@ -84,7 +84,8 @@ namespace hds.accounts
 
         /// <summary>
         /// <c>dotnet hds.dll --rekey-accounts [--all]</c>: gives every account whose RSA key is shared with another
-        /// account (every row in the stock SQL dump shares one) or invalid its own fresh key. --all rekeys every account.
+        /// account (every row in the stock SQL dump shares one), the published seed key, or an invalid one its own fresh
+        /// key. --all rekeys every account.
         /// Safe to run on a live server: a client already past auth keeps working with the key in its ticket, and the
         /// next login hands out the new one. Prints counts only, never keys.
         /// </summary>
@@ -97,7 +98,7 @@ namespace hds.accounts
                 var store = AccountStore.FromConfig();
                 store.EnsureSchema();
                 AccountStore.RekeyResult result = store.RekeySharedAccounts(all);
-                Console.WriteLine($"Rekey: {result.Accounts} accounts, {result.Shared} had a shared key, {result.Invalid} an invalid one; {result.Rekeyed} given a fresh key.");
+                Console.WriteLine($"Rekey: {result.Accounts} accounts, {result.Shared} had a shared key, {result.Published} the published seed key, {result.Invalid} an invalid one; {result.Rekeyed} given a fresh key.");
                 return 0;
             }
             catch (Exception e)

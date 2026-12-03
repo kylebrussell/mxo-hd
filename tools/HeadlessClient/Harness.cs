@@ -531,6 +531,65 @@ public sealed class ServerInstance : IDisposable
         return reader.ReadToEnd();
     }
 
+    /// <summary>
+    /// Runs the server with the usual disposable-server environment plus <paramref name="extraEnvironment"/> and waits
+    /// for it to exit on its own: for startup refusals (production guards). Returns null as the exit code, after
+    /// killing it, if it is still running at <paramref name="timeout"/> (it got past the guard). Output is complete.
+    /// </summary>
+    public static async Task<(int? ExitCode, string Output)> RunUntilExitAsync(string repositoryRoot, string databaseName,
+        IReadOnlyDictionary<string, string> extraEnvironment, TimeSpan timeout)
+    {
+        string serverDll = Path.GetFullPath(Environment.GetEnvironmentVariable("MXO_HEADLESS_SERVER_DLL") ?? FindServerDll(repositoryRoot));
+        string workingDirectory = Path.Combine(Path.GetTempPath(), "mxo-headless", Guid.NewGuid().ToString("N")[..12]);
+        Directory.CreateDirectory(workingDirectory);
+        var attempted = new HashSet<int>();
+        using var ports = new ServerPortLeases();
+        ProcessStartInfo start = new("dotnet")
+        {
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add(serverDll);
+        start.Environment["MXO_BIND_ADDRESS"] = Host;
+        start.Environment["MXO_AUTH_PORT"] = ports.Take(SocketType.Stream, attempted).ToString(CultureInfo.InvariantCulture);
+        start.Environment["MXO_MARGIN_PORT"] = ports.Take(SocketType.Stream, attempted).ToString(CultureInfo.InvariantCulture);
+        start.Environment["MXO_WORLD_PORT"] = ports.Take(SocketType.Dgram, attempted).ToString(CultureInfo.InvariantCulture);
+        start.Environment["MXO_CONSOLE_PORT"] = ports.Take(SocketType.Stream, attempted).ToString(CultureInfo.InvariantCulture);
+        start.Environment["MXO_DB_NAME"] = databaseName;
+        foreach ((string key, string value) in extraEnvironment) start.Environment[key] = value;
+        var output = new System.Text.StringBuilder();
+        using Process process = new() { StartInfo = start };
+        process.OutputDataReceived += (_, line) => { if (line.Data != null) lock (output) output.AppendLine(line.Data); };
+        process.ErrorDataReceived += (_, line) => { if (line.Data != null) lock (output) output.AppendLine(line.Data); };
+        try
+        {
+            process.Start();
+            process.StandardInput.Close();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            using var deadline = new CancellationTokenSource(timeout);
+            try
+            {
+                await process.WaitForExitAsync(deadline.Token);
+                process.WaitForExit(); // drains the redirected output
+                lock (output) return (process.ExitCode, output.ToString());
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                process.WaitForExit();
+                lock (output) return (null, output.ToString());
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(workingDirectory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private static string FindServerDll(string repositoryRoot)
     {
         string binRoot = Path.Combine(repositoryRoot, "hds", "bin");

@@ -110,10 +110,12 @@ Twofish key to that modulus with e = 17, and the client decrypts it with the pri
   held everyone's d.
 - **New accounts.** Sign-up generates a key with `AccountKeys.Generate()`: two 384-bit primes from `RandomNumberGenerator`,
   40-round Miller-Rabin, and a raw RSA round-trip check.
-- **Existing accounts.** `dotnet hds.dll --rekey-accounts` gives every account whose key is shared or invalid a fresh one. `--all`
-  rekeys every account. It's idempotent and prints counts only. It's safe on a live server: a session already past auth keeps the
+- **Existing accounts.** `dotnet hds.dll --rekey-accounts` gives every account whose key is shared, invalid, or the published
+  seed key from `SQL/reality_hd.sql` (even if only one account still has it) a fresh one. `--all` rekeys every account. It's idempotent and prints counts only. It's safe on a live server: a session already past auth keeps the
   key in its ticket, and the next login gets the new one. Margin reads the key from the ticket and the world never sees it, so
   nothing else changes.
+- **Production.** With `MXO_ENV=production`, hds refuses to start while any account still has the published seed key; run
+  `--rekey-accounts` first. Dev and QA databases (which copy the seed key into throwaway accounts) are unaffected.
 
 ## Margin and world trust
 

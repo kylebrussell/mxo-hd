@@ -20,7 +20,19 @@ namespace hds{
 				Environment.ExitCode = AccountCommands.RekeyAccounts(Array.IndexOf(args, "--all") >= 0);
 				return;
 			}
+			if (Array.IndexOf(args, "--generate-keys") >= 0)
+			{
+				Environment.ExitCode = ServerKeyCommands.GenerateKeys(args, Console.Out, Console.Error);
+				return;
+			}
 			ServerLifecycle.InstallCrashLogging();
+			// Load the RSA keys before anything listens: a missing or bad deployment key (or fixture keys under
+			// MXO_ENV=production) stops startup here (docs/SERVER-KEYS.md).
+			if (!ServerKeyCommands.LoadForStartup(Console.Error))
+			{
+				Environment.ExitCode = 2;
+				return;
+			}
 			var customCulture = (System.Globalization.CultureInfo)System.Threading.Thread.CurrentThread.CurrentCulture.Clone();
 			customCulture.NumberFormat.NumberDecimalSeparator = ".";
 			System.Threading.Thread.CurrentThread.CurrentCulture = customCulture;
@@ -66,6 +78,11 @@ namespace hds{
                 Store.dbManager.MarginDbHandler.EnsureCharacterCreationStorage();
                 Store.dbManager.WorldDbHandler.EnsureVendorBuyback();
                 AccountStore.FromConfig().EnsureSchema();
+                if (!ServerKeyCommands.CheckAccountKeysForStartup(AccountStore.FromConfig(), DeploymentEnvironment.IsProduction, Console.Error))
+                {
+                    Environment.ExitCode = 2;
+                    return;
+                }
 
                 /* Initialize the scripting server */
                 Store.rpcScriptManager = new ScriptManager();

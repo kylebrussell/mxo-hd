@@ -100,8 +100,12 @@ namespace hds.auth
             Environment.GetEnvironmentVariable("MXO_DEV_ANY_PASSWORD") == "1" ||
             string.Equals(Environment.GetEnvironmentVariable("MXO_DEV_ANY_PASSWORD"), "true", StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>Key id the launcher caches in pubkey.dat; a cached match skips verification.</summary>
-        public const uint ServerPublicKeyId = 4;
+        /// <summary>
+        /// Key id the launcher caches in pubkey.dat; a cached match skips verification. 4 for the dev fixture keys, a
+        /// value derived from the key for a deployment's own keys (ServerKeySet.PublicKeyId), so rotating the key makes
+        /// launchers re-verify it.
+        /// </summary>
+        public static uint ServerPublicKeyId => MxoRSA.PublicKeyId;
 
         /// <summary>Size of the AS_GetPublicKeyReply fixed part, counted from the opcode byte.</summary>
         public const int PublicKeyReplyFixedSize = 0x12;
@@ -170,8 +174,9 @@ namespace hds.auth
             if (receivedBytes < 172)
                 throw new AuthException("Auth request too short");
 
-            // RSA version check
-            byte[] neededRSAV = {0x04, 0x00, 0x00, 0x00};
+            // RSA version check: the client echoes the PublicKeyId it encrypted to (little-endian u32).
+            byte[] neededRSAV = BitConverter.GetBytes(ServerPublicKeyId);
+            if (!BitConverter.IsLittleEndian) Array.Reverse(neededRSAV);
             byte[] packetRSAV = new byte[4];
 
             // In this packet, RSA starts at offset 3
