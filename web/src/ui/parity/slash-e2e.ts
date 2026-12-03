@@ -158,11 +158,19 @@ export async function slashE2e(o: SlashE2eOptions) {
       return { pass: lines.length === 1 && lines[0] === want, lines, want };
     });
     // ---- #35: stock lines (client.dll 0x62259ac8 /target, 0x62249b30 blank chat text)
+    // the client's own lines only (HudState.sys): the dev server's periodic "WebRunner" notice may land meanwhile
+    const own = async (line: string, ms = 400) => {
+      const lines: string[] = [];
+      const sys0 = st.sys;
+      st.sys = function (this: typeof st, text: string, ...rest: unknown[]) { lines.push(text); return (sys0 as any).call(this, text, ...rest); } as typeof st.sys;
+      try { chat(line); await sleep(ms); } finally { st.sys = sys0; }
+      return lines;
+    };
     await step('target', async () => {
       await targetOf(null);
-      const none = await run('/target');
-      const miss = await run('/target NoSuchHandle');
-      const hit = await run('/target webwatcher');
+      const none = await own('/target');
+      const miss = await own('/target NoSuchHandle');
+      const hit = await own('/target webwatcher');
       const got = await until(() => st.target === watcher.view, 'the observer targeted', 4000).catch(() => false);
       await targetOf(null);
       return { pass: none.length === 0 && miss.length === 1 && miss[0] === 'Not a valid target.' && hit.length === 0 && !!got, none, miss, hit, targeted: !!got };
@@ -170,7 +178,7 @@ export async function slashE2e(o: SlashE2eOptions) {
     await step('blank', async () => {
       const n = sent.length;
       const lines: string[] = [];
-      for (const l of ['/say', '/shout  ', '/t', '/t WebWatcher', '/tc', '/cc', '/fc']) lines.push(...await run(l, 250));
+      for (const l of ['/say', '/shout  ', '/t', '/t WebWatcher', '/tc', '/cc', '/fc']) lines.push(...await own(l, 250));
       const chatRecs = sent.slice(n).filter((b) => b[0] === 0x28 || b[0] === 0x29); // chatTo / tellTo
       return { pass: lines.length === 0 && chatRecs.length === 0, lines, sent: sent.slice(n).map((b) => b.slice(0, 2).map((x) => x.toString(16).padStart(2, '0')).join(' ')) };
     });
