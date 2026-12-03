@@ -26,6 +26,39 @@ namespace hds
             return null;
         }
 
+        /// <summary>A teammate's Talk (80 c7 ... 09) on the team holder's mission NPC whose open goal is a Talk: the goal is
+        /// the holder's (clientrules.py ties the mission to the team), the conversation is the teammate's own. Returns false
+        /// when the view is not the holder's NPC with an open Talk goal, so the ordinary path still runs.</summary>
+        internal static bool TryHelperTalk(WorldClient helper,ClientView view)
+        {
+            var data=helper?.playerData;
+            if(data==null||view==null||data.activeMission!=null||data.missionProgress!=null)return false;
+            var holder=MissionTeamHud.HolderFor(helper);
+            if(holder==null||ReferenceEquals(holder,helper)||data.getDistrictId()!=holder.playerData.getDistrictId())return false;
+            var owner=holder.playerData;
+            Mob npc=MissionRuntime.FindMissionMob(owner,view.entityId);
+            MissionObjective objective;
+            lock(owner.missionSync)objective=npc==null?null:owner.missionProgress?.FindOpenFor(npc.missionNpcId);
+            if(objective==null||objective.type!=MissionGoalType.Talk)return false;
+
+            var previous=Store.currentClient;
+            bool done;
+            try
+            {
+                Store.currentClient=holder;
+                MissionRuntime.OnTalk(holder,npc,helper);
+                lock(owner.missionSync)done=owner.missionProgress==null||owner.missionProgress.IsDone(objective.goal);
+            }
+            finally {Store.currentClient=previous;}
+            if(done)
+            {
+                new ServerPackets().sendSystemChatMessage(holder,MissionTeamHud.Handle(helper)+" talked to "+npc.getName()+" for your team.","BROADCAST");
+                holder.FlushQueue();
+            }
+            Output.WriteDebugLog($"[MISSION] Teammate {data.getCharID()} Talk for holder {owner.getCharID()} goal {objective.goal} done={done}");
+            return true;
+        }
+
         /// <summary>A teammate's right-click Get (80 c7 ... 0d) on the team leader's mission NPC. clientrules.py ties the
         /// mission to the team (subject.MissionTeam.MissionKey), so the goal is the holder's. The holder's progress owns
         /// mission items and their checkpoint, so the item goes to the holder's backpack (ours: no capture shows team item

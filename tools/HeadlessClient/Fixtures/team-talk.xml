@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Disposable team-talk fixture, not production mission content: a teammate talks to the leader's informant. -->
+<mission id="399915" title="Team Talk Fixture" description="A teammate questions the holder's informant."
+ plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="50" info="60">
+ <npc id="1" handle="Team Informant" type="FRIENDLY" x="23928" y="495" z="13984" rsi="a8060090"/>
+ <phase leave="0">
+  <briefing>Team talk fixture. Question the informant.</briefing>
+  <objective goal="1" text="Talk to Team Informant" type="Talk" npc="1">
+   <talk><say npc="1">You're with {player}'s crew? Then listen closely.</say></talk>
+  </objective>
+ </phase>
+ <finish>Team talk fixture completed.</finish>
+</mission>

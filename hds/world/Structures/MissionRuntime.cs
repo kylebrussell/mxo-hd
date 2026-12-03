@@ -227,10 +227,16 @@ namespace hds
         /// <summary>The player double-clicked a mission NPC (80 c7 ... 09). Returns false if it isn't one.</summary>
         public static bool OnTalk(WorldClient client, Mob npc)
         {
-            return MissionPersistence.Mutate(client,()=>OnTalkCore(client, npc));
+            return MissionPersistence.Mutate(client,()=>OnTalkCore(client, npc, client));
         }
 
-        private static bool OnTalkCore(WorldClient client, Mob npc)
+        /// <summary>A teammate's Talk on the holder's NPC: the holder's goal, the speaker's dialog (MissionTeamProgress).</summary>
+        internal static bool OnTalk(WorldClient client, Mob npc, WorldClient speaker)
+        {
+            return MissionPersistence.Mutate(client,()=>OnTalkCore(client, npc, speaker ?? client));
+        }
+
+        private static bool OnTalkCore(WorldClient client, Mob npc, WorldClient speaker)
         {
             MissionProgress progress = client.playerData.missionProgress;
             if (npc == null || npc.missionNpcId == 0 || progress == null)
@@ -241,7 +247,7 @@ namespace hds
             MissionObjective objective = progress.FindOpenFor(npc.missionNpcId);
             if (objective != null && objective.talkLines.Count > 0)
             {
-                Say(client, objective.talkLines, interactive:true);
+                Say(speaker, objective.talkLines, interactive:true);
             }
 
             if (objective != null && objective.type == MissionGoalType.Talk)
@@ -259,10 +265,11 @@ namespace hds
                 MissionLine line = LatestLine(progress, npc.missionNpcId);
                 if (line != null)
                 {
-                    Say(client, new List<MissionLine> { line }, interactive:true);
+                    Say(speaker, new List<MissionLine> { line }, interactive:true);
                 }
             }
 
+            if (!ReferenceEquals(speaker, client)) speaker.FlushQueue();
             client.FlushQueue();
             return true;
         }
