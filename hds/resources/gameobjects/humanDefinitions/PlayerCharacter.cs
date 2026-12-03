@@ -60,7 +60,10 @@ namespace hds
 			if (entry.HasState)
 			{
 				SelfViewUpdateValue state = entry.State;
-				if (state.HasPosition && (!state.PositionInWorldUnits || !ControlActions.CanMove(Store.currentClient)))
+				// MovementChecks (MXO_MOVE_CHECKS, on in production): impossible jumps, speed and out-of-district positions
+				// are put back like a stunned player's moves.
+				if (state.HasPosition && (!state.PositionInWorldUnits || !ControlActions.CanMove(Store.currentClient) ||
+				                          !MovementChecks.Admit(Store.currentClient, state.X, state.Y, state.Z)))
 				{
 					if (!state.PositionInWorldUnits)
 						Output.WriteDebugLog($"[03] Corrected invalid self-view position ({state.X:R}, {state.Y:R}, {state.Z:R}) flags={state.Flags:x2}");
