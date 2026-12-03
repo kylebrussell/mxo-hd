@@ -94,8 +94,11 @@ export async function infoPanelE2e(o: {
     if (!detailsRow) throw new Error('missing Details row on bag PopupMenu.uia');
     detailsRow.click();
 
-    await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === COMPILER_GOID, 'InfoPanel.uia open for Code Compiler Tool', 4000);
-    await until(() => (panel.view.node('Info_MouseOver')?.el.textContent ?? '').includes('Range: 6m'), 'Info_MouseOver stats populated', 4000);
+    await until(
+      () => panel.isOpen && panel.ready && panel.subject?.kind === 'item' && panel.subject.goid === COMPILER_GOID,
+      'InfoPanel.uia ready for Code Compiler Tool',
+      12000,
+    );
     const headerText = panel.view.node('Info_Header')?.el.textContent?.trim() ?? '';
     const nameText = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     const moreText = panel.view.node('Info_MoreInfo')?.el.textContent?.trim() ?? '';
@@ -134,6 +137,7 @@ export async function infoPanelE2e(o: {
         statsText.includes('Range: 6m') &&
         statsText.includes('Complexity: 5') &&
         statsText.includes('1,000 Information') &&
+        !/\bability \d+\b/.test(statsText) &&
         abLvlHidden &&
         purityHidden &&
         stabilityHidden &&
@@ -162,7 +166,11 @@ export async function infoPanelE2e(o: {
     const wornMenu = sp.menuItems();
     const wornDetailsRow = sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="details"]');
     wornDetailsRow!.click();
-    await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === wornEntry!.goid, 'InfoPanel.uia for worn item', 4000);
+    await until(
+      () => panel.isOpen && panel.ready && panel.subject?.kind === 'item' && panel.subject.goid === wornEntry!.goid,
+      'InfoPanel.uia ready for worn item',
+      12000,
+    );
     const wornInfoName = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     // Close via X button (CUIButton-0)
     panel.view.node('CUIButton-0')!.el.click();
@@ -198,23 +206,29 @@ export async function infoPanelE2e(o: {
         wornMenu.some((m) => m.action === 'details' && m.text === 'Details') &&
         !wornMenu.some((m) => m.action === 'recycle') &&
         wornInfoName.length > 0 &&
+        !/^item \d+$/.test(wornInfoName) &&
         !panel.isOpen &&
         unequippedOk,
     };
 
     // ------------------------------------------------------------ 3. Abilities window right-click -> Details -> InfoPanel.uia with Level: N
     items.toggle('abilities', true);
-    await sleep(300);
     const abWin = items.abilities!;
-    const ownedAb = st.known.find((k) => k.level > 0 && abWin.view.el.querySelector(`.uia-row[data-ability="${k.id}"]`));
-    if (!ownedAb) throw new Error('no owned ability row with level > 0 in Abilities window');
+    const ownedAb = await until(
+      () => st.known.find((k) => k.level > 0 && abWin.view.el.querySelector(`.uia-row[data-ability="${k.id}"]`)),
+      'owned ability row with level > 0 in Abilities window',
+      8000,
+    );
     const abRow = abWin.view.el.querySelector<HTMLElement>(`.uia-row[data-ability="${ownedAb.id}"]`)!;
     const evAb = rightClickEl(abRow);
     await until(() => sp.menuOpen, 'PopupMenu.uia on ability right-click', 3000);
     const abMenu = sp.menuItems();
     sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="details"]')!.click();
-    await until(() => panel.isOpen && panel.subject?.kind === 'ability' && panel.subject.id === ownedAb.id, 'InfoPanel.uia for ability', 4000);
-    await sleep(250);
+    await until(
+      () => panel.isOpen && panel.ready && panel.subject?.kind === 'ability' && panel.subject.id === ownedAb.id,
+      'InfoPanel.uia ready for ability',
+      12000,
+    );
     const abName = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     const abLvlVisible = !isHidden(panel.view.node('Info_AbilityLevel')?.el);
     const abLvlText = panel.view.node('Info_AbilityLevel')?.el.textContent?.trim() ?? '';
@@ -236,6 +250,7 @@ export async function infoPanelE2e(o: {
         abMenu.length === 1 &&
         abMenu[0].action === 'details' &&
         abName.length > 0 &&
+        !/^ability \d+$/.test(abName) &&
         abLvlVisible &&
         abLvlText === `Level: ${ownedAb.level}` &&
         abStatsText.length > 0,
@@ -291,26 +306,27 @@ export async function infoPanelE2e(o: {
 
     // 4a. Right-click first Vendor stock row -> Details -> InfoPanel.uia
     const stockGoid = Number(stockRow.dataset.vendorStockGoid);
-    await items.cx.core.data.item(stockGoid);
     rightClickEl(stockRow);
     await until(() => sp.menuOpen, 'PopupMenu.uia on Vendor stock right-click', 3000);
     sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="details"]')!.click();
-    await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === stockGoid, 'InfoPanel.uia for vendor stock item', 4000);
-    await sleep(150);
+    await until(
+      () => panel.isOpen && panel.ready && panel.subject?.kind === 'item' && panel.subject.goid === stockGoid,
+      'InfoPanel.uia ready for vendor stock item',
+      12000,
+    );
     const stockInfoName = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     panel.close();
 
     // 4b. With Vendor.uia open, right-click Inventory bag slot -> menu now includes Appraise & Sell; click Appraise
     const compNow = findBag(COMPILER_GOID)!;
     inv.bag(Math.floor((compNow.slot - 1) / 16));
-    await sleep(150);
-    const compCell2 = inv.view.el.querySelector<HTMLElement>(`.uia-cell[data-slot="${compNow.slot}"]`)!;
+    const compCell2 = await until(() => inv.view.el.querySelector<HTMLElement>(`.uia-cell[data-slot="${compNow.slot}"]`), `bag cell ${compNow.slot} (vendor open)`, 4000);
     soc.model.quotes.delete(COMPILER_GOID);
     rightClickEl(compCell2);
     await until(() => sp.menuOpen, 'PopupMenu.uia on Inventory bag item with Vendor open', 3000);
     const invVendorMenu = sp.menuItems();
     sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="appraise"]')!.click();
-    const quote = await until(() => (soc.model.quotes.has(COMPILER_GOID) ? soc.model.quotes.get(COMPILER_GOID) : null), 'server appraise quote for 1271', 6000);
+    const quote = await until(() => (soc.model.quotes.has(COMPILER_GOID) ? soc.model.quotes.get(COMPILER_GOID) : null), 'server appraise quote for 1271', 8000);
     soc.vendor.close();
 
     out.vendorIntegration = {
@@ -321,17 +337,16 @@ export async function infoPanelE2e(o: {
       appraiseQuote: quote,
       pass:
         stockInfoName.length > 0 &&
+        !/^item \d+$/.test(stockInfoName) &&
         invVendorMenu.some((m) => m.action === 'appraise' && m.text === 'Appraise') &&
         invVendorMenu.some((m) => m.action === 'sell' && m.text === 'Sell') &&
         typeof quote === 'number' && quote > 0,
     };
 
-    out.pass = Boolean(
-      (out.bagDetails as any)?.pass &&
-      (out.wornMenu as any)?.pass &&
-      (out.abilityDetails as any)?.pass &&
-      (out.vendorIntegration as any)?.pass,
-    );
+    const failed = (['bagDetails', 'wornMenu', 'abilityDetails', 'vendorIntegration'] as const)
+      .filter((k) => !(out[k] as any)?.pass);
+    out.pass = failed.length === 0;
+    if (!out.pass) out.error = `failed checks: ${failed.join(', ')} (${JSON.stringify(Object.fromEntries(failed.map((k) => [k, out[k]])))})`;
     o.log(`infopanel e2e: ${out.pass ? 'PASS' : 'FAIL'} ${JSON.stringify(out)}`);
     return out;
   } finally {

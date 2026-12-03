@@ -22,6 +22,7 @@
  */
 import type { ModuleLayout, ModuleWindow, UiaModuleHost } from '../uia/modules';
 import type { ItemsContext } from './context';
+import type { Named } from '../data';
 import { prerequisites } from '../install/gob-fields';
 import { h } from '../dom';
 
@@ -214,10 +215,23 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
 
   let subject: InfoPanelSubject | null = null;
   let open = false;
+  let ready = false;
+  let reqId = 0;
+  let resolved: {
+    key: string;
+    named: Named;
+    fields: Record<string, number>;
+    prereqs: Map<number, string>;
+  } | null = null;
+
+  const subjectKey = (s: InfoPanelSubject) => (s.kind === 'item' ? `item:${s.goid}` : `ability:${s.id}`);
 
   const close = () => {
+    reqId++;
     open = false;
+    ready = false;
     subject = null;
+    resolved = null;
     host.setVisible('infoPanel', false);
   };
 
@@ -238,7 +252,7 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
 
   const deps: InfoFormatDeps = {
     str: (id) => host.core.data.str(id),
-    abilityName: (id) => cx.core.named('ability', id).name,
+    abilityName: (id) => resolved?.prereqs.get(id) ?? cx.core.named('ability', id).name,
   };
 
   function hidePurityStability() {
@@ -251,10 +265,11 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
     if (!open || !subject) return;
     view!.text('Info_Header', host.str(INFO_PANEL_STR.header) ?? INFO_PANEL_FALLBACK.header, host.color('Text_TitleBar', '#9cf'));
     hidePurityStability();
+    const res = resolved?.key === subjectKey(subject) ? resolved : null;
 
     if (subject.kind === 'item') {
-      const n = cx.core.named('item', subject.goid);
-      const f = cx.itemFieldsNow(subject.goid);
+      const n = res?.named ?? cx.core.named('item', subject.goid);
+      const f = res?.fields ?? cx.itemFieldsNow(subject.goid);
       view!.icon('Info_IconPlaceholder', n.icon);
       const nameBox = view!.content('Info_NameData', 'info-panel-name');
       if (nameBox) nameBox.replaceChildren(host.line(n.name, '', { color: host.color('Text_Normal', '#fff') }));
@@ -278,8 +293,8 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
 
     // Ability subject (client.dll 0x620b6651..0x620b674d)
     const abSub = subject;
-    const n = cx.core.named('ability', abSub.id);
-    const f = cx.fieldsNow(abSub.id);
+    const n = res?.named ?? cx.core.named('ability', abSub.id);
+    const f = res?.fields ?? cx.fieldsNow(abSub.id);
     const lvl = abSub.level ?? cx.core.state.known.find((k) => k.id === abSub.id)?.level ?? 0;
     view!.icon('Info_IconPlaceholder', n.icon);
     const nameBox = view!.content('Info_NameData', 'info-panel-name');
@@ -303,27 +318,43 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
   }
 
   async function openItem(goid: number, opts?: { slot?: number; count?: number }) {
+    const myReq = ++reqId;
     subject = { kind: 'item', goid, slot: opts?.slot, count: opts?.count };
     open = true;
+    ready = false;
+    resolved = null;
     render();
     host.setVisible('infoPanel', true);
     host.front('infoPanel');
-    const [, f] = await Promise.all([cx.core.data.item(goid), cx.itemFields(goid)]);
+    const [namedItem, f] = await Promise.all([cx.core.data.item(goid), cx.itemFields(goid)]);
     const prereqIds = [...prerequisites(f).abilities.keys()];
-    if (prereqIds.length) await Promise.all(prereqIds.map((id) => cx.core.data.ability(id)));
-    if (open && subject?.kind === 'item' && subject.goid === goid) render();
+    const prereqEntries = prereqIds.length
+      ? await Promise.all(prereqIds.map(async (pid) => [pid, (await cx.core.data.ability(pid)).name] as const))
+      : [];
+    if (myReq !== reqId || !open || subject?.kind !== 'item' || subject.goid !== goid) return;
+    resolved = { key: `item:${goid}`, named: namedItem, fields: f, prereqs: new Map(prereqEntries) };
+    render();
+    ready = true;
   }
 
   async function openAbility(id: number, opts?: { level?: number }) {
+    const myReq = ++reqId;
     subject = { kind: 'ability', id, level: opts?.level };
     open = true;
+    ready = false;
+    resolved = null;
     render();
     host.setVisible('infoPanel', true);
     host.front('infoPanel');
-    const [, f] = await Promise.all([cx.core.data.ability(id), cx.fields(id)]);
+    const [namedAb, f] = await Promise.all([cx.core.data.ability(id), cx.fields(id)]);
     const prereqIds = [...prerequisites(f).abilities.keys()];
-    if (prereqIds.length) await Promise.all(prereqIds.map((pid) => cx.core.data.ability(pid)));
-    if (open && subject?.kind === 'ability' && subject.id === id) render();
+    const prereqEntries = prereqIds.length
+      ? await Promise.all(prereqIds.map(async (pid) => [pid, (await cx.core.data.ability(pid)).name] as const))
+      : [];
+    if (myReq !== reqId || !open || subject?.kind !== 'ability' || subject.id !== id) return;
+    resolved = { key: `ability:${id}`, named: namedAb, fields: f, prereqs: new Map(prereqEntries) };
+    render();
+    ready = true;
   }
 
   const win: ModuleWindow = { ids: ['infoPanel'], render };
@@ -336,6 +367,7 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
     close,
     render,
     get isOpen() { return open; },
+    get ready() { return ready; },
     get subject() { return subject; },
     dispose() { removeEventListener('keydown', onKey, true); },
   };
