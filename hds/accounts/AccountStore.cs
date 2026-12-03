@@ -26,6 +26,19 @@ namespace hds.accounts
         public string Email { get; set; }
     }
 
+    /// <summary>The account behind a character, for GM levels and moderation.</summary>
+    public sealed class CharacterAccount
+    {
+        public uint UserId { get; set; }
+        public string Username { get; set; }
+        public int GmLevel { get; set; }
+        public DateTime? MuteUntilUtc { get; set; }
+        /// <summary>Set by <see cref="AccountStore.FindAccountByHandle"/>: the character the handle named.</summary>
+        public uint CharId { get; set; }
+        /// <summary>Set by <see cref="AccountStore.FindAccountByHandle"/>: the handle as stored.</summary>
+        public string Handle { get; set; }
+    }
+
     public interface ILoginStore
     {
         /// <summary>Case-insensitive lookup; null when there's no such account.</summary>
@@ -55,6 +68,12 @@ namespace hds.accounts
         public const string ResetTable = "account_password_resets";
         /// <summary>Account GM level (<see cref="hds.GmLevel"/>): 0 player, 1 moderator, 2 game master, 3 admin.</summary>
         public const string GmLevelColumn = "gm_level";
+        /// <summary>
+        /// account_status as login sees it: a ban (1) whose users.ban_until has passed counts as active (0). ban_until
+        /// NULL is a permanent ban. Times are UTC.
+        /// </summary>
+        public const string EffectiveStatusSql =
+            "CASE WHEN account_status=1 AND ban_until IS NOT NULL AND ban_until<=UTC_TIMESTAMP() THEN 0 ELSE account_status END";
 
         private static readonly object SchemaGate = new object();
         private static readonly object CreateGate = new object();
@@ -154,6 +173,22 @@ namespace hds.accounts
                     command.ExecuteNonQuery();
                     Output.WriteLine("Accounts: added users." + GmLevelColumn);
                 }
+                foreach ((string column, string definition) in new[]
+                         {
+                             ("ban_until", "DATETIME NULL DEFAULT NULL"), ("ban_reason", "VARCHAR(255) NULL DEFAULT NULL"),
+                             ("mute_until", "DATETIME NULL DEFAULT NULL"),
+                         })
+                {
+                    command.CommandText = "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='" + column + "'";
+                    if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+                    {
+                        command.CommandText = "ALTER TABLE users ADD COLUMN " + column + " " + definition;
+                        command.ExecuteNonQuery();
+                        Output.WriteLine("Accounts: added users." + column);
+                    }
+                }
+                command.CommandText = ModerationLogDdl;
+                command.ExecuteNonQuery();
                 command.CommandText = "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='username' AND NON_UNIQUE=0";
                 if (Convert.ToInt32(command.ExecuteScalar()) == 0)
                 {
@@ -170,12 +205,20 @@ namespace hds.accounts
             }
         }
 
+        /// <summary>Every kick, ban, unban, mute, unmute, announcement and maintenance notice (ModerationCommands).</summary>
+        public const string ModerationLogDdl =
+            "CREATE TABLE IF NOT EXISTS moderation_log (" +
+            "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+            "gm_char INT UNSIGNED NOT NULL, gm_name VARCHAR(64) NOT NULL, action VARCHAR(16) NOT NULL, " +
+            "target_user INT UNSIGNED NULL, target VARCHAR(64) NULL, until DATETIME NULL, reason VARCHAR(255) NULL, " +
+            "KEY target_user (target_user)) ENGINE=InnoDB DEFAULT CHARSET=latin1";
+
         public LoginAccount FindForLogin(string username)
         {
             if (string.IsNullOrEmpty(username)) return null;
             using MySqlConnection connection = Open();
             using MySqlCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT userId, username, account_status, " + DigestColumn + ", passwordmd5 FROM users " +
+            command.CommandText = "SELECT userId, username, " + EffectiveStatusSql + ", " + DigestColumn + ", passwordmd5 FROM users " +
                                   "WHERE LOWER(username)=LOWER(@name) ORDER BY userId LIMIT 2";
             command.Parameters.AddWithValue("@name", username);
             using MySqlDataReader reader = command.ExecuteReader();
@@ -282,22 +325,114 @@ namespace hds.accounts
         {
             using MySqlConnection connection = Open();
             using MySqlCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT account_status FROM users WHERE userId=@id";
+            command.CommandText = "SELECT " + EffectiveStatusSql + " FROM users WHERE userId=@id";
             command.Parameters.AddWithValue("@id", userId);
             object value = command.ExecuteScalar();
             return value == null || value == DBNull.Value ? (int?)null : Convert.ToInt32(value);
         }
 
         /// <summary>users.gm_level of the account that owns the character; 0 when there's no such character.</summary>
-        public int GetGmLevelForCharacter(uint charId)
+        public int GetGmLevelForCharacter(uint charId) => GetCharacterAccount(charId)?.GmLevel ?? 0;
+
+        /// <summary>The owning account's id, GM level and mute; null when there's no such character.</summary>
+        public CharacterAccount GetCharacterAccount(uint charId)
         {
             using MySqlConnection connection = Open();
             using MySqlCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT u." + GmLevelColumn + " FROM users u JOIN characters c ON c.userId=u.userId WHERE c.charId=@char";
+            command.CommandText = "SELECT u.userId, u." + GmLevelColumn + ", u.mute_until, u.username FROM users u JOIN characters c ON c.userId=u.userId WHERE c.charId=@char";
             command.Parameters.AddWithValue("@char", charId);
-            object value = command.ExecuteScalar();
-            return value == null || value == DBNull.Value ? 0 : Convert.ToInt32(value);
+            using MySqlDataReader reader = command.ExecuteReader();
+            return reader.Read() ? ReadAccount(reader) : null;
         }
+
+        /// <summary>The account owning a (not deleted) character with this handle, case-insensitive; null if none.</summary>
+        public CharacterAccount FindAccountByHandle(string handle)
+        {
+            if (string.IsNullOrEmpty(handle)) return null;
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT u.userId, u." + GmLevelColumn + ", u.mute_until, u.username, c.charId, c.handle FROM users u JOIN characters c ON c.userId=u.userId " +
+                                  "WHERE LOWER(c.handle)=LOWER(@handle) AND c.is_deleted=0 ORDER BY c.charId LIMIT 1";
+            command.Parameters.AddWithValue("@handle", handle);
+            using MySqlDataReader reader = command.ExecuteReader();
+            if (!reader.Read()) return null;
+            CharacterAccount account = ReadAccount(reader);
+            account.CharId = Convert.ToUInt32(reader.GetValue(4));
+            account.Handle = reader.IsDBNull(5) ? handle : reader.GetString(5);
+            return account;
+        }
+
+        private static CharacterAccount ReadAccount(MySqlDataReader reader) => new CharacterAccount
+        {
+            UserId = Convert.ToUInt32(reader.GetValue(0)),
+            GmLevel = reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
+            MuteUntilUtc = reader.IsDBNull(2) ? (DateTime?)null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+            Username = reader.IsDBNull(3) ? null : reader.GetString(3),
+        };
+
+        /// <summary>Every character id of an account (deleted ones too: a ban covers them all).</summary>
+        public IReadOnlyList<uint> CharacterIdsOf(uint userId)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT charId FROM characters WHERE userId=@id";
+            command.Parameters.AddWithValue("@id", userId);
+            using MySqlDataReader reader = command.ExecuteReader();
+            var ids = new List<uint>();
+            while (reader.Read()) ids.Add(Convert.ToUInt32(reader.GetValue(0)));
+            return ids;
+        }
+
+        /// <summary>Bans (account_status 1) until a UTC time, or for good when <paramref name="untilUtc"/> is null.</summary>
+        public void SetBan(uint userId, DateTime? untilUtc, string reason)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "UPDATE users SET account_status=1, ban_until=@until, ban_reason=@reason WHERE userId=@id";
+            command.Parameters.AddWithValue("@until", untilUtc.HasValue ? (object)untilUtc.Value : DBNull.Value);
+            command.Parameters.AddWithValue("@reason", string.IsNullOrEmpty(reason) ? (object)DBNull.Value : Truncate(reason, 255));
+            command.Parameters.AddWithValue("@id", userId);
+            command.ExecuteNonQuery();
+        }
+
+        /// <summary>Lifts a ban (account_status 1 to 0). A disabled account (2) stays disabled. True when one was lifted.</summary>
+        public bool ClearBan(uint userId)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "UPDATE users SET account_status=0, ban_until=NULL, ban_reason=NULL WHERE userId=@id AND account_status=1";
+            command.Parameters.AddWithValue("@id", userId);
+            return command.ExecuteNonQuery() > 0;
+        }
+
+        /// <summary>Mutes chat until a UTC time; null unmutes.</summary>
+        public void SetMute(uint userId, DateTime? untilUtc)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "UPDATE users SET mute_until=@until WHERE userId=@id";
+            command.Parameters.AddWithValue("@until", untilUtc.HasValue ? (object)untilUtc.Value : DBNull.Value);
+            command.Parameters.AddWithValue("@id", userId);
+            command.ExecuteNonQuery();
+        }
+
+        public void LogModeration(uint gmChar, string gmName, string action, uint? targetUser, string target, DateTime? untilUtc, string reason)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO moderation_log (at, gm_char, gm_name, action, target_user, target, until, reason) " +
+                                  "VALUES (UTC_TIMESTAMP(), @gm, @name, @action, @user, @target, @until, @reason)";
+            command.Parameters.AddWithValue("@gm", gmChar);
+            command.Parameters.AddWithValue("@name", Truncate(gmName ?? "", 64));
+            command.Parameters.AddWithValue("@action", action);
+            command.Parameters.AddWithValue("@user", targetUser.HasValue ? (object)targetUser.Value : DBNull.Value);
+            command.Parameters.AddWithValue("@target", target == null ? (object)DBNull.Value : Truncate(target, 64));
+            command.Parameters.AddWithValue("@until", untilUtc.HasValue ? (object)untilUtc.Value : DBNull.Value);
+            command.Parameters.AddWithValue("@reason", string.IsNullOrEmpty(reason) ? (object)DBNull.Value : Truncate(reason, 255));
+            command.ExecuteNonQuery();
+        }
+
+        private static string Truncate(string text, int length) => text.Length <= length ? text : text.Substring(0, length);
 
         /// <summary>True when the character exists, isn't deleted, and belongs to the account.</summary>
         public bool CharacterBelongsTo(uint charId, uint userId)

@@ -150,8 +150,11 @@ namespace hds
                     return "[Console] " + onlineCount() + " players in the world";
                 case "help":
                 case "?":
-                    return ConsoleHelp;
+                    return ConsoleHelp + " " + ModerationCommands.ConsoleHelp;
                 default:
+                    // kick, ban, unban, mute, unmute, announce, maintenance (docs/GM-COMMANDS.md "Moderation")
+                    string moderation = ModerationCommands.RunConsole(words);
+                    if (moderation != null) return "[Console] " + moderation;
                     return "[Console] Unknown command '" + words[0] + "'. " + ConsoleHelp;
             }
         }

@@ -17,6 +17,7 @@ namespace hds
             string command = commands[0].ToLower();
             // Deny by default: nothing below runs unless the account's GM level or a dev/test server allows it.
             if (!CommandGate.Admit(Store.currentClient, command)) return;
+            if (ModerationCommands.Handle(Store.currentClient, commands)) return;
             if (ClientActionsHandler.Dev(Store.currentClient, commands)) return;
             if (QaLoadout.Dev(Store.currentClient, commands)) return;
             if (AbilityAcquisitionQa.Dev(Store.currentClient, commands)) return;

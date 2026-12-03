@@ -57,6 +57,10 @@ namespace hds
                     //Maybe a parameter			
                     chatCommands.parseCommand(text); // Parse for commands
                 }
+                else if (ModerationCommands.RefuseMutedChat(sender))
+                {
+                    // A GM muted this account (?mute): area, shout, emote, room and group chat are dropped.
+                }
                 else if (ChatRoomHandler.TrySendRoomLine(sender, packetData, text))
                 {
                     // /room <room> <text>
@@ -99,8 +103,13 @@ namespace hds
             {
                 return;
             }
-
             byte chatCounter = rpcData[5];
+            if (ModerationCommands.RefuseMutedChat(senderClient))
+            {
+                // Muted (?mute): the tell isn't delivered, and the sender's client gets its usual "not sent" answer.
+                SocialHandler.Send(senderClient, SocialPackets.TellResult(chatCounter, false));
+                return;
+            }
             // Validate the SOE+MXO+<world>+<handle> prefix against this server's world name so tells addressed to
             // another world (e.g. "/tell Vector.QAFriend hi") do not leak to a same-named local player.
             if (!MailPackets.TryLocalRecipient(receiverHandleServerString, ChatAddress.WorldName, out string cleanHandle))

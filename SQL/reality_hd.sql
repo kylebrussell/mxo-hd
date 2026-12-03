@@ -1004,6 +1004,20 @@ INSERT INTO `rsivalues` (`charid`, `sex`, `body`, `hat`, `face`, `shirt`, `coat`
 -- Tabellenstruktur für Tabelle `users`
 --
 
+CREATE TABLE `moderation_log` (
+  `id` int(10) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gm_char` int(10) UNSIGNED NOT NULL,
+  `gm_name` varchar(64) NOT NULL,
+  `action` varchar(16) NOT NULL,
+  `target_user` int(10) UNSIGNED DEFAULT NULL,
+  `target` varchar(64) DEFAULT NULL,
+  `until` datetime DEFAULT NULL,
+  `reason` varchar(255) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `target_user` (`target_user`)
+) ENGINE=InnoDB DEFAULT CHARSET=latin1 COMMENT='GM moderation actions (ModerationCommands)';
+
 CREATE TABLE `users` (
   `userId` int(11) UNSIGNED NOT NULL,
   `username` varchar(32) NOT NULL,
@@ -1015,6 +1029,9 @@ CREATE TABLE `users` (
   `timeCreated` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `account_status` int(11) NOT NULL DEFAULT '0' COMMENT 'if banned',
   `gm_level` tinyint(3) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'GmLevel: 0 player, 1 moderator, 2 game master, 3 admin',
+  `ban_until` datetime DEFAULT NULL COMMENT 'UTC end of a ban (account_status 1); NULL is permanent',
+  `ban_reason` varchar(255) DEFAULT NULL,
+  `mute_until` datetime DEFAULT NULL COMMENT 'UTC end of a GM chat mute',
   `sessionid` varchar(100) DEFAULT NULL,
   `passwordmd5` varchar(40) DEFAULT NULL,
   `password_digest` varchar(255) DEFAULT NULL COMMENT 'PasswordHasher: $pbkdf2-sha256$v=1$i=N$salt$hash',

@@ -200,6 +200,13 @@ works once, expires after 24 hours (or `--ttl-hours`, at most 7 days), and a new
   The levels are 1 moderator, 2 game master and 3 admin. A level takes effect within 30 seconds; no relog is needed.
 - **Character-id GMs.** `MXO_GM_CHARACTER_IDS=<charId,...>` still works and makes those characters game masters (level 2).
 - **Audit log.** Every command a GM runs is logged with their name, character id and level.
+- **Moderation.** In game, GMs have `?kick`, `?mute`/`?unmute` and `?announce` (level 1), plus `?ban <handle>
+  <30m|2h|7d|perm>`/`?unban` and `?maintenance <minutes>` (level 2).
+  - A ban disconnects the player at once.
+  - A timed ban ends by itself.
+  - Every action is recorded in `moderation_log`.
+  - The same commands, without the `?`, also work on the server console (stdin), for moderating without being in game,
+    for example `ban Griefer 7d botting`.
 - **Database name.** Don't name a production database `mxotest_*`. Outside production that prefix means a disposable test
   database, where every command is open.
 
