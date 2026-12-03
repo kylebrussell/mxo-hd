@@ -52,11 +52,12 @@ L = several windows, long records or new install parsing.
 | 33 | **Interlock window and Options pages** | Combat / options | `Interlock.uia` (view 0x0e) in close combat; `Options_Game/Video/Audio.uia` and `Options_KeyBinding*.uia` | HTML tactics bar and round panel (`ui/combat.ts`); HTML Options and key bindings (`hud.ts buildOptions`, `input/panel.ts`) | H / M | M–L | client-only. Stock HUD widgets: OpusWebHud's lane |
 | 34 | **`/invite` and crew-invite refusals** | Social | Team invite (0x62215a90) also refuses a hostile player ("You can not invite hostile players.", 0x5a000012, via 0x62232890) and a repeat within the server's wait ("You need to wait %I seconds before inviting %s again.", 0x02000091, map at +0x44, 0x621c18e0); crew recruit has local pre-checks (0x621a9250) | Self / member / full are done (#1641); hostile, wait and the crew pre-checks are not | L | S | ready |
 | 35 | **Invented lines** | Chat | client.dll's own texts | A few lines are the web's own: the level-up toast ("N attribute points to spend …", `ui/items/index.ts`, beside the stock `EventMessage.uia`), "Compile Items needs a Code Compiler Tool in your bag.", "Nobody has sent you a tell yet." (`/r` is web-only), about ten "Usage: …" lines, `/target`'s "No one called X is near." | L | S | client-only |
+| 36 | **Follow** | Team / movement | "Follow" (`CFlw`, 0x3a000034) in a player's right-click menu when CanFollow 0x6221dd60 passes, and `/follow [handle]` (0x6000005e). CanFollow refuses with the stock lines: no target 0x3a000029, yourself 0x3a00002c, not a character 0x3a000028, hostile player 0xc60027b9, too far 0x3a000027 (FollowAllyMaxStartDistance 10000); "Target %s could not be found." for an unknown handle. While following the route is renewed every FollowTargetRepathTime (0.25 s) and movement stops within FollowTargetStopDistance (150); a lost target (0x3a00002a) or a blocked route (0x3a00002b) ends it, and moving yourself cancels it | Done: `ui/parity/follow.ts` and the frame loop in `play.ts`, the menu item in `ui/parity/world-menu.ts`, `/follow` in `ui/s8social/commands.ts` (`?e2e=follow`). The route is a straight line with the walker's wall sliding (no path search) | M | M | client-only |
 
 Rows 18–21 come from comparing fresh web screenshots (1024x768, dev panels aside) with the native shots in
 `%TEMP%/mxo-compare/native` and from the web's remaining HTML stand-ins for client.dll windows (2026-12-01).
 
-Rows 22–35 come from the 2026-12-03 audit (`master` 6af569c25, lane OpusWebParity): every request in
+Rows 22–35 come from the 2026-12-03 audit (36 was found while working on them) (`master` 6af569c25, lane OpusWebParity): every request in
 `docs/CLIENT-ACTIONS.md` against what `web/src/net/**` sends, client.dll's registered slash commands and chat view
 (0x62069840, 0x620690f0, 0x62069600, 0x62215a90), the install's key-binding strings and its `.uia` list against the
 layouts `web/src` loads. Not gaps: `80 c9` (the server spawns signposts from it, but has no signpost data,
@@ -139,4 +140,5 @@ None block the items above: every ranked gap has its server handler on `master`.
 | Invitation boxes and sent lines | #1641 | merged: `?e2e=invites` |
 | Inventory/Abilities/Loot/Vendor right-click `PopupMenu.uia` & `InfoPanel.uia` Details | #1642 | merged: `?e2e=infopanel` |
 | audit 2026-12-03 (rows 22–35); 22 chat input "Tell %s>" and live channel words | #1655 | merged: `?e2e=chatinput` |
-| 23 Upload Status box; rows 24 and 32 corrected | this PR | `?e2e=parity&steps=upload` |
+| 23 Upload Status box; rows 24 and 32 corrected | #1659 | merged: `?e2e=parity&steps=upload` |
+| 36 Follow (3D menu and `/follow`) | this PR | `?e2e=follow` |
