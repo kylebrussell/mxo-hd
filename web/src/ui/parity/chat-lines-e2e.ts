@@ -42,7 +42,7 @@ export async function chatLinesE2e(o: ChatLinesE2eOptions) {
     Object.assign(frame.style, { position: 'fixed', right: '8px', bottom: '8px', width: '480px', height: '300px', zIndex: '50', border: '1px solid #3f3', background: '#000' });
     frame.src = o.peerUrl;
     document.body.append(frame);
-    const win = await until(() => (frame!.contentWindow as any)?.mxoHud?.state.self.name === 'WebScout' && (frame!.contentWindow as any), 'WebScout in world', 120000, 500);
+    const win = await until(() => (frame!.contentWindow as any)?.mxoSocial && (frame!.contentWindow as any).mxoHud?.state.self.name === 'WebScout' && (frame!.contentWindow as any), 'WebScout in world with its slash commands (mxoSocial)', 120000, 500);
     const peer = win.mxoHud as Hud;
     const feet = (window as any).mxoPlay?.state?.net?.feet as number[] | undefined;
     if (feet) await win.mxoPlay.walkTo(feet[0] + 120, feet[2] + 60).catch(() => null);
@@ -58,7 +58,11 @@ export async function chatLinesE2e(o: ChatLinesE2eOptions) {
       const at = st.chat.length;
       peer.core.submitChat(`/shout over here ${tag}`, 'area');
       const want = `WebScout shouts>: over here ${tag}`;
-      const r = await until(() => row(document, want), want);
+      const r = await until(() => row(document, want), want).catch((e) => {
+        const seen = st.chat.slice(at).filter((c) => c.line.text.includes('over here')).map((c) => ({ ...c.line }));
+        const mine = peer.state.chat.filter((c) => c.line.text.includes('over here')).map((c) => ({ ...c.line }));
+        throw new Error(`${(e as Error).message}; seen ${JSON.stringify(seen)}; peer ${JSON.stringify(mine)}; peer sys ${JSON.stringify(peer.state.chat.slice(-3).map((c) => c.line.text))}`);
+      });
       const shout = st.chat.slice(at).find((c) => c.line.text === `over here ${tag}`)?.line.shout === true;
       return { pass: shout, shout, ...r };
     });
