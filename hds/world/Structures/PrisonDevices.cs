@@ -154,6 +154,8 @@ namespace hds
                 modifier.Value=next; active.Definition.Modifiers[0]=modifier;
                 float remaining=(float)Math.Max(0,30-(TimeUtils.GetSimTimeSeconds()-active.Started));
                 c.messageQueue.addRpcMessage(AbilityBuffs.BuildModifier(modifier.Kind,active.RecordIds[0],active.AbilityId,144,next,false,remaining));
+                // OnDamageAddTwo / OnDamageAddThree (tempmods.py:1966-1979) report the raised value to the wearer.
+                c.messageQueue.addRpcMessage(ToughnessLine(c,active.AbilityId,next));
             }
         }
         public static void Terminated(WorldClient c,AbilityBuffs.Active active)
@@ -163,6 +165,22 @@ namespace hds
             ushort inner=(ushort)Math.Min(AbilityHandler.MaxInnerStrength(c),AbilityHandler.CurrentInnerStrength(c)+refund);
             c.playerInstance.InnerStrengthAvailable.setValue(inner);
             new ServerPackets().sendISCurrent(c,inner);
+            // RestoreDoubleIS (tempmods.py:1983-1994) always reports the full -restoreVal, even when the IS cap absorbs some.
+            if(c.messageQueue!=null)c.messageQueue.addRpcMessage(RestoreLine(c,active.AbilityId,refund));
+        }
+
+        // stringtable_client (the 81 67 SendAbilityOutputToCaster lines, %1z = the device ability, values [v, 0])
+        public const uint ToughnessBoostSelf=0xc60013d1;   // ID_CLIENT_ABILITY_TOUGHNESS_BOOST_SELF "Your %1z boosts your toughness by %4I!"
+        public const uint RestoreInnerStrengthSelf=0xc6002120; // ID_CLIENT_ABILITY_RESTORE_INNER_STRENGTH_SELF "Your %1z ability restores %4I Inner Strength to you!"
+        public static byte[] ToughnessLine(WorldClient c,ushort ability,int value)
+        {
+            string name=TimedEffects.PlayerName(c);
+            return AbilityMessages.AboutAbility(ToughnessBoostSelf,true,ability,name,name,value,0);
+        }
+        public static byte[] RestoreLine(WorldClient c,ushort ability,int amount)
+        {
+            string name=TimedEffects.PlayerName(c);
+            return AbilityMessages.AboutAbility(RestoreInnerStrengthSelf,true,ability,name,name,amount,0);
         }
     }
 }

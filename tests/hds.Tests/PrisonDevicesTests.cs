@@ -146,4 +146,32 @@ public class PrisonDevicesTests
         AbilityBuffs.RemoveAll(c);
         Assert.Equal(100,PrisonDevices.Refund(80));
     }
+    private static System.Collections.Generic.List<byte[]> Lines(WorldClient c,uint id)
+    {
+        var list=c.messageQueue.RPCMessagesQueue.Cast<SequencedMessage>().Select(m=>m.content.Skip(1).ToArray())
+            .Where(b=>b.Length>10&&b[0]==0x81&&b[1]==0x67&&BitConverter.ToUInt32(b,6)==id).ToList();
+        return list;
+    }
+    [Theory]
+    [InlineData(949,3,6)]   // OnDamageAddTwo 1->3, RestoreDoubleIS 2 x 3
+    [InlineData(957,5,10)]  // OnDamageAddThree 2->5, RestoreDoubleIS 2 x 5
+    public void ToughnessAndRestoreLinesFollowTheScripts(int ability,int raised,int refund)
+    {
+        var c=Client();c.playerInstance.Level.setValue((byte)50);
+        c.playerInstance.CharacterName.setValue(System.Text.Encoding.ASCII.GetBytes("Inmate\0"));
+        Assert.True(AbilityBuffs.Apply(c,(ushort)ability,c));
+        c.messageQueue.RPCMessagesQueue.Clear();
+        PrisonDevices.Damage(c,10);
+        // ID_CLIENT_ABILITY_TOUGHNESS_BOOST_SELF "Your %1z boosts your toughness by %4I!" with the raised value.
+        Assert.Equal(AbilityMessages.AboutAbility(0xc60013d1,true,(ushort)ability,"Inmate","Inmate",raised,0),Assert.Single(Lines(c,0xc60013d1)));
+        c.messageQueue.RPCMessagesQueue.Clear();
+        PrisonDevices.Damage(c,-10);
+        Assert.Empty(Lines(c,0xc60013d1));
+        c.playerInstance.InnerStrengthAvailable.setValue((ushort)198); // the cap absorbs most of the refund; the line does not
+        Assert.True(AbilityBuffs.Remove(c,(ushort)ability));
+        Assert.Equal(200,Inner(c));
+        // ID_CLIENT_ABILITY_RESTORE_INNER_STRENGTH_SELF "Your %1z ability restores %4I Inner Strength to you!" = -restoreVal.
+        Assert.Equal(AbilityMessages.AboutAbility(0xc6002120,true,(ushort)ability,"Inmate","Inmate",refund,0),Assert.Single(Lines(c,0xc6002120)));
+        AbilityBuffs.RemoveAll(c);
+    }
 }
