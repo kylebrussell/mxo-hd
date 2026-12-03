@@ -10,9 +10,9 @@ namespace hds
     public static class GmLevel
     {
         public const int Player = 0;
-        /// <summary>Moderation: kick, mute, announcements (docs/GM-COMMANDS.md).</summary>
+        /// <summary>Moderation: kick, mute/unmute, announcements (ModerationCommands, docs/GM-COMMANDS.md).</summary>
         public const int Moderator = 1;
-        /// <summary>Moves, appearance and character state on oneself; snoop.</summary>
+        /// <summary>Moderator commands, bans and maintenance notices; moves, appearance and state on oneself; snoop.</summary>
         public const int GameMaster = 2;
         /// <summary>Everything, including world-wide, raw-packet and dev/QA commands.</summary>
         public const int Admin = 3;
@@ -40,12 +40,18 @@ namespace hds
         /// <summary>Commands a stock player may type. Empty: retail had no <c>?</c> commands; /commands are client-side RPCs.</summary>
         private static readonly HashSet<string> PlayerCommands = new HashSet<string>(StringComparer.Ordinal);
 
-        private static readonly HashSet<string> ModeratorCommands = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Moderation of other players (ModerationCommands): disconnect, chat mutes, announcements.</summary>
+        private static readonly HashSet<string> ModeratorCommands = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "?kick", "?mute", "?unmute", "?announce", "?modhelp",
+        };
 
         /// <summary>Acting on the GM's own character only: position, looks, animations, saves, death, standing.</summary>
         private static readonly HashSet<string> GameMasterCommands = new HashSet<string>(StringComparer.Ordinal)
         {
             "?gotopos", "?rsi", "?updatersi", "?moa", "?playanim", "?playmove", "?playfx", "?save", "?die", "?org", "?rep",
+            // Account sanctions and server notices (ModerationCommands).
+            "?ban", "?unban", "?maintenance",
         };
 
         /// <summary>The level a command needs; anything unlisted (dev, QA, broadcast, raw packets) needs Admin.</summary>
@@ -98,12 +104,17 @@ namespace hds
         }
     }
 
-    /// <summary>A character's GM level: its account's users.gm_level, or GameMaster for MXO_GM_CHARACTER_IDS.</summary>
+    /// <summary>
+    /// A character's account as the gate and moderation see it: users.gm_level (GameMaster for MXO_GM_CHARACTER_IDS),
+    /// the account id and users.mute_until. Cached per session for 30 seconds; moderation refreshes it at once.
+    /// </summary>
     public static class GmAccess
     {
         private sealed class Entry
         {
             public int Level;
+            public uint UserId;
+            public DateTime? MuteUntilUtc;
             public long CheckedAt;
             public uint CharId;
         }
@@ -116,27 +127,56 @@ namespace hds
             Math.Max(Math.Max(accountLevel, GmLevel.Player),
                 ClientActionRequests.TrustedGm(charId, configuredGmCharacters) ? GmLevel.GameMaster : GmLevel.Player);
 
-        public static int LevelOf(WorldClient client)
+        private static Entry EntryOf(WorldClient client)
         {
-            if (client?.playerData == null || client.IsBot) return GmLevel.Player;
+            if (client?.playerData == null || client.IsBot) return null;
             uint charId = client.playerData.getCharID();
-            if (charId == 0) return GmLevel.Player;
+            if (charId == 0) return null;
             Entry entry = Cache.GetOrCreateValue(client);
             long now = DateTime.UtcNow.Ticks;
             if (entry.CheckedAt == 0 || entry.CharId != charId || (entry.CheckedAt != long.MaxValue && now - entry.CheckedAt > RefreshTicks))
             {
-                entry.Level = Lookup(charId);
+                CharacterAccount account = Lookup(charId);
+                entry.Level = account?.GmLevel ?? GmLevel.Player;
+                entry.UserId = account?.UserId ?? 0;
+                entry.MuteUntilUtc = account?.MuteUntilUtc;
                 entry.CharId = charId;
                 entry.CheckedAt = now;
             }
-            return Combine(entry.Level, charId, Environment.GetEnvironmentVariable("MXO_GM_CHARACTER_IDS"));
+            return entry;
         }
 
-        /// <summary>Fixes this client's account level without the database (tests; never refreshed).</summary>
-        internal static void PinForTesting(WorldClient client, int level)
+        public static int LevelOf(WorldClient client)
+        {
+            Entry entry = EntryOf(client);
+            return entry == null ? GmLevel.Player
+                : Combine(entry.Level, entry.CharId, Environment.GetEnvironmentVariable("MXO_GM_CHARACTER_IDS"));
+        }
+
+        /// <summary>The account id behind this session's character; 0 when unknown (bots, lookup failures).</summary>
+        public static uint UserIdOf(WorldClient client) => EntryOf(client)?.UserId ?? 0;
+
+        /// <summary>When this session's chat mute ends (UTC), or null when it isn't muted.</summary>
+        public static DateTime? MutedUntil(WorldClient client, DateTime nowUtc)
+        {
+            DateTime? until = EntryOf(client)?.MuteUntilUtc;
+            return until.HasValue && until.Value > nowUtc ? until : null;
+        }
+
+        /// <summary>Sets the cached mute at once (after ?mute / ?unmute wrote users.mute_until).</summary>
+        public static void SetMuted(WorldClient client, DateTime? untilUtc)
+        {
+            Entry entry = EntryOf(client);
+            if (entry != null) entry.MuteUntilUtc = untilUtc;
+        }
+
+        /// <summary>Fixes this client's account without the database (tests; never refreshed).</summary>
+        internal static void PinForTesting(WorldClient client, int level, uint userId = 0, DateTime? muteUntilUtc = null)
         {
             Entry entry = Cache.GetOrCreateValue(client);
             entry.Level = level;
+            entry.UserId = userId;
+            entry.MuteUntilUtc = muteUntilUtc;
             entry.CharId = client.playerData.getCharID();
             entry.CheckedAt = long.MaxValue;
         }
@@ -147,17 +187,17 @@ namespace hds
             if (client != null) Cache.Remove(client);
         }
 
-        private static int Lookup(uint charId)
+        private static CharacterAccount Lookup(uint charId)
         {
             try
             {
-                return AccountStore.FromConfig().GetGmLevelForCharacter(charId);
+                return AccountStore.FromConfig().GetCharacterAccount(charId);
             }
             catch (Exception e)
             {
-                // Fail closed: a failed lookup is a player.
-                Output.WriteLine("[GM] gm_level lookup failed for char " + charId + " (" + e.GetType().Name + ")");
-                return GmLevel.Player;
+                // Fail closed: a failed lookup is a player (and not muted).
+                Output.WriteLine("[GM] account lookup failed for char " + charId + " (" + e.GetType().Name + ")");
+                return null;
             }
         }
 

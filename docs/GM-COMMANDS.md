@@ -28,8 +28,8 @@ production they stay off for everyone.
 | `gm_level` | Name | May run |
 |---|---|---|
 | 0 | player | no `?` commands (stock players had none; `/` commands are client RPCs and aren't affected) |
-| 1 | moderator | moderation commands (kick, mute, announce: next PR) |
-| 2 | game master | moderator commands, plus moving, looks, animation, saving, death and standing on **their own** character; GM snoop (`81 57/59/5b`) |
+| 1 | moderator | `?kick`, `?mute`, `?unmute`, `?announce`, `?modhelp` (see Moderation below) |
+| 2 | game master | moderator commands, plus `?ban`, `?unban` and `?maintenance`; moving, looks, animation, saving, death and standing on **their own** character; GM snoop (`81 57/59/5b`) |
 | 3 | admin | everything: world-wide broadcasts, spawning, raw packets, and every dev/QA command (which still need their dev flags) |
 
 Grant a level with SQL; it takes effect within 30 seconds (the gate caches it per session):
@@ -64,6 +64,43 @@ The refusal names every variable it found.
 The second column is the level the gate needs. Commands not in this table, including any added later, need **admin**.
 "Also needs" lists the check each command makes after the gate.
 
+## Moderation
+
+These commands act on other players. A GM may only act on an account **below their own level**. For example, a moderator
+can't kick another moderator or an admin. Characters in `MXO_GM_CHARACTER_IDS` count as game masters when they are the
+target too. Targets are character handles, case-insensitive, online or not. A ban or mute applies to the whole account
+that owns the character.
+
+| Command | Level | What happens |
+|---|---|---|
+| `?kick <handle> [reason]` | 1 | The player gets a modal notice. Their session then ends the way a confirmed quit (`80 fe 00`) does: trade, auras and drains are cleaned up, the character is saved and set offline, the jack-out finish is sent, and the session is released at once. They can log in again. |
+| `?mute <handle> <30m\|2h\|1d> [reason]` | 1 | Sets `users.mute_until`. Area, shout, emote, room and group chat from the account is dropped. Tells get the stock "not sent" answer. The speaker sees `You are muted for another N minutes.` The mute survives relogs until it ends. |
+| `?unmute <handle>` | 1 | Clears the mute at once. |
+| `?announce <text>` | 1 | A broadcast system line to every player online. |
+| `?modhelp` | 1 | Lists the commands available at the caller's level. |
+| `?ban <handle> <30m\|2h\|7d\|1w\|perm> [reason]` | 2 | Sets `account_status = 1`, plus `ban_until` (UTC; NULL means permanent) and `ban_reason`. Every online character of the account gets a modal notice ("suspended for 1 hour") and is disconnected as with `?kick`. Auth then refuses the login with the stock banned reply, and Margin refuses an old ticket. Once `ban_until` has passed, login works again without any edit (`AccountStore.EffectiveStatusSql`). |
+| `?unban <handle>` | 2 | Clears a ban (status 1 to 0). A disabled account (status 2) is left alone. |
+| `?maintenance <minutes> [text]` | 2 | A broadcast and a modal to everyone online: "The server will go down for maintenance in N minutes. text". |
+
+### From the server console
+
+The host can run the same commands on the server's standard input, without the `?`. For example, `kick Griefer spam`,
+`ban Griefer 7d botting`, `unban Griefer`, `mute Griefer 1h`, `announce Restart at noon` or `maintenance 10`.
+
+- The console uses the stdin operator console that `shutdown` and `online` use (`hds/shared/ServerLifecycle.cs`).
+- It can't be reached over the network. Whoever runs the process is the operator.
+- It acts above every account level, so it can moderate admins too.
+- It is logged as `console` (character 0).
+- `help` lists everything.
+
+Durations take `s`, `m`, `h`, `d` or `w`. A bare number means minutes. The longest is 3650 days; use `perm` for a permanent
+ban.
+
+Every action is written to the server log, for example `[MOD] Ghost (char 110) banned Griefer (account 51) for 1 hour:
+botting`. It is also stored in the `moderation_log` table: time (UTC), GM character and name, action, target account and
+handle, until, and reason. `AccountStore.EnsureSchema` adds that table and the `users` columns `ban_until`, `ban_reason`
+and `mute_until` to existing databases; `SQL/reality_hd.sql` has them too.
+
 ### Game master (2): the GM's own character
 
 | Command | What it does | Also needs |
@@ -83,7 +120,7 @@ These used to be open to everyone.
 
 | Command | What it does | Also needs |
 |---|---|---|
-| `?message <word>` | system message to every player | none (moderators get `?announce` in the next PR) |
+| `?message <word>` | one-word system message to every player (legacy; moderators use `?announce`) | none |
 | `?mob` | legacy test mob spawn (throws; kept for reference) | none |
 | `?spawnobject <goid>` | spawn a game object at own feet | none |
 | `?send`, `?sendrpc` | send `packet.txt` / `rpcpacket.txt` from the server's working directory to self | the file |

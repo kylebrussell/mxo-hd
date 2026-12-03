@@ -1197,6 +1197,29 @@ namespace hds
             MissionProxyHolder = null;
         }
 
+        /// <summary>
+        /// Runs <paramref name="action"/> as this client's own packet processing would: under its process lock, with
+        /// Store.currentClient set to it (moderation acting on another player). False when the lock wasn't free within
+        /// <paramref name="wait"/> or the session has already ended.
+        /// </summary>
+        internal bool TryRunExclusive(Action action, TimeSpan wait)
+        {
+            if (!Monitor.TryEnter(processLock, wait)) return false;
+            try
+            {
+                if (Terminal) return false;
+                WorldClient previousClient = Store.currentClient;
+                Store.currentClient = this;
+                try { action(); }
+                finally { Store.currentClient = previousClient; }
+                return true;
+            }
+            finally
+            {
+                Monitor.Exit(processLock);
+            }
+        }
+
         public void processPacket(byte[] packet)
         {
             // Preserve the direct entry's raw-arrival contract; queued work was stamped at ingress.
