@@ -30,6 +30,8 @@ namespace hds
 		
 		public List<BuffSkill> currentBuffs;
 		public List<Mission> currentMissionList;
+		/// <summary>Neighbourhood contacts this login has introduced with 80 a9 (MissionContactNpcs.Introduce).</summary>
+		public readonly System.Collections.Generic.HashSet<UInt32> introducedContacts = new System.Collections.Generic.HashSet<UInt32>();
 		public int selectedMissionIndex = -1;   // last mission whose info the client asked for
 		public ushort missionInstanceCounter = 0x2e; // retail instances looked like 0x2f, 0x48
 		public Mission activeMission;
