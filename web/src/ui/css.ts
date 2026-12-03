@@ -58,6 +58,9 @@ export interface HudView {
   readonly kind: 'css' | 'uia';
   toggle(win: WindowName, open?: boolean): void;
   focusChat(): void;
+  /** [parity] PARITY-GAPS #22: Reply Chat and Send Tell To Selected open the "Tell %s>" prompt (stock HUD only). */
+  replyChat?(): void;
+  tellSelected?(): void;
   layoutFrames?(): LayoutFrame[];
   /** Adds (or replaces) another module's panel; `el` is moved into the HUD. */
   addPanel(id: string, el: HTMLElement, opts: PanelOptions): void;

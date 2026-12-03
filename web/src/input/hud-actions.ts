@@ -36,6 +36,10 @@ export function bindHudActions(input: InputManager, hud: () => Hud | undefined, 
     offs.push(input.register(`hotbar.bar${n}`, () => hud()?.hotbar?.setPane(n - 1)));
     offs.push(input.register(`hotbar.row2.slot${n}`, () => hud()?.hotbar?.cast(1, n - 1)));
   }
+  // [parity] PARITY-GAPS #22 Reply Chat / Send Tell To Selected (ID_CONFIG_KEYS_CHAT_REPLY_CHAT 0x520001b9,
+  // ID_CONFIG_KEYS_COMMCHAT_SEND_TELL 0x520001c2): the "Tell %s>" prompt (src/ui/parity/chat-input.ts)
+  offs.push(input.register('chat.reply', () => hud()?.replyChat()));
+  offs.push(input.register('chat.tellTarget', () => hud()?.tellSelected()));
   offs.push(input.register('hotbar.next', () => hud()?.hotbar?.step(1)));
   offs.push(input.register('hotbar.prev', () => hud()?.hotbar?.step(-1)));
   offs.push(input.register('target.clear', () => { if (!canClearTarget()) return; const h = hud(); if (h && h.state.target != null) h.send.target(null); }));

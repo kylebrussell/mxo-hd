@@ -52,6 +52,9 @@ export interface Hud {
   onViewChange(f: (mode: 'uia' | 'css') => void): () => void;
   /** [world8 hotbar] The .uia tool bar's panes (Bar 1-10, next / previous, row 2); null on the CSS view. */
   readonly hotbar: import('./uia/hud').UiaHotbar | null;
+  /** [parity] PARITY-GAPS #22: Reply Chat / Send Tell To Selected (the stock HUD's chat input; no-ops on the CSS view). */
+  replyChat(): void;
+  tellSelected(): void;
   toggleLayout(): void;
   destroy(): void;
 }
@@ -151,6 +154,8 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame, 
     get mode() { return view.kind === 'empty' as string ? 'css' : view.kind; },
     get fallbackReason() { return reason; },
     get hotbar() { return (view as { hotbar?: import('./uia/hud').UiaHotbar }).hotbar ?? null; },
+    replyChat: () => view.replyChat?.(),
+    tellSelected: () => view.tellSelected?.(),
     toggleLayout: () => layout.toggle(),
     toggle: (w, open) => view.toggle(w, open),
     addPanel(id, el, opts) {

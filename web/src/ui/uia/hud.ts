@@ -57,6 +57,7 @@ import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './to
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import * as CM from './chat-menu';
 import * as CMP from './compass-menu';
+import * as CI from '../parity/chat-input'; // [parity] PARITY-GAPS #22
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -208,6 +209,8 @@ interface UiaHudView extends HudView {
   restoreWindows(ids: string[]): void;
   barAbility(i: number): number | undefined;
   hotbar: UiaHotbar;
+  replyChat(): void;
+  tellSelected(): void;
   close(keepArt: boolean): void;
 }
 
@@ -218,7 +221,7 @@ export interface UiaHotbar { readonly pane: number; setPane(n: number): void; st
  * Mounts the .uia HUD. Switching the bitmap fonts on or off rebuilds it in place (panels from other modules and the
  * open windows survive).
  */
-export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar }> {
+export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar; replyChat(): void; tellSelected(): void }> {
   const prefs = hudPrefs();
   const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
   let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar;
@@ -236,6 +239,8 @@ export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayout
     kind: 'uia',
     toggle: (w, o) => hud.view.toggle(w, o),
     focusChat: () => hud.view.focusChat(),
+    replyChat: () => hud.view.replyChat(),
+    tellSelected: () => hud.view.tellSelected(),
     get skin() { return hud.view.skin; },
     addPanel(id, el, o) { panels.set(id, { el, opts: o }); hud.view.addPanel(id, el, o); },
     removePanel(id) { panels.delete(id); hud.view.removePanel(id); },
@@ -1340,6 +1345,28 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const prompt = h('span', { class: 'uia-prompt' });
   inputNode.el.prepend(prompt);
   input.title = 'Enter: chat · ?command · /t Name text · /team, /crew, /faction, /area: switch channel';
+  // [parity] PARITY-GAPS #22 (../parity/chat-input.ts): this line's channel and a tell's handle, as client.dll's chat
+  // view keeps them beside the active channel (view +0xf0 / +0xf4).
+  let live: CI.LiveState = { channel: null, tellTo: null };
+  const usableChannel = (c: CI.LiveChannel) => c === 'team' ? !!(state.team || state.self.teamId)
+    : c === 'crew' ? !!(state.crew || state.self.crewId) : c === 'faction' ? !!state.self.factionId : true;
+  /** client.dll 0x62069840 on every change to the input. */
+  function applyLive() {
+    const r = CI.liveChatInput(input.value, sendChannel, usableChannel, (id) => data.str(id));
+    if (r.kind === 'none') return;
+    input.value = r.text;
+    input.setSelectionRange(input.value.length, input.value.length);
+    if (r.kind === 'refused') { state.sys(r.refusal); state.changed(); }
+    else live = r.state;
+    renderChatTitle();
+  }
+  /** client.dll 0x62069380: back to the active channel and its prompt. */
+  function resetLive() {
+    if (!live.channel && !live.tellTo) return;
+    live = { channel: null, tellTo: null };
+    renderChatTitle();
+  }
+  input.addEventListener('input', applyLive);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1349,16 +1376,30 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       // [parity] Modal Chat Mode (ChatModal, client.dll 0x6216df42): keep focus in chat when enabled; Escape leaves.
       if (!prefs.prefs.chatOptions.modal) input.blur();
     } else if (e.key === 'Escape') {
+      resetLive();
       input.blur();
     }
   });
   function submit(v: string) {
+    // [parity] #22 client.dll 0x62069600: a tell goes out as "/t %s %s"; an empty line only drops the prompt
+    if (live.tellTo) {
+      const line = CI.tellLine(live.tellTo, v, (id) => data.str(id));
+      live = { channel: null, tellTo: null };
+      if (line) core.submitChat(line, sendChannel);
+      renderChatTitle();
+      return;
+    }
+    const lineChannel = live.channel ?? sendChannel;
+    live = { channel: null, tellTo: null };
     const ch = /^\/(team|crew|faction|say|area)\s*$/i.exec(v.trim());
     if (ch) { sendChannel = ch[1].toLowerCase() === 'say' ? 'area' : ch[1].toLowerCase(); renderChatTitle(); return; }
-    core.submitChat(v, sendChannel);
-    // [parity] Classic Chat Mode (ChatClassicMode, client.dll 0x62069726): when off, channel-prefixed sends switch active channel.
-    const next = CO.stickyChannelAfterSend(v, sendChannel, prefs.prefs.chatOptions.classic);
-    if (next !== sendChannel) { sendChannel = next; renderChatTitle(); }
+    core.submitChat(v, lineChannel);
+    // [parity] Classic Chat Mode (ChatClassicMode, client.dll 0x62069726): when off, channel-prefixed sends switch active
+    // channel, and so does a line sent on a channel its word picked while typing (#22).
+    let next = CO.stickyChannelAfterSend(v, sendChannel, prefs.prefs.chatOptions.classic);
+    if (!prefs.prefs.chatOptions.classic && v.trim() && lineChannel !== sendChannel) next = lineChannel;
+    if (next !== sendChannel) sendChannel = next;
+    renderChatTitle();
   }
   let promptText = '';
   function renderChatTitle() {
@@ -1367,9 +1408,15 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const hex = hex6(g);
     const inv = state.stockInviteBoxes ? undefined : state.invites[0];
     chat.text('Chat_Text_Title', inv ? `${inv.inviter} invites you to ${inv.team || 'a team'}` : `System / {c:${hex}}${name}{/c}`);
-    if (promptText !== name) {
-      promptText = name;
-      prompt.replaceChildren(txt(name + '>', g));
+    // [parity] #22 the prompt shows this line's channel ("Tell %s>" for a tell), in its colour
+    const lineCh = live.tellTo ? 'tell' : live.channel ?? sendChannel;
+    const lineName = lineCh[0].toUpperCase() + lineCh.slice(1);
+    const pText = CI.chatPrompt(lineName, live.tellTo, (id) => data.str(id));
+    const pColor = chatColor(CH_STYLE[lineCh] ?? 'Text_Chat_Area');
+    if (promptText !== pText + pColor) {
+      promptText = pText + pColor;
+      prompt.replaceChildren(txt(pText, pColor));
+      prompt.dataset.prompt = pText; // ?e2e=chatinput
       requestAnimationFrame(() => { input.style.paddingLeft = (prompt.offsetWidth + 4) + 'px'; });
     }
   }
@@ -1522,7 +1569,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   function toggleBuddy(open?: boolean) { if (!buddy) return; setVisible('buddy', open ?? !isVisible('buddy')); if (!isVisible('buddy')) closeBuddyMenu(); renderBuddy(); }
   let buddyKey = '';
   const bStr = (id: number) => BL.buddyText(id, (i) => data.str(i));
-  const tellTo = (handle: string) => { minimize(false); input.value = BL.tellPrefill(handle); input.focus(); };
+  // [parity] #22 Tell puts "/t <handle> " in the input and runs client.dll 0x62069840 on it: the "Tell %s>" prompt
+  const tellTo = (handle: string) => { minimize(false); input.value = BL.tellPrefill(handle); applyLive(); input.focus(); };
   function renderBuddy() {
     if (!buddy || !isVisible('buddy')) return;
     const list = buddy.content('Chat_Tree_BuddyList', 'uia-list')!;
@@ -2416,6 +2464,16 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     removePanel,
     layoutFrames: () => [...frames.values()],
     focusChat() { if (!isVisible('chat')) minimize(false); input.focus(); },
+    // [parity] #22 Reply Chat (`ChRe`, client.dll 0x62069b90: the newest Tell line's sender) and Send Tell To Selected
+    // (`ChTT`, 0x62069d50: the target's name) open the "Tell %s>" prompt
+    replyChat() {
+      const who = [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from;
+      if (who) tellTo(who);
+    },
+    tellSelected() {
+      const t = state.target != null ? state.entities.get(state.target) : undefined;
+      if (t && t.kind === 'player' && t.name) tellTo(t.name);
+    },
     barAbility: (i) => barAt(0, i)?.[1].id,
     hotbar: { get pane() { return pane; }, setPane: (n) => { pane = ((Math.floor(n) % PANES) + PANES) % PANES; renderBar(); }, step, cast: castAt },
     openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag', 'optionsMenu', 'combatPicker'].includes(p.key)).map((p) => p.key),

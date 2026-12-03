@@ -84,6 +84,8 @@ export const ACTIONS: ActionDef[] = [
   { id: 'combat.standDown', label: 'Stand Down', group: 'combat', kind: 'press', tip: 'Put the weapon away' },
 
   { id: 'chat.open', label: 'Toggle Chat', group: 'chat', kind: 'press', orig: 102 },
+  { id: 'chat.reply', label: 'Reply Chat', group: 'chat', kind: 'press', tip: 'The "Tell <name>>" prompt to whoever sent you the newest tell' },
+  { id: 'chat.tellTarget', label: 'Send Tell To Selected', group: 'chat', kind: 'press', tip: 'The "Tell <name>>" prompt to your target' },
   // [s8social] economy and social windows (src/ui/s8social)
   { id: 'social.trade', label: 'Trade', group: 'chat', kind: 'press', tip: 'Open a secure trade with the targeted player' },
   { id: 'ui.crew', label: 'Crew', group: 'chat', kind: 'press', tip: 'The crew window (or crew creation)' },
