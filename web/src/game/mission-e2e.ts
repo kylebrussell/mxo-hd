@@ -27,6 +27,7 @@ import * as M from '../net/mission';
 import { pageSnapshot, saveEvidence } from './page-snap';
 import type { StaticObject } from '../world/objects';
 import * as S from './mission-site';
+import { giveDrop, itemDescriptor, npcTakes } from '../ui/parity/give-to-npc';
 
 type V3 = [number, number, number];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -54,6 +55,8 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
   const step = (op: string, since: number, pred: (s: Step) => boolean = () => true) => ms.steps.find((s) => s.at >= since && s.op === op && pred(s));
   const waitStep = (op: string, since: number, what: string, pred?: (s: Step) => boolean, t = 15000) => waitFor(() => step(op, since, pred), what, t);
   const holding = new URLSearchParams(location.search).has('hold');
+  /** [parity] #27 &give=drag: Give goals by dragging the item onto the NPC (66) instead of the menu's Give (80 c7 … 0e). */
+  const dragGive = new URLSearchParams(location.search).get('give') === 'drag';
   /** A screenshot of the 3D view (?snap), and with ?hold a pause for a page screenshot: window.mxoMissionHold names it until cleared. */
   const prefix = title === 'Courier' ? '' : title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-';
   const snap = async (name_: string) => {
@@ -292,11 +295,32 @@ export async function missionE2e(o: MissionMountOptions, ms: MissionState, adopt
         const use = ui ? ui.defaultUse(npc) : /^get/i.test(row.text) ? 'get' : /^give/i.test(row.text) ? 'give' : 'talk';
         g.use = use; g.npc = { name: npc.name, view: npc.view, spawn: npc.spawn, giver: npc.giver, taker: npc.taker, missionKey: npc.missionKey };
         since = performance.now();
-        if (ui) ui.interact(npc, use); else ms.use(npc.view, npc.spawn, M.USE[use as M.UseName]);
+        if (use === 'give' && dragGive) {
+          // [parity] #27 &give=drag: drag the mission item from the bag onto the NPC (client.dll 0x621eb080: 66 <slot> <npc>)
+          const slot = [...(ms.active?.items.values() ?? [])].find((it) => npcTakes(itemDescriptor(it), npc.missionKey))?.slot;
+          const gd = giveDrop.current;
+          if (slot == null || !gd) throw new Error(`"${row.text}": no mission item for ${npc.name} (slot ${slot}) or no 3D drop target`);
+          const play = (window as any).mxoPlay, feet = o.position();
+          // face it, and look down at it: from 150 units the first-person view has its middle below the screen
+          if (play?.cam && feet && npc.pos) { play.cam.yaw = Math.atan2(npc.pos[0] - feet[0], npc.pos[2] - feet[2]); play.cam.pitch = -Math.atan2(150, Math.max(50, flat(npc.pos as V3, feet as V3))); }
+          const p = await waitFor(() => gd.project(npc.view), `${npc.name} on screen`, 5000).catch((e) => {
+            const r = gd.canvas.getBoundingClientRect();
+            throw new Error(`${(e as Error).message} (${JSON.stringify({ pos: gd.where?.(npc.view) ?? null, npcPos: r0(npc.pos), feet: r0(o.position() as V3), yaw: play?.cam?.yaw, pitch: play?.cam?.pitch, canvas: [r.width, r.height] })})`);
+          });
+          const dt = new DataTransfer();
+          dt.setData('application/x-mxo-slot', String(slot));
+          gd.canvas.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: p.x, clientY: p.y, dataTransfer: dt }));
+          g.drag = { slot, at: [Math.round(p.x), Math.round(p.y)] };
+        } else if (ui) ui.interact(npc, use); else ms.use(npc.view, npc.spawn, M.USE[use as M.UseName]);
         await waitStep('80a0', since, `"${row.text}" done (80 a0 ${row.goal} 06 00 01)`, (s) => s.detail.startsWith(`${row.goal} done`), 10000);
         g.doneMs = Math.round(step('80a0', since, (s) => s.detail.startsWith(`${row.goal} done`))!.at - since);
         if (use === 'get') g.item = (await waitStep('5e', since, 'the mission item (5e)', undefined, 5000)).detail;
         if (use === 'give') g.item = (await waitStep('5f', since, 'the item handed over (5f)', undefined, 5000)).detail;
+        if (use === 'give' && dragGive) {
+          const said = hud?.state.chat.filter((c) => c.at >= since && c.line.kind === 'system').map((c) => c.line.text) ?? [];
+          g.handOver = said.find((t) => /^You hand over the .+\.$/.test(t) && !/the item \d+\.$/.test(t)) ?? null; // the GOB's name, not "item <goid>"
+          if (!g.handOver) problems.push(`goal ${row.goal}: no "You hand over the %s." line (${JSON.stringify(said)})`);
+        }
         await sleep(600); // the goal's lines (80 a1) come in the records after its 80 a0
         const said = ms.dialogue.filter((d) => d.at >= since);
         g.dialogue = said.map((d) => `${d.speaker || '#' + d.nameId.toString(16)}: ${d.clientString ? '0x' + d.textId.toString(16) : d.text.slice(0, 60)}`);
