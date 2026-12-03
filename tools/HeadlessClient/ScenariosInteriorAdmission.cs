@@ -22,6 +22,14 @@ public static partial class Scenarios
             proof.Add(new{Step=step,RawCheckpoint=raw,RpcCursor=p.World.RpcSnapshot().Count,CreationCursor=p.World.CreationSnapshot().Count});
             var state=JsonSerializer.Deserialize<MissionProgress.SavedState>(raw,fields)!;Check.Equal(c.Mission,state.Mission,"Actual selected mission identity");return state;
         }
+        // The staging line ("[MISSION] Phase N at a ...") is written before the tick's checkpoint save, so wait for the saved
+        // phase itself before reading the checkpoint (the same harness race as PR1657's restored goal replay).
+        async Task<MissionProgress.SavedState> SavedAtPhase(int phase,string what)
+        {
+            await p.WaitUntilAsync(()=>{string hex=context.Database.ScalarAsync($"SELECT HEX(payload) FROM char_active_missions WHERE charId={p.CharId}").GetAwaiter().GetResult();
+                return !string.IsNullOrEmpty(hex)&&JsonSerializer.Deserialize<MissionProgress.SavedState>(MissionBoundCabinetFixture.DecodeCheckpointHex(hex),fields)!.Phase==phase;},what,TimeSpan.FromSeconds(15));
+            return await Saved();
+        }
         async Task Goal(int goal,int cursor)
         {await p.WaitUntilAsync(()=>p.World.RpcSnapshot().Skip(cursor).Any(r=>BytePattern.Parse($"80 a0 {goal:x2} 06 00 01").IsMatch(r.Bytes)),"authored goal "+goal,TimeSpan.FromSeconds(15));}
         async Task<ViewCreation> Npc(ushort id)
@@ -181,7 +189,7 @@ public static partial class Scenarios
                 }
                 step="ordinary-exit-to-admitted-second-phase";await Ride(false,firstSite);
                 await p.WaitUntilAsync(()=>server.DebugLog().Contains("[MISSION] Phase 2 at a"),"actual second phase staging",TimeSpan.FromSeconds(15));
-                initialViews=nextViews;initialSections=nextSections;var next=await Saved();Check.Equal(1,next.Phase,"Actual second phase admitted durably");
+                initialViews=nextViews;initialSections=nextSections;var next=await SavedAtPhase(1,"actual second phase admitted durably");Check.Equal(1,next.Phase,"Actual second phase admitted durably");
                 NoEarlyBody(next);
                 step="ordinary-second-floor-entry";await Ride(true);
             }
@@ -325,7 +333,7 @@ public static partial class Scenarios
                 string rawSet=JsonSerializer.Serialize(beforeExit.Objects,fields);string rawSites=JsonSerializer.Serialize(beforeExit.OpenFloorSites,fields);
                 int exitCursor=p.World.RpcSnapshot().Count;await Ride(false,beforeExit);
                 await p.WaitUntilAsync(()=>server.DebugLog().Contains("[MISSION] Phase 3"),"normal operations-post exit advances delivery phase",TimeSpan.FromSeconds(20));
-                var afterExit=await Saved();Check.Equal(c.TargetPhase+1,afterExit.Phase,"Actual measured door exit advances one authored phase");
+                var afterExit=await SavedAtPhase(c.TargetPhase+1,"measured door exit saved one authored phase later");Check.Equal(c.TargetPhase+1,afterExit.Phase,"Actual measured door exit advances one authored phase");
                 Check.Equal(rawSites,JsonSerializer.Serialize(afterExit.OpenFloorSites?.Take(beforeExit.OpenFloorSites!.Length).ToArray(),fields),"Exit preserves exact raw source site history");
                 Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_missions WHERE charId={p.CharId} AND missionId={c.Mission}"),"Partial elevator proof creates no selected receipt");
                 Check.Equal(baselineXp,await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={p.CharId}"),"No mission XP on partial elevator proof");
