@@ -6,9 +6,10 @@ using hds.shared;
 namespace hds
 {
     /// <summary>
-    /// Dev command ?npclook &lt;rsi hex&gt; [name] (MXO_DEV_COMMANDS=1): a passive hostile NPC wearing that look two metres in
-    /// front of the player, wherever the player stands (a mission floor included), so native QA can compare how the stock
-    /// client draws and targets a look in a given place. Not a mission actor; it never aggroes and is never saved.
+    /// Dev command ?npclook &lt;rsi hex&gt; [weapon=&lt;goid&gt;] [name] (MXO_DEV_COMMANDS=1): a passive hostile NPC wearing that
+    /// look, optionally holding that weapon (EquippedItemID, as mission NPCs with a weapon carry it), two metres in front of
+    /// the player, wherever the player stands (a mission floor included), so native QA can compare how the stock client
+    /// draws and targets a look and weapon in a given place. Not a mission actor; it never aggroes and is never saved.
     /// </summary>
     public static class DevNpcLook
     {
@@ -24,18 +25,29 @@ namespace hds
             }
             if (commands == null || commands.Length < 2 || !TryParseLook(commands[1], out string rsi))
             {
-                Reply(client, "Usage: ?npclook <8 hex digit rsi, e.g. 8f080058> [name]");
+                Reply(client, "Usage: ?npclook <8 hex digit rsi, e.g. 8f080058> [weapon=<goid>] [name]");
                 return false;
+            }
+            int nameStart = 2;
+            uint weapon = 0;
+            if (commands.Length > 2 && commands[2].StartsWith("weapon=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!TryParseWeapon(commands[2].Substring(7), out weapon))
+                {
+                    Reply(client, "?npclook refused: weapon=<goid> must be a gun goid from weapons.csv (e.g. 2568, 39523).");
+                    return false;
+                }
+                nameStart = 3;
             }
 
             double x = 0, y = 0, z = 0;
             NumericalUtils.LtVector3dToDoubles(client.playerInstance.Position.getValue(), ref x, ref y, ref z);
-            string name = commands.Length > 2 ? string.Join(" ", commands.Skip(2)) : "Look " + rsi;
-            Mob mob = Create(rsi, name, (ushort)client.playerData.getDistrictId(), client.playerData.getDistrict(), x, y, z + Offset);
+            string name = commands.Length > nameStart ? string.Join(" ", commands.Skip(nameStart)) : "Look " + rsi;
+            Mob mob = Create(rsi, name, (ushort)client.playerData.getDistrictId(), client.playerData.getDistrict(), x, y, z + Offset, weapon);
             lock (WorldServer.mobs.SyncRoot) WorldServer.mobs.Add(mob);
             lock (WorldServer.gameServerEntities.SyncRoot) WorldServer.gameServerEntities.Add(mob);
-            Output.WriteDebugLog($"[DEV] ?npclook {rsi} '{name}' at {x:0.##},{y:0.##},{z + Offset:0.##} for char {client.playerData.getCharID()}");
-            Reply(client, $"Spawned '{name}' ({rsi}) 2 m north of you.");
+            Output.WriteDebugLog($"[DEV] ?npclook {rsi} weapon={weapon} '{name}' at {x:0.##},{y:0.##},{z + Offset:0.##} for char {client.playerData.getCharID()}");
+            Reply(client, weapon == 0 ? $"Spawned '{name}' ({rsi}) 2 m north of you." : $"Spawned '{name}' ({rsi}, weapon {weapon}) 2 m north of you.");
             return true;
         }
 
@@ -45,7 +57,10 @@ namespace hds
             return rsi.Length == 8 && rsi.All(Uri.IsHexDigit);
         }
 
-        internal static Mob Create(string rsi, string name, ushort district, string districtName, double x, double y, double z)
+        internal static bool TryParseWeapon(string value, out uint weapon) =>
+            uint.TryParse(value, out weapon) && weapon != 0 && RangedWeapons.IsGun(weapon);
+
+        internal static Mob Create(string rsi, string name, ushort district, string districtName, double x, double y, double z, uint weapon = 0)
         {
             var mob = new Mob();
             mob.setEntityId(WorldServer.NextEntityId());
@@ -62,6 +77,7 @@ namespace hds
             mob.setIsDead(false);
             mob.setIsLootable(false);
             mob.aggroKind = MobAggroKind.Passive;
+            mob.setWeapon(weapon);
             return mob;
         }
 

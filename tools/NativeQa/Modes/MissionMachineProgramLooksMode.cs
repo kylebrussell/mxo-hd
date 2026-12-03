@@ -34,7 +34,7 @@ public sealed class MissionMachineProgramLooksMode : NativeQaMode
         {
             "CSR110 (L50, Self Defense) on the Mara street, no NPCs near (the street robot check is done: 8f080058 renders on the street).",
             "1. Type ?missionphase 101213 2 -> 'QA READY mission 101213 area 2'; then ?missionfloor -> 'Elevator: to <floor>'. The three Machine Programs (6801004e / 3600004e) are on this floor.",
-            "2. On the mission floor, away from walls: ?npclook 8f080058 Robot Look -> 'Spawned ... 2 m north of you.' and DebugLog '[DEV] ?npclook 8f080058'. Then ?npclook 6801004e Control Look a few metres to the side. Record for each: drawn or not, and what /target Robot Look and /target Control Look answer.",
+            "2. On the mission floor, away from walls, step a few metres sideways between each: ?npclook 8f080058 Robot Bare; ?npclook 8f080058 weapon=2568 Robot Rifle (the AutomaticRifle1a the pre-1653 Machine Programs and many authored robots held); ?npclook 8f080058 weapon=39523 Robot Meson (retail's own Zero One Soldier weapon, MesonRifle2B). Each answers 'Spawned ...' and logs '[DEV] ?npclook 8f080058 weapon=<goid>'. Record for each: drawn or not, and what /target <name> answers.",
             "3. Optional: ride down (?missionfloor again or the elevator) and repeat ?npclook 8f080058 in the lobby and on the street, so the result separates floor, building and district."
         });
 }

@@ -19,6 +19,13 @@ public static partial class Scenarios
             "Two metres north of the player");
         Check.That(!look.Attributes.ContainsKey("MissionKey"), "Not a mission actor");
         Check.Equal(1, p.World.CreationSnapshot().Count(v => v.Name == "Robot Look"), "Exactly one look NPC");
-        Check.Equal(0, p.World.Problems.Count, "Valid creation record");
+        p.SendChat("?npclook 8f080058 weapon=2568 Robot Rifle");
+        await p.WaitForTextAsync("Spawned 'Robot Rifle' (8f080058, weapon 2568) 2 m north of you.");
+        var armed = await p.WaitForViewNamedAsync("Robot Rifle");
+        Check.That(armed.Attributes.TryGetValue("EquippedItemID", out var item) && BitConverter.ToUInt32(item) == 2568,
+            "The weapon is carried as EquippedItemID, as a mission NPC's is");
+        p.SendChat("?npclook 8f080058 weapon=7 Not A Gun");
+        await p.WaitForTextAsync("?npclook refused: weapon=<goid> must be a gun goid");
+        Check.Equal(0, p.World.Problems.Count, "Valid creation records");
     }
 }
