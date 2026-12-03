@@ -1386,6 +1386,8 @@ async function teardownWorld(why: string) {
   world.clear(); world.own = null; ownSeen = 0;
   // Our own avatar too: a death pose (or any one-shot clip) must not follow us into the next world.
   if (avatars) { avatars.remove(SELF_MARKER); avatars.set(SELF_MARKER, { kind: 'self' }); }
+  // Release the 3D portrait/status preview's copy of the removed avatar now instead of waiting for its cadence timer.
+  (window as any).mxoPlay?.preview?.release();
   const pruned = avatars?.prune();
   if (pruned) log(`unload: ${pruned.models} cached looks and ${pruned.textures} character textures released`);
   boothAt = null; elevatorAt = null; elevatorRide.cancel();
@@ -1397,6 +1399,7 @@ async function teardownWorld(why: string) {
     // The sky set the clear colour, fog and sun for its world: back to the renderer's own (character select, LA).
     Object.assign(renderer.lighting, structuredClone(defaultLighting ?? renderer.lighting));
     await renderer.device.queue.onSubmittedWorkDone();
+    await Promise.resolve(); // let retired PoseArena buffers queued on onSubmittedWorkDone() destroy before memNote
   } else if (backend) await backend.idle(); // the render worker released its world's textures and lighting itself
   memNote(`after unload (${why})`);
   if (params.has('trace')) { state.trace = leakTrace().slice(0, 12); state.traces.push({ why, phase: session.phase, sites: state.trace }); } // what the last unload left alive
@@ -2006,7 +2009,16 @@ async function e2e() {
       out.pass = (out.world as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
-    await enterWorld(ch.charId, ch.handle);
+    // pda crosses level 15 (?addexp -> 81 8c) and pvp runs /stuck (300 s server cooldown per character): a fresh
+    // character keeps both repeatable back-to-back on one throwaway DB without mutating WebRunner.
+    const e2eName = params.get('e2e');
+    if ((e2eName === 'pda' || e2eName === 'pvp') && !params.has('char')) {
+      const prefix = e2eName === 'pda' ? 'Pda' : 'Pvp';
+      const handle = prefix + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+      await createCharacter({ handle, first: prefix, last: 'Tester', background: `Created by the mxo-web ${e2eName} e2e`, trait: 304 });
+    } else {
+      await enterWorld(ch.charId, ch.handle);
+    }
     memNote('first world');
     out.metr = net.metr; out.spawn = net.spawn; out.loaded = net.loaded;
     out.home = await goHome(); // every run walks from the same spot beside the observer (src/game/e2e-home.ts)

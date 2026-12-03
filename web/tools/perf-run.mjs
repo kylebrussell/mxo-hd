@@ -64,7 +64,7 @@ const proc = spawn(chrome, [
   '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--window-size=${size[0]},${size[1]}`,
   '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist',
-  '--enable-precise-memory-info',
+  '--enable-precise-memory-info', '--autoplay-policy=no-user-gesture-required',
   ...(dpr !== 1 ? [`--force-device-scale-factor=${dpr}`] : []),
   ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : []),
   // --uncapped: no vsync and no frame-rate limit, so frames run as fast as the CPU and GPU allow (real fps; draw-distance costs show)
@@ -73,6 +73,7 @@ const proc = spawn(chrome, [
   ...(typeof args.chromeflag === 'string' ? ['--' + args.chromeflag] : []), // --chromeflag name=value (no leading dashes)
   'about:blank',
 ], { stdio: 'ignore' });
+const procExited = new Promise((r) => proc.once('exit', r));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The machine's CPU load while the run plays (every core, every process): other agents' work shows in the numbers,
 // so each run records it (mean and max of 2 s samples, %).
@@ -83,7 +84,7 @@ const cpuTimer = setInterval(() => { const n = cpuTimes(); cpuLoad.samples.push(
 const machineCpu = () => { const s = cpuLoad.samples; return s.length ? { mean: +(s.reduce((a, b) => a + b, 0) / s.length).toFixed(1), max: Math.max(...s), samples: s.length } : null; };
 
 async function json(path, method = 'GET') {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     try { const r = await fetch(`http://127.0.0.1:${port}${path}`, { method }); if (r.ok) return await r.json(); } catch { /* not up yet */ }
     await sleep(100);
   }
@@ -222,8 +223,12 @@ try {
 } catch (e) {
   console.error(e); exitCode = 1;
 } finally {
-  await sleep(500);
-  try { proc.kill(); } catch { /* gone */ }
+  // Wait for Chrome to exit cleanly after Browser.close() so back-to-back runs sharing --profile don't race on its lockfile.
+  await Promise.race([procExited, sleep(5000)]);
+  if (proc.exitCode === null) {
+    try { proc.kill(); } catch { /* gone */ }
+    await Promise.race([procExited, sleep(3000)]);
+  }
 }
 clearInterval(cpuTimer);
 process.exit(exitCode);
