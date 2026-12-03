@@ -267,19 +267,21 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
         break;
       case 'recruitMission':
         if (target.kind === 'player' && o.client.open) {
-          o.client.rpc(G.teamInviteRecord(target.name));
-          state.sys(`You invite ${target.name} to a team.`);
-          state.changed();
+          o.hud.send.invite(target.name); // [parity] client.dll's refusals and "Mission Team invitation sent." 
         }
         break;
       case 'recruitCrew':
         if (target.kind === 'player' && o.client.open) {
-          o.client.rpc(S.groupInviteRecord(S.GROUP.crew, target.name, o.social()?.model.crew?.name ?? ''));
+          const so = o.social();
+          if (so) so.crew.recruit(target.name); // [parity] with "Crew invitation sent." (0xaa000004)
+          else o.client.rpc(S.groupInviteRecord(S.GROUP.crew, target.name, ''));
         }
         break;
       case 'recruitFaction':
         if (target.kind === 'player' && o.client.open) {
-          o.client.rpc(S.groupInviteRecord(S.GROUP.faction, target.name, o.social()?.model.faction?.name ?? ''));
+          const so = o.social();
+          if (so) so.faction.recruit(target.name); // [parity] with "Faction invitation sent." (0x0200009e)
+          else o.client.rpc(S.groupInviteRecord(S.GROUP.faction, target.name, ''));
         }
         break;
       case 'buy':

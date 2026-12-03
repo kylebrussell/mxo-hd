@@ -13,6 +13,7 @@ import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
 import { ignoreRecord } from '../net/social';
 import { ignoreRefusal } from './parity/buddy-list';
+import { sentText, teamInviteRefusal } from './parity/invite-boxes';
 
 /** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
 export const BLOCKING_STRING = 0x02000148;
@@ -158,7 +159,13 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     missions(org) { rpc(G.missionRequestRecord(txn++, org)); },
     missionInfo(t, index, org) { state.noteMissionInfo(t, index, org); rpc(G.missionInfoRecord(t, index)); },
     acceptMission() { if (state.missionInfo) rpc(G.missionAcceptRecord(state.missionInfo.txn)); },
-    invite(handle) { rpc(G.teamInviteRecord(handle)); state.sys(`You invite ${handle} to a team.`); state.changed(); },
+    // [parity] client.dll's team invitation (0x62215a90): its own refusals, then 80 8c and "Mission Team invitation sent."
+    invite(handle) {
+      const str = (id: number) => data.str(id);
+      const no = teamInviteRefusal(handle, state.self.name, state.team ? state.team.members.values() : null, str);
+      if (no) { state.sys(no); state.changed(); return; }
+      rpc(G.teamInviteRecord(handle)); state.sys(sentText('team', str)); state.changed();
+    },
     answerInvite(inviter, accept) { rpc(G.inviteAnswerRecord(inviter, accept)); state.invites = state.invites.filter((i) => i.inviter !== inviter); state.changed(); },
     useItem(slot) { rpc(G.useItemRecord(slot)); },
     moveItem(from, to) { rpc(G.itemMoveRecord(from, to)); },

@@ -20,6 +20,7 @@ import { amountBox, confirmBox, promptText } from './dialogs';
 import { teamMemberColor } from '../uia/list-colors';
 import { layoutByRid } from '../parity/mount';
 import { BANK_START } from '../parity/faction-model';
+import { inviteBox, sentText } from '../parity/invite-boxes'; // [parity] the stock invitation boxes and lines
 
 export interface GroupCtx { host: WinHost; hud: Hud; model: SocialModel; rpc(b: Uint8Array): void }
 
@@ -50,12 +51,12 @@ export class CrewWindow {
   /** 80 84: a crew named `name` with `invitee` as its first member; founded when they accept. */
   found(name: string, invitee: string, org = this.selectedOrg) {
     this.c.rpc(S.crewCreateRecord(invitee, name, org));
-    this.c.hud.state.sys(`You ask ${invitee} to found the crew ${name} with you.`);
+    this.c.hud.state.sys(sentText('crewCreate', (id) => this.c.hud.data.str(id))); // [parity] 0xaa000003
     this.c.hud.state.changed();
   }
   recruit(handle: string) {
     this.c.rpc(S.groupInviteRecord(S.GROUP.crew, handle, this.c.model.crew?.name ?? ''));
-    this.c.hud.state.sys(`You invite ${handle} to your crew.`);
+    this.c.hud.state.sys(sentText('crew', (id) => this.c.hud.data.str(id))); // [parity] 0xaa000004
     this.c.hud.state.changed();
   }
   leave() {
@@ -242,7 +243,7 @@ export class FactionWindow {
   }
   get isOpen() { return !!(this.win?.isOpen || this.create?.isOpen); }
   found(name: string, invitee = '') { this.c.rpc(S.factionCreateRecord(name, invitee)); }
-  recruit(captainHandle: string) { this.c.rpc(S.groupInviteRecord(S.GROUP.faction, captainHandle, this.c.model.faction?.name ?? '')); }
+  recruit(captainHandle: string) { this.c.rpc(S.groupInviteRecord(S.GROUP.faction, captainHandle, this.c.model.faction?.name ?? '')); this.c.hud.state.sys(sentText('faction', (id) => this.c.hud.data.str(id))); this.c.hud.state.changed(); }
   leave() { this.c.rpc(S.groupLeaveRecord(S.GROUP.faction)); }
   disband() { this.c.rpc(S.groupDisbandRecord(S.GROUP.faction)); }
   bank(amount: number, deposit: boolean) { this.c.rpc(S.bankRecord(1, amount, deposit)); }
@@ -331,7 +332,7 @@ export class TeamWindow {
   /** [parity] Find and Seek (src/ui/parity/team-find*.ts); without it the two buttons stay disabled. */
   constructor(private c: GroupCtx, readonly finder?: TeamFindWindows) {}
   get isOpen() { return !!this.win?.isOpen; }
-  invite(handle: string) { this.c.rpc(G.teamInviteRecord(handle)); this.c.hud.state.sys(`You invite ${handle} to a team.`); this.c.hud.state.changed(); }
+  invite(handle: string) { this.c.hud.send.invite(handle); } // [parity] client.dll's refusals and line (HudSend.invite)
   promote(charId: number) { this.c.rpc(S.groupLeaderRecord(S.GROUP.team, charId)); }
   boot(charId: number) { this.c.rpc(S.groupKickRecord(S.GROUP.team, charId)); }
   leave() { this.c.rpc(S.groupLeaveRecord(S.GROUP.team)); }
@@ -397,18 +398,37 @@ export class TeamWindow {
 /** Crew and faction invitations to you: a MessageBox each, answered with 6f. */
 export class InviteBoxes {
   private shown = 0;
+  /** [parity] Team invitations (80 8f, the HUD state's) asked in their box, and each box, to close it when answered elsewhere. */
+  private teamBoxes = new Map<object, Win | null>();
   constructor(private c: GroupCtx) {}
   answer(kind: 'crew' | 'faction', inviter: string, accept: boolean) {
     this.c.rpc(S.groupAnswerRecord(kind === 'crew' ? S.GROUP.crew : S.GROUP.faction, inviter, accept));
     this.c.model.invites = this.c.model.invites.filter((i) => !(i.kind === kind && i.inviter === inviter));
   }
+  /** [parity] The stock box texts (../parity/invite-boxes.ts), for tests. */
+  asked: { kind: 'crew' | 'faction' | 'team'; title: string; text: string; win?: Win }[] = [];
   sync() {
+    const str = (id: number) => this.c.hud.data.str(id);
     const list = this.c.model.invites;
     for (; this.shown < list.length; this.shown++) {
       const i = list[this.shown];
-      void confirmBox(this.c.host, i.kind === 'crew' ? 'Crew Invitation' : 'Faction Invitation',
-        i.kind === 'crew' ? `${i.inviter} invites you to join the crew ${i.group}.` : `${i.inviter} invites your crew to join the faction ${i.group}.`)
+      const box = inviteBox(i.kind, i.inviter, i.group, i.org ?? 0, str);
+      const rec: (typeof this.asked)[number] = { kind: i.kind, ...box };
+      this.asked.push(rec);
+      void confirmBox(this.c.host, box.title, box.text, false, { onOpen: (w) => { rec.win = w; } })
         .then((yes) => { if (this.c.model.invites.includes(i)) this.answer(i.kind, i.inviter, yes); });
     }
+    // Mission team invitations: the same box (0x621c2da0), answered with the HUD's 6f 03.
+    const st = this.c.hud.state;
+    for (const inv of st.invites) {
+      if (this.teamBoxes.has(inv)) continue;
+      const box = inviteBox('team', inv.inviter, inv.team, 0, str);
+      const rec: (typeof this.asked)[number] = { kind: 'team', ...box };
+      this.asked.push(rec);
+      this.teamBoxes.set(inv, null);
+      void confirmBox(this.c.host, box.title, box.text, false, { onOpen: (w) => { rec.win = w; this.teamBoxes.set(inv, w); } })
+        .then((yes) => { this.teamBoxes.delete(inv); if (st.invites.includes(inv)) this.c.hud.send.answerInvite(inv.inviter, yes); });
+    }
+    for (const [inv, w] of this.teamBoxes) if (!st.invites.includes(inv as (typeof st.invites)[number])) { w?.show(false); this.teamBoxes.delete(inv); }
   }
 }

@@ -24,6 +24,8 @@ export interface CommandHost {
   /** Targets a nearby character by name; false if none. */
   targetByName(name: string): boolean;
   selfName(): string;
+  /** [parity] a team invitation with client.dll's refusals and line (HudSend.invite). */
+  invite?(name: string): void;
   /** [parity] /autoignore's setting (../parity/autoignore.ts). */
   autoIgnore?: AutoIgnore;
   /** [parity] Ignore with client.dll's local refusals (HudSend.ignore); without it the command sends 80 e0 as is. */
@@ -92,7 +94,7 @@ export const COMMANDS: Command[] = [
   { ids: [0x02000170], words: ['roomunvoice'], help: '/roomunvoice <player> <room>', run: roomOp(S.ROOM_OP.removeVoice, 2, '/roomunvoice <player> <room>') },
   { ids: [0x02000169, 0x0200016a], words: ['rooms', 'roomfind'], help: 'list chat rooms', run: (a, h) => h.rpc(S.roomRecord(S.ROOM_OP.find, '', a.trim())) },
   // ---- social
-  { ids: [0x52000105], words: ['invite'], help: '/invite <handle>: invite to your team', run: (a, h) => { const [who] = first(a); const t = who || h.target()?.name; if (!t) { h.sys('Usage: /invite <handle>'); return; } h.rpc(G.teamInviteRecord(t)); h.sys(`You invite ${t} to a team.`); } },
+  { ids: [0x52000105], words: ['invite'], help: '/invite <handle>: invite to your team', run: (a, h) => { const [who] = first(a); const t = who || h.target()?.name; if (!t) { h.sys('Usage: /invite <handle>'); return; } if (h.invite) h.invite(t); else h.rpc(G.teamInviteRecord(t)); } },
   { ids: [0x600000b4], words: ['disband'], help: 'disband your team (leader)', run: (_a, h) => h.rpc(S.groupDisbandRecord(S.GROUP.team)) },
   { ids: [0x80000008], words: ['lootbykill'], help: 'team loot: by kill', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.kill)) },
   { ids: [0x80000009], words: ['lootalpha'], help: 'team loot: alphabetical', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.alpha)) },

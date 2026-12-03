@@ -87,6 +87,8 @@ export class HudState {
   stockRelease = false;
   /** [parity] /autoignore, set by the social layer: whether a request of this kind is declined without asking. */
   autoDecline?: (kind: 'joinmission') => boolean;
+  /** [parity] True once the social layer asks team invitations in the stock MessageBox (../parity/invite-boxes.ts). */
+  stockInviteBoxes = false;
   /** [s8social] True once SocialModel is mounted and owns group refusal notices/dialogs (6f). */
   socialHandlesGroupReplies = false;
   private listeners = new Set<() => void>();
@@ -337,7 +339,9 @@ export class HudState {
         if (!i) break;
         // [parity] /autoignore joinmission (client.dll 0x621c2fe2): declined at once, nothing shown
         if (this.autoDecline?.('joinmission')) { this.client.rpc(G.inviteAnswerRecord(i.inviter, false)); break; }
-        this.invites.push({ ...i, at }); this.sys(`${i.inviter} invites you to join a team.`, at);
+        this.invites.push({ ...i, at });
+        // [parity] with the social layer the invitation is asked in the stock box (no chat line, no chat popup)
+        if (!this.stockInviteBoxes) this.sys(`${i.inviter} invites you to join a team.`, at);
         break;
       }
       case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.team = { teamId: j.teamId, name: j.name, leader: j.leader, members: new Map(j.members.map((m) => [m.charId, m.handle])) }; break; }

@@ -74,8 +74,9 @@ export function mountSocial(o: SocialOptions) {
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
   const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }), (id) => data.str(id));
   state.socialHandlesGroupReplies = true;
+  state.stockInviteBoxes = true; // [parity] invitations in the stock box
   state.autoDecline = (kind) => model.autoIgnore.ignores(kind); // [parity] /autoignore joinmission
-  const offs: (() => void)[] = [() => { state.socialHandlesGroupReplies = false; state.autoDecline = undefined; }];
+  const offs: (() => void)[] = [() => { state.socialHandlesGroupReplies = false; state.autoDecline = undefined; state.stockInviteBoxes = false; }];
 
   // ---- windows over the client's layouts
   let own: UiaCtx | null = null;
@@ -161,7 +162,7 @@ export function mountSocial(o: SocialOptions) {
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
     target: () => { const t = targetEntity(); return t ? { view: t.view, spawn: t.spawn, name: t.name, kind: t.kind } : null; },
     targetByName: (name) => { const e = [...state.entities.values()].find((x) => x.name.toLowerCase() === name.toLowerCase()); if (e) hud.send.target(e.view); return !!e; },
-    selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name), autoIgnore: model.autoIgnore,
+    selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name), autoIgnore: model.autoIgnore, invite: (name) => hud.send.invite(name),
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
     level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
@@ -284,7 +285,7 @@ export function mountSocial(o: SocialOptions) {
   offs.push(model.on(sync));
   // The own PvP flag's changes, in the stock client's words (stringtable_client ID 0xd8000009 / 0xd800000a).
   offs.push(state.onPvpFlag((on) => { state.sys(data.str(on ? PVP_ON_STRING : PVP_OFF_STRING) ?? (on ? 'You are now susceptible to PvP.' : 'You are no longer susceptible to PvP.')); state.changed(); }));
-  offs.push(hud.core.onChange(() => { vendor.render(); trade.render(); compile.render(); crew.render(); faction.render(); team.render(); }));
+  offs.push(hud.core.onChange(() => { vendor.render(); trade.render(); compile.render(); crew.render(); faction.render(); team.render(); invites.sync(); }));
   offs.push(hud.onViewChange(() => {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.
     const reopen = { crew: crew.isOpen, faction: faction.isOpen, team: team.isOpen };
