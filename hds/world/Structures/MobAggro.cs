@@ -169,7 +169,7 @@ namespace hds
                         double dx = mob.getXPos() - px;
                         double dz = mob.getZPos() - pz;
                         double distSq = dx * dx + dz * dz;
-                        if (distSq > searchRangeSq || !SameFloor(mob.getYPos(), py)) continue;
+                        if (distSq > searchRangeSq || !SameFloor(mob.getYPos(), py) || !MissionOpponents.Allows(client, mob)) continue;
                         double d = Math.Sqrt(distSq);
                         if (WouldAttack(mob, d, playerLevel)) willing.Add((mob, d));
                     }
@@ -198,7 +198,7 @@ namespace hds
                     if (!supporting && MobMotion.HoldingFor(mob, client)) return;
                     if (!supporting && hasAttacker && bestHasSight && distSq >= bestSq) continue;
                     if (mob.PassiveTarget || mob.isFriendly || mob.getIsDead() || !mob.getIsSpawned() ||
-                        mob.getCombatTarget() != null || MobMotion.Chasing(mob))
+                        mob.getCombatTarget() != null || MobMotion.Chasing(mob) || !MissionOpponents.Allows(client, mob))
                     {
                         continue;
                     }

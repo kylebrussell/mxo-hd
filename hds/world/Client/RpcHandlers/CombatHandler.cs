@@ -688,6 +688,17 @@ namespace hds
             return true;
         }
 
+        /// <summary>Another mission's hostile is not an opponent (MissionOpponents): 4d reason 24, "Target is not an
+        /// opponent.", the answer PvpCombat gives for a player the client's rule refuses.</summary>
+        private bool RefuseOtherMissionsNpc(Mob targetMob, UInt32 targetViewWithSpawnId)
+        {
+            if (MissionOpponents.Allows(client, targetMob)) return false;
+            Output.WriteDebugLog($"[COMBAT] {targetMob.getName()} belongs to another player's mission; not an opponent for {client.playerData.getCharID()}");
+            client.messageQueue.addRpcMessage(PvpCombat.BuildCombatRefused(PvpCombat.RefusedNotOpponent, false, targetViewWithSpawnId));
+            client.FlushQueue();
+            return true;
+        }
+
         public void ProcessRequestCloseCombat(ref byte[] packet, bool npcStarted = false)
         {
             if (npcStarted && MobiusCode.PreventsForcedInterlock(client, packet)) return;
@@ -731,6 +742,7 @@ namespace hds
                 Output.WriteDebugLog("[COMBAT] Close combat ignored: " + targetMob.getName() + " is dead");
                 return;
             }
+            if (!npcStarted && RefuseOtherMissionsNpc(targetMob, targetViewWithSpawnId)) return;
             if (npcStarted && pvpFight == null && packet.Length > 4 && packet[4] != 0 &&
                 !CombatInsightEngagement.AllowsNpc(targetMob, client, targetViewWithSpawnId))
                 return;
@@ -1215,6 +1227,7 @@ namespace hds
                 Output.WriteDebugLog("[COMBAT] Range combat aborted - target mob not found or dead");
                 return;
             }
+            if (RefuseOtherMissionsNpc(targetMob, targetViewWithSpawnId)) return;
 
             // The first shot needs the target in range as much as the later ones do
             float metres = CombatCalculator.CalculateDistanceMetres(client.playerInstance.Position.getValue(),
