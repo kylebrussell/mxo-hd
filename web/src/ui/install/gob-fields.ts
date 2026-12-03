@@ -21,6 +21,7 @@ export const ABILITY_FIELDS = [
   'Ability/AbilityInnerStrengthCost', 'Ability/RecastTime', 'Ability/AbilityClass', 'Ability/MasteryAbility',
   'Ability/MasteryBaseAbility', 'Ability/DisciplineBelongsTo', 'Ability/AbilityRank', 'Ability/CastWhatHow',
   'Ability/CastValidTarget', 'Ability/HideFromBuffedUI', 'Ability/StatusCategory',
+  'Ability/MouseOverTextAddition', 'Ability/ValueType',
 ] as const;
 /**
  * Prerequisite fields live in components of type 39 under many names (AbilityPrerequisite, AblReq_Awakened,

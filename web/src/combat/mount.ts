@@ -35,6 +35,7 @@ import {
 } from '../net/combat';
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
 import { combatPanelMounted, forwardCombatLogToSystem, type CombatPanelId } from '../ui/uia/combat-panels';
+import { BUFF_HUD_RECT } from '../ui/uia/buff-hud';
 import { parseExpGain, parseItemAdd } from '../net/game';
 import { formatAbilityMessage, parseAbilityMessage } from '../net/ability-message';
 import { attrUint } from '../net/attrs';
@@ -99,7 +100,7 @@ export interface OpenerRecord {
 }
 
 /** The client's buff bar (BuffsHud.uia rid 0x60000029, BuffHud_List): its 800×600 design rect (tools/probe-buffshud.ts). */
-export const BUFF_LIST_RECT = { x: 252, y: 81, w: 320, h: 60 };
+export const BUFF_LIST_RECT = { ...BUFF_HUD_RECT };
 /** Ammo/gun internal names that make an arriving item the Free Fire weapon (retail auto-picks a new gun). I: by name. */
 const GUN_NAME = /pistol|rifle|smg|submachine|shotgun|handgun|revolver|gun/i;
 
@@ -300,6 +301,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     ability: hud ? (id) => hud.data.ability(id) : undefined,
     abilityFields: hud ? (id) => hud.data.abilityFields(id) : undefined,
     item: hud ? (goid) => hud.data.item(goid) : undefined,
+    str: hud ? (id) => hud.data.str(id) : undefined,
     anchor: (e) => { const p = posOf(e); if (!p) return undefined; const top = avatars.headTop(e); return [p[0], (top ?? p[1] + 85) + 20, p[2]]; },
     actions: { engage: () => { act.engage(); }, tactic: (t) => act.tactic(t), withdraw: () => act.withdraw(), fire: () => { act.fire(); }, standDown: () => act.standDown() },
     onLog: hud ? (text, cls) => {
