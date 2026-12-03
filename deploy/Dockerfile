@@ -45,12 +45,15 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=4 \
   CMD ["hds-healthcheck"]
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS proxy
+# DOTNET_GCDynamicAdaptationMode=1: Server GC sizes its heaps to the load (DATAS) instead of keeping one per CPU.
+# The soak (docs/HOSTING.md) measured 309 MB instead of 1023 MB for 50 players on 16 CPUs, at the same round trips.
 COPY --from=build /out/vendor /vendor
 COPY --from=build /out/proxy /app
 WORKDIR /app
 ENV MXO_ENV=production \
     ASPNETCORE_HTTP_PORTS= \
     MXO_PROXY_VENDOR=/vendor \
+    DOTNET_GCDynamicAdaptationMode=1 \
     MXO_PROXY_BIND=0.0.0.0 \
     MXO_PROXY_PORT=5175
 EXPOSE 5175/tcp

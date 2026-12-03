@@ -727,6 +727,10 @@ examples above: `/proxy/ws` to `127.0.0.1:5175/ws` and `/api/*` to `127.0.0.1:11
 - **Logs.** hds writes `ServerLog.txt` and its other logs to the `hds_logs` volume (`/var/log/mxo-hd`), rotated as in
   "Server logs and rotation". Console output goes to Docker's log, capped by the `json-file` options (5 × 50 MB for
   hds, 5 × 20 MB for the proxy): `docker compose -p mxo-prod -f deploy/docker-compose.prod.yml logs -f hds`.
+- **Proxy memory.** The proxy image sets `DOTNET_GCDynamicAdaptationMode=1`: .NET's server garbage collector then sizes
+  its heaps to the load (DATAS) instead of keeping one per CPU. With 50 players on a 16-CPU host the proxy held 309 MB
+  instead of 1023 MB (growing to 1.28 GB), at the same round trips and about half a percent more of one CPU. The systemd
+  unit sets the same; set it yourself if you run the proxy another way.
 - **Console.** hds keeps its standard input open, so console commands work:
   `docker attach mxo-prod-hds-1`, type for example `announce Back in 5 minutes` or `ban Griefer 7d botting`, and detach
   with Ctrl-P Ctrl-Q (Ctrl-C would stop the server, gracefully).
