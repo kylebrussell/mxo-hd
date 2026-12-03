@@ -416,6 +416,9 @@ namespace hds
                 case (int) objectTypesDynamic.TALK:
                     Mob talkMob = InteractedMissionMob(interactedView);
                     Output.WriteDebugLog("[MISSION] Talk to view " + interactedViewId + (talkMob != null ? " (" + talkMob.getName() + ")" : ""));
+                    if (talkMob == null && interactedView != null && interactedView.spawnId == (numericObjectId >> 16) &&
+                        MissionTeamProgress.TryHelperTalk(Store.currentClient, interactedView))
+                        break;
                     MissionRuntime.OnTalk(Store.currentClient, talkMob);
                     TutorialMission.Of(Store.currentClient)?.OnTalk(InteractedTutorialMob(interactedView));
                     break;
