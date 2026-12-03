@@ -21,19 +21,9 @@ namespace hds.databases
             lock (localSupportTableLock)
             {
                 if (localSupportTableEnsured) return;
-                NonQuery("CREATE TABLE IF NOT EXISTS local_support_tickets (" +
-                    "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,charId INT UNSIGNED NOT NULL,handle VARCHAR(128) NOT NULL," +
-                    "body TEXT NOT NULL,created INT UNSIGNED NOT NULL,modified INT UNSIGNED NOT NULL,cancelled TINYINT NOT NULL DEFAULT 0," +
-                    "INDEX owner_idx(charId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-                // CS Assist's bug reports (81 ae with IsBug): kept apart, never listed as tickets.
-                NonQuery("CREATE TABLE IF NOT EXISTS local_bug_reports (" +
-                    "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,charId INT UNSIGNED NOT NULL,handle VARCHAR(128) NOT NULL," +
-                    "body TEXT NOT NULL,created INT UNSIGNED NOT NULL,INDEX owner_idx(charId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-                // CS Assist ticket comments (81 b0 on an existing ticket -> 81 b6 comment records, preserving ticket body).
-                NonQuery("CREATE TABLE IF NOT EXISTS local_support_comments (" +
-                    "id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,ticketId INT UNSIGNED NOT NULL,charId INT UNSIGNED NOT NULL," +
-                    "authorType TINYINT UNSIGNED NOT NULL DEFAULT 2,handle VARCHAR(128) NOT NULL,body TEXT NOT NULL," +
-                    "created INT UNSIGNED NOT NULL,INDEX ticket_idx(ticketId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                NonQuery(FirstUseTables.LocalSupportTickets);
+                NonQuery(FirstUseTables.LocalBugReports);
+                NonQuery(FirstUseTables.LocalSupportComments);
                 localSupportTableEnsured = true;
             }
         }

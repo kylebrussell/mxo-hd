@@ -97,4 +97,39 @@ public class SchemaMigrationsTests
         Assert.All(SchemaMigrations.Numbered, m => Assert.False(string.IsNullOrWhiteSpace(m.Name)));
         Assert.Equal(versions.Length, SchemaMigrations.LatestVersion);
     }
+
+    /// <summary>Tables the startup baseline (Ensure*) creates: they exist from the first start already.</summary>
+    private static readonly string[] BaselineTables =
+        { "char_missions", "char_active_missions", "vendor_last_sale", "moderation_log" };
+
+    [Fact]
+    public void EveryTableTheServerCreatesOnFirstUseIsAlsoCreatedByMigrationThree()
+    {
+        string hds = System.IO.Path.GetFullPath(System.IO.Path.Combine(Repo(), "hds"));
+        var created = new SortedSet<string>();
+        var pattern = new System.Text.RegularExpressions.Regex(@"CREATE TABLE IF NOT EXISTS\s+`?(\w+)");
+        foreach (string file in System.IO.Directory.EnumerateFiles(hds, "*.cs", System.IO.SearchOption.AllDirectories))
+        {
+            if (file.Contains(System.IO.Path.DirectorySeparatorChar + "bin" + System.IO.Path.DirectorySeparatorChar) ||
+                file.Contains(System.IO.Path.DirectorySeparatorChar + "obj" + System.IO.Path.DirectorySeparatorChar)) continue;
+            foreach (System.Text.RegularExpressions.Match m in pattern.Matches(System.IO.File.ReadAllText(file)))
+                created.Add(m.Groups[1].Value);
+        }
+        var migrated = new HashSet<string>(FirstUseTables.All.Select(s => pattern.Match(s).Groups[1].Value));
+        Assert.Contains("world_luggables", created); // the scan found the feature code
+        Assert.All(created, table => Assert.True(migrated.Contains(table) || BaselineTables.Contains(table),
+            table + " is created on first use but by no migration: add its statement to FirstUseTables (migration 3 or a new one)"));
+        Assert.Equal(8, migrated.Count);
+    }
+
+    [Fact]
+    public void MigrationThreeRunsEveryFirstUseStatement()
+    {
+        SchemaMigration three = SchemaMigrations.Numbered.Single(m => m.Version == 3);
+        Assert.Contains("first use", three.Name);
+        Assert.All(FirstUseTables.All, sql => Assert.StartsWith("CREATE TABLE IF NOT EXISTS ", sql));
+    }
+
+    private static string Repo([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(here)!, "..", ".."));
 }

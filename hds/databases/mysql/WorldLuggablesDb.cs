@@ -32,7 +32,7 @@ namespace hds.databases
         public static List<DataMining.Ground> Load()
         {
             using var c = Open();
-            using (var q = Cmd(c, null, "CREATE TABLE IF NOT EXISTS world_luggables (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, goid SMALLINT UNSIGNED NOT NULL, district SMALLINT UNSIGNED NOT NULL, x DOUBLE NOT NULL,y DOUBLE NOT NULL,z DOUBLE NOT NULL) ENGINE=InnoDB")) q.ExecuteNonQuery();
+            using (var q = Cmd(c, null, FirstUseTables.WorldLuggables)) q.ExecuteNonQuery();
             using var select = Cmd(c, null, "SELECT id,goid,district,x,y,z FROM world_luggables");
             using var r = select.ExecuteReader(); var items = new List<DataMining.Ground>();
             while (r.Read()) items.Add(new DataMining.Ground { Id = r.GetUInt64(0), Goid = r.GetUInt16(1), District = r.GetUInt16(2), X = r.GetDouble(3), Y = r.GetDouble(4), Z = r.GetDouble(5) });

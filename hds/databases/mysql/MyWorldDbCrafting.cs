@@ -16,8 +16,7 @@ namespace hds.databases
             lock (recipesTableLock)
             {
                 if (recipesTableEnsured) return;
-                NonQuery("CREATE TABLE IF NOT EXISTS char_recipes (charId INT UNSIGNED NOT NULL, " +
-                    "goid BIGINT UNSIGNED NOT NULL, PRIMARY KEY (charId,goid)) ENGINE=InnoDB");
+                NonQuery(FirstUseTables.CharRecipes);
                 recipesTableEnsured = true;
             }
         }

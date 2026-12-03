@@ -19,6 +19,12 @@ namespace hds.accounts
         public bool Enabled { get; set; }
         public string Url { get; set; } = DefaultUrl;
         public bool TrustCloudflareIp { get; set; }
+        /// <summary>
+        /// MXO_SIGNUP_TRUSTED_PROXIES: reverse proxies (besides loopback) whose X-Forwarded-For (or CF-Connecting-IP with
+        /// MXO_SIGNUP_TRUST_CF=1) names the caller. In a container the host's reverse proxy arrives from the network's
+        /// gateway address, not loopback; without this every caller would share one rate-limit bucket.
+        /// </summary>
+        public System.Collections.Generic.IReadOnlyCollection<IPAddress> TrustedProxies { get; set; } = Array.Empty<IPAddress>();
         public string TurnstileSecret { get; set; }
         public string CorsOrigin { get; set; }
         public int PerIpLimit { get; set; } = 10;
@@ -38,6 +44,7 @@ namespace hds.accounts
                 Enabled = Env("MXO_SIGNUP_HTTP") == "1",
                 Url = string.IsNullOrWhiteSpace(Env("MXO_SIGNUP_URL")) ? DefaultUrl : Env("MXO_SIGNUP_URL").Trim(),
                 TrustCloudflareIp = Env("MXO_SIGNUP_TRUST_CF") == "1",
+                TrustedProxies = hds.auth.ForwardedClientAddress.ParseList(Env("MXO_SIGNUP_TRUSTED_PROXIES")),
                 TurnstileSecret = string.IsNullOrWhiteSpace(Env("MXO_TURNSTILE_SECRET")) ? null : Env("MXO_TURNSTILE_SECRET").Trim(),
                 CorsOrigin = string.IsNullOrWhiteSpace(Env("MXO_SIGNUP_CORS_ORIGIN")) ? null : Env("MXO_SIGNUP_CORS_ORIGIN").Trim(),
                 PerIpLimit = Int("MXO_SIGNUP_PER_IP_LIMIT", 10),
@@ -128,7 +135,7 @@ namespace hds.accounts
             await app.StartAsync();
             Output.WriteLine("Sign-up API listening on " + string.Join(", ", app.Urls) +
                              (settings.TurnstileSecret != null ? " (Turnstile on)" : " (no bot check)"));
-            if (!IsLoopbackUrl(settings.Url))
+            if (!IsLoopbackUrl(settings.Url) && settings.TrustedProxies.Count == 0)
                 Output.WriteLine("WARNING: the sign-up API isn't bound to loopback. Put it behind a tunnel or proxy that sets the client address.");
             return app;
         }
@@ -149,14 +156,24 @@ namespace hds.accounts
 
         /// <summary>
         /// The caller's address. CF-Connecting-IP is believed only with MXO_SIGNUP_TRUST_CF=1 and only from a loopback
-        /// peer (cloudflared on this machine); otherwise anyone could pick their own rate-limit bucket.
+        /// peer (cloudflared on this machine) or a MXO_SIGNUP_TRUSTED_PROXIES peer; X-Forwarded-For (its last entry, the
+        /// address the nearest proxy saw) only from a MXO_SIGNUP_TRUSTED_PROXIES peer. Otherwise anyone could pick their
+        /// own rate-limit bucket.
         /// </summary>
         public static string ClientIp(HttpContext context, SignupSettings settings)
         {
             IPAddress peer = context.Connection.RemoteIpAddress;
-            if (settings.TrustCloudflareIp && peer != null && IPAddress.IsLoopback(peer) &&
+            bool listed = peer != null && hds.auth.ForwardedClientAddress.IsTrustedPeer(peer, settings.TrustedProxies) &&
+                          !IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer);
+            if (settings.TrustCloudflareIp && peer != null && (IPAddress.IsLoopback(peer) || listed) &&
                 IPAddress.TryParse(context.Request.Headers["CF-Connecting-IP"].ToString(), out IPAddress forwarded))
                 return forwarded.ToString();
+            if (listed)
+            {
+                string[] hops = context.Request.Headers["X-Forwarded-For"].ToString().Split(',');
+                if (IPAddress.TryParse(hops[hops.Length - 1].Trim(), out IPAddress nearest))
+                    return nearest.ToString();
+            }
             return peer?.ToString() ?? "unknown";
         }
 

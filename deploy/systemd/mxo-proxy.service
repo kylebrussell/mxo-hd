@@ -1,0 +1,30 @@
+# systemd unit for the browser client's WebSocket proxy (web/proxy), for hosts that don't use Docker
+# (docs/HOSTING.md, "systemd"). Install: publish the proxy to /opt/mxo-hd/proxy and HeadlessClient's build to
+# /opt/mxo-hd/vendor, put the settings in /etc/mxo-hd/proxy.env (start from proxy.env.example), then:
+#   systemctl daemon-reload && systemctl enable --now mxo-proxy
+[Unit]
+Description=mxo-hd WebSocket proxy for the browser client
+Wants=network-online.target
+After=network-online.target mxo-hds.service
+
+[Service]
+Type=simple
+User=mxo
+Group=mxo
+Environment=MXO_ENV=production
+Environment=MXO_PROXY_VENDOR=/opt/mxo-hd/vendor
+EnvironmentFile=/etc/mxo-hd/proxy.env
+WorkingDirectory=/opt/mxo-hd/proxy
+ExecStart=/usr/bin/dotnet /opt/mxo-hd/proxy/MxoProxy.dll
+StandardInput=null
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
