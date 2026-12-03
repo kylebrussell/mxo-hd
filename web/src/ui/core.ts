@@ -63,7 +63,7 @@ export const WINDOWS: [WindowName, string, string][] = [
 ];
 
 export interface HudSend {
-  chat(text: string, channel?: number): void; tell(handle: string, text: string): void; target(view: number | null): void;
+  chat(text: string, channel?: number, shout?: boolean): void; tell(handle: string, text: string): void; target(view: number | null): void;
   cast(id: number): void; load(id: number, level: number, slot: number): void; unload(id: number, slot: number): void;
   missions(org: number): void; missionInfo(txn: number, index: number, org: number): void; acceptMission(): void;
   invite(handle: string): void; answerInvite(inviter: string, accept: boolean): void; useItem(slot: number): void; moveItem(from: number, to: number): void;
@@ -125,18 +125,19 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   let pingToken = (Math.random() * 0x7fffffff) >>> 0;
 
   const send: HudSend = {
-    chat(text, channel = G.CHANNEL.area) {
-      rpc(G.chatTo(channel, text));
-      if (!text.startsWith('?')) state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: channel, channel: CHANNEL_NAME[channel] ?? 'area', charId: state.self.charId, from: state.self.name || 'You', text } });
+    chat(text, channel = G.CHANNEL.area, shout = false) {
+      rpc(G.chatTo(channel, text, shout));
+      if (!text.startsWith('?')) state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: channel, channel: CHANNEL_NAME[channel] ?? 'area', charId: state.self.charId, from: state.self.name || 'You', text, ...(shout ? { shout } : {}) } });
       else state.chat.push({ at: performance.now(), mine: true, line: { kind: 'system', type: 0, channel: 'self', charId: 0, from: null, text: '> ' + text } });
       state.changed();
     },
     tell(handle, text) {
       // [s8social] A tell to someone you ignore stays here, with the stock client's own line (stringtable 0x02000148).
       if (state.ignored.has(handle.toLowerCase())) { state.sys(data.str(BLOCKING_STRING) ?? BLOCKING_TEXT); state.changed(); return; }
-      rpc(G.tellTo(handle, text, tellCounter++ & 0xff));
-      state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: G.CHANNEL.tell, channel: 'tell', charId: 0, from: `to ${handle}`, text } });
-      state.changed();
+      // [parity] the line "whisper to <handle>>text" is drawn when the server answers (2c, client.dll 0x622564b0)
+      const counter = tellCounter++ & 0xff;
+      state.pendingTells.set(counter, { handle, text });
+      rpc(G.tellTo(handle, text, counter));
     },
     target(view) {
       state.staticTarget = null; // [s8social]

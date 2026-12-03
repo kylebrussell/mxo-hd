@@ -14,7 +14,7 @@ import { moodChoices, moodLine, resolveMood } from './moods';
 export interface CommandHost {
   rpc(b: Uint8Array): void;
   /** HudSend.chat / tell (they echo your own line). */
-  chat(text: string, channel: number): void;
+  chat(text: string, channel: number, shout?: boolean): void;
   tell(handle: string, text: string): void;
   sys(text: string): void;
   str(id: number): string | undefined;
@@ -65,7 +65,9 @@ export const COMMANDS: Command[] = [
   // ---- chat channels
   { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || !text) { h.sys('Usage: /t <handle> <text>'); return; } h.tell(who, text); } },
   { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
-  { ids: [0x2e000005, 0x600000ca, 0x600000cb, 0x2e000006, 0xaa0000ed], words: ['s', 'say', 'area', 'shout'], help: 'area chat (the server sends area and shout lines to everyone)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
+  { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
+  // [parity] a shout is an area line with the bShout byte (28 10 01): the district hears it, drawn "Name shouts>: text"
+  { ids: [0x2e000006, 0xaa0000ed], words: ['shout'], help: 'shout to the district (28 10 01)', run: (a, h) => { if (need(a, h, '/shout <text>')) h.chat(a.trim(), G.CHANNEL.area, true); } },
   { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (need(a, h, '/tc <text>')) h.chat(a.trim(), G.CHANNEL.team); } },
   { ids: [0x600000c8, 0x0200012a], words: ['cc', 'crew'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
   { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (need(a, h, '/fc <text>')) h.chat(a.trim(), G.CHANNEL.faction); } },

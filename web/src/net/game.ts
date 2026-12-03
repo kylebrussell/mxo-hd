@@ -58,19 +58,50 @@ export interface ChatLine {
   room?: string;
   /** Raw sender address from 0x2e before stripping '+' network prefixes (e.g. SOE+MXO+Recursion+Handle vs AIM+User). */
   rawFrom?: string;
+  /** [parity] An area line sent as a shout (the 2e record's bShout byte at +2; client 28 10 01). */
+  shout?: boolean;
+  /** [parity] Your own tell's recipient (the line client.dll draws as "whisper to %s>"). */
+  to?: string;
 }
 
 const PLAYER_CHANNELS: Record<number, string> = { 0x10: 'area', 0x11: 'tell', 0x12: 'crew', 0x13: 'faction', 0x14: 'faction', 0x15: 'team', 0x18: 'room', 0x20: 'emote' };
 
+/** The chat channels' names (stringtable_client: client.dll's channel table 0x6223cde0, src/ui/parity/chat-options.ts). */
+export const CHANNEL_STRINGS: Record<string, { id: number; name: string }> = {
+  area: { id: 0x010003dd, name: 'Area' }, tell: { id: 0x010003e1, name: 'Tell' }, crew: { id: 0x010003df, name: 'Crew' },
+  faction: { id: 0x010003de, name: 'Faction' }, team: { id: 0x010003e0, name: 'Team' }, system: { id: 0x010003e2, name: 'System' },
+};
+export interface ChatPrefixOptions {
+  /** The pane the line is drawn in: the text pane is the Area stream, the system pane the System stream. */
+  panel?: 'system' | 'text';
+  /** The install's strings (channel names, "%s whispers>" …); English when absent. */
+  str?: (id: number) => string | undefined;
+}
 /**
- * What a chat view writes before a line's text: "[area] Name: " for player lines, nothing for system lines, and for a
- * free-text emote the sender's name and a space ("Neo waves happily"). The client's colormap.xml has no emote colour,
- * so views draw emotes in the area colour (Text_Chat_Area) on the area stream, as the server relays them.
+ * [parity] What a chat view writes before a line's text, as client.dll's chat line builder 0x62068300 does (the row is
+ * prefix + name + text, one label):
+ *  - a tell: "%s whispers>" (0xaa000025) from someone, "whisper to %s>" (0x02000057) for your own, no ": ";
+ *  - a chat-room line (type 8): "[<room>] " (0x020000b7), then the name;
+ *  - any other line: "[<channel>] " (0x020000b7 with the channel's name, 0x6223cde0) unless the line's channel is the
+ *    pane's stream (Area in the text pane, System in the system pane), then the name, or "%s shouts>" (0xaa000024) for a
+ *    shout, and ": " (0x020000b8).
+ * Retail screenshots (mxo-research live-events OCR) read "Deffdog whispers>you are on zion property",
+ * "whisper to Viraconrida>there", "Agent shouts>: You are not a…", "[Team] …: …".
+ * A free-text emote is the sender's name and a space ("Neo waves happily"); colormap.xml has no emote colour, so views
+ * draw emotes in the area colour on the area stream, as the server relays them. System lines have no prefix.
  */
-export function chatPrefix(l: Pick<ChatLine, 'kind' | 'channel' | 'from'>): string {
+export function chatPrefix(l: Pick<ChatLine, 'kind' | 'channel' | 'from' | 'room' | 'shout' | 'to'>, o: ChatPrefixOptions = {}): string {
   if (l.kind !== 'player') return '';
+  const str = (id: number, en: string) => o.str?.(id) ?? en;
+  const fill = (t: string, v: string) => t.replace(/%s/, v);
   if (l.channel === 'emote') return `${l.from ?? ''} `;
-  return `[${l.channel}] ${l.from}: `;
+  if (l.channel === 'tell') return l.to !== undefined ? fill(str(0x02000057, 'whisper to %s>'), l.to) : fill(str(0xaa000025, '%s whispers>'), l.from ?? '');
+  const bracket = (v: string) => fill(str(0x020000b7, '[%s] '), v);
+  const stream = o.panel === 'system' ? 'system' : 'area';
+  const ch = CHANNEL_STRINGS[l.channel];
+  const prefix = l.channel === 'room' ? bracket(l.room ?? '') : l.channel === stream ? '' : bracket(ch ? str(ch.id, ch.name) : l.channel);
+  const name = l.shout ? fill(str(0xaa000024, '%s shouts>'), l.from ?? '') : l.from ?? '';
+  return prefix + name + (name ? str(0x020000b8, ': ') : '');
 }
 const SYSTEM_CHANNELS: Record<number, string> = { 0x07: 'system', 0x17: 'modal', 0xd7: 'modal', 0xc7: 'broadcast' };
 
@@ -105,12 +136,13 @@ export function parseChatLine(rec: Uint8Array): ChatLine | null {
   const room = roomOff >= 15 ? readSized(rec, roomOff) : null;
   const line: ChatLine = { kind: 'player', type, channel: (type & 0x0f) === 8 ? 'room' : PLAYER_CHANNELS[type] ?? `0x${type.toString(16)}`, charId, from, text: msg.text, rawFrom: handle.text };
   if (room) line.room = room.text.slice(room.text.lastIndexOf('+') + 1);
+  if (rec[2] === 1 && type === 0x10) line.shout = true; // [parity] bShout (ChatPackets.BuildAreaChatMessage)
   return line;
 }
 
-/** Client 28 (ChatHandler.processChat, SocialRequests): `28 <channel> 00 08 00 00 00 00 <sized text>`. */
-export function chatTo(channel: number, text: string): Uint8Array {
-  return cat([0x28, channel, 0x00, 0x08, 0, 0, 0, 0], sized(text));
+/** Client 28 (ChatHandler.processChat, SocialRequests): `28 <channel> <shout u8> 08 00 00 00 00 <sized text>`. */
+export function chatTo(channel: number, text: string, shout = false): Uint8Array {
+  return cat([0x28, channel, shout ? 0x01 : 0x00, 0x08, 0, 0, 0, 0], sized(text));
 }
 
 /**
@@ -132,11 +164,16 @@ export function parseTellResult(rec: Uint8Array): { counter: number; delivered: 
   return { counter: rec[1], delivered: rec[2] === 0x84, status: dv(rec).getUint32(2, true) };
 }
 /**
- * The chat line for an undelivered tell. The stock text for the ignoring refusal isn't recorded (no retail capture),
- * so that line is our wording; the offline / unknown line is Stage 5's.
+ * [parity] What client.dll does with a 2c (0x622564b0): it finds the tell it sent with that counter; a success
+ * (status < 1 as a signed u32) draws your own line then ("whisper to %s>text", 0x62255df0), a failure turns the tell
+ * into a system line (0x62251fc0): for a tell "%s does not exist or is not online." (0x3e000008) with the recipient,
+ * whatever the failure code (no such handle, offline, or ignoring you), and "Unknown chat error." (0x3e000009) for
+ * any other chat type.
  */
-export function tellFailureText(status: number): string {
-  return status === TELL_STATUS.ignoring ? 'Your message could not be delivered.' : 'That player is not online (tell not delivered).';
+export const TELL_FAILED = { id: 0x3e000008, text: '%s does not exist or is not online.' } as const;
+export const tellDelivered = (status: number) => (status | 0) < 1;
+export function tellFailureText(handle: string, str?: (id: number) => string | undefined): string {
+  return (str?.(TELL_FAILED.id) ?? TELL_FAILED.text).replace(/%s/, handle);
 }
 
 // ---------------------------------------------------------------- targeting, position

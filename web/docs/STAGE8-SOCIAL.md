@@ -146,6 +146,9 @@ Drawing vendor NPCs is lane D's (props); see "Gaps".
   - every emote command.
 
   `?…` stays a server command.
+- **Line format** (parity follow-up): client.dll's line builder 0x62068300, not "[area] Name: ": tells "Neo whispers>text" /
+  "whisper to Neo>text", shouts (`28 10 01`, the `2e` bShout byte) "Neo shouts>: text", other channels "[Team] Neo: text"
+  unless the line is the pane's own stream (Area in the text pane). `?e2e=chatlines`.
 - `/em` is `28` type `0x20` (follow-up 2; it was an area line `*Name text*` before PR 1188).
 - **The 7.6005 client never sent the `/room…` RPCs** (it printed "Unrecognized command."). The server handles them,
   so the web client sends them.

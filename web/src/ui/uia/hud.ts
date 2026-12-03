@@ -900,10 +900,12 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       : true;
   state.chatFilters.push(tellOptionFilter);
   cleanups.push(() => { const i = state.chatFilters.indexOf(tellOptionFilter); if (i >= 0) state.chatFilters.splice(i, 1); });
-  const chatText = (l: G.ChatLine) => {
+  // [parity] client.dll's line builder (G.chatPrefix): the pane's stream drops its own "[Channel] "
+  const chatPanel = (channel: string) => prefs.prefs.chatStreams[chatStream(channel)]?.panel ?? 'system';
+  const chatText = (l: G.ChatLine, panel: 'system' | 'text' = chatPanel(l.channel)) => {
     const rawText = l.stringId ? core.clientString(l.stringId, l.text) : l.text;
     const text = l.kind === 'player' && prefs.prefs.chatOptions.safeChat ? CO.filterProfanity(rawText, filterWords) : rawText;
-    return G.chatPrefix(l) + text;
+    return G.chatPrefix(l, { panel, str: (id) => data.str(id) }) + text;
   };
   const visibleChat = (channel: string) => {
     const stream = chatStream(channel), tab = activeChatTab(reading.prefs.chat);
@@ -1009,7 +1011,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       }
       if (!visibleChat(l.channel)) continue;
       const time = chatTimestamp(at, p.chat.timestamps);
-      const text = chatText(l);
+      const text = chatText(l, st.panel);
       const c = chatColor(CH_STYLE[l.channel] ?? 'Text_Chat_System');
       const list = st.panel === 'system' ? sysList : textList;
       const dis = hex6(color('Text_Disabled', '#888'));
@@ -1019,6 +1021,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
         ? line((time ? `{c:${dis}}${time}{/c}` : '') + text, '', fonts ? { color: c } : { color: c, fontSize: chatFontSize(font).px + 'px' }, font)
         : h('div', { class: 'uia-line', style: { color: c, fontSize: chatSize + 'px' } }, ...richText(time + text));
       row.dataset.chatIndex = String(shown);
+      row.dataset.text = text; // the line as drawn (bitmap-font rows draw their glyphs), for ?e2e=chatlines
       row.dataset.color = c; // the line's colour (bitmap-font lines draw it into their glyphs, not the row's CSS colour)
       list.append(row);
       while (list.childElementCount > MAX_LINES) list.firstElementChild!.remove();

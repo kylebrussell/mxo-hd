@@ -340,7 +340,7 @@ describe('slash commands and emotes', () => {
     const l = G.parseChatLine(b)!;
     expect(l).toMatchObject({ kind: 'player', type: 0x20, channel: 'emote', from: 'WebRunner', text: 'waves happily' });
     expect(G.chatPrefix(l) + l.text).toBe('WebRunner waves happily');
-    expect(G.chatPrefix({ kind: 'player', channel: 'area', from: 'Bob' })).toBe('[area] Bob: ');
+    expect(G.chatPrefix({ kind: 'player', channel: 'area', from: 'Bob' })).toBe('Bob: ');
     expect(G.chatPrefix({ kind: 'system', channel: 'system', from: null })).toBe('');
   });
   it('maps actions back to emotes and emotes to clips', () => {

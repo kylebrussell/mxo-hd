@@ -56,7 +56,7 @@ Small text parity items, done with the nearest feature PR:
 | Area | Stock client | Web client | Gaps |
 |---|---|---|---|
 | Movement and camera | WASD, run, jump, hyper jump, first/third person, mouse look, `/whereami` | All of these, gamepad and touch; Hyper Jump forward (`CTRL+Space`, peak `10300`) and click-aim (hotbar / Abilities Hyper-Jump `11` / `566` → ground reticle & arc, left-click `80 c2` with `HyperJumpAimedPeakHeight = 1000`, right-click / Esc cancel, `?e2e=hyperjumpaim`) | — |
-| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; `/who` printed as client.dll does ("Neo <Zion Militia> Level 50 Hacker" …, "Found %1I players."; `src/ui/parity/who-lines.ts`, `?e2e=who`); Chat Options (#14, including all eight option checks and `/safechat`); the stock "Unrecognized command." line | — |
+| Chat channels and slash commands | Area, tell, team `/tc`, crew `/cc`, faction `/fc`, emote `/em`, `/r`, broadcast, system; `/c` `/f` unrecognized | All channels, each line drawn as client.dll's line builder 0x62068300 ("Neo whispers>text", "whisper to Neo>text", "Neo shouts>: text", "[Team] Neo: text", no prefix for the pane's own stream; your tell drawn when the server's 2c says it was delivered, else "%s does not exist or is not online."; `src/net/game.ts` chatPrefix, `?e2e=chatlines`), `/shout` with its bShout byte; 60+ commands from the install's own strings (`ui/s8social/commands.ts`); chat rooms; `/who` printed as client.dll does ("Neo <Zion Militia> Level 50 Hacker" …, "Found %1I players."; `src/ui/parity/who-lines.ts`, `?e2e=who`); Chat Options (#14, including all eight option checks and `/safechat`); the stock "Unrecognized command." line | — |
 | Emotes and moods | 196 emotes + 17 paired, stances `/sit` `/dance`, moods `/mood` | Emotes (213/213 rows and 239/239 actions resolved via `Monolith.ltp` `emotes.pyc` + `0x3a0002fe` ILDB, `?e2e=emoteclips`), paired emotes (actor + partner clips), stances, moods (#7), the emote list window | — |
 | Inventory | Equip, drag, stack merge/split, recycle, use, central storage, paper doll | All, in `Inventory.uia` with the live paper doll; the stock split (#12) | — |
 | Vendors and collectors | Vendor buy, sell, appraise, buy back; collectors | Vendors complete (`Vendor.uia`, vendor NPCs from `.sidgo`) | Collectors (#4) |
@@ -110,6 +110,7 @@ None block the items above: every ranked gap has its server handler on `master`.
 | emote clip coverage (213/213) | #1592 | merged: `?e2e=emoteclips` |
 | Hyper Jump click-aim | #1601 | merged: `?e2e=hyperjumpaim` |
 | `/who` lines | #1626 | merged: `?e2e=who` |
+| Chat line format (whispers, shouts, [Channel]) | #1620 | `?e2e=chatlines` |
 | `81 67` / `80 ba` / `80 e6` / `80 e7` combat feedback | #1613, #1615 | merged: `?e2e=combatfeedback`, `?e2e=abilitylog` |
 | Buddy List tree, menu and lines | #1618 | merged: `?e2e=buddylist`, `?e2e=listcolors` |
 | 3D world & Target right-click `PopupMenu.uia`, corpse `Search` (`80 c7 … 05`) | #1624 | `?e2e=worldmenu` |

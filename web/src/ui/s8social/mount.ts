@@ -156,7 +156,7 @@ export function mountSocial(o: SocialOptions) {
     state.changed();
   }
   const cmd: CommandHost = {
-    rpc, chat: (t, ch) => { recordActivity(false); hud.send.chat(t, ch); }, tell: (h, t) => { recordActivity(false); hud.send.tell(h, t); },
+    rpc, chat: (t, ch, shout) => { recordActivity(false); hud.send.chat(t, ch, shout); }, tell: (h, t) => { recordActivity(false); hud.send.tell(h, t); },
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
     target: () => { const t = targetEntity(); return t ? { view: t.view, spawn: t.spawn, name: t.name, kind: t.kind } : null; },
     targetByName: (name) => { const e = [...state.entities.values()].find((x) => x.name.toLowerCase() === name.toLowerCase()); if (e) hud.send.target(e.view); return !!e; },
