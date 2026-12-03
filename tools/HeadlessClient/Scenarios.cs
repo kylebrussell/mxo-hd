@@ -131,6 +131,7 @@ public static partial class Scenarios
         new Scenario("command-gate-levels", CommandGateLevels, new Dictionary<string,string>(CommandGateStrict)),
         new Scenario("moderation-kick-ban-mute", ModerationKickBanMute, new Dictionary<string,string>(CommandGateStrict)),
         new Scenario("dev-killtarget-mission-loot", DevKillTargetMissionLoot, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
+        new Scenario("dev-npclook-spawn", DevNpcLookSpawn, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-gear-roll", LootGearRoll, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-announcements", LootAnnouncements, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",
             ["MXO_MOB_CORPSE_SECONDS"]=LootAnnouncementsCorpseSeconds, ["MXO_MOB_RESPAWN_SECONDS"]="600"}),
