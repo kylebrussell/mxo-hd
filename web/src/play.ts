@@ -619,8 +619,9 @@ async function showSelect() {
   devRsi = undefined; // a later select (after a jack-out) asks again
   perfMark('selectLooks');
   // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
-  // install time it froze the login reply.
-  if (store) preloadCombat(store).catch(() => {});
+  // install time it froze the login reply. Frame round 31: once the line-up stands drawn (or after 3 s), so the parse
+  // doesn't hold up the line-up's own assembly on the same thread.
+  if (store) { const st = store; const go = () => { preloadCombat(st).catch(() => {}); }; void Promise.race([avatars?.settled(), sleep(3000)]).then(go, go); }
   // and the HUD's layouts, art and tints (src/ui/uia/hud.ts loadHudLayouts), so its first mount in the world is cheap
   if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).then(() => perfMark('hudLayouts')).catch(() => {}); }
   if (!net.inWorld) {

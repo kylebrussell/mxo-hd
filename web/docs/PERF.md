@@ -3750,3 +3750,36 @@ by the browser's HTTP cache (another thread fetched the record already), so they
   requests but duplicate shared textures across bundles; not done.
 - At 50 ms RTT over HTTP/2 the requests themselves were not what players waited for; their order was. This round
   takes the chains out instead.
+
+### Frame round 31 (2026-12-03) — the combat data parsed after the line-up
+
+**Where it went.** After round 30 the select line-up's records arrive together, yet in the CDN log of a cold hosted
+run nothing was fetched for ~500 ms right after the select screen opened: the main thread was busy. `showSelect`
+started the combat data's preload (`preloadCombat`: the interlock tables, the FX library and the animation table,
+a ~400 ms parse on the main thread, round 2) in the same moment as the line-up's assembly and the HUD layouts, so
+the three took turns on one thread and the line-up, which the player is looking at, waited for a parse nothing
+needs until the world mounts combat.
+
+**What changed** (`src/play.ts`, a few lines in `showSelect`): the preload starts once the line-up's avatars have
+settled (or after 3 s, whichever comes first). The world entry still awaits the same cached preload, so nothing
+else moves.
+
+**Measured** (same server and CDN; base = master `14957caa` (round 30), head = this change; hosted, cold,
+100/20 Mbit/s and 50 ms RTT, `stand=10`; order base, head, head, base; fresh profile each run, 30 s apart; machine
+at 46–60 % CPU; times from login):
+
+| run | line-up drawn | HUD layouts ready | character chosen | controllable (from navigation) | select → combat mounted | all requests (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| base 1 | 1,492 ms | 2,084 ms | 2,092 ms | 3,490 (4,745) ms | 1,375 ms | 3,033 (91.8) |
+| head 2 | **978 ms** | **1,731 ms** | **1,737 ms** | **3,028 (4,357) ms** | 1,274 ms | 3,009 (91.5) |
+| head 3 | **1,023 ms** | **1,743 ms** | **1,750 ms** | **2,993 (4,273) ms** | 1,216 ms | 3,012 (91.4) |
+| base 4 | 1,205 ms | 2,253 ms | 2,262 ms | 3,888 (5,472) ms | 1,586 ms | 3,020 (91.5) |
+
+- **The line-up stands drawn 0.2–0.5 s sooner (~1.0 s after login, from 1.2–1.5 s)** and the HUD layouts, which the
+  loading splash waits for, ~0.4 s sooner; control comes ~0.5–0.9 s sooner. Since round 29 a fresh player's
+  login → line-up went from ~3.4–3.9 s to ~1.0 s and login → control from ~4.4–5.0 s to ~3.0 s on this link.
+- The combat data is still ready when the world mounts it: combat mounted 1.2–1.3 s after the choice on head
+  against 1.4–1.6 s on base. Requests and bytes are the same.
+- **Next on this path:** `enterWorld` awaits the loading splash (and so the HUD layouts) before the margin request;
+  after the choice, the world waits ~0.7–0.9 s from nav to `worldReady` for the near ring (prebuilt bundles, then
+  their textures in a second wave).
