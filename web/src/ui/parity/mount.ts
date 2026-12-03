@@ -19,6 +19,7 @@ import { registerUsables } from '../../world/interact';
 import { S8_CSS, layoutLoader, ownCtx, type WinHost } from '../s8social/win';
 import type { UiaCtx } from '../uia/render';
 import * as W from '../../net/subway';
+import { corpseOpenRecord } from '../../net/items';
 import { SubwayMap } from './subway-model';
 import { SubwayWindow, SUBWAY_LAYOUT } from './subway-window';
 import * as C from '../../net/collector';
@@ -188,6 +189,16 @@ export function mountParity(o: ParityOptions) {
     .filter((e) => e.goid === W.SUBWAY_CAR_GOID && e.pos)
     .map((e) => ({ id: 'subway-' + e.view, kind: 'subway-car', pos: e.pos!, reach: 900, label: 'Subway', use: () => useSubwayCar(e.view, e.spawn) }))));
   function useSubwayCar(view: number, spawn: number) { rpc(W.subwayCarUseRecord(view, spawn), `80 c7 use subway car view ${view}`); }
+
+  // E on a dead NPC corpse: 80 c7 <view> <spawn> 05 00 (UseSearch) reopens Container.uia (ObjectInteractionHandler 410).
+  offs.push(registerUsables(() => [...state.entities.values()]
+    .filter((e) => e.kind === 'npc' && (e.isDead || e.health === 0) && e.pos)
+    .map((e) => ({
+      id: 'corpse-' + e.view, kind: 'corpse', pos: e.pos!, reach: 600,
+      priority: e.view === state.target ? 15 : 5,
+      label: data.str(0x01000032) ?? 'Search',
+      use: () => rpc(corpseOpenRecord(e.view, e.spawn), `80 c7 search corpse view ${e.view}`),
+    }))));
 
   // ---- server records
   // ---- the PDA message box: 81 8c with PDA set (the server's level-up advice), as client.dll shows it (./pda-box.ts)

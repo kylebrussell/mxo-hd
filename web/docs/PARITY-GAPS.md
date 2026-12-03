@@ -69,7 +69,7 @@ Small text parity items, done with the nearest feature PR:
 | Crew and faction | Create, recruit, kick, ranks, first mate, bank | Complete (`Crew.uia`, `Faction.uia`, `FactionMembers/Status/Alignment.uia`, `DepositWithdraw.uia`) | — |
 | Buddy and ignore | Buddy list, ignore, un-ignore | Complete: the stock tree (Online / Offline / Ignore, 0x62060af0), right-click menu (Tell, Ignore / Un-Ignore, Remove, 0x62061310) and client.dll's own lines for every friend / ignore result and presence change ("Added %s to Contacts.", "%s is in The Matrix.", "%s is offline.", "Ignoring %s." …; `src/ui/parity/buddy-list.ts`, `?e2e=buddylist`) | — |
 | Duels, PvP, `/afk`, `/whereami` | Challenge, answer, surrender; `/pvp`; `/afk`; `/whereami`; `/stuck` | Challenge and `/duel stop`; `/afk`; `/whereami` | Duel answer (#2), `/pvp` and `/stuck` (#3) |
-| Combat, death, reconstruct | Interlock, ranged, abilities, death, reconstruct | Complete (`?e2e=fight`), stock death window (#9), stock `81 67` ability combat-log, `80 ba` refusal, `80 e6`/`80 e7` reward lines & floating ability feedback (`?e2e=combatfeedback`, `?e2e=abilitylog`) | — |
+| Combat, death, reconstruct | Interlock, ranged, abilities, death, reconstruct | Complete (`?e2e=fight`), stock death window (#9), stock `81 67` ability combat-log, `80 ba` refusal, `80 e6`/`80 e7` reward lines & floating ability feedback (`?e2e=combatfeedback`, `?e2e=abilitylog`), 3D world & Target right-click `PopupMenu.uia` (`client.dll 0x620a28a0`/`0x620a2d80`/`0x6209a9c0`) and dead corpse `Search` (`80 c7 … 05 00`, `?e2e=worldmenu`) | — |
 | Player info | Info panel, background | None | #8 |
 
 ## Server gaps found (for the gameplay lane)
@@ -109,6 +109,7 @@ None block the items above: every ranked gap has its server handler on `master`.
 | 14b chat option checks | #1582 | merged: `?e2e=chatoptchecks`, `?e2e=parity&steps=chatoptions` |
 | emote clip coverage (213/213) | #1592 | merged: `?e2e=emoteclips` |
 | Hyper Jump click-aim | #1601 | merged: `?e2e=hyperjumpaim` |
-| `/who` lines | open | `?e2e=who` |
-| `81 67` / `80 ba` / `80 e6` / `80 e7` combat feedback | #1613, #1615 | `?e2e=combatfeedback`, `?e2e=abilitylog` |
-| Buddy List tree, menu and lines | #1618 | `?e2e=buddylist`, `?e2e=listcolors` |
+| `/who` lines | #1626 | merged: `?e2e=who` |
+| `81 67` / `80 ba` / `80 e6` / `80 e7` combat feedback | #1613, #1615 | merged: `?e2e=combatfeedback`, `?e2e=abilitylog` |
+| Buddy List tree, menu and lines | #1618 | merged: `?e2e=buddylist`, `?e2e=listcolors` |
+| 3D world & Target right-click `PopupMenu.uia`, corpse `Search` (`80 c7 … 05`) | #1624 | `?e2e=worldmenu` |

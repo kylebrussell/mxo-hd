@@ -119,6 +119,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame, 
   root.addEventListener('keydown', stop);
   root.addEventListener('keyup', stop);
   const keys = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.code === 'F7' && !e.repeat) { e.preventDefault(); layout.toggle(); return; }
     if (layout.active) return;
     if ((e.target as HTMLElement).closest?.('input, select, textarea, [data-mxo-keys="ui"]')) return;
