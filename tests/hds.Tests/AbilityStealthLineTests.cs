@@ -336,5 +336,12 @@ public sealed class AbilityStealthLineTests
         Assert.DoesNotContain((ushort)1111, plan.Abilities);
         Assert.DoesNotContain((ushort)1114, plan.Abilities);
         Assert.DoesNotContain((ushort)1116, plan.Abilities);
+        // The seeded disguise tool must be one whose AbilityPrerequisite is 1114 (data/ability_tools.json): GO 615 names
+        // DisguiseAbility 120, so the stock client never sends a use request for it.
+        string seed = string.Join(" ", plan.AfterLoadout);
+        Assert.Contains("(110,1268,", seed);
+        Assert.DoesNotContain("(110,615,", seed);
+        Assert.True(AbilityStealthLinesMode.CountermeasuresRecast < TimeSpan.FromSeconds(30) &&
+            AbilityStealthLinesMode.CountermeasuresRecast >= TimeSpan.FromSeconds(15), "293 is re-cast after its 15 s reuse and before its 30 s expiry");
     }
 }
