@@ -43,6 +43,7 @@ import { CHAT_CHANNEL_COLORS } from './chat-colors';
 import * as CO from '../parity/chat-options'; // [parity] PARITY-GAPS #14
 import { fontSize as chatFontSize } from '../parity/chat-options';
 import * as OM from '../parity/options-menu'; // [parity] PARITY-GAPS #18
+import * as BL from '../parity/buddy-list'; // [parity] the stock Buddy List tree, menu and lines
 import { StatusFxController } from '../parity/status-fx'; // [parity] PARITY-GAPS #21
 import { buddyColor, teamMemberColor, type StockColor } from './list-colors';
 import { missionsOf } from '../../game/missions';
@@ -1035,43 +1036,94 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   if (prefs.prefs.chatSize) sizeChat(prefs.prefs.chatSize.w, prefs.prefs.chatSize.h, false);
 
   // ---------------------------------------------------------------- buddy list (Chat_BuddyList.uia; 80 d6 / 80 da, 80 d7 / de / df / db)
+  // [parity] The tree and its right-click menu as client.dll builds them (../parity/buddy-list.ts): Online, Offline and
+  // Ignore groups, a handle under one of them; PopupMenu.uia with Tell / Ignore / Un-Ignore / Remove. Adding is /friend.
   await yieldNow();
   const buddy = mount('buddy', ['Chat_Window_BuddyList'], false);
-  const buddyInput = h('input', { class: 'uia-input uia-invite', placeholder: 'add a buddy…', maxLength: 32 }) as HTMLInputElement;
-  buddyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && buddyInput.value.trim()) { send.addBuddy(buddyInput.value.trim()); buddyInput.value = ''; } });
   if (buddy) buddy.onClick('Chat_Button_BuddyListMinimize', () => toggleBuddy(false));
-  function toggleBuddy(open?: boolean) { if (!buddy) return; setVisible('buddy', open ?? !isVisible('buddy')); renderBuddy(); }
+  function toggleBuddy(open?: boolean) { if (!buddy) return; setVisible('buddy', open ?? !isVisible('buddy')); if (!isVisible('buddy')) closeBuddyMenu(); renderBuddy(); }
   let buddyKey = '';
-  const ignoredHandle = (handle: string) => state.ignored.has(handle.toLowerCase());
+  const bStr = (id: number) => BL.buddyText(id, (i) => data.str(i));
+  const tellTo = (handle: string) => { minimize(false); input.value = BL.tellPrefill(handle); input.focus(); };
   function renderBuddy() {
     if (!buddy || !isVisible('buddy')) return;
     const list = buddy.content('Chat_Tree_BuddyList', 'uia-list')!;
     if (!list.classList.contains('uia-noscrollbar')) buddy.bindScroll('Chat_Slider_BuddyList', list);
     let rows = list.querySelector(':scope > .uia-rows') as HTMLElement | null;
-    if (!rows) { rows = h('div', { class: 'uia-rows' }); list.append(rows, buddyInput); }
+    if (!rows) { rows = h('div', { class: 'uia-rows' }); list.append(rows); }
     const key = [...state.buddies].map(([k, v]) => k + v.online).join('|') + '#' + [...state.ignored.values()].join('|');
     if (key === buddyKey && rows.childElementCount) return;
     buddyKey = key;
-    const all = [...state.buddies].sort((a, b) => Number(b[1].online) - Number(a[1].online) || a[0].localeCompare(b[0]));
-    // Each name in its stock colour (./list-colors.ts: client.dll 0x6205f970); data-color says which, for ?e2e=listcolors.
-    const buddyRow = (handle: string, b: { online: boolean }) => {
-      const col = stockColor(buddyColor(b.online, ignoredHandle(handle)));
-      return h('div', { class: 'uia-row', title: b.online ? 'online · double-click: tell' : 'offline', 'data-buddy': handle, 'data-color': col, ondblclick: () => { minimize(false); input.value = `/t ${handle} `; input.focus(); } },
-        txt(handle, col),
-        h('span', { class: 'uia-x', title: 'remove', onclick: (e: MouseEvent) => { e.stopPropagation(); send.removeBuddy(handle); } }, '×'));
-    };
-    rows.replaceChildren(...(all.length ? all.map(([handle, b]) => buddyRow(handle, b)) : [line('No buddies yet.', '', { color: color('Text_Disabled') })]));
-    // [s8social] The tree's Ignore group, each row with the stock Un-Ignore (80 e2): the client's only way to un-ignore.
-    if (state.ignored.size) {
-      rows.append(line(data.str(0x01000052) ?? 'Ignore', '', { color: color('Status_Headers', '#9cf') }));
-      for (const handle of [...state.ignored.values()].sort((a, b) => a.localeCompare(b))) {
-        const col = stockColor(buddyColor(false, true));
-        rows.append(h('div', { class: 'uia-row uia-ignored', title: 'ignored', 'data-ignored': handle, 'data-color': col },
-          txt(handle, col),
-          h('span', { class: 'uia-x uia-unignore', title: data.str(0xaa00005c) ?? 'Un-Ignore', onclick: (e: MouseEvent) => { e.stopPropagation(); send.unignore(handle); } }, data.str(0xaa00005c) ?? 'Un-Ignore')));
+    // Each group in Text_List_Header (0x629e2300); each name in its stock colour (./list-colors.ts: client.dll
+    // 0x6205f970); data-color says which, for ?e2e=listcolors and ?e2e=buddylist.
+    const out: HTMLElement[] = [];
+    for (const g of BL.buddyTree(state.buddies, state.ignored, (i) => data.str(i))) {
+      const head = h('div', { class: 'uia-row uia-buddy-group', 'data-group': g.name, 'data-group-type': String(g.type) }, txt(g.name, color('Text_List_Header', '#9cf')));
+      head.addEventListener('contextmenu', (e) => { e.preventDefault(); openBuddyMenu(e, g.type, null, g.name); });
+      out.push(head);
+      for (const r of g.rows) {
+        const col = stockColor(buddyColor(r.online, r.ignored));
+        const attrs: Record<string, string> = { class: 'uia-row uia-buddy-row' + (r.ignored ? ' uia-ignored' : ''), 'data-color': col };
+        attrs[g.type === 2 ? 'data-ignored' : 'data-buddy'] = r.handle;
+        const el = h('div', attrs, txt(r.handle, col));
+        el.style.paddingLeft = '10px';
+        el.addEventListener('dblclick', () => tellTo(r.handle));
+        el.addEventListener('contextmenu', (e) => { e.preventDefault(); openBuddyMenu(e, g.type, r.handle, g.name); });
+        out.push(el);
       }
     }
+    rows.replaceChildren(...out);
   }
+  // PopupMenu.uia for the tree (0x62061310), at the pointer; the same layout as the Options tab's menu
+  const buddyMenuView = L.layouts.optionsMenu ? mountLayout(L.layouts.optionsMenu, ['Popup_Frame'], false, 'buddyMenu', false) : undefined;
+  if (buddyMenuView) { frames.delete('buddyMenu'); buddyMenuView.show('Popup_Icon_More', false); }
+  let buddyMenuFor: { handle: string | null; group: string } | null = null;
+  function closeBuddyMenu() { buddyMenuFor = null; if (buddyMenuView && isVisible('buddyMenu')) setVisible('buddyMenu', false); }
+  function buddyAct(a: BL.BuddyAction, handle: string | null, group: string) {
+    if (a === 'tell' && handle) tellTo(handle);
+    else if (a === 'ignore' && handle) send.ignore(handle);
+    else if (a === 'unignore' && handle) send.unignore(handle);
+    else if (a === 'remove' && handle) send.removeBuddy(handle);
+    // ChRG -> 0x62251770: there is no chat service to remove a group from
+    else if (a === 'removeGroup') { state.sys(BL.buddyText(BL.BUDDY_STR.groupRemoveFailed, (i) => data.str(i), group)); state.changed(); }
+  }
+  function openBuddyMenu(e: MouseEvent, type: BL.GroupType, handle: string | null, group: string) {
+    const items = BL.buddyMenu(type, handle, handle !== null && state.ignored.has(handle.toLowerCase()));
+    if (!items.length || !buddyMenuView) { closeBuddyMenu(); return; }
+    const hFrame = OM.optionsMenuFrameHeight(items.length), wFrame = OM.OPTIONS_MENU_FRAME_WIDTH;
+    if (buddyMenuView.box.h !== hFrame || buddyMenuView.box.w !== wFrame) {
+      buddyMenuView.resize('Popup_Frame', wFrame, hFrame);
+      buddyMenuView.box.w = wFrame; buddyMenuView.box.h = hFrame;
+      buddyMenuView.el.style.width = wFrame + 'px'; buddyMenuView.el.style.height = hFrame + 'px';
+    }
+    const list = buddyMenuView.content('Popup_List', 'uia-list uia-optmenu-list')!;
+    list.replaceChildren(...items.map((item) => {
+      const label = bStr(item.str);
+      const r = h('div', { class: 'uia-row uia-optmenu-row' }, txt(label, color('Text_Normal')));
+      r.dataset.action = item.action; r.dataset.fourcc = item.fourcc; r.dataset.label = label;
+      r.addEventListener('click', () => { closeBuddyMenu(); buddyAct(item.action, handle, group); });
+      return r;
+    }));
+    buddyMenuFor = { handle, group };
+    setVisible('buddyMenu', true);
+    const p = placed.get('buddyMenu');
+    if (p) {
+      const { w: sw, h: sh, s } = scr();
+      p.at = { x: Math.max(0, Math.min(sw - wFrame, e.clientX / s)), y: Math.max(0, Math.min(sh - hFrame, e.clientY / s)) };
+      buddyMenuView.el.style.transform = `translate(${p.at.x}px, ${p.at.y}px)`;
+    }
+  }
+  const onBuddyMenuOutside = (e: PointerEvent) => {
+    if (!buddyMenuFor || !buddyMenuView) return;
+    const t = e.target as Node | null;
+    if (t && buddyMenuView.el.contains(t)) return;
+    closeBuddyMenu();
+  };
+  const onBuddyMenuEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && buddyMenuFor) closeBuddyMenu(); };
+  addEventListener('pointerdown', onBuddyMenuOutside, true);
+  addEventListener('keydown', onBuddyMenuEsc, true);
+  addEventListener('resize', closeBuddyMenu);
+  cleanups.push(() => { removeEventListener('pointerdown', onBuddyMenuOutside, true); removeEventListener('keydown', onBuddyMenuEsc, true); removeEventListener('resize', closeBuddyMenu); });
 
   // ---------------------------------------------------------------- [parity] PARITY-GAPS #14: Chat Options (Chat_Options.uia)
   // Colors / Streams / Options tabs, ColorPick.uia for a colour, as client.dll's viewchatoptions.cpp (../parity/chat-options.ts)
@@ -1764,7 +1816,6 @@ const HUD_UIA_CSS = `
 .uia-row { display: flex; align-items: center; gap: 4px; justify-content: space-between; padding: 1px 3px; cursor: pointer; text-shadow: 0 0 2px #000; }
 .uia-row:hover { background: rgba(64, 255, 64, .12); }
 .uia-row.sel { background: rgba(64, 255, 64, .25); }
-.uia-x { color: #f87; padding: 0 3px; cursor: pointer; }
 .uia-target-clear { background: none !important; pointer-events: none !important; }
 .uia-target-clear > :not(.uia-nearby) { display: none !important; }
 .uia-nearby { position: absolute; left: 4px; top: 80px; width: 160px; max-height: 170px; overflow: hidden auto; pointer-events: auto; background: rgba(0, 0, 0, .55); border: 1px solid rgba(64, 255, 64, .25); font-size: 10px; scrollbar-width: thin; }

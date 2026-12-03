@@ -8,7 +8,9 @@ import { decodeMargin, marginRecords, ATTRIBUTE_NAMES, type MarginCharacter, typ
 import * as G from '../net/game';
 import { parseAbilityMessage, type AbilityMessage } from '../net/ability-message';
 import { parseInfoDelta } from '../net/economy';
-import { parseBuddy, parsePing, BUDDY_STATUS } from './social';
+import { parseBuddy, parsePing } from './social';
+import { applyBuddyRecord, applyIgnoreRecord, type Buddy } from './parity/buddy-list';
+import { parseIgnore } from '../net/social';
 import { SELF_VIEW_ATTRS, PLAYER_VIEW_ATTRS, NPC_VIEW_ATTRS, findAttributeUpdates, findViewDeletes, attrUint, hexAttrUint, hexAttrText, type AttrValues } from '../net/attrs';
 
 type V3 = [number, number, number];
@@ -67,8 +69,10 @@ export class HudState {
   invites: { inviter: string; team: string; at: number }[] = [];
   crew: { crewId: number; name: string; members: { charId: number; handle: string; online: boolean }[] } | null = null;
   serverPos: { pos: V3; at: number } | null = null;
-  /** Buddy list (80 d7 / 80 de / 80 df / 80 db): handle → online. */
-  buddies = new Map<string, { online: boolean }>();
+  /** Buddy list (80 d7 / 80 de / 80 df / 80 db): handle → online, and client.dll's status (./parity/buddy-list.ts). */
+  buddies = new Map<string, Buddy>();
+  /** [parity] Stock client strings for the buddy / ignore lines (set by the HUD core once the install is read). */
+  strings?: (id: number) => string | undefined;
   /** Round trips of the 81 4d echo: token → when it was sent; the last measured latency in ms. */
   pings = new Map<number, number>();
   latency: { ms: number; at: number } | null = null;
@@ -329,15 +333,18 @@ export class HudState {
       case 0x8086: { const c = G.parseCrew(b); if (c) this.crew = c; break; }
       case 0x8154: { const p = G.parseWhereAmI(b); if (p) this.serverPos = { pos: p, at }; break; }
       case 0x80d7: case 0x80de: case 0x80df: case 0x80db: {
+        // [parity] client.dll's friend results and presence lines (./parity/buddy-list.ts)
         const e = parseBuddy(b);
         if (!e) { ok = false; break; }
-        if (e.kind === 'status') {
-          if (e.status === BUDDY_STATUS.notFound) this.sys(`${e.handle}: no such player.`, at);
-          else this.buddies.set(e.handle, { online: e.status === BUDDY_STATUS.online || (this.buddies.get(e.handle)?.online ?? false) });
-          if (e.status === BUDDY_STATUS.added) this.sys(`${e.handle} was added to your buddy list.`, at);
-        } else if (e.kind === 'online') { this.buddies.set(e.handle, { online: true }); }
-        else if (e.kind === 'offline') { if (this.buddies.has(e.handle)) this.buddies.set(e.handle, { online: false }); }
-        else this.buddies.delete(e.handle);
+        const isIgnored = (h: string) => this.ignored.has(h.toLowerCase());
+        for (const text of applyBuddyRecord(this.buddies, e, isIgnored, this.strings)) this.sys(text, at);
+        break;
+      }
+      case 0x80e1: case 0x80e3: {
+        // [parity] the ignore results' lines (0x62255bb0 / 0x6225aac4); the social model keeps its own copy of the set
+        const i = parseIgnore(b);
+        if (!i) { ok = false; break; }
+        for (const text of applyIgnoreRecord(this.ignored, this.buddies, { add: i.add, handle: i.handle, code: i.status }, this.strings)) this.sys(text, at);
         break;
       }
       case 0x814d: {

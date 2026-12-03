@@ -12,6 +12,7 @@ import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
 import { ignoreRecord } from '../net/social';
+import { ignoreRefusal } from './parity/buddy-list';
 
 /** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
 export const BLOCKING_STRING = 0x02000148;
@@ -70,6 +71,8 @@ export interface HudSend {
   addBuddy(handle: string): void; removeBuddy(handle: string): void;
   /** [s8social] Buddy List > Ignore > Un-Ignore: 80 e2 (the stock client has no /ignorex command). */
   unignore(handle: string): void;
+  /** [parity] /ignore and Buddy List > Ignore: 80 e0, after client.dll's own refusals (0x62253cf0). */
+  ignore(handle: string): void;
   /** Sends the 81 4d echo; the reply sets state.latency. */
   ping(): void;
 }
@@ -106,6 +109,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; for (const f of listeners) f(); }); } };
   const names = new Map<string, Named>();
   const data = new GameData(() => game.store, () => { names.clear(); schedule(); });
+  state.strings = (id) => data.str(id); // [parity] the buddy / ignore lines in the install's own words
   const named = (kind: 'ability' | 'item', id: number): Named => {
     const k = kind + id;
     const hit = names.get(k);
@@ -160,8 +164,14 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     whereAmI() { rpc(G.whereAmIRecord()); },
     leaveTeam() { rpc(G.leaveGroupRecord(3)); },
     addBuddy(handle) { rpc(buddyAddRecord(handle)); },
-    removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); state.buddies.delete(handle); state.changed(); },
+    // [parity] the row goes when 80 db says so (client.dll 0x62251c5f), with its "Removed %s from contact list." line
+    removeBuddy(handle) { rpc(buddyRemoveRecord(handle)); },
     unignore(handle) { rpc(ignoreRecord(handle, false)); },
+    ignore(handle) {
+      const no = ignoreRefusal(handle, state.self.name, state.ignored, (id) => data.str(id));
+      if (no) { state.sys(no); state.changed(); return; }
+      rpc(ignoreRecord(handle, true));
+    },
     ping() {
       if (!client.open) return;
       const now = performance.now();

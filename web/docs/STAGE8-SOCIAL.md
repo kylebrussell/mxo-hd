@@ -260,7 +260,8 @@ e2e then still checks that refusal and the `81 2f` result 0, and falls back to t
   string has two spaces after the first sentence), in `core.send.tell`, so every tell path gets it. Live: pass (no `29`
   sent).
 - **Un-ignore** goes the stock way: Buddy List > Ignore > Un-Ignore (`80 e2`). The buddy list tree now has an Ignore
-  group (`0x01000052`) with an Un-Ignore button per row (`0xaa00005c`). The stock client registers no `/ignorex` (its
+  group (`0x01000052`); right-clicking a row there offers Un-Ignore (`0xaa00005c`), as client.dll's menu 0x62061310
+  does (the parity follow-up, `src/ui/parity/buddy-list.ts`, replaced the per-row button). The stock client registers no `/ignorex` (its
   string exists but nothing uses it), so we removed the command and `/unignore`; `/ignore` with no name takes the
   targeted player, else the stock hint `0x0200014a`. Live: WebScout un-ignored WebRunner from the buddy list (`80 e3`
   ok).

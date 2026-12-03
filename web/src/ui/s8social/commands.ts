@@ -23,6 +23,8 @@ export interface CommandHost {
   /** Targets a nearby character by name; false if none. */
   targetByName(name: string): boolean;
   selfName(): string;
+  /** [parity] Ignore with client.dll's local refusals (HudSend.ignore); without it the command sends 80 e0 as is. */
+  ignore?(name: string): void;
   position(): [number, number, number] | null;
   /** The last player who sent you a tell (for /r). */
   lastTeller(): string | null;
@@ -97,7 +99,7 @@ export const COMMANDS: Command[] = [
   { ids: [0x0200013b], words: ['ignore'], help: '/ignore <handle> (or your target); un-ignore from the Buddy List', run: (a, h) => {
     const [who] = first(a); const t = h.target(); const name = who || (t?.kind === 'player' ? t.name : '');
     if (!name) { h.sys(h.str(0x0200014a) ?? 'To ignore or un-ignore someone, you must specify a name or have a player targeted.'); return; }
-    h.rpc(S.ignoreRecord(name, true));
+    if (h.ignore) h.ignore(name); else h.rpc(S.ignoreRecord(name, true));
   } },
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
   // /afk (client.dll 0x6225a1b6): the client prints its own line (0xc60027c7 / 0xc60027c8) and sends 2a <on>; the server

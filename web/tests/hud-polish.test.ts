@@ -165,10 +165,11 @@ describe('buddy list, latency echo and experience', () => {
   });
   it("decodes the server's buddy records (handle at the offset in bytes 2-3)", () => {
     const h = sized('SOE+MXO+Recursion+Trinity');
-    expect(parseBuddy(new Uint8Array([0x80, 0xd7, 0x08, 0x00, 0x3b, 0, 0, 0x8e, ...h]))).toEqual({ kind: 'status', handle: 'Trinity', status: BUDDY_STATUS.online });
-    expect(parseBuddy(new Uint8Array([0x80, 0xde, 0x05, 0x00, 0x00, ...h]))).toEqual({ kind: 'online', handle: 'Trinity' });
+    expect(parseBuddy(new Uint8Array([0x80, 0xd7, 0x08, 0x00, 0x3b, 0, 0, 0x8e, ...h]))).toEqual({ kind: 'status', handle: 'Trinity', status: BUDDY_STATUS.online, code: 0x8e00003b });
+    expect(parseBuddy(new Uint8Array([0x80, 0xde, 0x05, 0x00, 0x00, ...h]))).toEqual({ kind: 'online', handle: 'Trinity', quiet: false });
+    expect(parseBuddy(new Uint8Array([0x80, 0xde, 0x05, 0x00, 0x01, ...h]))).toEqual({ kind: 'online', handle: 'Trinity', quiet: true });
     expect(parseBuddy(new Uint8Array([0x80, 0xdf, 0x04, 0x00, ...h]))).toEqual({ kind: 'offline', handle: 'Trinity' });
-    expect(parseBuddy(new Uint8Array([0x80, 0xdb, 0x08, 0x00, 0x84, 0, 0, 0x8e, ...h]))).toEqual({ kind: 'removed', handle: 'Trinity' });
+    expect(parseBuddy(new Uint8Array([0x80, 0xdb, 0x08, 0x00, 0x84, 0, 0, 0x8e, ...h]))).toEqual({ kind: 'removed', handle: 'Trinity', code: 0x8e000084 });
     expect(parseBuddy(new Uint8Array([0x80, 0xd7, 0x40, 0x00, 0, 0]))).toBeNull();
   });
   it('round-trips the 81 4d echo token', () => {

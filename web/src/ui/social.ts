@@ -25,17 +25,18 @@ export function buddyRemoveRecord(handle: string, world = 'Recursion'): Uint8Arr
 export const BUDDY_STATUS = { online: 0x3b, offline: 0x3c, added: 0x84, notFound: 0x41 } as const;
 
 export type BuddyEvent =
-  | { kind: 'status'; handle: string; status: number }
-  | { kind: 'online'; handle: string }
+  | { kind: 'status'; handle: string; status: number; code: number }
+  | { kind: 'online'; handle: string; quiet: boolean }
   | { kind: 'offline'; handle: string }
-  | { kind: 'removed'; handle: string };
+  | { kind: 'removed'; handle: string; code: number };
 
 /**
  * Server buddy records; the handle is a sized string at the offset in bytes 2–3:
- *   80 d7 08 00 <status u8> 00 00 <8e|0e> <sized>   status (listed online/offline, added, not found)
- *   80 de 05 00 00 <sized>                          came online
- *   80 df 04 00 <sized>                             went offline
- *   80 db 08 00 84 00 00 8e <sized>                 removed
+ *   80 d7 08 00 <status u32> <sized>   status (listed online/offline, added, refused); `status` is its low byte
+ *   80 de 05 00 <quiet u8> <sized>     came online (client.dll 0x6217a546 passes byte 4 as "no line")
+ *   80 df 04 00 <sized>                went offline
+ *   80 db 08 00 <status u32> <sized>   removed (or refused)
+ * What the client does with them: ./parity/buddy-list.ts.
  */
 export function parseBuddy(b: Uint8Array): BuddyEvent | null {
   if (b.length < 6 || b[0] !== 0x80) return null;
@@ -43,11 +44,12 @@ export function parseBuddy(b: Uint8Array): BuddyEvent | null {
   const s = readSized(b, at);
   if (!s) return null;
   const handle = bare(s.text);
+  const code = b.length >= 8 ? (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24)) >>> 0 : 0;
   switch (b[1]) {
-    case 0xd7: return { kind: 'status', handle, status: b[4] };
-    case 0xde: return { kind: 'online', handle };
+    case 0xd7: return { kind: 'status', handle, status: b[4], code };
+    case 0xde: return { kind: 'online', handle, quiet: at > 4 && b[4] !== 0 };
     case 0xdf: return { kind: 'offline', handle };
-    case 0xdb: return { kind: 'removed', handle };
+    case 0xdb: return { kind: 'removed', handle, code };
     default: return null;
   }
 }
