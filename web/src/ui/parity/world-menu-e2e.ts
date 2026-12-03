@@ -46,16 +46,23 @@ export async function worldMenuE2e(o: {
     await until(() => document.querySelector<HTMLElement>('[data-name="Target_Window"]'), 'UIA HUD Target_Window', 10000);
     await wm.tick(3);
 
-    // ------------------------------------------------------------ 1. Living hostile NPC 3D right-click + Target_BG right-click
+    // ------------------------------------------------------------ 1. Living hostile NPC 3D right-click + Target_Window right-click
     const f0 = wm.feet()!;
     const pickLivingNpc = () => [...state.entities.values()]
       .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.pos && e.goid !== 6520)
-      .sort((a, b) => Math.hypot(a.pos![0] - f0[0], a.pos![2] - f0[2]) - Math.hypot(b.pos![0] - f0[0], b.pos![2] - f0[2]))[0];
+      .filter((e) => Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]) <= 2200)
+      .sort((a, b) => {
+        // Prefer non-Agent NPCs so we never pull level-50 Agents onto the spawn spot across back-to-back runs
+        const aAgent = /^Agent\b/i.test(a.name) ? 1 : 0;
+        const bAgent = /^Agent\b/i.test(b.name) ? 1 : 0;
+        if (aAgent !== bAgent) return aAgent - bAgent;
+        return Math.hypot(a.pos![0] - f0[0], a.pos![2] - f0[2]) - Math.hypot(b.pos![0] - f0[0], b.pos![2] - f0[2]);
+      })[0];
     let npc = await until(pickLivingNpc, 'a living NPC near WebRunner', 8000);
-    // Walk within ~450 units so the NPC is clearly in front of camera and within ?killtarget / search reach
+    // Stay outside melee aggro range while keeping the NPC clearly framed in 3D (<= 1600u) and within ?killtarget reach (2500u)
     const distNpc = Math.hypot(npc.pos![0] - f0[0], npc.pos![2] - f0[2]);
-    if (distNpc > 700) {
-      const ratio = (distNpc - 350) / distNpc;
+    if (distNpc > 1600) {
+      const ratio = (distNpc - 1200) / distNpc;
       await wm.walkTo(f0[0] + (npc.pos![0] - f0[0]) * ratio, f0[2] + (npc.pos![2] - f0[2]) * ratio);
       await sleep(300);
     }
