@@ -14,7 +14,7 @@ import type { AssetStore } from '../assets';
 import { parseRsiLibrary, RSI_LIBRARY_RID, type RsiLibrary } from '../formats/rsil';
 import { parseStartingData, STARTING_DATA_PATH, type StartingData } from '../formats/starting-data';
 import { GOB_PACK, GOB_START, abilityKey, parseGobHeader, parseGobIndex, parseGobRecord, type InfoFields } from '../ui/install/gob';
-import { parseSta, STA } from '../ui/install/sta';
+import { loadSta, STA } from '../ui/install/sta';
 import type { ByteSource } from '../vfs';
 import { CreationCatalog, type ClothingInfo } from './appearance';
 
@@ -125,7 +125,7 @@ export async function loadCreationData(store: AssetStore, lib?: RsiLibrary | Pro
   const [library, starting, strings] = await Promise.all([
     lib ?? store.read(RSI_LIBRARY_RID).then(parseRsiLibrary),
     store.readPath(STARTING_DATA_PATH).then((b): StartingData => parseStartingData(b)),
-    store.read(STA.client).then(parseSta).catch(() => new Map<number, string>()),
+    loadSta(store, STA.client).catch(() => new Map<number, string>()),
   ]);
   const goids = [...new Set(starting.options.flatMap((o) => o.items.map((i) => i.goid)))];
   const gob = await readCreationGob(await store.fs.open(GOB_PACK), goids, TRAITS, strings);

@@ -7,7 +7,7 @@ import { parseTxa } from '../formats/txa';
 import { Gob, GOB_PACK, abilityKey, type GobRecordInfo } from './install/gob';
 import { AbilityFields } from './install/gob-fields';
 import { gobTables } from './install/gob-tables';
-import { parseSta, STA } from './install/sta';
+import { loadSta, STA } from './install/sta';
 import { parseAtlas, ATLAS_ROOT, pageContains, type AtlasPage } from './install/atlas';
 import { txaToRgba } from './install/pixels';
 
@@ -41,7 +41,7 @@ export class GameData {
   private async load() {
     const store = this.store!;
     let t = performance.now();
-    this.strings = parseSta(await store.read(STA.client));
+    this.strings = await loadSta(store, STA.client);
     this.timings.strings = Math.round(performance.now() - t);
     t = performance.now();
     try {

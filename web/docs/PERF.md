@@ -3220,3 +3220,65 @@ every time `loadNavGradually` or `ensureNav` loaded sectors.
   JS heap memory (and half as many live GC-traced objects). Tests: `tests/compact-nav.test.ts` (bit-for-bit parity
   between unpacked and compact `NavWorld` across `locate`, `exclude`, `move`, `route`, `raycastJumpTarget`, and
   `climbingInterior`).
+- **Follow-up CPU check (`1024x768`, 3 rotated pairs + Slums sector 915 micro-benchmark):** `run` CPU p50 `2.70 → 2.70 ms`,
+  p95 `5.00 [3.70–5.70] → 4.70 [4.20–6.80] ms`, p99 `7.60 → 7.60 ms`, `frame` p99 `16.80 → 16.80 ms` (heap stand
+  `485.3 → 241.9 MiB`, heap run `353.1 → 279.3 MiB`); direct `NavWorld.locateFeet()` micro-benchmark on real Slums
+  sector 915 (`30` regions, `2,185` polys, `10,293` edges, 5×5,000 calls): `22.9 [15.0–27.4] → 22.3 [15.6–27.9] µs/call`
+  (no CPU regression).
+
+### Frame round 23 (2026-12-02) — single-call `TextDecoder` `parseSta()` + per-store `loadSta()` cache (`&stacache=0`)
+
+**Where it went.** After round 22 removed `unpackRegions()` (`99.90 MiB`), V8 sampling heap profiling showed that the
+largest remaining live JS-heap consumer (`42.27 MiB` out of `105.17 MiB` = **40.2% of all live sampled objects**) was
+`parseSta()` in `ui/install/sta.ts`:
+- `parseSta()` built every string with `s += String.fromCharCode(c)` in a character-by-character loop across all
+  `30,027` entries of `STA.client` (`0x02000016`, `2.82 MiB`), allocating ~21 MiB of V8 `ConsString` trees per parse.
+- `GameData.load()` (`ui/data.ts`) and `loadUiaAssets()` (`ui/uia/hud.ts`) both read and parsed `STA.client`
+  independently on every boot (and `loadCreationData()` parsed a third copy), doubling the footprint to `42.27 MiB`.
+
+**What changed** (`ui/install/sta.ts`, `ui/data.ts`, `ui/uia/hud.ts`, `game/creation-data.ts`, `ui/parity/mount.ts`,
+`play.ts`):
+
+- Replaced the char-by-char `+= String.fromCharCode` loop in `parseSta()` with a single-pass pack of all record
+  UTF-16LE payloads into one contiguous `Uint8Array` decoded in **one** `TextDecoder('utf-16le', { ignoreBOM: true })`
+  call, then sliced per entry. (An earlier prototype calling `TextDecoder.decode()` once per record crossed the
+  V8→Blink WebIDL boundary 30,027 times and regressed `--cpu 4` login→controllable by +6.6 s; batching into one call
+  eliminated that regression completely and runs `4.7×` faster per parse.)
+- Added `loadSta(store, rid)` backed by a `WeakMap<StaStore, Map<number, Promise<Map<number, string>>>>` cache
+  (evicting rejected promises so transient errors can retry), and switched `ui/data.ts`, `ui/uia/hud.ts`,
+  `game/creation-data.ts`, `ui/parity/mount.ts`, and `play.ts` to share a single parsed `Map` per `(store, rid)`.
+- Kept `parseStaLegacy()` and wired `&stacache=0` (`setStaOptEnabled(false)`) in `play.ts` for same-page A/B testing.
+
+**Measured:**
+
+- **Real-install parity & parse speed** (`STA.client` `30,027` strings / `2.82 MiB`, `STA.hardlineNames` `150`,
+  `STA.neighborhoodNames` `67`): **0 diffs across all `30,244` strings**; `STA.client` parse `99.7 → 21.0 ms`
+  (**`4.7×` faster per parse**, and parsed once instead of twice on boot = **`~9.4×` faster total**).
+- **V8 sampling heap profiler** (`play.html?e2e=perf&preset=high&stand=5`, forced GC after end of route):
+  - Post-GC `usedJSHeapSize`: `217.19 MiB` → **`177.96 MiB`** (**−39.2 MiB / −18.1%**; **−117.6 MiB / −39.8%** since
+    round 21)
+  - Live sampled JS objects: `105.17 MiB` (`3,127` samples) → **`65.12 MiB`** (`1,867` samples, **−38.1%**)
+  - `parseSta` live allocations: `42.27 MiB` → **`0.92 MiB`** (**−97.8%**)
+- **Perf runs, laptop model A/B** (`--cpu 4 --preset high`, `stand=20`, `&stacache=0` uncached char-by-char vs default
+  single-call `TextDecoder` + shared `loadSta`; 5 rotated rounds 45 s apart, quiet wait <40% CPU, machine CPU
+  `96.8% [95.7–98.7]` vs `98.2% [89.1–99.9]` under shared load). Median [min–max]:
+
+| | `&stacache=0` (legacy uncached) | Single-call `TextDecoder` + `loadSta` (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `in slums_barrens_full.metr` JS heap (MiB) | 169.2 [132.6–172.9] | **129.4** [120.7–154.2] (−23.6% / −39.8 MiB) | **5 / 5** |
+| `perf loaded` JS heap (MiB) | 270.5 [231.5–278.7] | **236.0** [165.2–288.8] (−12.7% / −34.5 MiB) | 3 / 5 |
+| `perf stand` JS heap (MiB) | 289.3 [246.9–298.9] | **187.3** [166.3–266.8] (−35.3% / −102.0 MiB) | **4 / 5** |
+| `perf run` end-of-route JS heap (MiB) | 275.2 [232.9–371.5] | **221.7** [191.7–241.9] (−19.4% / −53.5 MiB) | **5 / 5** |
+| `run` hitches / min (>50 ms) | 458.1 [417.4–504.1] | **449.5** [316.0–497.6] (−1.9%) | **4 / 5** |
+| `run` CPU p95 (ms) | 58.7 [41.0–81.1] | **56.7** [44.7–82.4] (−3.4%) | 2 / 5 |
+| End-of-route GPU total (MiB) | 377.02 [376.87–379.90] | 378.36 [376.38–379.84] (unchanged) | — |
+| machine CPU (mean of the runs) | 96.8% [95.7–98.7] | 98.2% [89.1–99.9] | — |
+
+  Frame/load timings were dominated by 96–100% shared machine CPU across the series (fastest `on` load was `7,252 ms`
+  controllable vs `8,359 ms` fastest `off`), while the JS heap drops (`−23.6%` in-world `5/5`, `−35.3%` standing `4/5`,
+  `−19.4%` end-of-route `5/5`, `−39.2 MiB` post-GC) are deterministic.
+
+- **What a player sees:** identical strings across all HUD, tooltips, combat log, creation, hardlines, and subway
+  windows (`0` diffs across `30,244` install strings) with `~40–100 MiB` less JS heap and faster boot parsing. Tests:
+  `tests/sta-cache.test.ts` (parity with `parseStaLegacy` including BOM, embedded NUL, odd lengths, non-zero byteOffset,
+  and high uint32 IDs; per-store deduplication, error retry, and `&stacache=0` bypass).

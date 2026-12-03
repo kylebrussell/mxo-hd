@@ -20,7 +20,7 @@ import { hexAttrUint } from '../../net/attrs';
 import { h } from '../dom';
 import { worldToPage } from '../install/atlas';
 import { parseColormap, cssColor, COLORMAP_PATH, type ColorEntry } from '../install/colormap';
-import { parseSta, STA } from '../install/sta';
+import { loadSta, STA } from '../install/sta';
 import type { HudCore, WindowName } from '../core';
 import type { HudView, HudSkin, PanelOptions } from '../css';
 import { hudPrefs, uiScale, onUiScaleChange, CHAT_STREAMS, type WindowPos } from '../prefs';
@@ -154,10 +154,9 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   }));
   const tLayouts = performance.now() - t0;
   let colors = new Map<string, ColorEntry>();
-  const [colorBytes, staBytes, cache] = await Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), store.read(STA.client), openUiArtCache(store)]);
+  const [colorBytes, strings, cache] = await Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), loadSta(store, STA.client), openUiArtCache(store)]);
   if (colorBytes instanceof Error) errors.push('colormap.xml: ' + colorBytes.message);
   else try { colors = parseColormap(new TextDecoder().decode(colorBytes)); } catch (e) { errors.push('colormap.xml: ' + (e as Error).message); }
-  const strings = parseSta(staBytes);
   const t1 = performance.now();
   const art = new UiArt(store, cache);
   await art.preload([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTextures(l!)));

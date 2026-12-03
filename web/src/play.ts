@@ -78,7 +78,7 @@ import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemoryS
 import * as SN from './net/session';
 import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
-import { parseSta, STA } from './ui/install/sta';
+import { loadSta, setStaOptEnabled, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
 import { ElevatorRide } from './game/elevator-ride';
 import { E2E_HOME, homePlan, untilNavAt } from './game/e2e-home';
@@ -110,6 +110,7 @@ new ResizeObserver((e) => { const r = e[e.length - 1].contentRect; cssSize.w = r
 const hud = $('hud');
 const logEl = $('log');
 const params = new URLSearchParams(location.search);
+if (params.get('stacache') === '0') setStaOptEnabled(false);
 const lines: string[] = [];
 const log = (s: string) => {
   const line = `${new Date().toISOString().slice(11, 23)} ${s}`;
@@ -1511,7 +1512,7 @@ function hardlinesOf(logical: number): Promise<Hardline[]> {
   return p;
 }
 function hardlineNames(): Promise<Map<number, string>> {
-  hlNames ??= store ? store.read(STA.hardlineNames).then(parseSta).catch(() => new Map()) : Promise.resolve(new Map());
+  hlNames ??= store ? loadSta(store, STA.hardlineNames).catch(() => new Map()) : Promise.resolve(new Map());
   return hlNames;
 }
 /** The picker's districts: the server's 6d list when it came, else the .hdl's named hardlines; names from the install. */
