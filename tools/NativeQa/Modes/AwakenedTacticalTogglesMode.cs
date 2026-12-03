@@ -25,8 +25,8 @@ public sealed class AwakenedTacticalTogglesMode : NativeQaMode
         readyMessages: new[]
         {
             "Target the 30,000 HP Melee Dummy 3 m west. Start in Self Defense with no ranged weapon equipped. Enter Close Combat; use a non-Block tactic.",
-            "Enable Energized Attacks (9) from Actions. Check the on record and repeated in-combat FX 0x2800070c. Attempt Precise Blow (15) and verify exactly one stock line appears: You cannot activate Precise Blow while using this tactic. Turn 9 off and verify its FX stops.",
-            "Enable Precise Blow (15) and check the on record and repeated in-combat FX 0x280006ff. Try Energized Attacks before turning it off and verify exactly one stock line appears: You cannot activate Energized Attacks while using this tactic. Turn 15 off and verify no continued FX.",
+            "Enable Energized Attacks (9) from Actions. Check the on record and repeated in-combat FX 0x2800070c. Attempt Precise Blow (15) and verify exactly one line appears: \"You may not use this ability when Energized Attacks is running.\" (81 67 0xc6001a9b, ability 9, [0], then silent 80 ba 0f 00 00 00 6b 0a 00 ...); no \"You cannot activate ... while using this tactic.\" Turn 9 off and verify its FX stops.",
+            "Enable Precise Blow (15) and check the on record and repeated in-combat FX 0x280006ff. Try Energized Attacks before turning it off and verify exactly one line appears: \"You may not use this ability when Precise Blow is running.\" (81 67 0xc6001a9f, ability 9, [0], then silent 80 ba 09 00 00 00 6b 0a 00 ...). Turn 15 off and verify no continued FX.",
             "Record stock gating at rest separately if tested. Keep exact activation, on/off, and FX records. The NPC's random rounds are not a statistical damage benchmark."
         });
 
@@ -64,9 +64,10 @@ public sealed class AwakenedTacticalTogglesMode : NativeQaMode
                 observer.World.ViewSnapshot().Skip(observerAt).Count(otherEffect.Occurs) >= 2,
                 $"Repeated {sample.On} FX on self and observer", TimeSpan.FromSeconds(10));
 
-            string refusal = $"80 ba {EvidenceRetestWire.Le(sample.Blocked)} 00 00 6b 06 00 00 00 00 00 00 00 00 00 00 00";
+            string refusal = $"80 ba {EvidenceRetestWire.Le(sample.Blocked)} 00 00 6b 0a 00 00 00 00 00 00 00 00 00 00 00";
             var denialPattern = BytePattern.Parse(refusal);
-            var localizedPattern = BytePattern.Parse("81 67");
+            uint line = sample.Blocked == 15 ? 0xc6001a9bu : 0xc6001a9fu; // ID_CLIENT_ABILITY_PRECISE_BLOW_FAIL / ENERGIZED_ATTACKS_FAIL
+            var localizedPattern = BytePattern.Parse($"81 67 17 00 ?? ?? {WireFormat.ToHex(BitConverter.GetBytes(line))} 01 09 00 00 00");
             var chatPattern = BytePattern.Parse("2e");
             int rpcStart = actor.World.RpcSnapshot().Count;
             byte[] request = Targeted(StockToggle, sample.Blocked, target);
@@ -84,7 +85,7 @@ public sealed class AwakenedTacticalTogglesMode : NativeQaMode
             int localizedCount = reply.Count(packet => localizedPattern.IsMatch(packet.Bytes));
             int chatCount = reply.Count(packet => chatPattern.IsMatch(packet.Bytes));
             Check.Equal(1, denialCount, "One action refusal");
-            Check.Equal(0, localizedCount, "The stock refusal already displays one tactic line");
+            Check.Equal(1, localizedCount, "One shipped _Test line (general.py) names Energized Attacks");
             Check.Equal(0, chatCount, "No duplicate tactical chat");
             proof.Add(new { sample.On, sample.Blocked, sample.Effect, Request = Convert.ToHexString(request),
                 Denial = denied.Hex, denialCount, localizedCount, chatCount });
