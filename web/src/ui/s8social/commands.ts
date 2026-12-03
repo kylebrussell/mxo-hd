@@ -10,6 +10,7 @@ import * as S from '../../net/social';
 import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
 import { buddyAddRecord } from '../social';
 import { moodChoices, moodLine, resolveMood } from './moods';
+import type { AutoIgnore } from '../parity/autoignore';
 
 export interface CommandHost {
   rpc(b: Uint8Array): void;
@@ -23,6 +24,8 @@ export interface CommandHost {
   /** Targets a nearby character by name; false if none. */
   targetByName(name: string): boolean;
   selfName(): string;
+  /** [parity] /autoignore's setting (../parity/autoignore.ts). */
+  autoIgnore?: AutoIgnore;
   /** [parity] Ignore with client.dll's local refusals (HudSend.ignore); without it the command sends 80 e0 as is. */
   ignore?(name: string): void;
   position(): [number, number, number] | null;
@@ -103,6 +106,8 @@ export const COMMANDS: Command[] = [
     if (!name) { h.sys(h.str(0x0200014a) ?? 'To ignore or un-ignore someone, you must specify a name or have a player targeted.'); return; }
     if (h.ignore) h.ignore(name); else h.rpc(S.ignoreRecord(name, true));
   } },
+  // [parity] /autoignore (0xda000000, client.dll 0x6225a149): its first word toggles a kind of request, or lists them
+  { ids: [0xda000000], words: ['autoignore'], help: '/autoignore [duel|emote|joincrew|joinfaction|joinmission|trade|all|none]', run: (a, h) => { if (!h.autoIgnore) return; for (const l of h.autoIgnore.run(a.trim().split(/\s+/)[0] ?? '', (id) => h.str(id))) h.sys(l); } },
   { ids: [0x2e00002d], words: ['who'], help: 'who is online', run: (a, h) => h.rpc(S.whoRecord(a.trim())) },
   // /afk (client.dll 0x6225a1b6): the client prints its own line (0xc60027c7 / 0xc60027c8) and sends 2a <on>; the server
   // answers with its own notice too ("You are now away." / "You are no longer away."), as it does for the stock client.

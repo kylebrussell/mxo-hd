@@ -74,7 +74,8 @@ export function mountSocial(o: SocialOptions) {
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
   const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }), (id) => data.str(id));
   state.socialHandlesGroupReplies = true;
-  const offs: (() => void)[] = [() => { state.socialHandlesGroupReplies = false; }];
+  state.autoDecline = (kind) => model.autoIgnore.ignores(kind); // [parity] /autoignore joinmission
+  const offs: (() => void)[] = [() => { state.socialHandlesGroupReplies = false; state.autoDecline = undefined; }];
 
   // ---- windows over the client's layouts
   let own: UiaCtx | null = null;
@@ -160,7 +161,7 @@ export function mountSocial(o: SocialOptions) {
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
     target: () => { const t = targetEntity(); return t ? { view: t.view, spawn: t.spawn, name: t.name, kind: t.kind } : null; },
     targetByName: (name) => { const e = [...state.entities.values()].find((x) => x.name.toLowerCase() === name.toLowerCase()); if (e) hud.send.target(e.view); return !!e; },
-    selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name),
+    selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name), autoIgnore: model.autoIgnore,
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
     level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
@@ -195,6 +196,8 @@ export function mountSocial(o: SocialOptions) {
   /** Open challenge dialogs (for tests: their MessageBox windows and what was answered). */
   const duelDialogs: { challenger: number; name: string; text: string; win?: Win; answer?: boolean; at: number }[] = [];
   async function answerDuel(challenger: number) {
+    // [parity] /autoignore duel (client.dll 0x62236959): declined without the challenge box
+    if (model.autoIgnore.ignores('duel')) { rpc(S.duelAnswerRecord(challenger, false)); model.autoDeclined.push({ kind: 'duel', from: challenger, at: performance.now() }); return; }
     const e = entityOfHandle(challenger);
     // The challenger must be in view: there is no name in 51. Without a view the client answers "not in view" (0, 2).
     if (!e) { rpc(S.duelAnswerRecord(challenger, false, 2)); return; }
