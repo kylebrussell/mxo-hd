@@ -7,6 +7,10 @@ public static partial class Scenarios
     {
         p.SendRpc(WireFormat.ToHex(PrisonDeviceWire.Activate(ability,slot)));
     }
+    /// <summary>An 81 67 line naming the device ability (type 08) whose values are [value, 0].</summary>
+    private static bool PrisonLine(RpcRecord r,uint id,ushort ability,int value)=>r.Bytes.Length>=31&&r.Bytes[0]==0x81&&r.Bytes[1]==0x67&&
+        BitConverter.ToUInt32(r.Bytes,6)==id&&BitConverter.ToUInt32(r.Bytes,11)==ability&&
+        BitConverter.ToUInt16(r.Bytes,r.Bytes.Length-10)==2&&BitConverter.ToInt32(r.Bytes,r.Bytes.Length-8)==value&&BitConverter.ToInt32(r.Bytes,r.Bytes.Length-4)==0;
     private static async Task PrisonDenied(HeadlessPlayer p,ushort ability,Action send)
     {
         string pattern=$"80 ba {Le(ability)}";int before=p.Received(pattern).Count;
@@ -87,6 +91,8 @@ public static partial class Scenarios
                 p.SendChat("?health 4900");
                 var changed=await p.WaitForRpcAsync(ModPattern(ability,144));
                 Check.Equal(initial+increment,BitConverter.ToInt32(changed.Bytes,13),"Positive health damage increments source value");
+                await p.WaitUntilAsync(()=>p.World.RpcSnapshot().Any(r=>PrisonLine(r,0xc60013d1,ability,initial+increment)),
+                    "OnDamageAdd* reports the raised toughness (81 67 0xc60013d1 [v,0])",TimeSpan.FromSeconds(5));
                 int count=p.Received(ModPattern(ability,144)).Count;
                 p.SendChat("?health 5000");p.SendRpc("81 48");await p.WaitForRpcAsync("81 49");
                 Check.Equal(count,p.Received(ModPattern(ability,144)).Count,"Healing does not increment");
@@ -125,6 +131,8 @@ public static partial class Scenarios
                 var resourceValues=ViewUpdateValues(p,2,"02 80 80 80 10");
                 Check.Equal(expectedRefund,resourceValues[refundPair+1]-resourceValues[refundPair],"Actual ordered wire resource delta");
                 Check.That(resourceValues[refundPair+1]<2000,"Refund witness is not hidden by the IS cap");
+                await p.WaitUntilAsync(()=>p.World.RpcSnapshot().Any(r=>PrisonLine(r,0xc6002120,ability,expectedRefund)),
+                    "RestoreDoubleIS reports the refund (81 67 0xc6002120 [v,0])",TimeSpan.FromSeconds(5));
                 if(ability==949)Check.That(resourceValues.Zip(resourceValues.Skip(1),(a,b)=>b-a).Any(delta=>delta==8),"Ordinary regeneration remains independently visible");
                 resourceProof.Add(new{Ability=ability,Stage="terminal",ExpectedRefund=expectedRefund,PairIndex=refundPair,Before=resourceValues[refundPair],After=resourceValues[refundPair+1],Updates=resourceValues.ToArray()});
                 Check.Equal(1L,await context.Database.LongAsync($"SELECT count FROM inventory WHERE charId={p.CharId} AND goid={hds.PrisonDevices.Item(ability)}"),"Activation never consumes device");
