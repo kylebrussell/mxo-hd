@@ -95,6 +95,8 @@ export const HUD_LAYOUTS = {
   optionsMenu: { rid: 0x020000a1, file: 'PopupMenu', root: 'Popup_Frame', required: false },
   // Stock ToolBar Close Combat / Free Fire style picker (client.dll 0x6207726a, view 0x4e, CombatPicker.uia 0x7a000034).
   combatPicker: { rid: COMBAT_PICKER_RID, file: 'CombatPicker', root: 'CombatPicker_Background', required: false },
+  // The loading screen (client.dll viewsplash.cpp, view 0x31; ./loading-splash.ts): shown by play.ts while a world loads.
+  splash: { rid: 0x0200007e, file: 'Splash', root: 'Background_Image', required: false },
   // The cursor tooltip every widget, ability and item tooltip is drawn in (client.dll viewcursor.cpp, ./mouse-text.ts).
   mouseText: { rid: MOUSE_TEXT_RID, file: 'MouseText', root: 'MT_Frame', required: false },
 } as const;
