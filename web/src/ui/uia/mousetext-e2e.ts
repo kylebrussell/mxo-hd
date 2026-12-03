@@ -15,7 +15,7 @@
  */
 import type { Hud } from '../index';
 import { abilities } from '../../combat/e2e-abilities';
-import { TOOLTIP_DELAY_MS, mouseTextPosition } from './mouse-text';
+import { TOOLTIP_DELAY_MS, mouseTextPosition, mouseTextOf } from './mouse-text';
 import { uiScale } from '../prefs';
 
 export interface MouseTextE2eOptions { hud: Hud; log(s: string): void }
@@ -111,7 +111,9 @@ export async function mouseTextE2e(o: MouseTextE2eOptions) {
     const idx = sorted().findIndex(([, a]) => a.id === AWAKENED);
     const slot = (idx % 10) + 1;
     for (let g = 0; g < 10 && paneNum() !== Math.floor(idx / 10) + 1; g++) { q('[data-name="Button_ToolBar_Next"]')?.click(); steppedPane = true; await sleep(80); }
-    const btn = await until(() => { const b = q(`[data-name="Button_Item${slot}"]`); return b?.dataset.mt === '1' ? b : null; }, 'Awakened slot record', 8000);
+    // the slot's record once the ability's name and icon have loaded (the slot shows a placeholder before)
+    const named = await hud.data.ability(AWAKENED);
+    const btn = await until(() => { const b = q(`[data-name="Button_Item${slot}"]`); const r = b && mouseTextOf(b); return r && r.title === named.name && r.icon ? b : null; }, 'Awakened slot record', 8000);
     // re-arm the grace (the ability load may have taken longer than 0.66 s): back on the Options tab first
     // (loading an ability can rebuild the HUD: query the elements again)
     const optEl2 = opt()!;
@@ -121,7 +123,6 @@ export async function mouseTextE2e(o: MouseTextE2eOptions) {
     hoverEl(btn);
     await until(() => visible() && textOf('MT_Title') !== 'Options Panel', 'ability tooltip', 2000, 10);
     const graceMs = Math.round(performance.now() - t1);
-    const named = await hud.data.ability(AWAKENED);
     const ab2 = { title: textOf('MT_Title'), description: textOf('MT_Description'), statistics: textOf('MT_Statistics'), imageShown: shown('MT_Image'),
       imageIcon: !!node('MT_Image')?.querySelector<HTMLElement>('.uia-mt-icon')?.style.backgroundImage, titleX: px(node('MT_Title')!.style.left), graceMs, nativeHeld: !btn.hasAttribute('title') };
     out.ability = { ...ab2, want: named.name, pass: ab2.title === named.name && /^Level \d+\/\d+$/.test(ab2.description) && ab2.imageShown && ab2.imageIcon && ab2.titleX === 74 && graceMs < 300 && ab2.nativeHeld };

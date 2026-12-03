@@ -18,6 +18,8 @@ import { promptText } from './dialogs';
 import { tradeOtherAccept } from '../uia/list-colors';
 import { COMPILE_RESULTS, NOT_ENOUGH_INFO, compileSeconds, fillName, storedCompileRecord, type ArchiveCode } from '../../net/compile';
 import { currentItems } from '../items';
+import { itemMouseText } from '../items/item-mousetext';
+import { setMouseText } from '../uia/mouse-text';
 import { buildDetailsOnlyMenu, ITEM_MENU_FALLBACK, ITEM_MENU_STR, setVendorMenuBridge } from '../items/item-menu';
 
 export interface EconCtx {
@@ -80,6 +82,7 @@ export class VendorWindow {
     const v = model.vendor;
     w.view.text('Vendor_Label_Name', `${hud.data.str(w.view.node('Vendor_Label_Name')!.w.textId) ?? 'Merchant Inventory'}   ${fmtInfo(hud.state.info)} info`);
     const list = listIn(w, 'Vendor_List', 'Vendor_Slider');
+    const tipDeps = { str: (id: number) => hud.data.str(id), abilityName: (id: number) => currentItems?.cx.core.named('ability', id).name ?? `ability ${id}` };
     const rows: HTMLElement[] = [];
     const head = (t: string) => { const e = document.createElement('div'); e.className = 's8-head'; writeText(hud, e, t, colorOf(hud, 'Status_Headers', '#9cf')); return e; };
     rows.push(head(v ? `Merchant (${v.items.length})` : 'Merchant: talk to a vendor'));
@@ -93,6 +96,8 @@ export class VendorWindow {
         onclick: () => { this.sel = { kind: 'stock', id: goid }; this.render(); }, ondblclick: () => this.buy(goid),
       });
       rEl.dataset.vendorStockGoid = String(goid);
+      // MouseText.uia: the stock item record (viewvendor.cpp 0x6210c035 -> FormatTooltip 0x621eea70)
+      setMouseText(rEl, itemMouseText({ name: n.name, icon: n.icon, fields: currentItems?.cx.itemFieldsNow(goid), count: 1, deps: tipDeps }));
       rEl.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -121,6 +126,7 @@ export class VendorWindow {
         onclick: () => { this.sel = { kind: 'bag', id: it.slot }; this.render(); }, ondblclick: () => this.sell(it.slot),
       });
       bEl.dataset.vendorBagSlot = String(it.slot);
+      setMouseText(bEl, itemMouseText({ name: n.name, icon: n.icon, fields: currentItems?.cx.itemFieldsNow(it.goid), count: it.count, purityByte: it.purity, deps: tipDeps }));
       bEl.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -22,6 +22,9 @@ import { canSplit } from './split';
 import { bagOccupancy, bagTabFallback, bagTabStyle, inventoryInfoText, inventoryShortName } from './inventory-view';
 import type { InfoPanelWindow } from './info-panel';
 import { buildInventoryMenuItems, getVendorMenuBridge } from './item-menu';
+import { itemMouseText } from './item-mousetext';
+import { setMouseText } from '../uia/mouse-text';
+import { abilityMouseText } from '../uia/toolbar-tooltips';
 
 /** Paper doll widgets → worn slots. */
 export const DOLL: Record<string, EquipName> = {
@@ -144,6 +147,11 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext, infoPanel?
     const it = state.inventory.get(s);
     return it ? (it.ability ? named('ability', it.ability.id) : named('item', it.goid)) : undefined;
   };
+  const tipDeps = { str: (id: number) => host.str(id), abilityName: (id: number) => named('ability', id).name };
+  function slotMouseText(it: NonNullable<ReturnType<typeof state.inventory.get>>, n: { name: string; icon?: string }) {
+    if (it.ability) return abilityMouseText({ name: n.name, level: it.ability.level, fields: cx.fieldsNow(it.ability.id), str: tipDeps.str, icon: n.icon });
+    return itemMouseText({ name: n.name, icon: n.icon, fields: cx.itemFieldsNow(it.goid), count: it.count, purityByte: it.purity, deps: tipDeps });
+  }
   function paint(el: HTMLElement, s: number) {
     const it = state.inventory.get(s);
     const n = itemName(s);
@@ -151,6 +159,8 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext, infoPanel?
     el.classList.toggle('split-src', split.carry?.source === s);
     el.classList.toggle('uia-filled', !!it);
     el.title = n ? `${n.name}${it!.count > 1 ? ' ×' + it!.count : ''}${n.description ? '\n' + n.description : ''}\n${isWorn(s) ? 'double-click: take off' : PILLS[it!.goid] ? 'double-click: use' : 'double-click: equip'}` : isWorn(s) ? `${Object.entries(EQUIP).find(([, v]) => v === s)?.[0]} (empty)` : '';
+    // MouseText.uia: the slot's stock tooltip record (viewinventory.cpp 0x620bee00 -> FormatTooltip 0x621eea70)
+    setMouseText(el, it && n ? slotMouseText(it, n) : undefined);
     el.style.backgroundImage = n?.icon ? `url("${n.icon}")` : '';
     el.style.backgroundSize = '100% 100%';
     const key = `${it?.goid ?? 0}:${it?.count ?? 0}:${n?.icon ? 1 : 0}`;

@@ -9,6 +9,8 @@
  * leaves its mission containers' 81 19 to it when it is present.
  */
 import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
+import { itemMouseText } from './item-mousetext';
+import { setMouseText } from '../uia/mouse-text';
 import type { ItemsContext } from './context';
 import type { InfoPanelWindow } from './info-panel';
 import type { PopupMenuEntry } from './split-window';
@@ -51,6 +53,9 @@ export function buildLoot(
         ic, host.txt(n.name, host.color(it.mission ? 'Text_Chat_System_Important' : 'Text_Normal')), take);
       r.dataset.goid = String(it.goid);
       if (it.mission) r.dataset.mission = '1';
+      // MouseText.uia: the stock item record (viewcontainer.cpp 0x620852e1 -> FormatTooltip 0x621eea70)
+      setMouseText(r, itemMouseText({ name: n.name, icon: n.icon, fields: cx.itemFieldsNow(it.goid), count: 1,
+        deps: { str: (id) => host.str(id), abilityName: (id) => core.named('ability', id).name } }));
       r.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -46,6 +46,8 @@ export const ITEM_FIELDS = [
   'InvItem/Complexity', 'Complexity',
   'InvItem/VendorPrice', 'VendorPrice',
   'Info/StoryLayoutType', 'StoryLayoutType',
+  // client.dll IsStackable (0x625d9f90): IsAConsumable (0x625d9d10), a CodeFragment component (0x625d93e0) or IsStackable
+  'InvItem/IsStackable', 'CodeObj/IsStackable', 'IsStackable', 'InvItem/IsAConsumable', 'IsAConsumable', 'CodeFragment/FragmentType',
 ] as const;
 
 export const ALL_GOB_FIELDS = [...ABILITY_FIELDS, ...ITEM_FIELDS] as const;

@@ -30,6 +30,7 @@
 import { layoutText, parseRich, type UiFonts } from './font';
 import { UIA_FONT } from '../../formats/uia';
 import type { UiaView } from './render';
+import { spriteStyle } from './art';
 
 export const MOUSE_TEXT_RID = 0x02000099;
 /** cvar ToolTipDelay (client.dll 0x627bee37: 0x3f28f5c3 = 0.66 s). */
@@ -51,7 +52,18 @@ export interface MouseTextInfo {
   icon?: string;
   /** +0x46: stack size; MT_Quantity shows above 1. */
   quantity?: number;
+  /** +0x48: stability 0..7 (MT_Stability) for a non-stackable item; undefined (-1) otherwise. */
+  stability?: number;
+  /** +0x49: purity 0..3 (lit MT_Purity0..2 pips). */
+  purity?: number;
 }
+
+/** MT_Stability's source rect per stability (client.dll 0x6209f6c4, jump table 0x6209f8d0); 11x12 each. */
+export const MT_STABILITY_SRC: readonly { x: number; y: number }[] = [
+  { x: 14, y: 43 }, { x: 1, y: 15 }, { x: 1, y: 1 }, { x: 1, y: 43 }, { x: 1, y: 29 }, { x: 14, y: 15 }, { x: 14, y: 1 }, { x: 14, y: 29 },
+];
+/** MT_Purity0..2's source rect (0x6209f768..0x6209f7a7): 4x4 at y 58, x 7 when lit (pip index < purity), else x 1. */
+export const mtPuritySrc = (pip: number, purity: number) => ({ x: pip < purity ? 7 : 1, y: 0x3a, w: 4, h: 4 });
 
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Size { w: number; h: number }
@@ -65,6 +77,8 @@ export interface MouseTextPlan {
   frame: Size;
   image: boolean;
   quantity: boolean;
+  /** MT_Stability and the purity pips show (no quantity, stability >= 0). */
+  stability: boolean;
   title: Rect;
   description: Rect;
   statistics: Rect;
@@ -87,11 +101,12 @@ export function mouseTextLayout(info: MouseTextInfo, base: MouseTextBase, measur
   const S = info.statistics ? measure(info.statistics, fonts.statistics, mode1 ? 0xa7 : 0x100) : { w: 0, h: 0 };
   const statistics = { x: tx, y: description.y + D.h, w: S.w, h: S.h };
   const quantity = (info.quantity ?? 0) > 1;
-  // MT_Quantity's width (+4) counts when it shows, and always in mode 1 (0x6209f7f5)
-  const extra = quantity || mode1 ? base.quantity.w + 4 : 0;
+  const stability = !quantity && info.stability != null && info.stability >= 0;
+  // MT_Quantity's width (+4) counts when it shows, with the stability pips, and in mode 1 (0x6209f7f5..0x6209f825)
+  const extra = quantity || stability || mode1 ? base.quantity.w + 4 : 0;
   const h = Math.max(imgH, T.h + D.h + S.h) + 12;
   const w = Math.max(8, imgW + Math.max(T.w + extra, D.w, S.w) + 20);
-  return { frame: { w, h }, image, quantity, title, description, statistics };
+  return { frame: { w, h }, image, quantity, stability, title, description, statistics };
 }
 
 /** client.dll 0x62099640: the window's top-left for the mouse at (mx, my), in screen design px. */
@@ -348,7 +363,29 @@ export class MouseTextController {
     v.text('MT_Image', q);
     v.text('MT_Quantity', q);
     v.show('MT_Quantity', plan.quantity);
+    // stability icon and purity pips (0x6209f6b9..0x6209f7f1), at the frame's right edge by their SnapTo
+    const st = Math.max(0, Math.min(7, info.stability ?? 0));
+    this.sprite('MT_Stability', plan.stability ? { ...MT_STABILITY_SRC[st], w: 11, h: 12 } : undefined);
+    for (let i = 0; i < 3; i++) this.sprite('MT_Purity' + i, plan.stability ? mtPuritySrc(i, info.purity ?? 0) : undefined);
     v.el.dataset.mtMode = String(info.mode ?? 0);
+    v.el.dataset.mtStability = plan.stability ? String(st) : '';
+    v.el.dataset.mtPurity = plan.stability ? String(info.purity ?? 0) : '';
+  }
+
+  /** A widget drawn from a source rect of its own texture (vtbl+0x38 state 1 -> vtbl+0xd4), or hidden. */
+  private sprite(name: string, src: Rect | undefined) {
+    const v = this.o.view, n = v.node(name);
+    if (!n) return;
+    v.show(name, !!src);
+    if (!src) return;
+    const im = n.w.images.find((i) => i.rid);
+    const tex = im ? this.o.view.ctx.art.get(im.rid) : undefined;
+    let sp = n.el.querySelector<HTMLElement>(':scope > .uia-mt-sprite');
+    if (!sp) { sp = document.createElement('div'); sp.className = 'uia-mt-sprite'; n.el.append(sp); }
+    if (!tex) return;
+    const st = spriteStyle(tex, src, n.w.w, n.w.h);
+    Object.assign(sp.style, { backgroundImage: `url("${tex.url}")`, backgroundSize: st.size, backgroundPosition: st.position });
+    sp.dataset.src = `${src.x},${src.y},${src.w},${src.h}`;
   }
 
   /** The icon replaces MT_Image's own art (vtbl+0xd4 state 1, 0x6209f336): a layer over its pieces, under its text. */
@@ -391,4 +428,7 @@ export const MOUSE_TEXT_CSS = `
 .uia-view.uia-mousetext { z-index: 100000; pointer-events: none; }
 .uia-view.uia-mousetext * { pointer-events: none !important; }
 .uia-mt-icon { position: absolute; inset: 0; background-size: 100% 100%; background-repeat: no-repeat; }
+.uia-mt-sprite { position: absolute; inset: 0; background-repeat: no-repeat; }
+.uia-w:has(> .uia-mt-sprite) { background-image: none !important; }
+.uia-w:has(> .uia-mt-sprite) > .uia-piece { display: none; }
 `;
