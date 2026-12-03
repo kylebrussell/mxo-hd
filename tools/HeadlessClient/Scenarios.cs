@@ -652,6 +652,7 @@ public static partial class Scenarios
         new Scenario("full-bag-mission-computer", FullBagMissionComputer, StillNpcs),
         new Scenario("full-bag-mission-loot", FullBagMissionLoot, StillNpcs),
         new Scenario("neighbourhood-contact-missions", NeighbourhoodContactMissions),
+        new Scenario("neighbourhood-story-newsie", NeighbourhoodStoryNewsie, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",["MXO_MISSION_SITE_QA_SEED"]=NeighbourhoodStoryFixture.LayoutSeed.ToString()}),
         new Scenario("neighbourhood-retrieval-persistence", NeighbourhoodRetrievalPersistence, NeighbourhoodMissionFixture.Environment),
         new Scenario("mission-computer-anchors", MissionComputerAnchorsPersistence, NeighbourhoodMissionFixture.AnchorsEnvironment),
         new Scenario("mission-computer-1407", MissionComputer1407Persistence, MissionComputer1407Fixture.Environment),
