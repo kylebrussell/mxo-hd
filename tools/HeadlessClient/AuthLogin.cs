@@ -33,12 +33,23 @@ public static class AuthLogin
     private const byte AuthChallengeResponse = 0x0a;
     private const byte AuthReply = 0x0b;
 
-    public static async Task<AuthTicket> LoginAsync(string host, int port, string username, string password, CancellationToken cancel)
+    public static Task<AuthTicket> LoginAsync(string host, int port, string username, string password, CancellationToken cancel) =>
+        LoginAsync(host, port, username, password, null, cancel);
+
+    /// <param name="forwardedFor">
+    /// mxo-web's proxy: the browser's address, sent first (hds ForwardedClientAddress, F0) so the server's per-address
+    /// lockout counts this login against the player rather than the proxy. Null sends nothing.
+    /// </param>
+    public static async Task<AuthTicket> LoginAsync(string host, int port, string username, string password,
+        System.Net.IPAddress? forwardedFor, CancellationToken cancel)
     {
         using TcpClient tcp = new();
         await tcp.ConnectAsync(host, port, cancel);
         NetworkStream stream = tcp.GetStream();
         FramedReader reader = new(stream);
+
+        if (forwardedFor != null)
+            await stream.WriteAsync(FramedReader.Frame(hds.auth.ForwardedClientAddress.BuildBody(forwardedFor)), cancel);
 
         // Public key: the launcher asks once, then caches it
         await stream.WriteAsync(FramedReader.Frame(new byte[] { GetPublicKeyRequest, 0, 0 }), cancel);

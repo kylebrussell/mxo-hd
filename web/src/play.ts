@@ -14,6 +14,7 @@
 import { AssetStore } from './assets';
 import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient, selectRetryable } from './net/client';
+import { proxyHttpBase, resolveProxyUrl } from './net/proxy-url';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
 import { attrUint } from './net/attrs';
@@ -279,9 +280,12 @@ const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] 
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
 
-$<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
+// The game socket (src/net/proxy-url.ts, docs/HOSTING.md): a hosted page always uses its own origin over wss and ignores
+// ?proxy= and the box; a page on this machine keeps both. proxyUrl() is what every connection uses.
+$<HTMLInputElement>('url').value = resolveProxyUrl(location, params);
+const proxyUrl = () => resolveProxyUrl(location, params, $<HTMLInputElement>('url').value);
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
-const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').replace(/\/ws$/, '');
+const devBase = () => proxyHttpBase(proxyUrl());
 // docs/HOSTING.md "Front door": the login card (no prefilled credentials, account forms); nothing changes without it
 const door = mountPlayDoor({ mode, config: webConfig });
 
@@ -467,7 +471,7 @@ async function login() {
   client?.close();
   world.clear(); watch.clear();
   perfMark('login');
-  const url = $<HTMLInputElement>('url').value;
+  const url = proxyUrl();
   client = await ProxyClient.connect(url);
   perfMark('connected');
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // the HUD mounts with the character (enterWorld)
@@ -593,7 +597,7 @@ async function showSelect() {
   const box = $('chars');
   box.innerHTML = '';
   perfMark('selectScreen');
-  const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user, devRsi });
+  const entries = await selectEntries(net.characters, { proxy: proxyUrl(), devBase: client?.hello?.dev ? devBase() : undefined, user: net.user, devRsi });
   devRsi = undefined; // a later select (after a jack-out) asks again
   perfMark('selectLooks');
   // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
@@ -751,7 +755,7 @@ async function loadInto(w: LoadWorld) {
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
   const rsi = self.attrs.RSIDescription ? unhex(self.attrs.RSIDescription) : null;
   avatars?.set(SELF_MARKER, { kind: 'self', rsi, name: net.handle });
-  if (rsi) rememberLook($<HTMLInputElement>('url').value, net.charId, rsi);
+  if (rsi) rememberLook(proxyUrl(), net.charId, rsi);
 
   const here = sectorAt(spawn) ?? net.sectors[0];
   const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
@@ -1109,7 +1113,7 @@ function startSocial() {
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
   props: () => (window as any).mxoPlay.props, snap: (n) => snap(n),
-  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
+  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent(proxyUrl())}`,
 });
 
 /** What the checks in src/e2e/play/ read from this page (src/e2e/registry.ts); the same closures the inline dispatch used. */
@@ -1963,7 +1967,7 @@ async function createE2e() {
   const text = await askSector();
   const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1);
   const rsi = self?.attrs.RSIDescription ?? null;
-  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: $<HTMLInputElement>('url').value, devBase: devBase(), user: net.user });
+  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: proxyUrl(), devBase: devBase(), user: net.user });
   const packed = rows[0].rsi ? Array.from(rows[0].rsi, (b) => b.toString(16).padStart(2, '0')).join('') : null;
   await sleep(1500);
   const av = (await avatarCheck()) as { self?: { ok: boolean } };
@@ -2190,7 +2194,7 @@ async function e2e() {
       // Keep the observer stream: close only our own sessions, the socket stays for the observer's records.
       client!.close();
       // A fresh socket carries the observer's stream again (the old one is closed): reconnect at once, select later.
-      const watcher = await ProxyClient.connect($<HTMLInputElement>('url').value);
+      const watcher = await ProxyClient.connect(proxyUrl());
       watcher.on((e) => {
         if (e.t === 'view' && e.src === 'observer') { const v = watcher.views[watcher.views.length - 1]; watch.ingest(v.bytes, v.at); }
         if (e.t === 'creation' && e.src === 'observer') watch.hints.push(hintFrom(e));

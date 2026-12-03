@@ -64,6 +64,36 @@ public sealed class WorldSession : IDisposable
     private readonly List<string> problems = new();
     private int rawPackets;
     private long version;
+    private int viewCount;
+
+    /// <summary>
+    /// Streaming mode (<see cref="Streaming"/>): what arrives goes to this channel instead of the logs above, which stay
+    /// empty, so a long session's memory stays flat. Null in the default (history) mode every headless scenario uses.
+    /// </summary>
+    private readonly System.Threading.Channels.Channel<WorldEvent>? stream;
+    private bool streamOverflowed;
+    /// <summary>Problems kept in streaming mode (newest), for summaries; every one is also streamed.</summary>
+    private const int StreamedProblemsKept = 64;
+
+    /// <summary>
+    /// A session that keeps no history: every RPC, view list, creation and problem is written to <see cref="Events"/>
+    /// in arrival order (per datagram: its RPCs, then the creations its view list carries, then the view list), for a
+    /// consumer that forwards as it goes (mxo-web's proxy). The snapshots stay empty. With a capacity &gt; 0 the
+    /// channel is bounded: when the consumer falls that far behind, the stream completes with
+    /// <see cref="WorldStreamOverflowException"/> instead of blocking the receive thread (acks and keepalives keep
+    /// going) or growing without bound. 0 = unbounded (the backlog is still only what the consumer hasn't read).
+    /// </summary>
+    public static WorldSession Streaming(string host, int port, int capacity) => new(host, port, null, capacity);
+
+    /// <summary>The event stream of a <see cref="Streaming"/> session.</summary>
+    public System.Threading.Channels.ChannelReader<WorldEvent> Events =>
+        (stream ?? throw new InvalidOperationException("Not a streaming session")).Reader;
+
+    /// <summary>True once a bounded stream overflowed (the consumer was too slow).</summary>
+    public bool StreamOverflowed
+    {
+        get { lock (logLock) { return streamOverflowed; } }
+    }
 
     /// <summary>A world session under this login's session key (MarginSession.SessionKey).</summary>
     public WorldSession(string host, int port, byte[]? sessionKey) : this(host, port)
@@ -83,8 +113,20 @@ public sealed class WorldSession : IDisposable
     }
 
     /// <param name="keepAlive">How often a bare ack goes out on its own; 5 seconds unless a test asks otherwise.</param>
-    public WorldSession(string host, int port, TimeSpan? keepAlive = null)
+    public WorldSession(string host, int port, TimeSpan? keepAlive = null) : this(host, port, keepAlive, null)
     {
+    }
+
+    private WorldSession(string host, int port, TimeSpan? keepAlive, int? streamCapacity)
+    {
+        if (streamCapacity is int capacity)
+        {
+            stream = capacity > 0
+                ? System.Threading.Channels.Channel.CreateBounded<WorldEvent>(new System.Threading.Channels.BoundedChannelOptions(capacity)
+                    { SingleReader = true, SingleWriter = false, FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait })
+                : System.Threading.Channels.Channel.CreateUnbounded<WorldEvent>(new System.Threading.Channels.UnboundedChannelOptions
+                    { SingleReader = true, SingleWriter = false });
+        }
         keepAliveInterval = keepAlive ?? TimeSpan.FromSeconds(5);
         server = new IPEndPoint(IPAddress.Parse(host), port);
         udp = new UdpClient(new IPEndPoint(IPAddress.Parse(host), 0));
@@ -111,6 +153,27 @@ public sealed class WorldSession : IDisposable
     public List<RpcRecord> RpcSnapshot()
     {
         lock (logLock) { return rpcLog.ToList(); }
+    }
+
+    /// <summary>The RPCs from index <paramref name="start"/> on: a poller's new ones, without copying the whole log.</summary>
+    public List<RpcRecord> RpcsFrom(int start)
+    {
+        lock (logLock) { return start >= rpcLog.Count ? new List<RpcRecord>() : rpcLog.GetRange(start, rpcLog.Count - start); }
+    }
+
+    public List<byte[]> ViewsFrom(int start)
+    {
+        lock (logLock) { return start >= viewLog.Count ? new List<byte[]>() : viewLog.GetRange(start, viewLog.Count - start); }
+    }
+
+    public List<ViewCreation> CreationsFrom(int start)
+    {
+        lock (logLock) { return start >= creations.Count ? new List<ViewCreation>() : creations.GetRange(start, creations.Count - start); }
+    }
+
+    public List<string> ProblemsFrom(int start)
+    {
+        lock (logLock) { return start >= problems.Count ? new List<string>() : problems.GetRange(start, problems.Count - start); }
     }
 
     public List<byte[]> ViewSnapshot()
@@ -321,11 +384,16 @@ public sealed class WorldSession : IDisposable
         lock (logLock)
         {
             var parsedCreations = payload.ViewSection == null ? new List<ViewCreation>() : WireFormat.FindCreations(payload.ViewSection);
-            ownViewLife.Observe(payload.ResetRequested, payload.ViewSection, viewLog.Count, parsedCreations);
+            // The own-view life log keeps its life's view sections for the harness: not in streaming mode.
+            if (stream == null) ownViewLife.Observe(payload.ResetRequested, payload.ViewSection, viewCount, parsedCreations);
             if (payload.ViewSection != null)
             {
-                viewLog.Add(payload.ViewSection);
-                creations.AddRange(parsedCreations);
+                viewCount++;
+                if (stream == null)
+                {
+                    viewLog.Add(payload.ViewSection);
+                    creations.AddRange(parsedCreations);
+                }
             }
             // Match stock client.dll CLTMessageBargeGuar::RCCInfoGuar::HandleInput (0x623C73B0..0x623C7798):
             // each 0x04 block is checked by its starting counter only; if blockStart < expected (mod 65536), the
@@ -342,7 +410,7 @@ public sealed class WorldSession : IDisposable
                         int tailDiff = (blockEnd - expectedServerRpc.Value) & 0xffff;
                         if (tailDiff > 0 && tailDiff < 0x8000)
                         {
-                            problems.Add(
+                            AddProblemLocked(
                                 $"Overlapping RPC block {blockStart}..{(ushort)(blockEnd - 1)} starts before expected " +
                                 $"{expectedServerRpc.Value}; stock client.dll CLTMessageBargeGuar skips the whole block " +
                                 $"and drops {expectedServerRpc.Value}..{(ushort)(blockEnd - 1)}");
@@ -352,16 +420,23 @@ public sealed class WorldSession : IDisposable
                     }
                     if (blockStart != expectedServerRpc.Value)
                     {
-                        problems.Add($"Server RPC counter jumped: expected {expectedServerRpc.Value}, got {blockStart}");
+                        AddProblemLocked($"Server RPC counter jumped: expected {expectedServerRpc.Value}, got {blockStart}");
                     }
                 }
                 for (int i = 0; i < blockCount; i++)
                 {
                     RpcRecord rpc = payload.Rpcs[rpcOffset + i];
-                    rpcLog.Add(rpc with { DatagramSequence = serverSeq, DatagramSimTime = payload.SimTime, DatagramViewSection = payload.ViewSection });
+                    RpcRecord stamped = rpc with { DatagramSequence = serverSeq, DatagramSimTime = payload.SimTime, DatagramViewSection = payload.ViewSection };
+                    if (stream == null) rpcLog.Add(stamped);
+                    else Publish(new WorldRpcEvent(stamped));
                 }
                 rpcOffset += blockCount;
                 expectedServerRpc = (ushort)(blockStart + blockCount);
+            }
+            if (stream != null && payload.ViewSection != null)
+            {
+                foreach (ViewCreation creation in parsedCreations) Publish(new WorldCreationEvent(creation));
+                Publish(new WorldViewEvent(payload.ViewSection));
             }
         }
 
@@ -423,8 +498,25 @@ public sealed class WorldSession : IDisposable
     {
         lock (logLock)
         {
-            problems.Add(problem);
+            AddProblemLocked(problem);
         }
+    }
+
+    private void AddProblemLocked(string problem)
+    {
+        problems.Add(problem);
+        if (stream == null) return;
+        if (problems.Count > StreamedProblemsKept) problems.RemoveRange(0, problems.Count - StreamedProblemsKept);
+        Publish(new WorldProblemEvent(problem));
+    }
+
+    /// <summary>Under logLock. A full bounded stream ends it (the consumer sheds the session) rather than blocking.</summary>
+    private void Publish(WorldEvent e)
+    {
+        if (streamOverflowed) return;
+        if (stream!.Writer.TryWrite(e)) return;
+        streamOverflowed = true;
+        stream.Writer.TryComplete(new WorldStreamOverflowException());
     }
 
     public void Dispose()
@@ -435,6 +527,7 @@ public sealed class WorldSession : IDisposable
         }
         disposed = true;
         lock (logLock) { ownViewLife.EndLife(); }
+        stream?.Writer.TryComplete();
         stop.Cancel();
         udp.Dispose();
         foreach (Thread loop in new[] { receiveLoop, keepAliveLoop })
@@ -444,4 +537,21 @@ public sealed class WorldSession : IDisposable
         // A loop still inside Handle after the join timeout may yet read the token: leave it to the finalizer then.
         if (!receiveLoop.IsAlive && !keepAliveLoop.IsAlive) stop.Dispose();
     }
+}
+
+/// <summary>What a <see cref="WorldSession.Streaming"/> session hands its consumer, in arrival order.</summary>
+public abstract record WorldEvent;
+
+public sealed record WorldRpcEvent(RpcRecord Rpc) : WorldEvent;
+
+public sealed record WorldCreationEvent(ViewCreation Creation) : WorldEvent;
+
+public sealed record WorldViewEvent(byte[] ViewSection) : WorldEvent;
+
+public sealed record WorldProblemEvent(string Text) : WorldEvent;
+
+/// <summary>A bounded world stream filled up: its consumer fell too far behind.</summary>
+public sealed class WorldStreamOverflowException : Exception
+{
+    public WorldStreamOverflowException() : base("world stream overflowed: the consumer is too slow") { }
 }

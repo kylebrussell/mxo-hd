@@ -22,6 +22,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- web/proxy's option, origin, address and admission rules (docs/HOSTING.md) are plain C# with no ASP.NET or vendored
+         types: compiled in here so CI tests them (the proxy itself builds against a vendored HeadlessClient). -->
+    <Compile Include="..\..\web\proxy\Hardening\*.cs" LinkBase="WebProxyHardening" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\hds\Hardline Dreams MxO server.csproj" />
     <ProjectReference Include="..\..\tools\PacketResearch\PacketResearch.csproj" />
     <ProjectReference Include="..\..\tools\HeadlessClient\HeadlessClient.csproj" />

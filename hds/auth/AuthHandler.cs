@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using HDS.Network;
 using System.Net;
@@ -65,7 +66,12 @@ namespace hds.auth
                     break;
 
                 case (byte) AuthOpcode.AS_AuthRequest:
+                    authRequested = true;
                     ProcessHandleAuth_Request(reader, receivedBytes);
+                    break;
+
+                case ForwardedClientAddress.Opcode:
+                    ProcessForwardedClientAddress(reader.ReturnFullData());
                     break;
 
                 case (byte) AuthOpcode.AS_AuthChallengeResponse:
@@ -309,7 +315,7 @@ namespace hds.auth
                 Output.OptWriteLine("-> Password decrypted, size:" + passSize);
 
                 // The password is only ever held here, as the launcher's bytes, for the one verification call.
-                login = Login.Authenticate(username, passwordB, RemoteAddress(), DevAcceptAnyPassword);
+                login = Login.Authenticate(username, passwordB, ThrottleAddress, DevAcceptAnyPassword);
             }
             finally
             {
@@ -443,8 +449,33 @@ namespace hds.auth
             authClientSession.SendAsync(AuthErrorReply.Framed(errorCode));
         }
 
+        /// <summary>Set by a trusted proxy's F0 frame (ForwardedClientAddress): the player's address, for the lockout.</summary>
+        private IPAddress forwardedAddress;
+        private bool authRequested;
+
+        /// <summary>Peers besides loopback allowed to send F0; tests replace it.</summary>
+        internal IReadOnlyCollection<IPAddress> TrustedProxies { get; set; } = ForwardedClientAddress.TrustedFromEnvironment;
+
+        /// <summary>The address the login throttle counts against: the forwarded player's, else the TCP peer's.</summary>
+        internal IPAddress ThrottleAddress => forwardedAddress ?? RemoteAddress();
+
+        internal void ProcessForwardedClientAddress(byte[] frame)
+        {
+            if (authRequested || forwardedAddress != null)
+                throw new AuthException("Forwarded address must come once, before the auth request");
+            if (!ForwardedClientAddress.IsTrustedPeer(PeerAddress(), TrustedProxies))
+                throw new AuthException("Forwarded address from an untrusted peer");
+            forwardedAddress = ForwardedClientAddress.Parse(frame);
+        }
+
+        /// <summary>The TCP peer, for the trust check (tests set it without a socket).</summary>
+        internal IPAddress PeerOverride { get; set; }
+
+        private IPAddress PeerAddress() => PeerOverride ?? RemoteAddress();
+
         private IPAddress RemoteAddress()
         {
+            if (PeerOverride != null) return PeerOverride;
             try
             {
                 return (authClientSession?.Socket?.RemoteEndPoint as IPEndPoint)?.Address;

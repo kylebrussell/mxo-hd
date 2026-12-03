@@ -21,7 +21,17 @@ public static class Program
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static Task<int> Run(string[] args, string vendor) => ProxyHost.RunAsync(ProxyOptions.Parse(args, vendor));
+    private static Task<int> Run(string[] args, string vendor)
+    {
+        ProxyOptions options;
+        try { options = ProxyOptions.Parse(args, vendor); }
+        catch (Exception e) when (e is ArgumentException or FormatException)
+        {
+            Console.Error.WriteLine("mxo proxy: " + e.Message + " (docs/HOSTING.md)");
+            return Task.FromResult(2);
+        }
+        return ProxyHost.RunAsync(options);
+    }
 }
 
 public static class Vendor
@@ -38,35 +48,5 @@ public static class Vendor
         }
         throw new FileNotFoundException("No .local/headless/HeadlessClient.dll above " + AppContext.BaseDirectory +
                                         ". Run `npm run proxy:vendor` first (copies mxo-hd's HeadlessClient build output).");
-    }
-}
-
-public sealed record ProxyOptions(int Port, bool Dev, bool Observer, string RepositoryRoot, string ServerDll,
-    string? ServerSpec, bool AllowDefaultPorts, bool DropLeftovers)
-{
-    public static ProxyOptions Parse(string[] args, string vendor)
-    {
-        string webRoot = Path.GetFullPath(Path.Combine(vendor, "..", ".."));
-        int port = int.TryParse(Environment.GetEnvironmentVariable("MXO_PROXY_PORT"), out int envPort) ? envPort : 5175;
-        bool dev = true, observer = false, allowDefault = false, drop = false;
-        string repo = Path.GetFullPath(Path.Combine(webRoot, ".."));   // web/ lives inside the mxo-hd repository
-        string serverDll = Path.Combine(webRoot, ".local", "hds", "hds.dll");
-        string? server = null;
-        for (int i = 0; i < args.Length; i++)
-        {
-            switch (args[i])
-            {
-                case "--port": port = int.Parse(args[++i]); break;
-                case "--dev": dev = true; break;
-                case "--observer": observer = true; break;
-                case "--repo": repo = Path.GetFullPath(args[++i]); break;
-                case "--server-dll": serverDll = Path.GetFullPath(args[++i]); break;
-                case "--server": server = args[++i]; dev = false; break;
-                case "--allow-default-ports": allowDefault = true; break;
-                case "--drop-leftovers": drop = true; break;
-                default: throw new ArgumentException("Unknown argument " + args[i]);
-            }
-        }
-        return new ProxyOptions(port, dev, observer, repo, serverDll, server, allowDefault, drop);
     }
 }
