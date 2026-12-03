@@ -429,3 +429,54 @@ fixtures: anyone can use them to forge tickets for any account, or to read nativ
      in again.
    - The root key: `--generate-keys <dir> --force`, then re-patch and redistribute the launcher.
    - Account keys: `--rekey-accounts --all`.
+
+## Upgrading the server (schema migrations)
+
+The server upgrades the database schema itself at startup, before any listener opens. The upgrade keeps every player
+and row; nothing is wiped.
+
+**How it works:**
+
+- The `schema_version` table records each numbered migration once: its version, name, UTC time and duration.
+- The older startup checks (transactional inventory, mission persistence, character creation storage, vendor buyback,
+  the account columns (`password_digest`, `gm_level`, the moderation columns) and the `account_password_resets` and
+  `moderation_log` tables) still run on every start. They check before they change anything, so a database of
+  any age reaches the same shape.
+- Then every numbered migration the database hasn't had runs in order, under a MySQL lock, so two servers on one
+  database can't both alter it.
+
+| Version | Change |
+|---|---|
+| 1 | Baseline: marks the schema the startup checks produce |
+| 2 | Converts every remaining MyISAM table (`users`, `data_hardlines`, `districts`, `locations`, `worlds` in a database made from `SQL/reality_hd.sql`) to InnoDB, so transactions roll back and backups are consistent |
+
+The log shows the result:
+
+```
+[SCHEMA] Applying migration 2: InnoDB for every remaining MyISAM table
+[SCHEMA] Database schema version 2 (applied 1, 2)
+```
+
+On later starts it shows `[SCHEMA] Database schema version 2 (up to date)`.
+
+**Upgrade procedure:**
+
+1. Take a backup (see "Backups and restore").
+2. Stop the server gracefully (see "Stopping and restarting the server").
+3. Deploy the new build.
+4. Optional: run the migrations alone, to see them succeed before you open the doors:
+
+   ```sh
+   dotnet hds.dll --migrate
+   ```
+
+   It applies what's pending, prints the version and exits with 0.
+5. Start the server.
+
+**Rolling back:** migrations only move forward. To go back to an older build, restore the backup you took in step 1.
+With `MXO_ENV=production`, an older server refuses to start against a database that a newer server has upgraded. In
+development it only logs a warning.
+
+**For developers:** don't add schema changes to the `Ensure*` methods. Add a numbered migration at the end of
+`SchemaMigrations.Numbered` in `hds/databases/SchemaMigrations.cs`. Write it so it checks before it changes anything:
+a crash between the change and its `schema_version` row makes it run again.

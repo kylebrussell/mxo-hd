@@ -582,6 +582,7 @@ public static partial class Scenarios
         new Scenario("persistence-shutdown-saves-and-relogs", ShutdownSavesEveryoneAndRelogs, PersistenceEnvironment, Timeout: TimeSpan.FromMinutes(3)),
         new Scenario("persistence-disconnect-reap-saves", DisconnectReapSavesLastPosition, PersistenceEnvironment, Timeout: TimeSpan.FromMinutes(3)),
         new Scenario("persistence-jackout-saves", JackoutSavesLastPosition, PersistenceEnvironment, Timeout: TimeSpan.FromMinutes(3)),
+        new Scenario("schema-migrations-upgrade", SchemaMigrationsUpgradeIdempotently, PersistenceEnvironment, Timeout: TimeSpan.FromMinutes(3)),
         new Scenario("level-fifty-seed-moves", LevelFiftySeedMoves, new Dictionary<string,string>{["MXO_AGGRO"]="0"}),
         new Scenario("la-hardline-sync", LaHardlineSynchronize, new Dictionary<string,string>{["MXO_DEV_COMMANDS"]="0",["MXO_MOBS"]="",["HEADLESS_HARDLINE_UPLOAD_REQUIRED"]="1"}),
         new Scenario("la-hardline-discovery", LaHardlineDiscovery, new Dictionary<string,string>{["MXO_DEV_COMMANDS"]="0",["MXO_MOBS"]="",["HEADLESS_HARDLINE_UPLOAD_REQUIRED"]="1"}),
