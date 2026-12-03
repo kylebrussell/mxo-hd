@@ -24,6 +24,7 @@
  *                contacts list!", no 80 d6; /roomcreate room:password topic sends 81 c0 room, topic, password
  *   details      /r and /reply print "Unrecognized command.  Please try again." (client.dll registers neither) and send no
  *                tell; /details WebWatcher opens your own Info (0x6225a08f reads no argument): 81 92 with your handle
+ *   version      /version prints "Version: 7.6005" (0x600000f3 with the build's FileVersion 76.0.0.5) and sends nothing
  */
 import type { Hud } from '../index';
 import { extraWaypoints } from '../uia/missions';
@@ -233,12 +234,18 @@ export async function slashE2e(o: SlashE2eOptions) {
         r, reply, tells: tells.length, details: d?.handle ?? null, askText,
       };
     });
+    // ---- #26 part 3: /version (client.dll 0x62259a28: "Version: %s" 0x600000f3, ./app-version.ts)
+    await step('version', async () => {
+      const n = sent.length;
+      const lines = await own('/version', 250);
+      return { pass: JSON.stringify(lines) === JSON.stringify(['Version: 7.6005']) && sent.length === n, lines };
+    });
   } catch (e) {
     out.error = (e as Error).message;
   } finally {
     client.rpc = orig;
   }
-  out.pass = !out.error && Object.keys(steps).length === 14 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 15 && Object.values(steps).every((s) => s.pass);
   log(`slash e2e: ${JSON.stringify(out)}`);
   return out;
 }

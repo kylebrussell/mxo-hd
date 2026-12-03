@@ -11,6 +11,7 @@ import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
 import { buddyAddRecord } from '../social';
 import { moodChoices, moodLine, resolveMood } from './moods';
 import type { AutoIgnore } from '../parity/autoignore';
+import { versionText } from '../parity/app-version';
 import * as CC from '../parity/combat-commands';
 
 export interface CommandHost {
@@ -244,6 +245,8 @@ export const COMMANDS: Command[] = [
   // flag's change (HudState.onPvpFlag); off a PvP server the server sends "Cannot change flag. Not a PvP server." (0x7a000294).
   { ids: [0x7a000295], words: ['pvp'], help: 'toggle your PvP flag (PvP servers)', run: (_a, h) => h.rpc(G.pvpToggleRecord()) },
   // [parity] #26 /loc (0x62259647): "X: %I  Y: %I  Z: %I" (0x60000009) in metres; without a position the client prints nothing
+  // [parity] #26 /version (0x600000f2, client.dll 0x62259a28): "Version: %s" with the build's own version (../parity/app-version.ts)
+  { ids: [0x600000f2], words: ['version'], help: 'the client version', run: (_a, h) => h.sys(versionText((id) => h.str(id))) },
   { ids: [0x600000bd], words: ['loc'], help: 'your position', run: (_a, h) => { const p = h.position(); if (p) for (const l of CC.locLines(p, h.combat?.district?.() ?? null, (id) => h.str(id))) h.sys(l); } },
   { ids: [0x2e000015], words: ['time'], help: 'the time', run: (_a, h) => h.sys(new Date().toLocaleTimeString()) },
   { ids: [0x6000008f], words: ['reconstruct'], help: 'return to the Loading Area after death', run: (_a, h) => h.rpc(G.respawnRecord()) },
