@@ -22,6 +22,8 @@
  *                sent; /room without text, and /invite with no name and no target, print nothing; /friend alone "You
  *                must specify a name to add to your contact list.", /friend <yourself> "You can't add yourself to your
  *                contacts list!", no 80 d6; /roomcreate room:password topic sends 81 c0 room, topic, password
+ *   details      /r and /reply print "Unrecognized command.  Please try again." (client.dll registers neither) and send no
+ *                tell; /details WebWatcher opens your own Info (0x6225a08f reads no argument): 81 92 with your handle
  */
 import type { Hud } from '../index';
 import { extraWaypoints } from '../uia/missions';
@@ -210,12 +212,33 @@ export async function slashE2e(o: SlashE2eOptions) {
       await own(`/roomleave u${tag}`, 300); await own(`/roomdestroy u${tag}`, 300);
       return { pass: linesOk && quiet.length === 0 && createOk, got, quietSends: quiet.length, createOk };
     });
+    await step('details', async () => {
+      // /r and /reply: not registered in client.dll (0x02000056 has no code refs): the stock unknown-command line, no tell.
+      const n = sent.length;
+      const r = await own('/r hello there', 300), reply = await own('/reply hello there', 300);
+      const tells = sent.slice(n).filter((b) => b[0] === 0x28 || b[0] === 0x29);
+      // /details reads no argument (0x6225a08f): your own Info, whatever follows.
+      const px = (window as any).mxoParity;
+      if (!px?.info) throw new Error('no parity mount');
+      px.infoWin?.info?.show(false);
+      const m = sent.length;
+      await own('/details WebWatcher', 200);
+      const d = await until(() => px.info.details?.handle === st.self.name && px.infoWin?.info?.isOpen && px.info.details, 'our own Info (81 92 -> 81 93)', 8000).catch(() => null);
+      const ask = sent.slice(m).find((b) => b[0] === 0x81 && b[1] === 0x92);
+      const askText = ask ? new TextDecoder().decode(new Uint8Array(ask.slice(2))).split(String.fromCharCode(0)).join('') : '';
+      px.infoWin?.info?.show(false);
+      const unknown = ['Unrecognized command.  Please try again.'];
+      return {
+        pass: JSON.stringify(r) === JSON.stringify(unknown) && JSON.stringify(reply) === JSON.stringify(unknown) && tells.length === 0 && !!d && askText.includes(st.self.name) && !askText.includes('WebWatcher'),
+        r, reply, tells: tells.length, details: d?.handle ?? null, askText,
+      };
+    });
   } catch (e) {
     out.error = (e as Error).message;
   } finally {
     client.rpc = orig;
   }
-  out.pass = !out.error && Object.keys(steps).length === 13 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 14 && Object.values(steps).every((s) => s.pass);
   log(`slash e2e: ${JSON.stringify(out)}`);
   return out;
 }

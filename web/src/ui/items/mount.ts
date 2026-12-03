@@ -140,7 +140,7 @@ async function itemsE2e(o: ItemsHostOptions, opts: ItemsE2eOptions, looks: { at:
     out.levelUp = {
       from: level0, to: st.self.level, exp: [exp0, st.exp], maxHealth: st.self.maxHealth, isMax: st.self.isMax,
       levelUps: m.levelUps.map((l) => `${l.from}→${l.to}`), advice: m.advice.map((a) => a.stringId.toString(16)),
-      toasts: w.toasts.length, feedback: st.chat.filter((c) => c.line.stringId === 0x60000089).length,
+      levelUpsSeen: w.levelUps, feedback: st.chat.filter((c) => c.line.stringId === 0x60000089).length,
       ops: [...new Set(opsSince(mark))],
     };
   } else out.levelUp = { skipped: `already level ${st.self.level}` };

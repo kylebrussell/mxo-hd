@@ -3,6 +3,8 @@
  * (MXO_DEV_COMMANDS=1). `?addexp` raises the character past level 15, whose advice the server sends as 81 8c
  * (PDA 1, Transient 0: hds PlayerProgression.LevelUpAdvice 0x0400057d). The box must show the caption
  * "SYSTEM MESSAGES" (0x01000225) with the advice string, no toast may carry it, and Close must close the box.
+ * PARITY-GAPS #35: the level-up has no toast of the web's own at all (no .mxo-items-toast); the stock feedback line
+ * (2e 17 ... 0x60000089) and EventMessage.uia carry it.
  */
 import type { Hud } from '../index';
 import type { ParityMount } from './mount';
@@ -50,8 +52,10 @@ export async function pdaE2e(o: PdaE2eOptions) {
     const el = box()!.win!.view.node('MB_Button_Close')?.el;
     el?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await until(() => !box()?.shown(), 'the box closed after Close', 5000);
-    Object.assign(out, { level: [level0, hud.state.self.level], shown, want, inToast,
-      pass: shown.title === want.title && !!want.text && shown.text === want.text && !inToast });
+    const toasts = document.querySelectorAll('.mxo-items-toast').length;
+    const feedback = hud.state.chat.filter((c) => c.line.stringId === 0x60000089).length;
+    Object.assign(out, { level: [level0, hud.state.self.level], shown, want, inToast, toasts, feedback,
+      pass: shown.title === want.title && !!want.text && shown.text === want.text && !inToast && toasts === 0 });
   } catch (e) {
     Object.assign(out, { pass: false, error: (e as Error).message, shown: box()?.shown() ?? null });
   }

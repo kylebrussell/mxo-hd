@@ -15,7 +15,7 @@
  *   mood     — /mood drunk (35 16): our own view, the observer's and the peer's views of us in the mood (Demeanor 22) and our
  *              avatar on Stand_Idle1_Drunk, the client's success line; again: "You're already in that mood."; a mood above
  *              our level gets the client's level line; /mood off puts it all back
- *   info     — /setbackground saves a 600-byte background (81 ab/ac, 81 96 → 81 97); WebScout's /details WebRunner shows it
+ *   info     — /setbackground saves a 600-byte background (81 ab/ac, 81 96 → 81 97); WebScout's Info on WebRunner shows it
  *              (81 92 → 81 93, 81 98); ours on WebScout; an unknown handle (0x0c0001f6); /getbackground; a short inline save
  *   duel     — WebScout challenges (51: our Dueling Challenge box), we click No (53 "declined"); WebScout asks again
  *              within the minute (53 must wait); we challenge back, WebScout clicks Yes (55 on both); /duel stop is a
@@ -608,14 +608,14 @@ export async function socialE2e(o: SocialE2eOptions) {
     // 1. A long background (81 ab / 81 ac / 81 96 00 00 01).
     r.previous = (await save(LONG)).slice(0, 30);
     r.saved = { bytes: LONG.length, records: me.info.log.length };
-    // 2. WebScout: /details WebRunner shows it.
-    P.hud.core.submitChat('/details WebRunner', 'area');
+    // 2. WebScout: Info on WebRunner (the 3D / Target menu's Info; /details is only your own, PARITY-GAPS #35) shows it.
+    peerParity.playerInfo('details', 'WebRunner');
     await until(() => peerParity.info.details?.handle === 'WebRunner' && peerParity.info.background?.includes(TOKEN), "WebScout's Info on us with the new background (81 92 → 81 93, 81 98)", 10000);
     await until(() => peerParity.infoWin.info?.isOpen && peerParity.infoWin.info.view.node('InfoPlayer_Handle')?.el.textContent === 'WebRunner', "WebScout's InfoPanel_Player");
     const pv = peerParity.infoWin.info.view;
     r.peerSees = { handle: pv.node('InfoPlayer_Handle')?.el.textContent, name: pv.node('InfoPlayer_FullName')?.el.textContent, background: pv.node('InfoPlayer_MoreInfo')?.el.textContent?.includes(TOKEN) };
-    // 3. We: /details WebScout (in sight: level and health from the view).
-    chat('/details WebScout');
+    // 3. We: Info on WebScout (in sight: level and health from the view).
+    me.playerInfo('details', 'WebScout');
     await until(() => me.info.details?.handle === 'WebScout' && me.infoWin.info?.isOpen, 'our Info on WebScout');
     const v = me.infoWin.info.view;
     await until(() => !/^ability \d+$/.test(v.node('InfoPlayer_Trait')?.el.textContent ?? '') && v.node('InfoPlayer_Trait')?.el.textContent, "the trait's name", 5000).catch(() => null);
@@ -630,7 +630,7 @@ export async function socialE2e(o: SocialE2eOptions) {
     // 4. Nobody: the server's not-found 81 93.
     const who = `Nobody${Date.now() % 10000}`;
     let t = performance.now();
-    chat(`/details ${who}`);
+    me.playerInfo('details', who);
     r.unknown = await lineAfter(t, new RegExp(`^There is no one called ${who}\.$`), 'the not-found line (81 93 0x0c0001f6)');
     // 5. /getbackground: in chat.
     t = performance.now();
