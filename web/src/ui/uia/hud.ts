@@ -55,6 +55,7 @@ import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip, abilityMouseText, weaponMouseText } from './toolbar-tooltips';
 import { trimChatList } from '../chat-cap';
+import * as SP from './status-passive';
 import { MOUSE_TEXT_RID, MOUSE_TEXT_CSS, MouseTextController, setMouseText } from './mouse-text';
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import * as CM from './chat-menu';
@@ -88,6 +89,8 @@ export const HUD_LAYOUTS = {
   map: { rid: 0x02000028, file: 'Map', root: 'Map_Base', required: false },
   statusCommon: { rid: 0xb2001648, file: 'Status_Common', root: 'CUIWindow-frame', required: false },
   statusBase: { rid: 0xb2001649, file: 'Status_Base', root: 'Status_MainWnd', required: false },
+  // The Status window's "Abilities" page (view 0x20, viewstatuspassive.cpp; ./status-passive.ts)
+  statusPassive: { rid: 0xb200164c, file: 'Status_Passive', root: 'StatusPassive_MainWnd', required: false },
   abilities: { rid: 0xb2000041, file: 'InGame_Abilities', root: 'Frame', required: false },
   compass: { rid: 0x02000071, file: 'Compass', root: 'Compass_ButtonHide', required: false },
   tabs: { rid: 0x280000b2, file: 'Tabs', root: 'Tab_Parent', required: false },
@@ -380,7 +383,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   function registerFrame(p: Placed, label?: string) {
     const names: Record<string, string> = {
       player: 'Self vitals', toolbar: 'Hotbar', tabs: 'Window buttons', chatToolbar: 'Minimized chat',
-      statusCommon: 'Character', statusBase: 'Character details', streams: 'Chat streams', lag: 'Latency',
+      statusCommon: 'Character', statusBase: 'Character details', statusPassive: 'Character abilities', streams: 'Chat streams', lag: 'Latency',
     };
     const name = label ?? names[p.key] ?? p.key.replace(/^panel-/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ');
     frames.set(p.key, {
@@ -2259,13 +2262,22 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   await yieldNow();
   const stCommon = mount('statusCommon', ['CUIWindow-frame'], false);
   const stBase = mount('statusBase', ['Status_MainWnd'], false, 'statusBase', false);
+  const stPassive = mount('statusPassive', ['StatusPassive_MainWnd'], false, 'statusPassive', false);
   if (stBase && L.store) { statusFx = new StatusFxController(stBase, L.store); cleanups.push(() => statusFx?.dispose()); }
   // Status_Base is a page the client draws inside Status_Common: it follows the frame wherever that goes.
   if (stCommon && stBase) { const a = placed.get('statusCommon')!, b = placed.get('statusBase')!; b.follow = { id: 'statusCommon', dx: b.view.box.x - a.view.box.x, dy: b.view.box.y - a.view.box.y }; placeOne(a); }
+  // Status_Passive is the same kind of page (StatusPassive_MainWnd 56,134 inside the frame)
+  if (stCommon && stPassive) { const a = placed.get('statusCommon')!, b = placed.get('statusPassive')!; b.follow = { id: 'statusCommon', dx: b.view.box.x - a.view.box.x, dy: b.view.box.y - a.view.box.y }; placeOne(a); }
   closeOn(stCommon, ['CUIButton-close'], 'character');
   if (stCommon) {
     stCommon.checked('CUIOption-1', true);
-    for (const n of ['CUIOption-2', 'CUIOption-3', 'CUIOption-4', 'CUIButton-0']) stCommon.disabled(n, true);
+    // Combat (StCo, view 0x1e) and Bonuses (StPa, view 0x1f) have no page here yet
+    // (Upgrade, LUOp -> view 0x21, is enabled by the items module once the Upgrade window exists: ../items/index.ts)
+    for (const n of ['CUIOption-2', 'CUIOption-3', 'CUIButton-0']) stCommon.disabled(n, true);
+    if (!stPassive) stCommon.disabled('CUIOption-4', true);
+    // the tabs (0x620f1160): Base (StBa) opens view 0x1d, Abilities (StBo) 0x20, closing the others
+    stCommon.onClick('CUIOption-1', () => showStatusPage('base'));
+    stCommon.onClick('CUIOption-4', () => showStatusPage('abilities'));
   }
   if (stBase) for (const a of STATUS_BASE_ATTRIBUTES) stBase.node(a.widget)?.el.classList.add('uia-tip');
   function renderCharacter() {
@@ -2300,7 +2312,68 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       ph.el.classList.add('uia-char-preview');
     }
   }
-  windows.character = { ids: ['statusCommon', 'statusBase'], render: renderCharacter };
+  let statusPage: 'base' | 'abilities' = 'base';
+  const statusPageId = () => (statusPage === 'abilities' && stPassive ? 'statusPassive' : 'statusBase');
+  function showStatusPage(p: 'base' | 'abilities') {
+    statusPage = p;
+    stCommon?.checked('CUIOption-1', p === 'base');
+    stCommon?.checked('CUIOption-4', p === 'abilities');
+    if (!isVisible('statusCommon')) return;
+    setVisible('statusBase', statusPageId() === 'statusBase');
+    if (stPassive) setVisible('statusPassive', statusPageId() === 'statusPassive');
+    renderCharacter(); renderStatusPassive();
+  }
+  // ---- Status_Passive.uia: the loaded abilities by discipline (client.dll 0x620fb020; ./status-passive.ts)
+  let passiveKey = '';
+  function renderStatusPassive() {
+    if (!stPassive || !isVisible('statusPassive')) return;
+    const list = stPassive.content('StatusPassive_AbilityTree', 'uia-list')!;
+    if (!list.classList.contains('uia-noscrollbar')) stPassive.bindScroll('Slider', list);
+    const loaded = [...state.loaded.entries()].sort((a, b) => a[0] - b[0]).map(([, a]) => a);
+    const pending: number[] = [];
+    const deps: SP.PassiveDeps = {
+      fields: (id) => { const f = abFields(id); if (!f) pending.push(id); return f; },
+      name: (id) => named('ability', id).name,
+      str: (id) => data.str(id),
+    };
+    const groups = SP.statusPassiveGroups(loaded, deps);
+    if (pending.length) void Promise.all(pending.map((id) => data.abilityFields(id))).then(() => { passiveKey = ''; renderStatusPassive(); });
+    const key = JSON.stringify(groups) + groups.map((g) => named('ability', g.discipline).icon ?? '').join();
+    if (key === passiveKey && list.childElementCount) return;
+    passiveKey = key;
+    const head = color('Text_List_Header', '#9cf'), normal = color('Text_Normal', '#fff'), disabled = color('Text_Disabled', '#888');
+    const out: HTMLElement[] = [];
+    for (const g of groups) {
+      const icon = h('i', { class: 'uia-icon uia-sp-icon' });
+      const n = named('ability', g.discipline);
+      if (n.icon) icon.style.backgroundImage = `url("${n.icon}")`;
+      out.push(h('div', { class: 'uia-row uia-sp-node', 'data-discipline': String(g.discipline), 'data-label': g.label, 'data-partial': g.partial ? '1' : '0', 'data-color': head }, icon, txt(g.label, head)));
+      for (const r of g.rows) {
+        const ab = named('ability', r.id);
+        const ic = h('i', { class: 'uia-icon uia-sp-icon' });
+        if (ab.icon) ic.style.backgroundImage = `url("${ab.icon}")`;
+        const row = h('div', { class: 'uia-row uia-sp-row', 'data-ability': String(r.id), 'data-level-text': r.levelText, 'data-rank2': r.rank2 ? '1' : '0' },
+          ic, h('span', { class: 'uia-sp-name' }, txt(r.name, normal)), h('span', { class: 'uia-sp-level' }, txt(r.levelText, r.rank2 ? disabled : normal)));
+        // the row's tooltip: FormatTooltip's ability record (0x620fb0a0), in MouseText.uia
+        row.title = formatAbilityTooltip({ name: r.name, level: r.level, fields: abFields(r.id), str: strRaw });
+        setMouseText(row, abilityMouseText({ name: r.name, level: r.level, fields: abFields(r.id), str: strRaw, icon: ab.icon }));
+        out.push(row);
+      }
+    }
+    list.replaceChildren(...out);
+  }
+  windows.character = {
+    ids: ['statusCommon', 'statusBase', ...(stPassive ? ['statusPassive'] : [])],
+    toggle(open) {
+      const show = open ?? !isVisible('statusCommon');
+      if (!stCommon) { state.sys('The character layout is not available in this install (use ?hud=css).'); state.changed(); return; }
+      setVisible('statusCommon', show);
+      setVisible('statusBase', show && statusPageId() === 'statusBase');
+      if (stPassive) setVisible('statusPassive', show && statusPageId() === 'statusPassive');
+      if (show) { renderCharacter(); renderStatusPassive(); }
+    },
+    render: () => { renderCharacter(); renderStatusPassive(); },
+  };
 
   // Abilities (InGame_Abilities.uia, the loadout and memory) is a window module: src/ui/items/abilities.ts.
 
@@ -2545,6 +2618,12 @@ const HUD_UIA_CSS = `
 .uia-cell b, .uia-cell .uia-count { position: absolute !important; right: 1px; bottom: 0; font-size: 9px; font-weight: normal; text-shadow: 0 0 2px #000; }
 .uia-celltxt { position: absolute; inset: 1px; font-size: 7px; line-height: 8px; overflow: hidden; }
 .uia-icon { width: 20px; height: 20px; flex: none; background: center / 100% 100% no-repeat; display: inline-block; }
+/* Status_Passive's tree (0x620fb020): rows 37 px (0x25), the icon, then the name and the level columns */
+.uia-sp-node, .uia-sp-row { height: 37px; justify-content: flex-start; gap: 6px; }
+.uia-sp-row { padding-left: 18px; }
+.uia-sp-icon { width: 32px; height: 32px; }
+.uia-sp-name { flex: 1 1 auto; min-width: 0; }
+.uia-sp-level { flex: none; width: 96px; }
 .uia-ablist { padding: 4px 6px; }
 .uia-tabpage { inset: 30px 8px 8px 8px !important; }
 .uia-map { position: absolute; inset: 0; width: 100%; height: 100%; }
