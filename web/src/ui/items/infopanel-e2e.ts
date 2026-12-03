@@ -244,9 +244,14 @@ export async function infoPanelE2e(o: {
     // ------------------------------------------------------------ 4. Vendor open -> Stock Details + Inventory Appraise/Sell
     const soc = o.play.social();
     if (!soc) throw new Error('social mount unavailable');
-    const fNow = wm?.feet() ?? SAFE_SPOT;
-    const nearV = soc.vendors.near(fNow, 8000, 1500)[0] ?? soc.vendors.all()[0];
-    if (!nearV) throw new Error('no static vendor found');
+    const nearV = await until(
+      () => {
+        const f = wm?.feet() ?? SAFE_SPOT;
+        return soc.vendors.near(f, 8000, 1500)[0] ?? soc.vendors.all()[0];
+      },
+      'nearest static vendor',
+      20000,
+    );
     const agents = [...st.entities.values()].filter((e) => e.kind === 'npc' && /^Agent\b/i.test(e.name) && e.pos);
     let dx = 1, dz = 0;
     const nearA = agents.sort((a, b) => Math.hypot(a.pos![0] - nearV.pos[0], a.pos![2] - nearV.pos[2]) - Math.hypot(b.pos![0] - nearV.pos[0], b.pos![2] - nearV.pos[2]))[0];
@@ -256,24 +261,35 @@ export async function infoPanelE2e(o: {
       dz = (nearV.pos[2] - nearA.pos![2]) / ad;
     }
     const vendorStand: [number, number, number] = [nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180];
+    wm?.withdraw();
     wm?.moveTo(vendorStand);
-    await wm?.tick(3);
-    await sleep(500);
+    await wm?.tick(4);
+    await sleep(400);
+
+    // 4.1 Wait for the server's 81 0d stock list (retry 80 c8 only while no vendor stock has arrived yet)
+    const openMark = performance.now();
     let nextVendorAsk = 0;
     await until(() => {
-      if (soc.vendor.isOpen && (soc.model.vendor?.items.length ?? 0) > 0) return true;
+      if (soc.model.vendor && soc.model.vendor.openedAt >= openMark && soc.model.vendor.items.length > 0) return true;
       const now = performance.now();
       if (now >= nextVendorAsk) {
+        wm?.withdraw();
         wm?.moveTo(vendorStand);
         client.rpc(useVendorRecord(nearV.mxoId));
-        nextVendorAsk = now + 2000;
+        nextVendorAsk = now + 3000;
       }
       return false;
-    }, 'Vendor.uia open with stock', 12000);
-    await sleep(250);
+    }, 'server 81 0d vendor stock', 20000);
+
+    // 4.2 Await async Vendor.uia layout/texture load + rendered stock row
+    await soc.vendor.open();
+    const stockRow = await until(
+      () => (soc.vendor.isOpen ? soc.vendor.win?.view.el.querySelector<HTMLElement>('[data-vendor-stock-goid]') : null),
+      'Vendor.uia open with rendered stock row',
+      20000,
+    );
 
     // 4a. Right-click first Vendor stock row -> Details -> InfoPanel.uia
-    const stockRow = await until(() => soc.vendor.win?.view.el.querySelector<HTMLElement>('[data-vendor-stock-goid]'), 'Vendor stock row', 4000);
     const stockGoid = Number(stockRow.dataset.vendorStockGoid);
     await items.cx.core.data.item(stockGoid);
     rightClickEl(stockRow);

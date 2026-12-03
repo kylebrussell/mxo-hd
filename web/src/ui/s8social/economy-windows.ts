@@ -36,6 +36,7 @@ const itemName = (c: EconCtx, i: { goid: number; descriptor?: number }) => (i.go
 // ================================================================ vendor
 export class VendorWindow {
   win: Win | null = null;
+  private ensuring: Promise<Win | null> | null = null;
   sel: { kind: 'stock' | 'bag'; id: number } | null = null;
   constructor(private c: EconCtx) {
     setVendorMenuBridge({
@@ -47,19 +48,24 @@ export class VendorWindow {
   }
 
   get isOpen() { return !!this.win?.isOpen; }
-  async ensure(): Promise<Win | null> {
-    if (this.win) return this.win;
-    const l = await this.c.host.layout('vendor');
-    if (!l) return null;
-    const w = (this.win = new Win(this.c.host, 'vendor', l));
-    w.view.onClick('Vendor_Close', () => this.close());
-    w.view.onClick('Vendor_Buy', () => { if (this.sel?.kind === 'stock') this.buy(this.sel.id); });
-    w.view.onClick('Vendor_Sell', () => { if (this.sel?.kind === 'bag') this.sell(this.sel.id); });
-    w.view.onClick('Vendor_Appraise', () => { if (this.sel?.kind === 'bag') this.sell(this.sel.id, true); });
-    w.view.onClick('Vendor_BuyBack', () => this.buyback());
-    w.view.onClick('CUIButton-0', () => this.c.hud.toggle('abilities'));
-    w.view.show('Vendor_Toggle_Unusable', false); // the server sends no usability data
-    return w;
+  ensure(): Promise<Win | null> {
+    if (this.win) return Promise.resolve(this.win);
+    if (this.ensuring) return this.ensuring;
+    this.ensuring = (async () => {
+      const l = await this.c.host.layout('vendor');
+      if (!l) return null;
+      if (this.win) return this.win;
+      const w = (this.win = new Win(this.c.host, 'vendor', l));
+      w.view.onClick('Vendor_Close', () => this.close());
+      w.view.onClick('Vendor_Buy', () => { if (this.sel?.kind === 'stock') this.buy(this.sel.id); });
+      w.view.onClick('Vendor_Sell', () => { if (this.sel?.kind === 'bag') this.sell(this.sel.id); });
+      w.view.onClick('Vendor_Appraise', () => { if (this.sel?.kind === 'bag') this.sell(this.sel.id, true); });
+      w.view.onClick('Vendor_BuyBack', () => this.buyback());
+      w.view.onClick('CUIButton-0', () => this.c.hud.toggle('abilities'));
+      w.view.show('Vendor_Toggle_Unusable', false); // the server sends no usability data
+      return w;
+    })().finally(() => { this.ensuring = null; });
+    return this.ensuring;
   }
   async open() { const w = await this.ensure(); if (!w) { this.c.hud.state.sys('The Vendor layout is not available in this install.'); return; } w.show(true); this.render(); }
   close() { if (this.c.model.vendor) this.c.rpc(E.vendorCloseRecord()); this.c.model.vendor = null; this.win?.show(false); }
