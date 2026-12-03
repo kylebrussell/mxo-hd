@@ -42,8 +42,10 @@ export async function chatOptionsE2e(hud: Hud) {
   };
   const area0 = co.colorOf('Text_Chat_Area');
 
-  // 1. Open: Streams.
-  clickWidget(document.querySelector('[data-name="ChatOptions_SubMenu"]'), 'the chat options button');
+  // 1. Open: Streams (stock path: Chat_Text_Button_Chat -> Options).
+  clickWidget(document.querySelector('[data-name="Chat_Text_Button_Chat"]'), 'the chat button');
+  const optItem = await until(() => document.querySelector<HTMLElement>('[data-chat-menu="1"]:not(.uia-hidden) [data-action="options"]'), 'Chat popup > Options', 3000);
+  clickWidget(optItem, 'Chat popup > Options');
   await until(() => co.open, 'Chat_Options.uia', 3000);
   r.open = { tab: co.tab, title: node('Chat_Label_Name')?.textContent?.trim(), streams: node('Chat_List_Streams')?.querySelectorAll('[data-stream]').length, dropdown: !!node('ChatOption_DropDown_ActiveChatTab')?.querySelector('select') };
 

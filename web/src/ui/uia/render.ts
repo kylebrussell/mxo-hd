@@ -300,6 +300,16 @@ export class UiaView {
     this.relayoutChildren(n, before);
   }
 
+  /** Moves and/or resizes a widget (design px) and re-lays out its children by their SnapTo corners. */
+  setRect(name: string, rect: Rect) {
+    const n = this.node(name);
+    if (!n) return;
+    const before = { ...n.cur };
+    n.cur = { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h) };
+    this.applyRect(n);
+    this.relayoutChildren(n, before);
+  }
+
   private relayoutChildren(p: UiaNode, before: Rect) {
     const after = p.cur;
     for (const cw of p.w.children) {

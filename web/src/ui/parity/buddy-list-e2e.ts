@@ -71,7 +71,11 @@ export async function buddyListE2e(o: BuddyListE2eOptions) {
       if (st.ignored.has(p.toLowerCase())) { hud.send.unignore(p); await until(() => !st.ignored.has(p.toLowerCase()), `${p} un-ignored`, 6000).catch(() => null); }
       if (st.buddies.has(p)) { hud.send.removeBuddy(p); await until(() => !st.buddies.has(p), `${p} removed first`, 6000).catch(() => null); }
     }
-    if (!document.querySelector('[data-group]')) document.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    if (!document.querySelector('[data-group]')) {
+      document.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const buddyItem = await until(() => document.querySelector<HTMLElement>('[data-chat-menu="1"]:not(.uia-hidden) [data-action="buddyList"]'), 'Community popup > Buddy List', 3000);
+      buddyItem.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }
     await until(() => document.querySelector('[data-group]'), 'the Buddy List open');
 
     await step('groups', async () => {

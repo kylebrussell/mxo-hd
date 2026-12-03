@@ -55,6 +55,7 @@ import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './toolbar-tooltips';
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
+import * as CM from './chat-menu';
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -1061,13 +1062,278 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     .map((index) => state.chat[index])
     .map(({ line, at }) => chatTimestamp(at, reading.prefs.chat.timestamps) + chatText(line)).join('\n'));
   // PARITY-GAPS #19: the chat tools live in the Options window (./corner-buttons.ts), not over the chat's buttons
-  const minimize = (v: boolean) => { setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
+  const minimize = (v: boolean) => { closeChatMenu(); setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
   chat.onClick('Chat_Button_Minimize', () => minimize(true));
-  chat.onClick('Chat_Text_Button_Chat', () => minimize(true));
-  chat.onClick('Chat_Text_Button_Community', () => toggleBuddy());
-  chat.onClick('ChatOptions_SubMenu', () => toggleStreams());
   chatTb?.onClick('ChatTBar_Btn_Chat', () => { minimize(false); input.focus(); });
-  chatTb?.onClick('ChatTBar_Btn_Comm', () => toggleBuddy());
+
+  // Stock Chat popup menus (PopupMenu.uia 0x020000a1, up to 3 levels for chat_commands.xml hierarchy):
+  //  - Chat_Text_Button_Chat (`ChCX`, 0x62070450): Area/Team/Crew/Faction Chat, Options, AFK
+  //  - Chat_Text_Button_Community / ChatTBar_Btn_Comm (`ChcX`, 0x620707b0): Buddy List, Crew, Faction
+  //  - ChatOptions_SubMenu (`SMCO`, 0x6206a810 -> resource/misc/chat_commands.xml): Emotes & Slash Commands
+  //  - Right-click on Chat_SystemList_Anchor / Chat_List_Anchor (0x62069e60 / 0x62069fb0): Filters, Clear, Reply/Add/Ignore
+  const chatMenuViews = [0, 1, 2].map((lvl) => {
+    const v = L.layouts.optionsMenu ? mountLayout(L.layouts.optionsMenu, ['Popup_Frame'], false, `chatMenu${lvl}`, false) : undefined;
+    if (v) {
+      frames.delete(`chatMenu${lvl}`);
+      v.show('Popup_Icon_More', false);
+      v.el.dataset.chatMenu = '1';
+      v.el.dataset.chatMenuLevel = String(lvl);
+    }
+    return v;
+  });
+  let chatCommandsXml: string | null = null;
+  let chatCommandsTree: CM.ChatCommandNode[] = [];
+  let chatCommandsRequested = false;
+  const parseChatCommands = () => {
+    if (chatCommandsXml) chatCommandsTree = CM.parseChatCommandsXml(chatCommandsXml, (id) => data.str(id));
+  };
+  const loadChatCommands = () => {
+    if (chatCommandsRequested || !data.store) return;
+    chatCommandsRequested = true;
+    data.store.readPath(CM.CHAT_COMMANDS_PATH).then((bytes) => {
+      chatCommandsXml = new TextDecoder().decode(bytes);
+      parseChatCommands();
+    }).catch(() => {});
+  };
+  loadChatCommands();
+  void data.ready.then(() => { loadChatCommands(); parseChatCommands(); });
+
+  let chatMenuOpen: { kind: CM.ChatMenuKind; trigger?: HTMLElement } | null = null;
+  function closeChatMenuLevels(fromLevel = 0) {
+    for (let i = fromLevel; i < chatMenuViews.length; i++) {
+      const id = `chatMenu${i}`;
+      if (chatMenuViews[i] && isVisible(id)) setVisible(id, false);
+    }
+    if (fromLevel === 0) chatMenuOpen = null;
+  }
+  function closeChatMenu() { closeChatMenuLevels(0); }
+
+  function executeChatMenuEntry(entry: CM.ChatMenuEntry) {
+    closeChatMenu();
+    switch (entry.action) {
+      case 'area':
+      case 'team':
+      case 'crew':
+      case 'faction':
+        sendChannel = entry.action;
+        prefs.set({ chatChannel: sendChannel });
+        minimize(false);
+        renderChatTitle();
+        input.focus();
+        break;
+      case 'options':
+      case 'filters':
+        toggleStreams(true);
+        break;
+      case 'afk':
+        submit('/afk');
+        break;
+      case 'buddyList':
+        toggleBuddy();
+        break;
+      case 'openCrew':
+        if (game.toggleCrew) game.toggleCrew();
+        else toggle('team');
+        break;
+      case 'openFaction':
+        game.toggleFaction?.();
+        break;
+      case 'command': {
+        const res = CM.chatCommandInput(entry, (id) => data.str(id));
+        if (!res.text) break;
+        if (res.autoExecute) {
+          submit(res.text.trim());
+        } else {
+          minimize(false);
+          input.value = res.text;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+        break;
+      }
+      case 'clearSystem':
+        sysList.replaceChildren();
+        break;
+      case 'clearText':
+        textList.replaceChildren();
+        break;
+      case 'reply':
+        if (entry.handle) tellTo(entry.handle);
+        break;
+      case 'addBuddy':
+        if (entry.handle) send.addBuddy(entry.handle);
+        break;
+      case 'ignore':
+        if (entry.handle) send.ignore(entry.handle);
+        break;
+      case 'unignore':
+        if (entry.handle) send.unignore(entry.handle);
+        break;
+    }
+  }
+
+  function renderChatMenuLevel(
+    level: number,
+    items: readonly CM.ChatMenuEntry[],
+    placeAt: (popup: { w: number; h: number }, screen: { w: number; h: number }) => { x: number; y: number },
+  ) {
+    const view = chatMenuViews[level];
+    if (!view || !items.length) { closeChatMenuLevels(level); return; }
+    closeChatMenuLevels(level + 1);
+    const { w: sw, h: sh, s } = scr();
+    const wFrame = CM.chatMenuFrameWidth(items);
+    const maxH = Math.max(120, Math.floor(sh - 16));
+    const hFrame = Math.min(CM.chatMenuFrameHeight(items.length), maxH);
+    if (view.box.h !== hFrame || view.box.w !== wFrame) {
+      view.resize('Popup_Frame', wFrame, hFrame);
+      view.box.w = wFrame; view.box.h = hFrame;
+      view.el.style.width = wFrame + 'px'; view.el.style.height = hFrame + 'px';
+    }
+    const moreArt = view.node('Popup_Icon_More')?.el;
+    const list = view.content('Popup_List', 'uia-list uia-optmenu-list uia-chatmenu-list')!;
+    list.replaceChildren(...items.map((item) => {
+      const isSub = !!(item.children && item.children.length > 0);
+      const col = color(item.enabled ? 'Text_Normal' : 'Text_Disabled');
+      const r = h('div', {
+        class: 'uia-row uia-optmenu-row uia-chatmenu-row' + (item.enabled ? '' : ' uia-optmenu-disabled'),
+      }, txt(item.label, col));
+      r.dataset.action = item.action;
+      r.dataset.fourcc = item.fourcc;
+      r.dataset.label = item.label;
+      if (item.command) r.dataset.command = item.command;
+      if (item.autoExecute !== undefined) r.dataset.autoexec = item.autoExecute ? '1' : '0';
+      if (isSub) {
+        r.dataset.submenu = '1';
+        const arrow = h('span', { class: 'uia-chatmenu-more', 'aria-hidden': 'true' });
+        if (moreArt && moreArt.style.backgroundImage) {
+          Object.assign(arrow.style, {
+            backgroundImage: moreArt.style.backgroundImage,
+            backgroundSize: moreArt.style.backgroundSize,
+            backgroundPosition: moreArt.style.backgroundPosition,
+            backgroundRepeat: 'no-repeat',
+          });
+        } else {
+          arrow.textContent = '▸';
+        }
+        r.append(arrow);
+      }
+      if (!item.enabled) {
+        r.setAttribute('aria-disabled', 'true');
+      } else if (isSub && level + 1 < chatMenuViews.length) {
+        const openChild = () => {
+          for (const sib of list.children) (sib as HTMLElement).classList.toggle('sel', sib === r);
+          const rb = r.getBoundingClientRect();
+          const p = placed.get(`chatMenu${level}`);
+          const parentRect = { x: p?.at.x ?? 0, y: p?.at.y ?? 0, w: wFrame, h: hFrame };
+          renderChatMenuLevel(level + 1, item.children!, (pop, screen) => CM.placeChatSubmenu(parentRect, rb.top / s, pop, screen));
+        };
+        r.addEventListener('pointerenter', openChild);
+        r.addEventListener('click', (e) => { e.stopPropagation(); openChild(); });
+      } else {
+        r.addEventListener('pointerenter', () => {
+          for (const sib of list.children) (sib as HTMLElement).classList.remove('sel');
+          closeChatMenuLevels(level + 1);
+        });
+        r.addEventListener('click', (e) => { e.stopPropagation(); executeChatMenuEntry(item); });
+      }
+      return r;
+    }));
+    const id = `chatMenu${level}`;
+    setVisible(id, true);
+    const p = placed.get(id);
+    if (p) {
+      const pos = placeAt({ w: wFrame, h: hFrame }, { w: sw, h: sh });
+      p.at = pos;
+      view.el.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  function anchorRectOf(el: HTMLElement): { x: number; y: number; w: number; h: number } {
+    const s = uiScale();
+    const b = el.getBoundingClientRect();
+    return { x: b.left / s, y: b.top / s, w: b.width / s, h: b.height / s };
+  }
+
+  function openChatButtonMenu(kind: 'chat' | 'community' | 'commands', trigger: HTMLElement | undefined) {
+    if (chatMenuOpen && chatMenuOpen.kind === kind && chatMenuOpen.trigger === trigger) {
+      closeChatMenu();
+      return;
+    }
+    let items: CM.ChatMenuEntry[];
+    if (kind === 'chat') {
+      items = CM.chatButtonMenuItems({
+        inTeam: !!state.team || !!state.self.teamId,
+        inCrew: !!state.self.crewId || !!state.crew?.crewId,
+        inFaction: !!state.self.factionId,
+      }, (id) => data.str(id));
+    } else if (kind === 'community') {
+      items = CM.communityButtonMenuItems({
+        canCrew: true,
+        canFaction: !!game.toggleFaction,
+      }, (id) => data.str(id));
+    } else {
+      loadChatCommands();
+      items = CM.chatCommandMenuEntries(chatCommandsTree);
+      if (!items.length) { toggleStreams(); return; }
+    }
+    if (!chatMenuViews[0]) {
+      if (kind === 'community') toggleBuddy();
+      else toggleStreams();
+      return;
+    }
+    chatMenuOpen = { kind, trigger };
+    const anchor = trigger ? anchorRectOf(trigger) : { x: 4, y: scr().h - 40, w: 27, h: 21 };
+    renderChatMenuLevel(0, items, (pop, screen) => CM.placeChatMenuAbove(anchor, pop, screen));
+  }
+
+  chat.onClick('Chat_Text_Button_Chat', () => openChatButtonMenu('chat', chat.node('Chat_Text_Button_Chat')?.el));
+  chat.onClick('Chat_Text_Button_Community', () => openChatButtonMenu('community', chat.node('Chat_Text_Button_Community')?.el));
+  chat.onClick('ChatOptions_SubMenu', () => openChatButtonMenu('commands', chat.node('ChatOptions_SubMenu')?.el));
+  chatTb?.onClick('ChatTBar_Btn_Comm', () => openChatButtonMenu('community', chatTb.node('ChatTBar_Btn_Comm')?.el));
+
+  // Right-click context menu on Chat_SystemList_Anchor and Chat_List_Anchor (client.dll 0x62069e60 / 0x62069fb0)
+  function openChatPaneMenu(e: MouseEvent, pane: 'system' | 'text') {
+    e.preventDefault();
+    if (!chatMenuViews[0]) return;
+    let lineCtx: { sender?: string; ignored?: boolean; isSelf?: boolean } | null = null;
+    if (pane === 'text') {
+      const rowEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-chat-index]');
+      const idx = rowEl ? Number(rowEl.dataset.chatIndex) : -1;
+      const entry = idx >= 0 ? state.chat[idx] : undefined;
+      if (entry && entry.line.kind === 'player' && entry.line.from) {
+        lineCtx = {
+          sender: entry.line.from,
+          ignored: state.ignored.has(entry.line.from.toLowerCase()),
+          isSelf: !!entry.mine,
+        };
+      }
+    }
+    const items = CM.chatPaneMenuItems(pane, lineCtx, (id) => data.str(id));
+    chatMenuOpen = { kind: 'pane' };
+    const s = uiScale();
+    const pt = { x: e.clientX / s, y: e.clientY / s };
+    renderChatMenuLevel(0, items, (pop, screen) => CM.placeChatMenuAt(pt, pop, screen));
+  }
+  sysList.addEventListener('contextmenu', (e) => openChatPaneMenu(e, 'system'));
+  textList.addEventListener('contextmenu', (e) => openChatPaneMenu(e, 'text'));
+
+  const onChatMenuEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && chatMenuOpen) closeChatMenu(); };
+  const onChatMenuOutside = (e: PointerEvent) => {
+    if (!chatMenuOpen) return;
+    const t = e.target as Node | null;
+    if (t && (chatMenuViews.some((v) => v && v.el.contains(t)) || chatMenuOpen.trigger?.contains(t))) return;
+    closeChatMenu();
+  };
+  addEventListener('keydown', onChatMenuEsc, true);
+  addEventListener('pointerdown', onChatMenuOutside, true);
+  addEventListener('resize', closeChatMenu);
+  cleanups.push(() => {
+    removeEventListener('keydown', onChatMenuEsc, true);
+    removeEventListener('pointerdown', onChatMenuOutside, true);
+    removeEventListener('resize', closeChatMenu);
+  });
+
   const inputNode = chat.node('Chat_Text_Input')!;
   const input = inputNode.input!;
   const prompt = h('span', { class: 'uia-prompt' });
@@ -1202,6 +1468,48 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   });
   if (prefs.prefs.chatSize) sizeChat(prefs.prefs.chatSize.w, prefs.prefs.chatSize.h, false);
+
+  // Draggable horizontal splitters: Chat_MessageDivider (0x62063190) and Chat_TextDivider (0x62063370).
+  const msgDiv = chat.node('Chat_MessageDivider');
+  const txtDiv = chat.node('Chat_TextDivider');
+  if (msgDiv) {
+    msgDiv.el.classList.add('uia-chat-divider');
+    msgDiv.el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const sysN = chat.node('Chat_SystemList_Anchor'), textN = chat.node('Chat_List_Anchor'), tdN = chat.node('Chat_TextDivider');
+      if (!sysN || !textN || !tdN) return;
+      const s = uiScale() * scaleOf(chatFrame);
+      const y0 = e.clientY;
+      const start = { sys: { ...sysN.cur }, msgDiv: { ...msgDiv.cur }, text: { ...textN.cur }, textDiv: { ...tdN.cur } };
+      const move = (m: PointerEvent) => {
+        const next = CM.computeMessageDividerLayout(start, start.msgDiv.y + (m.clientY - y0) / s);
+        chat.setRect('Chat_SystemList_Anchor', next.sys);
+        chat.setRect('Chat_MessageDivider', next.msgDiv);
+        chat.setRect('Chat_List_Anchor', next.text);
+      };
+      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+      addEventListener('pointermove', move); addEventListener('pointerup', up);
+    });
+  }
+  if (txtDiv) {
+    txtDiv.el.classList.add('uia-chat-divider');
+    txtDiv.el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const mainN = chat.node('Chat_Window_Main'), textN = chat.node('Chat_List_Anchor'), inN = chat.node('Chat_Text_Input');
+      if (!mainN || !textN || !inN) return;
+      const s = uiScale() * scaleOf(chatFrame);
+      const y0 = e.clientY;
+      const start = { main: { ...mainN.cur }, text: { ...textN.cur }, textDiv: { ...txtDiv.cur }, input: { ...inN.cur } };
+      const move = (m: PointerEvent) => {
+        const next = CM.computeTextDividerLayout(start, start.textDiv.y + (m.clientY - y0) / s);
+        chat.setRect('Chat_List_Anchor', next.text);
+        chat.setRect('Chat_TextDivider', next.textDiv);
+        chat.setRect('Chat_Text_Input', next.input);
+      };
+      const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+      addEventListener('pointermove', move); addEventListener('pointerup', up);
+    });
+  }
 
   // ---------------------------------------------------------------- buddy list (Chat_BuddyList.uia; 80 d6 / 80 da, 80 d7 / de / df / db)
   // [parity] The tree and its right-click menu as client.dll builds them (../parity/buddy-list.ts): Online, Offline and
@@ -2041,6 +2349,9 @@ body:has(.mxo-hud-uia) > :is(.mxo-readability-launch, .mxo-hotbar-launch, .hud-l
 .uia-optmenu-row { height: 22px; box-sizing: border-box; padding: 0 6px; }
 .uia-optmenu-disabled { cursor: default; opacity: .75; }
 .uia-optmenu-disabled:hover { background: none; }
+.uia-chatmenu-list { overflow-y: auto !important; }
+.uia-chatmenu-more { flex: none; width: 10px; height: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; color: #9cf; }
+.uia-chat-divider { pointer-events: auto !important; cursor: ns-resize; z-index: 2; }
 `;
 
 export type { Rect };

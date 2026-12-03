@@ -285,6 +285,8 @@ export async function socialE2e(o: SocialE2eOptions) {
       // under load the peer's stock HUD can still be mounting: wait for its chat window's Community button
       const community = await until(() => pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]'), "WebScout's chat window Community button", 20000);
       click(community, 'the chat window Community button');
+      const buddyItem = await until(() => pdoc.querySelector<HTMLElement>('[data-chat-menu="1"]:not(.uia-hidden) [data-action="buddyList"]'), 'Community popup > Buddy List', 4000);
+      click(buddyItem, 'Buddy List');
     }
     const ignRow = await until(() => pdoc.querySelector<HTMLElement>('[data-ignored="WebRunner"]'), 'Buddy List > Ignore > WebRunner', 6000);
     ignRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));

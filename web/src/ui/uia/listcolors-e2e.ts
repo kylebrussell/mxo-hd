@@ -30,8 +30,12 @@ export async function listColorsE2e(o: ListColorsE2eOptions) {
   const added: string[] = [];
   const peers = ['WebWatcher', 'WebScout'];
   try {
-    // The Buddy List opens from the chat window's Community button, as a player opens it.
-    if (!document.querySelector('[data-buddy]')) document.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // The Buddy List opens from the chat window's Community menu (Chat_Text_Button_Community -> Buddy List).
+    if (!document.querySelector('[data-buddy]')) {
+      document.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const buddyItem = await until(() => document.querySelector<HTMLElement>('[data-chat-menu="1"]:not(.uia-hidden) [data-action="buddyList"]'), 'Community popup > Buddy List', 3000);
+      buddyItem.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    }
     for (const p of peers) if (!st.buddies.has(p)) { hud.send.addBuddy(p); added.push(p); }
     await until(() => peers.every((p) => st.buddies.has(p) && row(p)), 'both buddies listed', 10000);
     await sleep(500);
