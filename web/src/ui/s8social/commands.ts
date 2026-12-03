@@ -11,6 +11,7 @@ import { EMOTES, PAIRED_IDS, commandWord } from './emotes';
 import { buddyAddRecord } from '../social';
 import { moodChoices, moodLine, resolveMood } from './moods';
 import type { AutoIgnore } from '../parity/autoignore';
+import * as CC from '../parity/combat-commands';
 
 export interface CommandHost {
   rpc(b: Uint8Array): void;
@@ -53,7 +54,14 @@ export interface CommandHost {
   follow?(name: string): void;
   /** [parity] #26 /hardline: the nearest hardline (src/ui/parity/hardline-waypoint.ts). */
   hardline?(): void;
+  /** [parity] #26 the targeting and combat commands (src/ui/parity/combat-commands.ts). */
+  combat?: CC.CombatCommandHost;
 }
+
+/** [parity] #26 a combat command, or "Unrecognized command." without the host (as before). */
+const withCombat = (f: (c: CC.CombatCommandHost, args: string) => void): Run => (a, h) => {
+  if (h.combat) f(h.combat, a); else h.sys(h.str(UNRECOGNIZED) ?? 'Unrecognized command.  Please try again.');
+};
 
 /** "Unrecognized command.  Please try again." and the /afk lines "You are now marked AFK." / "You are no longer marked AFK.". */
 export const UNRECOGNIZED = 0x2e000002, AFK_ON = 0xc60027c7, AFK_OFF = 0xc60027c8;
@@ -150,6 +158,15 @@ export const COMMANDS: Command[] = [
     const t = h.target(); if (!t || t.kind !== 'player') { h.sys(h.str(0x3a0000a0) ?? 'You must target another player before issuing a duel challenge.'); return; }
     h.rpc(S.duelRecord(handle(t)));
   } },
+ // [parity] #26 targeting and combat (client.dll's switch, src/ui/parity/combat-commands.ts has the addresses)
+  { ids: [0x600000d2], words: ['targetenemy'], help: 'target the nearest enemy', run: withCombat((c) => CC.targetEnemy(c)) },
+  { ids: [0x600000d3], words: ['targetdamage'], help: 'target whoever is damaging you (3b; the server picks)', run: withCombat((c) => c.rpc(CC.targetDamageRecord())) },
+  { ids: [0x600000cd], words: ['attack'], help: 'Close Combat with your target', run: withCombat((c) => c.engage()) },
+  { ids: [0x600000ce], words: ['fire'], help: 'Fire! at your target', run: withCombat((c) => c.fire()) },
+  { ids: [0x600000d0], words: ['use'], help: '/use <slot> [page]: a tool bar slot', run: withCombat((c, a) => CC.useSlot(c, a)) },
+  { ids: [0x60000062], words: ['assist'], help: '/assist [handle]: target what they target (81 50)', run: withCombat((c, a) => CC.assist(c, a)) },
+  { ids: [0x600000c7], words: ['range'], help: 'how far your target is', run: withCombat((c) => CC.range(c)) },
+  { ids: [0x6000005f], words: ['face'], help: 'turn to face your target', run: withCombat((c) => CC.face(c)) },
   { ids: [0x600000d7], words: ['target'], help: '/target <name>', run: (a, h) => { if (need(a, h, '/target <name>') && !h.targetByName(a.trim())) h.sys(`No one called ${a.trim()} is near.`); } },
   // ---- stances (EmoteHandler 296-340: 34 <stance>, 33 stand)
   { ids: [0x2e00000f], words: ['sit'], help: 'sit down', run: (_a, h) => h.rpc(S.stanceRecord(S.STANCE.sit)) },
@@ -165,7 +182,8 @@ export const COMMANDS: Command[] = [
   // /pvp (0x7a000295) sends 81 9e. No reply but the own flag: "You are now / no longer susceptible to PvP." comes from the
   // flag's change (HudState.onPvpFlag); off a PvP server the server sends "Cannot change flag. Not a PvP server." (0x7a000294).
   { ids: [0x7a000295], words: ['pvp'], help: 'toggle your PvP flag (PvP servers)', run: (_a, h) => h.rpc(G.pvpToggleRecord()) },
-  { ids: [0x600000bd], words: ['loc'], help: 'your position', run: (_a, h) => { const p = h.position(); h.sys(p ? `Location: ${p.map((v) => v.toFixed(0)).join(', ')}` : 'No position yet.'); } },
+  // [parity] #26 /loc (0x62259647): "X: %I  Y: %I  Z: %I" (0x60000009) in metres; without a position the client prints nothing
+  { ids: [0x600000bd], words: ['loc'], help: 'your position', run: (_a, h) => { const p = h.position(); if (p) for (const l of CC.locLines(p, h.combat?.district?.() ?? null, (id) => h.str(id))) h.sys(l); } },
   { ids: [0x2e000015], words: ['time'], help: 'the time', run: (_a, h) => h.sys(new Date().toLocaleTimeString()) },
   { ids: [0x6000008f], words: ['reconstruct'], help: 'return to the Loading Area after death', run: (_a, h) => h.rpc(G.respawnRecord()) },
   { ids: [0x600000b7], words: ['jackout'], help: 'jack out', run: (_a, h) => (h.jackOut ? h.jackOut() : h.sys('Jack out from a hardline.')) },

@@ -1149,6 +1149,13 @@ async function districtHardlines() {
   return list.filter((h) => h.nameId && names.has(h.nameId)).map((h) => ({ name: names.get(h.nameId)!, pos: [h.pos[0], h.pos[1], h.pos[2]] as V3 }));
 }
 let socialHud: Hud | undefined;
+/** [parity] #26 /face: turn toward a point (the yaw Follow steers by) and tell the server. */
+function faceTo(p: readonly number[]) {
+  const f = net.feet;
+  if (!f || !net.inWorld || (p[0] === f[0] && p[2] === f[2])) return;
+  cam.yaw = Math.atan2(p[0] - f[0], p[2] - f[2]);
+  sendPosition(true);
+}
 function startSocial() {
   // The same character's social model carries on across world loads: it would replay the client's history, which keeps
   // only recent records (src/net/client.ts HISTORY_CAPS, docs/PERF.md frame round 25). A new HUD (select) starts afresh.
@@ -1162,6 +1169,8 @@ function startSocial() {
     playerInfo: (c, a) => parity?.playerInfo(c, a), // [parity]
     support: (bug) => parity?.openSupport(bug), // [parity]
     hardline: () => { void parity?.nearestHardline(); }, // [parity] #26 /hardline
+    // [parity] #26 /attack, /fire, /face, and the mission friends /targetenemy leaves out (src/ui/parity/combat-commands.ts)
+    combatCommands: { engage: () => { combat?.act.engage(); }, fire: () => { combat?.act.fire(); }, face: faceTo, friendly: (v) => { const n = client ? missionsOf(client)?.npcs.get(v) : undefined; return !!n && !n.hostile; } },
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),

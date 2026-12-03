@@ -35,6 +35,8 @@ import { DUEL_CONSIDER_MS, DUEL_FALLBACK, DUEL_STRINGS, duelChallengeText, duelL
 import { hexAttrUint } from '../../net/attrs';
 import type { Win } from './win';
 import { following } from '../parity/follow'; // [parity] PARITY-GAPS #36
+import type { CombatCommandHost, CmdEntity } from '../parity/combat-commands'; // [parity] PARITY-GAPS #26
+import { PVP_FLAG } from '../state';
 
 type V3 = [number, number, number];
 export interface SocialOptions {
@@ -65,6 +67,8 @@ export interface SocialOptions {
   jackOut?(): void;
   /** [parity] #26 /hardline (src/ui/parity/hardline-waypoint.ts). */
   hardline?(): void;
+  /** [parity] #26 /attack, /fire, /face and the mission friends /targetenemy skips (src/ui/parity/combat-commands.ts). */
+  combatCommands?: { engage(): void; fire(): void; face(pos: readonly number[]): void; friendly?(view: number): boolean };
   logout?(): void;
   log?(s: string): void;
 }
@@ -165,6 +169,25 @@ export function mountSocial(o: SocialOptions) {
     state.sys(data.str(next ? SAFE_CHAT_STR.enabled : SAFE_CHAT_STR.disabled) ?? (next ? 'The chat profanity filter is now enabled.' : 'The chat profanity filter is now disabled.'));
     state.changed();
   }
+  // [parity] #26 the targeting and combat commands' host (src/ui/parity/combat-commands.ts)
+  const cc = o.combatCommands;
+  const combatHost: CombatCommandHost | undefined = cc && {
+    sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id), rpc,
+    self: () => ({ view: state.self.view, name: state.self.name, feet: o.position() }),
+    entities: () => [...state.entities.values()].map((e) => ({ view: e.view, spawn: e.spawn, kind: e.kind, name: e.name, pos: e.pos, dead: e.isDead })),
+    target: () => state.target ?? null,
+    setTarget: (view) => hud.send.target(view),
+    hostile: (e: CmdEntity) => {
+      if (e.kind === 'npc') return !cc.friendly?.(e.view);
+      if (e.kind !== 'player') return false;
+      const duel = model.duelOpponent, conds = state.entities.get(e.view)?.conditions ?? 0;
+      return (state.self.pvp && (conds & PVP_FLAG) !== 0) || (duel != null && (duel & 0xffff) === e.view);
+    },
+    engage: () => cc.engage(), fire: () => cc.fire(), face: (p) => cc.face(p),
+    pane: () => hud.hotbar?.pane ?? 0,
+    // The tool bar's page p holds the loaded abilities p*10 .. p*10+9 by slot, as ToolBar.uia draws them (../uia/hud.ts barAt)
+    castSlot: (page, slot) => { const a = [...state.loaded.entries()].sort((x, y) => x[0] - y[0])[page * 10 + slot]; if (a) hud.send.cast(a[1].id); },
+  };
   const cmd: CommandHost = {
     rpc, chat: (t, ch, shout) => { recordActivity(false); hud.send.chat(t, ch, shout); }, tell: (h, t) => { recordActivity(false); hud.send.tell(h, t); },
     sys: (t) => { state.sys(t); state.changed(); }, str: (id) => data.str(id),
@@ -173,7 +196,7 @@ export function mountSocial(o: SocialOptions) {
     selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name), autoIgnore: model.autoIgnore, invite: (name) => hud.send.invite(name),
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
-    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support, hardline: o.hardline,
+    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support, hardline: o.hardline, combat: combatHost,
     // [parity] #36 /follow [handle] (client.dll 0x62258c4b): a named character nearby, else the target
     follow: (name) => {
       const f = following.current;
