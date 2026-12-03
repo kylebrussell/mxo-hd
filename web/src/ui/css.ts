@@ -14,6 +14,7 @@ import { hudPrefs, onUiScaleChange } from './prefs';
 import { anchorPoint, designPoint, snapForPoint } from './layout-geometry';
 import type { LayoutFrame } from './layout-editor';
 import { chatTools } from './readability';
+import { trimChatList } from './chat-cap';
 import { activeChatTab, chatStream, chatTimestamp, readabilityPrefs } from './readability-prefs';
 
 /** Placement and look of an extra HUD panel (combat log, buff bar ...) added by another module. */
@@ -212,14 +213,16 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
       return tab === 'all' || (tab === 'system' ? ['system', 'broadcast', 'modal', 'self', 'ability', 'combat', 'combat_hit', 'combat_got', 'combat_miss', 'important', 'loot'].includes(c) : c === tab);
     };
     function render() {
+      if (shown < state.chat.first) shown = state.chat.first;
       for (; shown < state.chat.length; shown++) {
-        const { line, at } = state.chat[shown];
+        const { line, at } = state.chat.at(shown)!;
         if (!match(line.channel)) continue;
         const time = chatTimestamp(at, reading.prefs.chat.timestamps);
         const text = line.stringId ? clientString(line.stringId, line.text) : line.text;
         const who = G.chatPrefix(line); // [s8social] emotes: "Name text"
         lines.append(h('div', { class: `ch-${line.channel}` }, time ? h('span', { class: 'muted' }, time) : null, who + text));
       }
+      trimChatList(lines);
       lines.scrollTop = lines.scrollHeight;
     }
     let lastChat: typeof reading.prefs.chat | undefined;

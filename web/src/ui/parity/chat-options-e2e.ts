@@ -38,7 +38,7 @@ export async function chatOptionsE2e(hud: Hud) {
   const r: Record<string, any> = {};
   const say = async (tag: string) => {
     hud.core.submitChat(tag, 'area');
-    return until(() => [...document.querySelectorAll<HTMLElement>('.uia-chatlines > *')].reverse().find((e) => Number(e.dataset.chatIndex) >= 0 && hud.state.chat[Number(e.dataset.chatIndex)]?.line.text === tag), `our area line "${tag}"`, 8000);
+    return until(() => [...document.querySelectorAll<HTMLElement>('.uia-chatlines > *')].reverse().find((e) => Number(e.dataset.chatIndex) >= 0 && hud.state.chat.at(Number(e.dataset.chatIndex))?.line.text === tag), `our area line "${tag}"`, 8000);
   };
   const area0 = co.colorOf('Text_Chat_Area');
 
