@@ -24,6 +24,8 @@ namespace hds{
             {
                 Output.WriteDebugLog(handleNote);
             }
+            // Chat and the RPCs that cost a database round trip, per connection (MXO_RATE_LIMITS; on in production).
+            if (!RpcRateLimits.Admit(Store.currentClient, header)) return;
             var player = Store.currentClient?.playerData;
             if (player?.PendingBackground != null &&
                 header != (int)RPCRequestHeader.CLIENT_LONG_STRING_CHUNK &&
