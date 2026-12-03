@@ -535,7 +535,7 @@ public static partial class Scenarios
                 Experience = (int)hds.PlayerProgression.ExperienceForLevel(50),
                 Health = 5000, MaxHealth = 5000, InnerStrength = 2000, MaxInnerStrength = 2000,
                 Organization = 1,
-                Items = new[] { (39, 615u, 1), (40, 460u, 1) },
+                Items = new[] { (39, 1268u, 1), (40, 460u, 1) }, // Disguise Mask (SWAT) names 1114; GO 615 names 120
                 OwnedLoadedAbilities = BuildLoadout(151, 120, 175, 366)
             },
             new CharacterSeed("StealthWatcher")

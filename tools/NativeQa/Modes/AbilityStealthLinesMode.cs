@@ -10,7 +10,11 @@ public sealed class AbilityStealthLinesMode : NativeQaMode
     private const int Level = 50, X = 17000, Y = 495, Z = 6650, EnemyZ = 6400;
     private const ushort SneakParent = 151, DisguiseParent = 120, InvisibilityParent = 175, ImpartInvisibility = 366;
     private const ushort StealthCountermeasures = 293;
-    private const uint DisguiseToolGoid = 615, InvisibilityBeltGoid = 460;
+    // Disguise_Tool 615's AbilityPrerequisite names DisguiseAbility 120, so the stock client never offers it for 1114 (PR435:
+    // "Disguise needs Error in order to be performed."). Disguise_Tool_SWAT 1268 ("Disguise Mask", level 20) names 1114.
+    private const uint DisguiseToolGoid = 1268, InvisibilityBeltGoid = 460;
+    // Stealth Countermeasures lasts 30 s with a 15 s reuse; re-cast it well inside the 30 s so detection stays live.
+    public static readonly TimeSpan CountermeasuresRecast = TimeSpan.FromSeconds(20);
     private const int DisguiseSlot = 39, BeltSlot = 40;
 
     private static readonly ushort[] PlayerLoadout = DisablingShotMode.Closure(
@@ -50,7 +54,7 @@ public sealed class AbilityStealthLinesMode : NativeQaMode
         },
         readyMessages: new[]
         {
-            $"Read-only L{Level} ({PlayerLoadout.Sum(AbilityMemory.Cost)}/{AbilityMemory.ForLevel(Level)} mem). CSR110 ({X},{Y},{Z}) carries Disguise Tool GO{DisguiseToolGoid} (slot {DisguiseSlot}) and Invisibility Belt GO{InvisibilityBeltGoid} (slot {BeltSlot}) with Sneak (151->1111), Disguise (120->1114), Invisibility (175->1116), Impart Invisibility (366, hotbar 1). QAEnemy stands 2.5 m north at ({X},{Y},{EnemyZ}) facing south (+Z) with Stealth Countermeasures (293, SA 93).",
+            $"Read-only L{Level} ({PlayerLoadout.Sum(AbilityMemory.Cost)}/{AbilityMemory.ForLevel(Level)} mem). CSR110 ({X},{Y},{Z}) carries Disguise Mask (SWAT) GO{DisguiseToolGoid} (slot {DisguiseSlot}) and Invisibility Belt GO{InvisibilityBeltGoid} (slot {BeltSlot}) with Sneak (151->1111), Disguise (120->1114), Invisibility (175->1116), Impart Invisibility (366, hotbar 1). QAEnemy stands 2.5 m north at ({X},{Y},{EnemyZ}) facing south (+Z) with Stealth Countermeasures (293, SA 93).",
             "1. Standing in front of QAEnemy (2.5 m): activate Disguise from Actions > Tools -> \"You cannot assume a disguise while enemies are watching you.\" (81 67 0x7a00014a [0] + silent 80 ba 10, no BROADCAST); activate Invisibility Belt from Actions > Tools -> \"You can not become Invisible near enemies.\" (81 67 0x5e0000b0 [0] + silent 80 ba 10, no BROADCAST).",
             "2. Target self (or clear target) and press slot 1 (Impart Invisibility 366) -> \"You may not use Impart Invisibility on yourself.\" (81 67 0xc6001e19 [0] + silent 80 ba 10, no BROADCAST).",
             "3. Walk behind QAEnemy (north of z=6400): activate Disguise -> \"You assume a disguise!\" (81 67 0x7c000016 [0]); toggle off; activate Invisibility Belt -> \"You become invisible!\" (81 67 0xc6000056 [0]); toggle off; activate Sneak (1111) -> \"You begin to sneak.\" (81 67 0x7c00000a [50, 0]).",
@@ -65,6 +69,26 @@ public sealed class AbilityStealthLinesMode : NativeQaMode
         enemy.SendRpc(WireFormat.FromHex("80 b9 25 01 00 00")); // Stealth Countermeasures 293 (SA 93 -> deterministic detect)
         await enemy.WaitForRpcAsync(r => ManageBonusRecord.TryDecode(r.Bytes, out var m) &&
             m is { SourceId: StealthCountermeasures, AddRemoveType: 0 }, "QAEnemy Stealth Countermeasures active");
+        if (context.StockProbe is null && context.ActualServer is { } server)
+            _ = KeepCountermeasuresAsync(enemy, server);
         return Array.Empty<byte>();
+    }
+
+    /// <summary>Keeps QAEnemy's 293 up for the whole native session (the PR1610 pass lost detection when it expired).</summary>
+    private static async Task KeepCountermeasuresAsync(HeadlessPlayer enemy, ServerInstance server)
+    {
+        try
+        {
+            while (!server.HasExited)
+            {
+                await Task.Delay(CountermeasuresRecast);
+                if (server.HasExited) return;
+                enemy.SendRpc(WireFormat.FromHex("80 b9 25 01 00 00"));
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException or IOException)
+        {
+            // The helper connection closed with the session.
+        }
     }
 }
