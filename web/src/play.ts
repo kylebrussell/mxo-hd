@@ -1188,6 +1188,23 @@ const runSocialE2e = () => socialE2e({
   peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent(proxyUrl())}`,
 });
 
+/** ?e2e=frontdoor (src/frontdoor/e2e.ts); `account` hears the new account's name and password (?e2e=firsthour). */
+async function frontdoorRun(account?: (username: string, password: string) => void) {
+  const { frontdoorE2e } = await import('./frontdoor/e2e');
+  return frontdoorE2e({ mode, door, log, login, spawn: () => net.spawn, askSector, account,
+    createCharacter: (c) => createCharacter(c),
+    flyAfterToggle: () => { input.trigger('fly.toggle'); const f = fly; fly = false; return f; } });
+}
+/** ?e2e=firsthour (src/e2e/firsthour.ts): the page's own actions, as the other checks use them. */
+function firstHourHooks(): import('./e2e/firsthour').FirstHourHooks {
+  return {
+    log, frontdoor: frontdoorRun, client: () => client, hud: () => gameHud, social: () => social, missions: () => missions,
+    feet: () => net.feet, walkTo: (x, z) => walkTo(x, z), nav: () => nav, props: () => (window as any).mxoPlay.props,
+    district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (to) => hardlineTrip(to),
+    logout, login, enter: (charId, handle) => enterWorld(charId, handle), observer: () => client?.hello?.observer ?? null,
+  };
+}
+
 /** What the checks in src/e2e/play/ read from this page (src/e2e/registry.ts); the same closures the inline dispatch used. */
 function playHooks(): PlayHooks {
   return {
@@ -2124,11 +2141,15 @@ async function e2e() {
   try {
     if (params.get('e2e') === 'frontdoor') {
       // docs/HOSTING.md "Front door": sign up, change the password, log in through the card, create, reach the world
-      const { frontdoorE2e } = await import('./frontdoor/e2e');
-      out.frontdoor = await frontdoorE2e({ mode, door, log, login, spawn: () => net.spawn, askSector,
-        createCharacter: (c) => createCharacter(c),
-        flyAfterToggle: () => { input.trigger('fly.toggle'); const f = fly; fly = false; return f; } });
+      out.frontdoor = await frontdoorRun();
       out.pass = (out.frontdoor as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
+    if (params.get('e2e') === 'firsthour') {
+      // a new player's first hour from the front door, the existing checks chained (src/e2e/firsthour.ts)
+      const { firstHourE2e } = await import('./e2e/firsthour');
+      out.firsthour = await firstHourE2e(firstHourHooks());
+      out.pass = (out.firsthour as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
     const auth = await login();

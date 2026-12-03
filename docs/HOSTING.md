@@ -184,6 +184,13 @@ works once, expires after 24 hours (or `--ttl-hours`, at most 7 days), and a new
   `MXO_SIGNUP_URL=http://127.0.0.1:<port>` in the proxy's environment, and `MXO_SIGNUP_PORT=<port>` for `vite preview` so
   `/api` reaches it): it checks the dev controls are hidden, signs up through the form, changes the password through the
   form, logs in through the card, creates a character and reaches the world.
+- The first-hour run `play.html?e2e=firsthour`, on the same kind of pair: a new player's first hour from the front door, the
+  existing checks chained (`src/e2e/firsthour.ts`). It runs the front door as above, then chat (an area line, and a tell
+  the observer receives), Tyndall's Courier to its reward plus a second mission left open, the nearest vendor (buy the
+  cheapest thing we can afford and wear, then wear it), a hardline to another district, and finally log out and back in.
+  After the relog the position, district, bag, worn items, money, experience and the open mission must match. Every step
+  must end with `problems: []`. It sends no `?` dev commands; as in `?e2e=mission`, a leg the nav mesh can't route is
+  finished by placing the character. One run takes about 2 minutes, 31 s of it the logout's jack-out.
 
 ## GM accounts and chat commands
 

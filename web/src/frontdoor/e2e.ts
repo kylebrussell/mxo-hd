@@ -21,6 +21,8 @@ export interface FrontdoorHooks {
   spawn(): unknown;
   /** Fly mode after pressing its key (must stay off on the front door). */
   flyAfterToggle(): boolean;
+  /** Hears the new account and its password once changed (?e2e=firsthour logs in again with them). */
+  account?(username: string, password: string): void;
 }
 
 /** The dev panel parts a player must not see on the front door. */
@@ -67,6 +69,7 @@ export async function frontdoorE2e(h: FrontdoorHooks): Promise<Record<string, un
   const stale = await forms.submit('change');
   out.change = { wrongCurrent: brief(wrong), changed: brief(changed), oldAfterChange: brief(stale),
     pass: wrong?.status === 401 && !!changed?.ok && stale?.status === 401 };
+  if (changed?.ok) h.account?.(username, second);
   forms.show('reset');
   forms.fill('reset', { username, token: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA', password: second + 'y', confirm: second + 'y' });
   const badToken = await forms.submit('reset');
