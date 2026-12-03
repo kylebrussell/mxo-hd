@@ -30,4 +30,21 @@ public class DevNpcLookTests
         Assert.False(creation.MissionKey.isActive());
         Assert.Equal(new byte[] { 1 }, creation.IsEnemy.getValue());
     }
+
+    [Fact]
+    public void AWeaponIsCarriedAsTheEquippedItemLikeMissionNpcs()
+    {
+        var armed = (AttributeClass3827)DevNpcLook.Create("8f080058", "Robot Rifle", 1, "slums", 0, 0, 0, 2568).getCreationData();
+        Assert.True(armed.EquippedItemID.isActive());
+        Assert.Equal(BitConverter.GetBytes(2568u), armed.EquippedItemID.getValue());
+        var bare = (AttributeClass3827)DevNpcLook.Create("8f080058", "Robot Bare", 1, "slums", 0, 0, 0).getCreationData();
+        Assert.False(bare.EquippedItemID.isActive());
+    }
+
+    [Theory]
+    [InlineData("2568", true)]
+    [InlineData("39523", true)]
+    [InlineData("0", false)]
+    [InlineData("abc", false)]
+    public void TheWeaponMustBeAGun(string value, bool ok) => Assert.Equal(ok, DevNpcLook.TryParseWeapon(value, out _));
 }
