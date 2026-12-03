@@ -9,6 +9,8 @@ import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import { BAGS, bagSlots, AUTO_SLOT, STORAGE_STATUS } from '../../net/items';
 import type { ItemsContext } from './context';
 import { h } from '../dom';
+import { itemMouseText } from './item-mousetext';
+import { setMouseText } from '../uia/mouse-text';
 
 export function buildStorage(host: UiaModuleHost, cx: ItemsContext) {
   const { core, model } = cx;
@@ -43,6 +45,9 @@ export function buildStorage(host: UiaModuleHost, cx: ItemsContext) {
       if (it) {
         const n = named('item', it.goid);
         c.title = `${n.name}${it.count > 1 ? ' ×' + it.count : ''}\nClick: deposit`;
+        // MouseText.uia: the stock item record (FormatTooltip 0x621eea70)
+        setMouseText(c, itemMouseText({ name: n.name, icon: n.icon, fields: cx.itemFieldsNow(it.goid), count: it.count, purityByte: it.purity,
+          deps: { str: (id) => host.str(id), abilityName: (id) => named('ability', id).name } }));
         if (n.icon) c.style.backgroundImage = `url("${n.icon}")`;
         if (it.count > 1) { const t = host.txt(String(it.count), '#fff', 1); t.classList.add('uia-count'); c.append(t); }
         c.addEventListener('click', () => { sentAt = performance.now(); cx.send.storage(s, AUTO_SLOT, true); });
