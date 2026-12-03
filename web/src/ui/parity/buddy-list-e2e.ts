@@ -5,7 +5,8 @@
  *   2. /friend WebWatcher (the observer: online) -> "Added WebWatcher to Contacts." and "WebWatcher is in The Matrix.",
  *      the row under Online; /friend WebScout (offline) -> "Added WebScout to Contacts.", the row under Offline.
  *   3. WebScout logs in (iframe) -> "WebScout is in The Matrix." and the row moves to Online.
- *   4. Right-click WebScout: PopupMenu.uia with Tell / Ignore / Remove; Tell puts "/t WebScout " in the chat input.
+ *   4. Right-click WebScout: PopupMenu.uia with Tell / Ignore / Remove; Tell puts "/t WebScout " in the chat input, which
+ *      becomes the "Tell WebScout>" prompt (#22).
  *   5. Ignore (menu) -> "Ignoring WebScout.", the row under Ignore only; Un-Ignore (menu) -> "Un-ignoring WebScout." and
  *      "WebScout is in The Matrix." again, the row back under Online.
  *   6. /ignore <self> -> "You can't ignore yourself!" with no request; Online > Remove -> "Could not remove group Online.".
@@ -116,11 +117,13 @@ export async function buddyListE2e(o: BuddyListE2eOptions) {
       const input = document.querySelector<HTMLInputElement>('[data-name="Chat_Text_Input"] input');
       pick('tell');
       await sleep(100);
+      // [parity] #22 "/t WebScout " goes through the chat input's parse: the "Tell WebScout>" prompt, an empty input
       const typed = input?.value ?? null;
-      if (input) { input.value = ''; input.blur(); }
+      const prompt = document.querySelector<HTMLElement>('[data-name="Chat_Text_Input"] .uia-prompt')?.dataset.prompt ?? null;
+      if (input) { input.value = ''; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); input.blur(); }
       const off = buddyText(BUDDY_STR.offlineGroup, str);
       const offItems = await openMenu(document.querySelector<HTMLElement>(`[data-group="${off}"]`)!).catch(() => [] as { action: string; label: string }[]);
-      return { pass: JSON.stringify(items.map((i) => i.label)) === JSON.stringify(want) && typed === '/t WebScout ' && offItems.length === 0, items, typed, offlineHeaderMenu: offItems };
+      return { pass: JSON.stringify(items.map((i) => i.label)) === JSON.stringify(want) && typed === '' && prompt === 'Tell WebScout>' && offItems.length === 0, items, typed, prompt, offlineHeaderMenu: offItems };
     });
 
     await step('ignore', async () => {

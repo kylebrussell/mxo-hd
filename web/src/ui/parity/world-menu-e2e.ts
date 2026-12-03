@@ -242,19 +242,22 @@ export async function worldMenuE2e(o: {
     const clickedTell = menu.clickAction('tell');
     const chatInput = document.querySelector<HTMLInputElement>('[data-name="Chat_Text_Input"] input');
     const prefilled = chatInput?.value ?? '';
-    if (chatInput) { chatInput.value = ''; chatInput.blur(); }
+    // [parity] #22 "/tell <name> " goes through the chat input's parse: the "Tell <name>>" prompt and an empty input
+    const prompt = document.querySelector<HTMLElement>('[data-name="Chat_Text_Input"] .uia-prompt')?.dataset.prompt ?? null;
+    if (chatInput) { chatInput.value = ''; chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); chatInput.blur(); }
     out.playerMenu = {
       name: peerTarget.name,
       items: peerItems.map((i) => ({ action: i.action, fourcc: i.fourcc, text: i.text })),
       clickedTell,
       prefilled,
+      prompt,
       pass:
         peerItems.some((i) => i.action === 'details' && i.text === 'Details') &&
         peerItems.some((i) => i.action === 'tell' && i.text === 'Send a /tell') &&
         peerItems.some((i) => i.action === 'trade' && i.text === 'Trade') &&
         peerItems.some((i) => i.action === 'recruitMission' && i.text === 'Recruit to Mission') &&
         clickedTell &&
-        prefilled === `/tell ${peerTarget.name} `,
+        prefilled === '' && prompt === `Tell ${peerTarget.name}>`,
     };
 
     out.pass = Boolean(

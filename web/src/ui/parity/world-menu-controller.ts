@@ -228,6 +228,7 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
       document.querySelector<HTMLInputElement>('.hud-chat-input, input[data-chat-input]');
     if (input) {
       input.value = `/tell ${handle} `;
+      input.dispatchEvent(new Event('input')); // [parity] #22 the chat input's parse turns it into "Tell %s>"
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
