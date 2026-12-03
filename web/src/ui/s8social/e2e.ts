@@ -229,6 +229,12 @@ export async function socialE2e(o: SocialE2eOptions) {
   const chatResults: Record<string, boolean> = {};
   await step('chat', async () => {
     const tag = Date.now().toString(36);
+    // A run stopped between the ignore and the un-ignore below leaves WebScout ignoring WebRunner in the database (the
+    // list is loaded at world entry), and every line after it would be dropped: start from a clean list.
+    if (pm.ignored.has('webrunner')) {
+      P.hud.send.unignore('WebRunner');
+      await until(() => !pm.ignored.has('webrunner'), 'a leftover ignore of WebRunner cleared (80 e3)', 8000);
+    }
     chat(`area ${tag}`);
     chatResults.area = !!(await peerLine((l) => l.channel === 'area' && l.from === 'WebRunner' && l.text === `area ${tag}`, 'the area line').catch(() => null));
     chat(`/tell WebScout tell ${tag}`);
@@ -248,13 +254,24 @@ export async function socialE2e(o: SocialE2eOptions) {
     chat(`ignored ${tag}`);
     await sleep(1500);
     chatResults.ignore = !pst.chat.slice(before).some((e) => e.line.text === `ignored ${tag}`);
-    // A tell to someone you ignore is blocked by your own client, with the stock line (no 29 is sent).
-    const sent29 = P.hud.core.client.sent.rpcs;
+    // A tell to someone you ignore is blocked by your own client, with the stock line (no 29 is sent). The records the
+    // peer sends meanwhile are watched by their opcode: its 81 4d latency ping (every 3 s) may go out in the window.
+    const peerClient = P.hud.core.client;
+    const sentOps: number[] = [];
+    const rpcOf = peerClient.rpc;
+    peerClient.rpc = function (this: typeof peerClient, bytes: Uint8Array | string) {
+      sentOps.push(typeof bytes === 'string' ? parseInt(bytes.slice(0, 2), 16) : bytes[0]);
+      return rpcOf.call(this, bytes);
+    } as typeof peerClient.rpc;
     const blockAt = pst.chat.length;
-    P.hud.core.submitChat('/tell WebRunner blocked', 'area');
-    await sleep(200);
-    const block = pst.chat.slice(blockAt).find((e) => e.line.kind === 'system' && /blocking communication/.test(e.line.text));
-    chatResults.ignoreBlocksTell = !!block && P.hud.core.client.sent.rpcs === sent29;
+    let block: unknown = null;
+    try {
+      P.hud.core.submitChat('/tell WebRunner blocked', 'area');
+      block = await until(() => pst.chat.slice(blockAt).find((e) => e.line.kind === 'system' && /blocking communication/.test(e.line.text)), 'the blocked-tell line', 4000).catch(() => null);
+      await sleep(300);
+    } finally { peerClient.rpc = rpcOf; }
+    chatResults.ignoreBlocksTell = !!block && !sentOps.includes(0x29);
+    if (!chatResults.ignoreBlocksTell) out.ignoreBlocksTellSent = sentOps.map((o) => o.toString(16));
     // While ignored, a tell from WebRunner: mxo-hd PR 1193 refuses it (2c … 54 00 00 0e); older builds deliver it.
     const tellAt = performance.now();
     chat(`/tell WebScout ignored tell ${tag}`);
@@ -264,7 +281,11 @@ export async function socialE2e(o: SocialE2eOptions) {
       : 'not refused (a server before PR 1193); delivered and dropped by the ignore filter';
     // Un-ignore the stock way: right-click Buddy List > Ignore > WebRunner, Un-Ignore (80 e2); the client has no /ignorex.
     const pdoc: Document = P.win.document;
-    if (!P.win.document.querySelector('[data-ignored]')) click(pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]') ?? undefined, 'the chat window Community button');
+    if (!pdoc.querySelector('[data-ignored]')) {
+      // under load the peer's stock HUD can still be mounting: wait for its chat window's Community button
+      const community = await until(() => pdoc.querySelector<HTMLElement>('[data-name="Chat_Text_Button_Community"]'), "WebScout's chat window Community button", 20000);
+      click(community, 'the chat window Community button');
+    }
     const ignRow = await until(() => pdoc.querySelector<HTMLElement>('[data-ignored="WebRunner"]'), 'Buddy List > Ignore > WebRunner', 6000);
     ignRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
     const un = await until(() => pdoc.querySelector<HTMLElement>('[data-layout="buddyMenu"]:not(.uia-hidden) [data-action="unignore"]'), 'its Un-Ignore menu item', 6000);
