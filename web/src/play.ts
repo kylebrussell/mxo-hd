@@ -1053,6 +1053,8 @@ async function walkTo(x: number, z: number, speed = WALK, maxMs = Infinity) {
     last = now;
     const f = net.feet!, d = Math.hypot(x - f[0], z - f[2]);
     if (d < 0.5) break;
+    // Dead, the server puts back every position we send (hds ControlActions.CanMove): a walk would never arrive.
+    if (gameHud?.state.self.isDead) { log(`walk stopped: we are dead at ${fmt(net.feet!)}`); break; }
     const v = Math.min(d, speed * dt);
     const before = [...f];
     stepFeet([f[0] + ((x - f[0]) / d) * v, f[1], f[2] + ((z - f[2]) / d) * v], dt);

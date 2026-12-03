@@ -6,6 +6,7 @@
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
 import type { PlayHooks } from '../../e2e/registry';
+import { killableAtLevel, E2E_TARGET_LEVEL_GAP } from '../../game/e2e-targets';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -53,7 +54,8 @@ export async function worldMenuE2e(o: {
     const f0 = wm.feet() ?? SAFE_SPOT;
     const livePosOf = (view: number, fallback?: readonly number[] | null) => menu.entityPos(view) ?? state.entities.get(view)?.pos ?? fallback;
     const pickLivingNpc = () => [...state.entities.values()]
-      .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.goid !== 6520)
+      // step 3 kills it: not one far above us (the level 79 Crusader here paid a jump to level 50, src/game/e2e-targets.ts)
+      .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.goid !== 6520 && killableAtLevel(e.level, state.self.level))
       .map((e) => ({ e, p: livePosOf(e.view, e.pos) }))
       .filter((x): x is { e: typeof x.e; p: readonly number[] } => !!x.p)
       .filter(({ p }) => {
@@ -66,7 +68,7 @@ export async function worldMenuE2e(o: {
         if (aAgent !== bAgent) return aAgent - bAgent;
         return Math.hypot(a.p[0] - f0[0], a.p[2] - f0[2]) - Math.hypot(b.p[0] - f0[0], b.p[2] - f0[2]);
       })[0]?.e;
-    const npc = await until(pickLivingNpc, 'a living NPC within 250..2400u of WebRunner', 8000);
+    const npc = await until(pickLivingNpc, `a living NPC up to level ${state.self.level + E2E_TARGET_LEVEL_GAP} within 250..2400u of WebRunner`, 8000);
     const frameNpc = async (yBias = 0) => {
       const p = livePosOf(npc.view, npc.pos);
       if (!p) return null;
