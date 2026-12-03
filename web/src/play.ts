@@ -12,6 +12,7 @@
  * our own from the self-view creation (third person, V); markers stay as the fallback.
  */
 import { AssetStore } from './assets';
+import { setCompactRezMapEnabled } from './formats/rezmap';
 import { WORLDS, type SectorInfo } from './formats/metr';
 import { ProxyClient, selectRetryable } from './net/client';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
@@ -116,6 +117,7 @@ const logEl = $('log');
 const mode = webMode(new URLSearchParams(location.search));
 const params = effectiveParams(new URLSearchParams(location.search), mode);
 if (params.get('stacache') === '0') setStaOptEnabled(false);
+if (params.get('compactrez') === '0') setCompactRezMapEnabled(false);
 /**
  * The host's mxo-config.json ({} without one): asset locations, account API, contact (src/frontdoor/config.ts). Read only
  * with the front door: the dev page probes its install at once, as before.
@@ -453,7 +455,7 @@ async function useInstall(fs: InstallFS) {
   select = new SelectScreen(avatars);
   if (renderer) defaultLighting ??= structuredClone(renderer.lighting);
   $('install').textContent = `install: ${fs.label}`;
-  log(`install: ${fs.label} (${store.rez.records.size} records)`);
+  log(`install: ${fs.label} (${store.rez.size} records)`);
   perfMark('installReady');
 }
 

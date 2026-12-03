@@ -3,6 +3,7 @@
  * layers and decodes textures off the main thread. See protocol.ts for the messages and handler.ts for the jobs.
  */
 import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from '../vfs';
+import { setCompactRezMapEnabled } from '../formats/rezmap';
 import { MxoWasm } from '../wasm';
 import { FileListFS } from '../platform/filelist-fs';
 import { DerivedCache, installKey } from '../cache/opfs';
@@ -14,6 +15,7 @@ let handler: Promise<Handler> | undefined;
 export { installKey };
 
 async function init(o: InitOptions): Promise<Handler> {
+  if (o.compactRezMap !== undefined) setCompactRezMapEnabled(o.compactRezMap);
   const fs: InstallFS = o.source.kind === 'http' ? (o.source.hosted ? await HostedFS.open(o.source.base, o.source.hosted) : new HttpRangeFS(o.source.base))
     : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([

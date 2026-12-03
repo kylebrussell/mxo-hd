@@ -20,6 +20,8 @@ export interface InitOptions {
   cache: boolean;
   /** docs/PERF.md "Hosted load": the URL of the hosted prebuilt derived data (tools/prebuild.ts), read after OPFS. */
   derived?: string;
+  /** docs/PERF.md frame round 24: compact typed-array RezMap in workers (false for `&compactrez=0` A/B). */
+  compactRezMap?: boolean;
 }
 
 export type Job =
