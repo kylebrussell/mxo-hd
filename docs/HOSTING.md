@@ -391,6 +391,44 @@ Measured 2026-12-02 (two sessions, 15 minutes, both proxies on the same loaded m
 observer's history (a HeadlessPlayer for the harness): dev-only growth that a `--server` or `--public` proxy doesn't
 have. Each session's own memory is flat.
 
+## Chat and RPC rate limits
+
+hds limits, per connection, how fast a player can chat and use the requests that cost the server a database round
+trip. It applies to the stock client and the web client alike (the web proxy's own `--message-rate` caps the whole
+WebSocket, not single kinds of request). On by default only with `MXO_ENV=production`; development and QA see no change.
+
+| Category | RPCs | Production default |
+|---|---|---|
+| chat | `28` say, shout, free-text emote, team/crew/faction/room chat, `?` commands | 2 a second, burst 10 |
+| tell | `29` | 2 a second, burst 10 |
+| emote | `30` animated emotes | 2 a second, burst 10 |
+| missions | `94` list, `98` info, `9b` accept | 3 a second, burst 15 |
+| vendor | `81 0e` buy, `81 11` sell | 5 a second, burst 25 |
+| marketplace | `81 24` list, `81 26` buy, `81 29` open, `81 2b` place | 3 a second, burst 15 |
+| mail | `81 e5` .. `81 fe` | 3 a second, burst 15 |
+| support | `81 b0` .. `81 bd` CS Assist tickets | 1 a second, burst 5 |
+
+Each category is a token bucket: a player can send the burst at once, then the rate. Typing and clicking stay well
+under it.
+
+- **Over the limit:** the request is dropped and logged. The stock client has no "you're sending too fast" line, so
+  there's no reply; an unanswered chat line or list request doesn't upset either client. The log gets one line per
+  connection and category every 10 s at most:
+  `[RATE] Griefer (char 1234) over the chat limit (2/s, burst 10): dropped 20 RPCs (header 28)`.
+- **Sustained flooding:** 60 dropped requests within 60 s disconnect the player, as a GM `?kick` does, with the notice
+  "You have been disconnected for flooding the server." and `[RATE] ... kicked: 60 dropped RPCs in 60 s` in the log.
+  They can log in again; use `?mute` or `?ban` for more.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MXO_RATE_LIMITS` | `1` in production, `0` otherwise | `1` on, `0` off, `log` (count and log what would be dropped, drop nothing) |
+| `MXO_RATE_CHAT`, `MXO_RATE_TELL`, `MXO_RATE_EMOTE`, `MXO_RATE_MISSIONS`, `MXO_RATE_VENDOR`, `MXO_RATE_MARKETPLACE`, `MXO_RATE_MAIL`, `MXO_RATE_SUPPORT` | the table | `<per second>,<burst>`, e.g. `MXO_RATE_CHAT=1,5` |
+| `MXO_RATE_KICK_DROPS` | `60` | drops within the window that disconnect; `0` never disconnects |
+| `MXO_RATE_KICK_SECONDS` | `60` | the window |
+
+At startup the server logs the limits it runs with (`[RATE] RPC rate limits on: ...`). Checks: `RpcRateLimitsTests`,
+HeadlessClient `rate-limit-chat-flood`.
+
 ## Keys
 
 The native login protocol's RSA keys must be this deployment's own. The keys committed in the repository are dev and test
