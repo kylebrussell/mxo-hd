@@ -51,21 +51,32 @@ export async function worldMenuE2e(o: {
 
     // ------------------------------------------------------------ 1. Living hostile NPC 3D right-click + Target_Window right-click
     const f0 = wm.feet() ?? SAFE_SPOT;
+    const livePosOf = (view: number, fallback?: readonly number[] | null) => menu.entityPos(view) ?? state.entities.get(view)?.pos ?? fallback;
     const pickLivingNpc = () => [...state.entities.values()]
-      .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.pos && e.goid !== 6520)
-      .filter((e) => {
-        const d = Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]);
+      .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.goid !== 6520)
+      .map((e) => ({ e, p: livePosOf(e.view, e.pos) }))
+      .filter((x): x is { e: typeof x.e; p: readonly number[] } => !!x.p)
+      .filter(({ p }) => {
+        const d = Math.hypot(p[0] - f0[0], p[2] - f0[2]);
         return d >= 250 && d <= 2400;
       })
       .sort((a, b) => {
-        const aAgent = /^Agent\b/i.test(a.name) ? 1 : 0;
-        const bAgent = /^Agent\b/i.test(b.name) ? 1 : 0;
+        const aAgent = /^Agent\b/i.test(a.e.name) ? 1 : 0;
+        const bAgent = /^Agent\b/i.test(b.e.name) ? 1 : 0;
         if (aAgent !== bAgent) return aAgent - bAgent;
-        return Math.hypot(a.pos![0] - f0[0], a.pos![2] - f0[2]) - Math.hypot(b.pos![0] - f0[0], b.pos![2] - f0[2]);
-      })[0];
+        return Math.hypot(a.p[0] - f0[0], a.p[2] - f0[2]) - Math.hypot(b.p[0] - f0[0], b.p[2] - f0[2]);
+      })[0]?.e;
     const npc = await until(pickLivingNpc, 'a living NPC within 250..2400u of WebRunner', 8000);
     const frameNpc = async (yBias = 0) => {
-      const p = state.entities.get(npc.view)?.pos ?? npc.pos!;
+      const p = livePosOf(npc.view, npc.pos);
+      if (!p) return null;
+      const cur = wm.feet() ?? SAFE_SPOT;
+      const d = Math.hypot(p[0] - cur[0], p[2] - cur[2]);
+      if (d < 220 || d > 2500) {
+        const dx = d > 1 ? (cur[0] - p[0]) / d : 1;
+        const dz = d > 1 ? (cur[2] - p[2]) / d : 0;
+        wm.moveTo([p[0] + dx * 450, p[1], p[2] + dz * 450]);
+      }
       wm.lookAt([p[0], p[1] + yBias, p[2]]);
       await wm.tick(2);
       return menu.projectEntity(npc.view);

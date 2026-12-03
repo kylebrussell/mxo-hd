@@ -87,6 +87,8 @@ export interface WorldMenuController {
   openForTarget(target: WorldMenuTarget, x: number, y: number): Promise<boolean>;
   /** Resolves the currently selected HUD target (dynamic or static) to a menu target, if any. */
   currentTarget(): WorldMenuTarget | null;
+  /** Returns the current live world position of a dynamic view (matching `projectEntity`). */
+  entityPos(view: number): [number, number, number] | null;
   /** Projects a dynamic view to canvas client coordinates (null if behind camera / off-screen). */
   projectEntity(view: number): { x: number; y: number } | null;
   /** Projects a world position to canvas client coordinates (null if behind camera / off-screen). */
@@ -477,6 +479,14 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
   document.addEventListener('contextmenu', onDocContext);
   offs.push(() => document.removeEventListener('contextmenu', onDocContext));
 
+  function liveEntityPos(view: number): V3 | null {
+    const now = performance.now();
+    const wEn = o.world.entities.get(view);
+    const hEn = state.entities.get(view);
+    const p = o.combat()?.placement(view, now)?.pos ?? (o.avatars()?.info(view)?.pos as V3 | null) ?? wEn?.pos ?? hEn?.pos;
+    return p ? [p[0], p[1], p[2]] : null;
+  }
+
   return {
     get open() { return win.open; },
     get target() { return win.target; },
@@ -486,13 +496,11 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
     close: () => win.close(),
     openForTarget,
     currentTarget,
+    entityPos: liveEntityPos,
     projectEntity(view: number) {
       const vp = o.viewProj();
       if (!vp) return null;
-      const now = performance.now();
-      const wEn = o.world.entities.get(view);
-      const hEn = state.entities.get(view);
-      const p = o.combat()?.placement(view, now)?.pos ?? (o.avatars()?.info(view)?.pos as V3 | null) ?? wEn?.pos ?? hEn?.pos;
+      const p = liveEntityPos(view);
       if (!p) return null;
       const feetY = p[1] - POSITION_ABOVE_FLOOR;
       const midY = entityIsDead(view) ? feetY + 30 : feetY + 95;
