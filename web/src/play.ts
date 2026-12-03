@@ -622,10 +622,12 @@ async function showSelect() {
   // install time it froze the login reply.
   if (store) preloadCombat(store).catch(() => {});
   // and the HUD's layouts, art and tints (src/ui/uia/hud.ts loadHudLayouts), so its first mount in the world is cheap
-  if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).catch(() => {}); }
+  if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).then(() => perfMark('hudLayouts')).catch(() => {}); }
   if (!net.inWorld) {
     door.status(entries.length ? 'Choose a character.' : 'Create your first character.', 'ok');
     select?.show(entries);
+    // docs/PERF.md frame round 30: when the line-up stands drawn (what a player waits for after logging in)
+    void avatars?.settled().then(() => perfMark('lineUp'));
     log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
   }
   entries.forEach((ch, i) => {

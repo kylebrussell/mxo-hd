@@ -187,6 +187,8 @@ export class CharacterLibrary {
   /** An NPC (or any) model from its .moa rid; an NPC's RSI attribute is this rid. */
   async loadMoa(rid: number): Promise<CharacterModel> {
     const root = parseMoa(await this.read(rid));
+    // docs/PERF.md frame round 30: every record of the tree asked for at once (the walk below awaits them in order)
+    this.prefetchTree(root);
     const rig = new Rig();
     const notes: string[] = [];
     const pieces: CharacterPiece[] = [];
@@ -249,15 +251,22 @@ export class CharacterLibrary {
       chosen.push({ cat: i, comp });
       tags[cat.name] = comp.tag;
     });
-    const pieces: CharacterPiece[] = [];
+    const looks: { cat: number; comp: RsiComponent; variant: RsiComponent['variants'][number]; parts: MoaPart[] }[] = [];
     for (const { cat, comp } of chosen) {
       const variant = comp.variants.find((x) => x.condition.trim() && conditionHolds(x.condition, tags))
         ?? comp.variants.find((x) => !x.condition.trim()) ?? comp.variants[0];
       if (!variant) continue;
       const colorField = CATEGORY_COLOR[lib.categories[cat].name];
       const copt = colorField && comp.colors.length ? comp.colors[v[colorField]] : undefined;
-      for (const p of variant.parts) {
-        const part: MoaPart = copt && p.flags & 2 ? mergeMaterial(p, copt) : p;
+      looks.push({ cat, comp, variant, parts: variant.parts.map((p) => (copt && p.flags & 2 ? mergeMaterial(p, copt) : p)) });
+    }
+    // docs/PERF.md frame round 30: the look's meshes, child skeletons, materials and textures asked for at once; before,
+    // each was awaited in turn, one round trip after another (~25 for a player, ~2 s of the select line-up at 50 ms)
+    if (kids) for (const r of Object.values(kids)) if (r && this.store.has(r)) quiet(this.skeleton(r));
+    for (const l of looks) for (const part of l.parts) this.prefetchPart(part);
+    const pieces: CharacterPiece[] = [];
+    for (const { cat, comp, variant, parts } of looks) {
+      for (const part of parts) {
         const lod = await this.mesh(part.mesh);
         if (!lod) { notes.push(`${lib.categories[cat].name} ${comp.name} [${variant.name}]: mesh ${ridHex(part.mesh)} missing`); continue; }
         const catName = lib.categories[cat].name;
@@ -280,21 +289,48 @@ export class CharacterLibrary {
     const joints = new Uint16Array(lod.joints.length);
     const max = rig.bones.length - 1;
     for (let i = 0; i < joints.length; i++) joints[i] = rigidBone !== undefined ? rigidBone : Math.min(max, base + lod.joints[i]);
-    const tex = (slot: string) => { const r = p.textures[slot] ?? 0; return r && this.store.has(r) ? r : 0; };
     const c = p.params.CMC1 ?? [1, 1, 1, 1];
     return {
       mesh: p.mesh,
       lod,
       joints,
-      material: { token: p.material, traits, base: tex('BASE'), cmap: tex('CMAP'), decal: tex('DECL') || tex('DCL2'), tint: [c[0], c[1], c[2]] },
+      material: { token: p.material, traits, ...this.partTextures(p), tint: [c[0], c[1], c[2]] },
     };
   }
 
+  /** A part's texture records (0 for none, or one the install doesn't have). */
+  private partTextures(p: MoaPart): { base: number; cmap: number; decal: number } {
+    const tex = (slot: string) => { const r = p.textures[slot] ?? 0; return r && this.store.has(r) ? r : 0; };
+    return { base: tex('BASE'), cmap: tex('CMAP'), decal: tex('DECL') || tex('DCL2') };
+  }
+
+  /**
+   * docs/PERF.md frame round 30: starts reading what a part will need (its mesh, its material, then its textures unless
+   * the material hides it), so the assembly's awaits find them in flight. Each is cached as before; nothing is parsed
+   * twice, and a part the assembly then skips costs at most its own records.
+   */
+  private prefetchPart(p: MoaPart) {
+    quiet(this.mesh(p.mesh));
+    quiet(this.materials.traits(p.library, p.material).then((t) => {
+      if (t.hidden) return;
+      const { base, cmap, decal } = this.partTextures(p);
+      for (const r of [base, cmap, decal]) if (r) quiet(this.read(r));
+    }));
+  }
+
+  /** frame round 30: a .moa tree's skeletons and parts, asked for at once. */
+  private prefetchTree(n: MoaNode) {
+    if (n.skeleton && this.store.has(n.skeleton)) quiet(this.skeleton(n.skeleton));
+    for (const p of n.parts) this.prefetchPart(p);
+    for (const c of n.children) this.prefetchTree(c);
+  }
+
   private async finish(name: string, rig: Rig, skeleton: number, animGroups: number[], pieces: CharacterPiece[], notes: string[], source: CharacterModel['source']): Promise<CharacterModel> {
-    const textures = new Map<number, Uint8Array>();
-    for (const p of pieces) for (const r of [p.material.base, p.material.cmap, p.material.decal]) {
-      if (r && !textures.has(r)) textures.set(r, await this.read(r));
-    }
+    // frame round 30: all at once (most are already in flight), kept in the order the pieces name them
+    void this.table();
+    const rids = [...new Set(pieces.flatMap((p) => [p.material.base, p.material.cmap, p.material.decal]).filter((r) => r))];
+    const got = await Promise.all(rids.map((r) => this.read(r)));
+    const textures = new Map<number, Uint8Array>(rids.map((r, i) => [r, got[i]]));
     // Bind-pose bounds through the palette, so pieces on hand pseudo-bones land in body space.
     const pal = rig.palette(rig.globals(rig.bindPose().t, rig.bindPose().q));
     const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
@@ -330,6 +366,9 @@ export class CharacterLibrary {
     return p;
   }
 }
+
+/** A prefetch nobody awaits yet: its failure surfaces where the assembly awaits the same cached promise. */
+function quiet(p: Promise<unknown>) { p.catch(() => {}); }
 
 function mergeMaterial(p: MoaPart, c: MoaPart): MoaPart {
   const textures = { ...p.textures };

@@ -144,8 +144,11 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   const t0 = performance.now();
   const errors: string[] = [];
   const layouts: HudLayouts['layouts'] = {};
+  // docs/PERF.md frame round 30: the colour map, the client strings and the art cache are read alongside the layouts
+  // (they don't depend on them), and the fonts alongside the art; before, each step waited for the one before it
+  const side = Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), loadSta(store, STA.client), openUiArtCache(store)]);
   // Read in parallel (each is a range read of the same pack).
-  await Promise.all((Object.entries(HUD_LAYOUTS) as [HudLayoutKey, (typeof HUD_LAYOUTS)[HudLayoutKey]][]).map(async ([key, d]) => {
+  const core = Promise.all((Object.entries(HUD_LAYOUTS) as [HudLayoutKey, (typeof HUD_LAYOUTS)[HudLayoutKey]][]).map(async ([key, d]) => {
     try {
       if (!store.has(d.rid)) throw new Error('not in rezmap');
       const l = parseUia(await store.read(d.rid));
@@ -159,7 +162,7 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
   }));
   // [modules] the feature modules' layouts (./modules.ts: missions, items …), checked the same way, never required.
   const extra: Record<string, UiaLayout> = {};
-  await Promise.all(moduleLayouts().map(async (d) => {
+  const modules = Promise.all(moduleLayouts().map(async (d) => {
     try {
       if (!store.has(d.rid)) throw new Error('not in rezmap');
       const l = parseUia(await store.read(d.rid));
@@ -167,18 +170,22 @@ async function readHudLayouts(store: AssetStore): Promise<HudLayouts> {
       extra[d.key] = l;
     } catch (e) { errors.push(`${d.file}.uia: ${(e as Error).message}`); }
   }));
+  // a required layout's failure rejects `core`: the others settle first, as before, then it throws
+  const [layoutsDone] = await Promise.allSettled([core, modules]);
+  if (layoutsDone.status === 'rejected') { void side.catch(() => {}); throw layoutsDone.reason; }
   const tLayouts = performance.now() - t0;
   let colors = new Map<string, ColorEntry>();
-  const [colorBytes, strings, cache] = await Promise.all([store.readPath(COLORMAP_PATH).catch((e: Error) => e), loadSta(store, STA.client), openUiArtCache(store)]);
+  const [colorBytes, strings, cache] = await side;
   if (colorBytes instanceof Error) errors.push('colormap.xml: ' + colorBytes.message);
   else try { colors = parseColormap(new TextDecoder().decode(colorBytes)); } catch (e) { errors.push('colormap.xml: ' + (e as Error).message); }
   const t1 = performance.now();
   const art = new UiArt(store, cache);
+  const fontsLoad = UiFonts.load(store, art);
   await art.preload([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTextures(l!)));
   await art.pretint([...Object.values(layouts), ...Object.values(extra)].flatMap((l) => layoutTints(l!)));
   if (art.failed.size) errors.push(`${art.failed.size} UI textures unavailable: ${[...art.failed].map((r) => r.toString(16)).join(', ')}`);
   const tArt = performance.now() - t1;
-  const fonts = await UiFonts.load(store, art);
+  const fonts = await fontsLoad;
   if (!fonts) errors.push('bitmap fonts unavailable (system font used)');
   return {
     layouts, extra, errors, art, fonts, colors, strings, store,

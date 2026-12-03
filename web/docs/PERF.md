@@ -3682,3 +3682,71 @@ one; hosted, cold, 100/20 Mbit/s and 50 ms RTT on every target, `stand=10` and t
   and statics, characters and textures. Coalescing them is the next request-count item.
 - Tests: `tests/prebuild-match.test.ts` checks that every preset's prebuilt tier keys equal the client's (and that
   medium's tier 1 is 7,500, not the table's 6,000), and that a cached lightmap is served without opening the install.
+
+### Frame round 30 (2026-12-03) — a look's records asked for together; the HUD's loads overlapped
+
+**Where it went.** Measured on the hosted path (`perf-run --cdn … --derived --hosted`, the host-install layout and the
+round-29 prebuild, cold, 100/20 Mbit/s and 50 ms RTT). A fresh player waited ~4 s after logging in before the
+select line-up stood drawn, and the e2e chose a character only then. The CDN log showed why: from ~2 s after login
+the requests came one or two at a time, each after the one before — `SMFoot.mga`, `SMHandR.mga`, the hand skeletons,
+`facial_hair.mga`, `MHead1.txa`, `MTeeth.txa`, the coat … `CharacterLibrary.loadRsi` awaited each part's mesh, its
+child skeleton and its material in turn, and `finish()` then read the textures one by one: ~25 round trips for one
+player look. Every NPC and player look in the world goes the same way (`loadMoa` walks its tree the same).
+`readHudLayouts` (started with the line-up, and awaited by the loading splash before the margin request) was a
+shorter chain: the layouts, then the module layouts, then the colour map, strings and art cache, then the art, then
+the fonts.
+
+**What changed:**
+
+- `src/character/library.ts`: `loadRsi` first works out the look's parts (pure), then asks for every part's mesh,
+  material (library and render style) and, once the material says it is drawn, its textures, plus the body's child
+  skeletons, all at once; the assembly then awaits them in the same order as before, so the rig and pieces are
+  identical. `loadMoa` does the same for its tree. `finish()` reads the textures together. Each record stays cached
+  as before (`RecordBytes`, the mesh and skeleton maps), so nothing is fetched or parsed twice.
+- `src/ui/uia/hud.ts`: the colour map, client strings and art cache are read alongside the layouts, the module
+  layouts alongside the HUD's, and the fonts alongside the art. A required layout's failure still throws.
+- `src/play.ts`: perf marks `lineUp` (the select line-up's avatars settled) and `hudLayouts`.
+- `src/vfs.ts` / `tools/perf-run.mjs`: the `fs:` line counts the hosted single records each thread fetched
+  (`records n (MiB decompressed; by rid top byte)`), page and workers apart.
+- Test: `tests/chars.test.ts` "asks for a look's records in a few waves": with reads held until the test releases
+  them, a two-part `.moa` took 6 waves of reads before and takes 3 now.
+
+**Measured** (same server and CDN; base = master `a1e8d4ce` with the same marks and counters, head = this change;
+order base, head, head, base; each run a fresh profile after a 30 s pause; the machine at 70–90 % CPU, so treat
+single numbers as indicative):
+
+| run | line-up drawn | HUD layouts ready | character chosen (`select`) | controllable (from navigation) | select → control | requests at control | all requests (MiB) | machine CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| base 1 | 3,917 ms | 2,445 ms | 4,003 ms | 5,042 (6,410) ms | 1,039 ms | 331 | 3,004 (91.8) | 71 % |
+| head 2 | **1,415 ms** | 2,115 ms | **2,125 ms** | **3,807 (5,053) ms** | 1,682 ms | 609 | 3,031 (92.1) | 61 % |
+| head 3 | **1,426 ms** | 2,186 ms | **2,193 ms** | **3,893 (5,590) ms** | 1,700 ms | 589 | 3,025 (91.8) | 54 % |
+| base 4 | 3,435 ms | 1,829 ms | 3,516 ms | 4,410 (5,721) ms | 894 ms | 355 | 3,087 (94.0) | 59 % |
+
+(times from login unless noted)
+
+- **The line-up stands drawn ~2.3 s sooner (3.4–3.9 s → 1.4 s after login)**, and the e2e chooses a character
+  ~1.6 s sooner. Control comes 0.5–1.2 s sooner: select → control grows by ~0.7 s because the world load now starts
+  while the line-up's last textures, the HUD art and the combat data (round 2's ~400 ms parse) are still going on the
+  same main thread; a player who looks at the line-up for a moment before choosing doesn't pay that.
+- The same requests and bytes overall (3,004–3,087 vs 3,025–3,031); more of them fall before control only because
+  control comes sooner.
+- **What bounds the choice now:** `enterWorld` awaits the loading splash, which awaits the HUD layouts (2.1–2.2 s
+  after login on head, on a loaded machine), before it sends the margin request. Showing the splash when it is ready
+  instead of before the margin request would let a quick player in ~0.7 s sooner. Next, with the splash's owner.
+
+**Request count (the round's first item), measured and not changed here.** In a cold hosted run the CDN serves
+~1,780 single records (`rec/<rid>`, 37 MiB brotli, 130 MiB raw): props.pkb 407, char_* ~505, textures_* ~470,
+gameobjects.pkb 159, interface_interlock_materials 97. The page fetches ~950 of them and the asset workers ~1,800
+(interior parts they still build: props 1,084 parsed, 101 `.iprf`, 49 `.sidi`); ~1,000 of those fetches are served
+by the browser's HTTP cache (another thread fetched the record already), so they cost no CDN request.
+
+- Coalescing by byte range doesn't pay: replaying the run's CDN log, records asked for within 50 ms of each other in
+  the same pack and at most 64 KiB apart would merge 1,777 requests into 1,360 (−23 %) for +3 % raw bytes, but a
+  range of a pack can't be sent brotli-compressed by a static host or CDN, so the bytes sent would roughly triple
+  (130 vs 37 MiB). With a 16 ms window it is −17 %. Records that load together are rarely neighbours in their pack.
+- Fixed chunks of a pack (64 KiB, compressed as one file) would need 898 chunks for these records, but 56 MiB raw.
+- What does cut requests is building fewer things from records on the client: `--interiors` (round 29: −100 to
+  −250 requests, +4 % bytes, 8× host data). Look bundles (one file per worn item set) would cut the ~500 char_*
+  requests but duplicate shared textures across bundles; not done.
+- At 50 ms RTT over HTTP/2 the requests themselves were not what players waited for; their order was. This round
+  takes the chains out instead.

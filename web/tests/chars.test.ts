@@ -376,4 +376,25 @@ describe('CharacterLibrary (synthetic install)', () => {
     expect(m.pieces[0].material.tint).toEqual([1, 0, 0]);
     expect(m.animGroups).toEqual([0x200]);
   });
+  // docs/PERF.md frame round 30: each read is one round trip to a host; the look's records go out together
+  it("asks for a look's records in a few waves, not one after another", async () => {
+    const st = await store();
+    const read = st.read.bind(st);
+    let pending: (() => void)[] = [];
+    st.read = (rid: number) => new Promise<Uint8Array>((ok, no) => { pending.push(() => read(rid).then(ok, no)); });
+    const waves = async (load: Promise<unknown>) => {
+      let done = false, n = 0;
+      void load.then(() => { done = true; }, () => { done = true; });
+      while (!done) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (!pending.length) continue;
+        const now = pending; pending = []; n++;
+        now.forEach((f) => f());
+      }
+      return n;
+    };
+    const lib = new CharacterLibrary(st);
+    // the .moa itself, then its skeleton, both meshes and both textures, then the animation table
+    expect(await waves(lib.loadMoa(0x58000001))).toBeLessThanOrEqual(3);
+  });
 });
