@@ -238,8 +238,8 @@ export class SocialModel {
       case 0x8130: { const l = E.parseRecipeLearned(b); if (!l) return false; this.learned.push(l); return true; }
       // ---- crews and factions
       case 0x8086: { const c = S.parseCrewInfo(b); if (!c) return false; this.crew = c.crewId ? c : null; return true; }
-      case 0x8088: { const i = S.parseCrewInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joincrew')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.crew, i.inviter, false)); this.autoDeclined.push({ kind: 'joincrew', from: i.inviter, at }); return true; } this.invites.push({ kind: 'crew', inviter: i.inviter, group: i.crew, org: i.org, at }); this.note(`${i.inviter} invites you to join the crew ${i.crew}.`, at); return true; }
-      case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joinfaction')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.faction, i.inviter, false)); this.autoDeclined.push({ kind: 'joinfaction', from: i.inviter, at }); return true; } this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); this.note(`${i.inviter} invites your crew to join the faction ${i.faction}.`, at); return true; }
+      case 0x8088: { const i = S.parseCrewInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joincrew')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.crew, i.inviter, false)); this.autoDeclined.push({ kind: 'joincrew', from: i.inviter, at }); return true; } this.invites.push({ kind: 'crew', inviter: i.inviter, group: i.crew, org: i.org, at }); return true; } // [parity] asked in the stock box, no line
+      case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joinfaction')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.faction, i.inviter, false)); this.autoDeclined.push({ kind: 'joinfaction', from: i.inviter, at }); return true; } this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); return true; } // [parity] asked in the stock box, no line
       case 0x8085: {
         const c = S.parseCrewCreated(b); if (!c) return false;
         if (c.status === 0 && c.crewId) {

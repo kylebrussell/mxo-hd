@@ -1098,7 +1098,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const name = sendChannel[0].toUpperCase() + sendChannel.slice(1);
     const g = chatColor(CH_STYLE[sendChannel] ?? 'Text_Chat_Area');
     const hex = hex6(g);
-    const inv = state.invites[0];
+    const inv = state.stockInviteBoxes ? undefined : state.invites[0];
     chat.text('Chat_Text_Title', inv ? `${inv.inviter} invites you to ${inv.team || 'a team'}` : `System / {c:${hex}}${name}{/c}`);
     if (promptText !== name) {
       promptText = name;
@@ -1112,7 +1112,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   const popupBtns = h('div', { class: 'uia-popup-btns' });
   chat.node('Chat_Popup_BG')?.el.append(popupBtns);
   function renderPopup() {
-    const inv = state.invites[0];
+    // [parity] with the social layer team invitations are asked in the stock MessageBox instead
+    const inv = state.stockInviteBoxes ? undefined : state.invites[0];
     const now = performance.now();
     if (inv) {
       chat.show('Chat_Popup_BG', true);
@@ -1647,7 +1648,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       const out: HTMLElement[] = [];
       if (state.team) for (const [id, handle] of state.team.members) out.push(line(`${id === state.team.leader ? '* ' : ''}${handle}`, '', { color: color(teamMemberColor(), '#fff') }));
       else out.push(line('Not in a team.', '', { color: color('Text_Disabled') }));
-      for (const i of state.invites) {
+      for (const i of state.stockInviteBoxes ? [] : state.invites) {
         const r = h('div', { class: 'uia-line' }, txt(`${i.inviter} invites you `));
         r.append(artButton('Accept', () => send.answerInvite(i.inviter, true), 48, 18), artButton('Decline', () => send.answerInvite(i.inviter, false), 48, 18));
         out.push(r);
