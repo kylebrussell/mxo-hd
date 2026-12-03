@@ -29,8 +29,9 @@ namespace hds
             uint result = outcome.Hit ? PoisonKnifeContest.HitLine : PoisonKnifeContest.DeflectLine;
             target.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(result, true, StealthShieldAbilities.DisableEvasion,
                 casterName, targetName, outcome.Attack, 0, outcome.Defense, 0));
-            new ServerPackets().sendSystemChatMessage(caster,
-                $"Disable Evasion {(outcome.Hit ? "hit" : "was deflected by")} {targetName}. ({outcome.Attack} vs {outcome.Defense})", "BROADCAST");
+            // AbilityThrowFreeAttack sends the caster the same ranged free-attack caster lines as AbilityRangeFreeAttack.
+            caster.messageQueue.addRpcMessage(PoisonKnifeContest.CasterMessage(casterName, targetName, outcome,
+                StealthShieldAbilities.DisableEvasion));
             caster.FlushQueue();
             target.FlushQueue();
             Output.WriteDebugLog($"[DISABLE-EVASION CONTEST] {casterName} -> {targetName} " +

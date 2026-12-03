@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   ABILITY_LINE, ABILITY_STRING, RANGED_LINE, abilityChatChannel, abilityIdFromGoid, abilityIdOf,
-  classifyAbilityMessage, formatAbilityMessage, parseAbilityMessage, rangedContestNotice, rangedOutcome, viralOutcome,
+  classifyAbilityMessage, formatAbilityMessage, parseAbilityMessage, rangedCasterNotice, rangedOutcome, viralOutcome,
 } from '../src/net/ability-message';
 import { CHAT_CHANNEL_COLORS } from '../src/ui/uia/chat-colors';
 import { CHAT_STREAMS } from '../src/ui/prefs';
@@ -44,16 +44,16 @@ describe('81 67 ability lines', () => {
 });
 
 describe('at-rest ranged contest (mxo-hd PR 1205)', () => {
-  it("reads the caster's deflect and hit notices", () => {
-    expect(rangedContestNotice('Sati deflected Hindering Shot. (11183 vs 27566)')).toEqual({ outcome: 'deflect', ability: 130, name: 'Hindering Shot', target: 'Sati', attack: 11183, defense: 27566 });
-    expect(rangedContestNotice('Deadly Shot hit E Pluribus Neo Crusader. (27566 vs 11183)')).toEqual({ outcome: 'hit', ability: 454, name: 'Deadly Shot', target: 'E Pluribus Neo Crusader', attack: 27566, defense: 11183 });
-    expect(rangedContestNotice('Poison Knife hit A. (5 vs 3)')?.ability).toBe(146);
+  it("reads the caster's 81 67 affect / miss lines (generic_free_attacks.py 0x7a0002d5 / 0x7a000217)", () => {
+    expect(rangedCasterNotice(build(RANGED_LINE.casterMiss, true, 130, 0, 8, 'CSR', 'Sati', [11183, 0, 27566, 0]))).toEqual({ outcome: 'deflect', ability: 130, name: 'Hindering Shot', target: 'Sati', attack: 11183, defense: 27566 });
+    expect(rangedCasterNotice(build(RANGED_LINE.casterHit, true, 454, 0, 8, 'CSR', 'E Pluribus Neo Crusader', [27566, 0, 11183, 0]))).toEqual({ outcome: 'hit', ability: 454, name: 'Deadly Shot', target: 'E Pluribus Neo Crusader', attack: 27566, defense: 11183 });
+    expect(rangedCasterNotice(build(RANGED_LINE.casterHit, true, 146, 0, 8, 'CSR', 'A', [5, 0, 3, 0]))?.ability).toBe(146);
   });
 
   it('ignores other lines', () => {
-    expect(rangedContestNotice('Sati deflected Logic Barrage. (1 vs 2)')).toBeNull();
-    expect(rangedContestNotice('Hindering Shot hit Sati.')).toBeNull();
-    expect(rangedContestNotice('Ranged contest deflect.')).toBeNull();
+    expect(rangedCasterNotice(build(RANGED_LINE.casterHit, true, 57, 0, 8, 'CSR', 'Sati', [1, 0, 2, 0]))).toBeNull(); // not a ranged special
+    expect(rangedCasterNotice(build(RANGED_LINE.hit, true, 130, 0, 8, 'CSR', 'Sati', [1, 0, 2, 0]))).toBeNull(); // the target's line
+    expect(rangedCasterNotice(new Uint8Array([0x2e, 0xc7, 0, 0]))).toBeNull();
   });
 
   it("reads a player target's 81 67 lines", () => {

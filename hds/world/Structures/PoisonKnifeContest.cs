@@ -7,12 +7,15 @@ namespace hds
     /// generic_free_attacks.AbilityRangeFreeAttack for selected at-rest specials with the ranged TestFunction 1: Poison Knife
     /// (146), Hindering Shot (130) and Deadly Shot (454). Attack 524 against defense 1010 with consistency 637 and the tactic
     /// factors; a hit needs attack above defense. The retained TestFunction 1 Deadly Shot victim trace supplies the hit
-    /// (0x7a0002d6) and deflection (0x7a000218) recipient lines (docs/COMBAT-STYLES.md).
+    /// (0x7a0002d6) and deflection (0x7a000218) recipient lines (docs/COMBAT-STYLES.md). The caster gets the script's
+    /// matching SendAbilityOutputToCaster lines, 0x7a0002d5 / 0x7a000217 (generic_free_attacks.py:62-140), with the same values.
     /// </summary>
     internal static class PoisonKnifeContest
     {
         internal const string FixtureMode = "MXO_POISON_KNIFE_QA", RangedFixtureMode = "MXO_RANGED_CONTEST_QA", Command = "?rangedcontest";
         internal const uint HitLine = 0x7a0002d6, DeflectLine = 0x7a000218;
+        // ID_ABILITY_RANGED_FREE_ATTACK_SUCCESS_CASTER "Your %1z affects %3s." / ID_ABILITY_RANGED_FREE_ATTACK_FAILURE_CASTER "Your %1z misses %3s."
+        internal const uint CasterHitLine = 0x7a0002d5, CasterMissLine = 0x7a000217;
         private static volatile int forced; // 0 off, 1 hit, 2 deflect (QA fixture only)
 
         internal static bool Applies(ushort ability, AbilityCastOrigin origin) =>
@@ -36,6 +39,11 @@ namespace hds
 
         internal static byte[] Message(string caster, string recipient, FreeCastViralContest.Result result, ushort ability = CombatSpecials.PoisonKnife) =>
             AbilityMessages.AboutAbility(result.Hit ? HitLine : DeflectLine, true, ability,
+                caster, recipient, result.Attack, 0, result.Defense, 0);
+
+        /// <summary>The caster's line: same layout and (attackerTotal, atrBonusTotal, defenderTotal, defBonusTotal) values.</summary>
+        internal static byte[] CasterMessage(string caster, string recipient, FreeCastViralContest.Result result, ushort ability = CombatSpecials.PoisonKnife) =>
+            AbilityMessages.AboutAbility(result.Hit ? CasterHitLine : CasterMissLine, true, ability,
                 caster, recipient, result.Attack, 0, result.Defense, 0);
 
         private static bool RangedQaAllowed(WorldClient caster) =>
@@ -69,11 +77,7 @@ namespace hds
             int defenseDraw = scriptedHit.HasValue ? (scriptedHit.Value ? 11183 : 27566) : Random.Shared.Next(32768);
             var result = FreeCastViralContest.Evaluate(AbilityStats.Player(caster, 524), defense,
                 AbilityStats.Player(caster, 637), consistency, (int)caster.playerData.combatTactic, tactic, attackDraw, defenseDraw);
-            // The captured result IDs come from the recipient channel. Use a private
-            // caster notice until its separate source string IDs are identified.
-            string name = Name(ability);
-            string notice = result.Hit ? $"{name} hit {targetName}." : $"{targetName} deflected {name}.";
-            new ServerPackets().sendSystemChatMessage(caster, $"{notice} ({result.Attack} vs {result.Defense})", "BROADCAST");
+            caster.messageQueue.addRpcMessage(CasterMessage(casterName, targetName, result, ability));
             caster.FlushQueue();
             if (recipient != null)
             {
