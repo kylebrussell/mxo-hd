@@ -7,6 +7,7 @@
  *   3. /stuck (81 55)      — the server's exit to the Loading Area (80 fd, confirmed 80 fe 01), so it comes last
  */
 import type { Hud } from '../index';
+import type { ChatEntry } from '../state';
 import { PVP_ON_STRING, PVP_OFF_STRING } from './mount';
 import { stuckRecord } from '../../net/game';
 
@@ -37,8 +38,8 @@ export async function pvpE2e(o: PvpE2eOptions) {
     catch (e) { out.steps[name] = { pass: false, error: (e as Error).message, ms: Math.round(performance.now() - t) }; log(`pvp e2e ${name} failed: ${(e as Error).message}`); }
   };
   const chat = (t: string) => hud.core.submitChat(t, 'area');
-  const text = (l: (typeof st.chat)[number]['line']) => (l.stringId ? hud.core.clientString(l.stringId, l.text) : l.text);
-  const lineAfter = (t: number, test: (l: (typeof st.chat)[number]['line']) => boolean, what: string, ms?: number) =>
+  const text = (l: ChatEntry['line']) => (l.stringId ? hud.core.clientString(l.stringId, l.text) : l.text);
+  const lineAfter = (t: number, test: (l: ChatEntry['line']) => boolean, what: string, ms?: number) =>
     until(() => st.chat.find((c) => c.at >= t && test(c.line)), what, ms).then((c) => text(c.line));
   const flagEl = () => document.querySelector<HTMLElement>('[data-name="Player_PVP_Flag"]');
   const flagShown = () => { const el = flagEl(); return !!el && !el.classList.contains('uia-hidden'); };

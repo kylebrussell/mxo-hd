@@ -2,7 +2,8 @@
  * The HUD's model of the game, built only from server traffic the proxy forwards: the margin character data, RPCs
  * (src/net/game.ts) and 03 view lists (creations from the proxy, attribute updates from src/net/attrs.ts).
  */
-import type { ProxyClient, ProxyEvent } from '../net/client';
+import { History, type ProxyClient, type ProxyEvent } from '../net/client';
+import { CHAT_MODEL_LINES } from './chat-cap';
 import { parsePosition, findStateUpdates } from '../net/protocol';
 import { decodeMargin, marginRecords, ATTRIBUTE_NAMES, type MarginCharacter, type InventoryEntry, type AbilityEntry } from '../net/margin';
 import * as G from '../net/game';
@@ -54,7 +55,8 @@ export class HudState {
   staticTarget: { mxoId: number; name: string; pos: V3 } | null = null;
   /** [s8social] Your ignore list (80 e1 / 80 e3, kept by the social model): lower-case handle → handle. */
   ignored = new Map<string, string>();
-  chat: ChatEntry[] = [];
+  /** The chat lines, newest last, the last CHAT_MODEL_LINES kept (./chat-cap.ts: client.dll's ChatScrollBackLines per pane). */
+  chat = new History<ChatEntry>(CHAT_MODEL_LINES);
   casting: { id: number; seconds: number; at: number; interruptedAt?: number; reason?: number } | null = null;
   castInterrupts: { at: number; id: number; reason: number }[] = [];
   cooldowns = new Map<number, { until: number; seconds: number }>();

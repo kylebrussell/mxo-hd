@@ -18,7 +18,7 @@ export async function whoE2e(o: WhoE2eOptions) {
     const from = st.chat.length;
     hud.core.submitChat(cmd, 'area');
     const found = await until(() => st.chat.slice(from).find((c) => /^Found [\d,]+ players\.$/.test(c.line.text)), `"Found N players." after ${cmd}`);
-    const lines = st.chat.slice(from, st.chat.indexOf(found) + 1).filter((c) => c.line.kind === 'system').map((c) => c.line.text);
+    const lines = ((t) => t.slice(0, t.indexOf(found) + 1))(st.chat.slice(from)).filter((c) => c.line.kind === 'system').map((c) => c.line.text);
     const players = lines.filter((l) => / Level \d+ /.test(l));
     const n = Number(/^Found ([\d,]+)/.exec(found.line.text)![1].replace(/,/g, ''));
     return { lines, players, count: n, ok: players.length === n && players.every((l) => /^\S+( <[^>]+>)? Level \d+ \S/.test(l)) };

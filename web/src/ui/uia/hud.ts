@@ -54,6 +54,7 @@ import { CASTING_INTERRUPTED_STR, castingBarState } from './casting-bar';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip, abilityMouseText, weaponMouseText } from './toolbar-tooltips';
+import { trimChatList } from '../chat-cap';
 import { MOUSE_TEXT_RID, MOUSE_TEXT_CSS, MouseTextController, setMouseText } from './mouse-text';
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import * as CM from './chat-menu';
@@ -1079,11 +1080,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   chat.bindScroll('Chat_Slider_System', sysList);
   chat.bindScroll('Chat_Slider_Text', textList);
   let shown = 0;
-  const MAX_LINES = 150;
   let seenPopup = 0;
   const tools = chatTools(() => [...sysList.children, ...textList.children]
     .map((row) => Number((row as HTMLElement).dataset.chatIndex)).sort((a, b) => a - b)
-    .map((index) => state.chat[index])
+    .map((index) => state.chat.at(index)).filter((e): e is NonNullable<typeof e> => !!e)
     .map(({ line, at }) => chatTimestamp(at, reading.prefs.chat.timestamps) + chatText(line)).join('\n'));
   // PARITY-GAPS #19: the chat tools live in the Options window (./corner-buttons.ts), not over the chat's buttons
   const minimize = (v: boolean) => { closeChatMenu(); setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
@@ -1324,7 +1324,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (pane === 'text') {
       const rowEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-chat-index]');
       const idx = rowEl ? Number(rowEl.dataset.chatIndex) : -1;
-      const entry = idx >= 0 ? state.chat[idx] : undefined;
+      const entry = idx >= 0 ? state.chat.at(idx) : undefined;
       if (entry && entry.line.kind === 'player' && entry.line.from) {
         lineCtx = {
           sender: entry.line.from,
@@ -1469,8 +1469,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const stickS = sysList.scrollTop + sysList.clientHeight >= sysList.scrollHeight - 4;
     const stickT = textList.scrollTop + textList.clientHeight >= textList.scrollHeight - 4;
     let fresh = 0;
+    // lines let go from the model (./chat-cap.ts) are not drawn
+    if (shown < state.chat.first) shown = state.chat.first;
     for (; shown < state.chat.length; shown++) {
-      const { line: l, at } = state.chat[shown];
+      const { line: l, at } = state.chat.at(shown)!;
       const st = streams[chatStream(l.channel)] ?? { on: true, panel: 'system' as const };
       if (shown >= seenPopup && (l.channel === 'broadcast' || l.channel === 'modal')) {
         chat.text('Chat_Popup_Text', l.stringId ? core.clientString(l.stringId, l.text) : l.text);
@@ -1491,9 +1493,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       row.dataset.text = text; // the line as drawn (bitmap-font rows draw their glyphs), for ?e2e=chatlines
       row.dataset.color = c; // the line's colour (bitmap-font lines draw it into their glyphs, not the row's CSS colour)
       list.append(row);
-      while (list.childElementCount > MAX_LINES) list.firstElementChild!.remove();
       fresh++;
     }
+    // each pane keeps client.dll's ChatScrollBackLines (0x62068a84), the reader's place kept when scrolled up
+    if (fresh) { trimChatList(sysList); trimChatList(textList); }
     seenPopup = shown;
     if (stickS) sysList.scrollTop = sysList.scrollHeight;
     if (stickT) textList.scrollTop = textList.scrollHeight;
