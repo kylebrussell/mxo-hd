@@ -54,6 +54,10 @@ type V3 = [number, number, number];
 /** How long a dialogue line stays up: 4 s plus 55 ms a character, at most 16 s (ours; retail's pacing is not captured). */
 export const lineSeconds = (text: string) => Math.min(16, 4 + text.length * 0.055);
 /** Metres between two world points (world units are centimetres), on the ground plane. */
+/** [parity] #26 waypoints that aren't a mission's (the Operator's /hardline one), drawn like the mission's. */
+export const extraWaypoints = new Map<string, { pos: V3 }>();
+/** Within this many metres a waypoint outside a mission counts as reached and goes (a web choice: client.dll's rule isn't traced). */
+export const EXTRA_WAYPOINT_REACHED_M = 3;
 export const metres = (a: V3 | null | undefined, b: V3 | null | undefined) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) / 100 : NaN);
 
 let cssDone = false;
@@ -445,9 +449,15 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     const w = ms.world;
     const a = ms.active;
     // docs/PERF.md "HUD round 3": every frame, so nothing is allocated while there's no mission and no marker
-    if (!markers.size && !markerDraws.length && !(a && w)) return;
+    if (!markers.size && !markerDraws.length && !(a && w) && !extraWaypoints.size) return;
     const want = new Map<string, { pos: V3; label: string; npc: boolean }>();
     const f = core.game.position();
+    // [parity] #26 waypoints outside a mission (/hardline's, ../parity/hardline-waypoint.ts); reaching one removes it
+    for (const [k, wp] of extraWaypoints) {
+      const m = metres(wp.pos, f);
+      if (m < EXTRA_WAYPOINT_REACHED_M) { extraWaypoints.delete(k); continue; }
+      if (w) want.set('x' + k, { pos: wp.pos, label: S(STR.meters, Math.round(m)) ?? '', npc: false });
+    }
     if (a && w) {
       for (const [i, wp] of a.waypoints) want.set('w' + i, { pos: wp.pos, label: S(STR.meters, Math.round(metres(wp.pos, f))) ?? '', npc: false });
       for (const o of ms.openObjectives()) { const n = ms.npcFor(o); if (n?.pos) want.set('n' + n.view, { pos: n.pos, label: `${n.name} ${Math.round(metres(n.pos, f))} m`, npc: true }); }

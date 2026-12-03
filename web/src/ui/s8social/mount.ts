@@ -63,6 +63,8 @@ export interface SocialOptions {
   /** The last frame's view-projection and the game canvas, for clicking a vendor NPC to target it. */
   screen?(): { viewProj: Float32Array | null | undefined; canvas: HTMLElement } | null;
   jackOut?(): void;
+  /** [parity] #26 /hardline (src/ui/parity/hardline-waypoint.ts). */
+  hardline?(): void;
   logout?(): void;
   log?(s: string): void;
 }
@@ -171,7 +173,7 @@ export function mountSocial(o: SocialOptions) {
     selfName: () => state.self.name || 'You', position: o.position, ignore: (name) => hud.send.ignore(name), autoIgnore: model.autoIgnore, invite: (name) => hud.send.invite(name),
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
-    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
+    level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support, hardline: o.hardline,
     // [parity] #36 /follow [handle] (client.dll 0x62258c4b): a named character nearby, else the target
     follow: (name) => {
       const f = following.current;
