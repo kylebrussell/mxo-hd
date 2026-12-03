@@ -69,11 +69,78 @@ export const BODY_CHILDREN: Record<number, { head: number; left: number; right: 
 const ATTACH = { head: ['Head'], left: ['Left_hand', 'L_Hand', 'LHand'], right: ['Right_hand', 'R_Hand', 'RHand'] };
 
 /**
+ * docs/PERF.md frame round 26: a record's raw bytes stay shared while anything still holds them (a model's textures),
+ * and the most recent `RECENT_BYTES` of them stay for re-reads (a clip bound to another rig, the next model of a
+ * crowd); the rest go once parsed, since the parsed forms (skeletons, meshes, clips, tables) have their own caches.
+ * `&charbytes=0` (setCharacterBytesKept(false)) keeps every record's bytes for the session, as before (A/B).
+ */
+export const RECENT_BYTES = 4 << 20;
+let keepAllBytes = false;
+export function setCharacterBytesKept(all: boolean): void { keepAllBytes = all; }
+
+/** Record bytes by rid: in-flight reads shared, live ones reused through weak references, the recent ones held. */
+export class RecordBytes {
+  private inflight = new Map<number, Promise<Uint8Array>>();
+  private weak = new Map<number, WeakRef<Uint8Array>>();
+  private recent = new Map<number, Uint8Array>();
+  private recentBytes = 0;
+  private all: Map<number, Promise<Uint8Array>> | null;
+  private gone = typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<number>((rid) => { if (!this.weak.get(rid)?.deref()) this.weak.delete(rid); }) : null;
+
+  constructor(private load: (rid: number) => Promise<Uint8Array>, readonly budget = RECENT_BYTES, keepAll = keepAllBytes) {
+    this.all = keepAll || typeof WeakRef !== 'function' ? new Map() : null;
+  }
+
+  read(rid: number): Promise<Uint8Array> {
+    if (this.all) {
+      let p = this.all.get(rid);
+      if (!p) { p = this.load(rid); this.all.set(rid, p); }
+      return p;
+    }
+    const held = this.recent.get(rid);
+    if (held) { this.recent.delete(rid); this.recent.set(rid, held); return Promise.resolve(held); }
+    const live = this.weak.get(rid)?.deref();
+    if (live) { this.hold(rid, live); return Promise.resolve(live); }
+    let p = this.inflight.get(rid);
+    if (!p) {
+      p = this.load(rid).then((b) => {
+        this.weak.set(rid, new WeakRef(b));
+        this.gone?.register(b, rid);
+        this.hold(rid, b);
+        return b;
+      });
+      const q = p;
+      this.inflight.set(rid, q);
+      q.then(() => this.inflight.delete(rid), () => this.inflight.delete(rid));
+    }
+    return p;
+  }
+
+  private hold(rid: number, b: Uint8Array) {
+    if (this.recent.has(rid)) return;
+    this.recent.set(rid, b); this.recentBytes += b.byteLength;
+    for (const [k, v] of this.recent) {
+      if (this.recentBytes <= this.budget || k === rid) break;
+      this.recent.delete(k); this.recentBytes -= v.byteLength;
+    }
+  }
+
+  /** What is strongly held here (tests, docs/PERF.md). */
+  stats() {
+    if (this.all) return { mode: 'all' as const, records: this.all.size };
+    let live = 0;
+    for (const w of this.weak.values()) if (w.deref()) live++;
+    return { mode: 'recent' as const, records: this.recent.size, bytes: this.recentBytes, live, inflight: this.inflight.size };
+  }
+}
+
+/**
  * Loads and caches characters from the user's install: NPC models from a .moa rid, players from RSI values,
  * animation clips by name.
  */
 export class CharacterLibrary {
-  private bytes = new Map<number, Promise<Uint8Array>>();
+  private bytes: RecordBytes;
   private skeletons = new Map<number, Promise<Skeleton>>();
   private meshes = new Map<number, Promise<MgaLod | undefined>>();
   private clipCache = new Map<string, Promise<Clip | undefined>>();
@@ -82,13 +149,14 @@ export class CharacterLibrary {
   /** Material tokens -> decoded render styles (shared MaterialDesc, src/render/material.ts). */
   private materials: CharacterMaterials;
 
-  constructor(readonly store: AssetStore) { this.materials = new CharacterMaterials(store); }
-
-  read(rid: number): Promise<Uint8Array> {
-    let p = this.bytes.get(rid);
-    if (!p) { p = this.store.read(rid); this.bytes.set(rid, p); }
-    return p;
+  constructor(readonly store: AssetStore) {
+    this.materials = new CharacterMaterials(store);
+    this.bytes = new RecordBytes((rid) => store.read(rid));
   }
+
+  read(rid: number): Promise<Uint8Array> { return this.bytes.read(rid); }
+  /** docs/PERF.md frame round 26 */
+  bytesStats() { return this.bytes.stats(); }
 
   table(rid = ANIMATIONS_TBL_RID): Promise<AnimTable> {
     let p = this.tables.get(rid);

@@ -26,7 +26,7 @@ import { otherDistricts } from './districts';
 import { FarAtlas } from './far-atlas';
 import { FLAT_STYLE } from './sector-build';
 import { SHADOW_FORMAT, type ShadowContext } from '../render/post/shadows';
-import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS } from '../vfs';
+import { DirectoryHandleFS, HostedFS, HttpRangeFS, InstallFS, getBlockIdleMs } from '../vfs';
 import { CancelledError, Executor, LocalExecutor, WorkerPool } from '../workers/pool';
 import type { InstallSource, Job } from '../workers/protocol';
 import { BundleBatch, DecodedTexture, LAYOUT_PNTL, Layer, SectorBundle, StyleDesc, bundleBytes } from './bundle';
@@ -2559,7 +2559,7 @@ async function createExecutor(fs: InstallFS, supportsBC: boolean, o: WorldOption
   const src = typeof Worker !== 'undefined' && !o.inThread ? installSource(fs) : null;
   if (src) {
     const n = o.workers ?? Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
-    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false, derived: o.derived ? new URL(o.derived, location.href).href : undefined, compactRezMap: isCompactRezMapEnabled() }, n); } catch (e) {
+    try { return await WorkerPool.create({ source: src, supportsBC, cache: o.cache !== false, derived: o.derived ? new URL(o.derived, location.href).href : undefined, compactRezMap: isCompactRezMapEnabled(), blockIdleMs: getBlockIdleMs() }, n); } catch (e) {
       console.warn('[mxo] workers unavailable, running in-thread:', e);
     }
   }
