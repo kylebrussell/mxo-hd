@@ -44,6 +44,10 @@ public static partial class Scenarios
             .TakeLast(2).ToArray();
         var first = hostiles[0];
         var second = hostiles[1];
+        // Generated Machines hostiles wear retail's city machine-program looks, not the district-15 ZeroOne robot the
+        // stock client neither draws nor targets on a Slums floor.
+        Check.That(hostiles.All(v => v.Attributes.TryGetValue("Description", out var look) &&
+            Convert.ToHexString(look) is "6801004E" or "3600004E"), "Machine Programs wear a city machine-program look");
 
         // 1. Selecting a friendly NPC and running ?killtarget must refuse without harming anyone.
         p.SkipReceived();

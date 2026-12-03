@@ -426,6 +426,9 @@ different people from the Merovingian ones.
 | Agents Miller, West, Wilson, Wong (Merovingian files) | `3600004e` | Agent01 | |
 | Contacts: Hypatia, Silver, Mercury, Thallia, Raini, Cerulean, Nicky G., The Coroner, Dame White, Anti M., The Jeweler, Argon, The Bag Lady, Beryl, Digger, Sister Margaret, Yttri, Lotus, The Sculptress, Madame T., The Chef, The Auditor, Sunshine, The Bartender, The Network, Mr. Black | their `rsi` in `data/mission_contact_npcs.csv` | their street look | |
 
+**Generated Machines hostiles** ("Machine Program", the `enemy="Machines"` of every generated phase, e.g. 101213's imposter Agents) wear retail's city machine-program looks, `6801004e` and `3600004e` (retail's "Accelerated Machine" in its International spawns, `data/mob_parsed.csv`). They used to wear the ZeroOne robot `8f080058`, which retail spawned only in district 15 (medium02). Natively the stock client drew nothing for it on a Slums mission floor and answered `/target Machine Program` with "Not a valid target." (101213 phase 2, 12-03), although the server had sent the view. The authored robot NPCs in the table above (Holographic Projection, Halborn and others in ~100 mission files) still wear it and need the same native check (NativeQa `mission-machine-program-looks` compares the looks on the Mara street).
+
+
 The client's own models in the last column would be truer to retail, but nobody has seen them on a mission NPC in
 the client yet. The 12.1 files' own models for the Merovingian, Persephone and Tesarova are also untried there.
 

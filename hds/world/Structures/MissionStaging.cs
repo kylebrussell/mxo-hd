@@ -47,9 +47,17 @@ namespace hds
             {
                 // Appearances and weapons from the captures (The Internuncio) and the world's mob data
                 { "Merovingian", ("Exile Soldier", new[] { "c6020058", "c5020058", "ca020058" }, 2568) },
-                { "Machines", ("Machine Program", new[] { "8f080058" }, 2568) },
+                // Machines: retail's own city machine programs. "Accelerated Machine" wore 6801004e and 3600004e in its
+                // International spawns (mob_parsed.csv), the Agents' look the story's "imposter Agents" copy. The ZeroOne
+                // robot 8f080058 used before appears in retail only in district 15 (medium02); the stock client draws
+                // nothing for it on a Slums mission floor and refuses it as a target ("Not a valid target.").
+                { "Machines", ("Machine Program", new[] { "6801004e", "3600004e" }, 2568) },
                 { "Zion", ("Zion Soldier", new[] { "60010058" }, 2564) }
             };
+
+        /// <summary>The looks a phase's generated enemy of this side can wear (empty for an unknown side).</summary>
+        internal static IReadOnlyList<string> EnemyLooks(string enemy) =>
+            Enemies.TryGetValue(enemy ?? "", out var template) ? template.rsi : Array.Empty<string>();
 
         private static readonly Dictionary<string, UInt16> ObjectGoids = new Dictionary<string, UInt16>(StringComparer.OrdinalIgnoreCase)
         {
