@@ -89,7 +89,9 @@ leaves all the arrays empty, so the launcher should reach its own dialog. This c
 | Per client address | 20 failures in 15 min | 1 min | doubles the lock | 1 h |
 
 - A success clears the account's counter but not the address's.
-- Loopback is exempt from the address limit, though not the account one. Everyone behind mxo-web's proxy shares its address.
+- Loopback is exempt from the address limit, though not the account one. mxo-web's proxy sends each browser's own address
+  first (an `F0` frame, trusted from loopback or `MXO_AUTH_TRUSTED_PROXIES` only), and the limit counts web logins against
+  that; see docs/HOSTING.md "Client address and the login lockout".
   `MXO_AUTH_THROTTLE_LOOPBACK=1` turns that exemption off.
 - PBKDF2 runs behind a concurrency gate, so a login flood can't take every core.
 

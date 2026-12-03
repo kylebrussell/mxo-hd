@@ -204,3 +204,182 @@ works once, expires after 24 hours (or `--ttl-hours`, at most 7 days), and a new
   database, where every command is open.
 
 The full command table and the gate's rules are in [GM-COMMANDS.md](GM-COMMANDS.md).
+
+## Web proxy (WebSocket) and reverse proxy
+
+The browser client never speaks the game's native protocol. It opens one WebSocket to `web/proxy` (C#), which logs in
+to auth, loads the character through margin and runs the world UDP session for it (`web/proxy/BrowserSession.cs`).
+The login (user and password) travels on that WebSocket, so a public site serves it over TLS only.
+
+### Layout
+
+```
+browser ──https/wss──▶ reverse proxy (Caddy / nginx, TLS)
+                          ├─ /            static files: web/dist (vite build)
+                          └─ /proxy/ws ──▶ web/proxy  127.0.0.1:5175  (--public)
+                                              └─ tcp/udp ──▶ hds  auth / margin / world (loopback)
+```
+
+- The page always connects to `wss://<its own host>/proxy/ws` (`web/src/net/proxy-url.ts`). On a hosted page (any
+  host that isn't loopback or `*.localhost`), `?proxy=` and the dev panel's URL box are ignored, so a link can't send
+  a player's password to another server or over plain `ws://`. Pages served from this machine (vite dev and preview,
+  the QA pairs, the e2e runner) keep both overrides.
+- Route only `/proxy/ws` to the proxy. Its `/health` stays on the private side, and in production it has no `/dev/*`
+  routes at all.
+- hds's native ports can stay private (`MXO_BIND_ADDRESS=127.0.0.1`) when only the web client is offered.
+
+### Production mode
+
+`--public` (or `MXO_ENV=production`, also `prod`) turns it on. The proxy then:
+
+- needs a persistent emulator: `--server host:auth:margin:world` (no disposable dev server, no throwaway database);
+- refuses every dev switch: `--dev`, `--observer`, `--drop-leftovers`, `--allow-default-ports`, `MXO_PROXY_RTT_MS`,
+  and `MXO_DEV_ANY_PASSWORD` set in its environment;
+- needs the site's origin(s) and accepts a WebSocket only from them. A request without an `Origin` header (not a
+  browser) or from a local page is refused with 403;
+- serves no `/dev/*` routes, and its `hello` doesn't name the emulator's address or ports;
+- turns the limits below on.
+
+| Flag | Environment | Default | |
+| --- | --- | --- | --- |
+| `--public` | `MXO_ENV=production` | off | production mode |
+| `--server h:a:m:w` | `MXO_PROXY_SERVER` | dev server | the emulator: host, auth, margin, world ports |
+| `--allowed-origin <origin>` (repeat or comma list) | `MXO_PROXY_ALLOWED_ORIGINS` | none | e.g. `https://play.example.org` |
+| `--bind <address>` | `MXO_PROXY_BIND` | `127.0.0.1` | dev mode refuses anything but loopback |
+| `--port <n>` | `MXO_PROXY_PORT` | 5175 | |
+| `--trusted-proxy <ip or cidr>` (repeat or comma list) | `MXO_PROXY_TRUSTED_PROXIES` | none | peers whose `X-Forwarded-For` is believed |
+
+Limits (production default; dev default is off, 0 = off; each flag works in either mode):
+
+| Flag | Production | What happens |
+| --- | --- | --- |
+| `--max-sessions` | 500 | open sessions overall; past it, new upgrades get 503 + `Retry-After` |
+| `--max-sessions-per-ip` | 8 | per client address; 429 |
+| `--connects-per-minute` | 30 | new connections per address per 60 s, refused ones included; 429 |
+| `--login-deadline` (s) | 30 | no successful login by then: closed (1008) |
+| `--max-login-attempts` | 5 | login messages per connection; the next one closes it (1008) |
+| `--idle-timeout` (s) | 1800 | nothing from the browser for that long: closed (1000). The client sends positions only while moving, so this is AFK time |
+| `--message-rate`, `--message-burst` | 60/s, 300 | token bucket on browser messages; over it, closed (1008). Play sends at most ~10 position updates a second plus its RPCs (the proxy logs each session's peak rate when it closes) |
+| `--max-backlog` | 20000 | world events waiting for a browser that isn't reading; past it, the session is shed (1008) |
+| `--send-timeout` (s) | 15 | one frame to the browser blocked that long: shed |
+
+Messages are also capped at 1 MiB each (both modes).
+
+### Client address and the login lockout
+
+hds's `LoginThrottle` locks an address after 20 failed logins in 15 minutes (docs/ACCOUNTS.md), but exempts loopback,
+and every web login reaches auth from the proxy. So the proxy tells auth who the player is:
+
+1. The proxy works out the browser's address: the TCP peer, or, when that peer is a `--trusted-proxy`, the nearest
+   untrusted entry of `X-Forwarded-For` (walked from the right). Without trusted proxies the header is ignored, so a
+   client can't pick its own address. Configure exactly the reverse proxy's address (usually `127.0.0.1`).
+2. Before a login it sends that address to auth in a non-retail frame, `F0 <family 4|6> <address>`
+   (`hds/auth/ForwardedClientAddress.cs`). Auth accepts it once, before the auth request, and only from a trusted peer:
+   loopback, or an address in hds's `MXO_AUTH_TRUSTED_PROXIES` (comma list; set it if the proxy runs in another
+   container). From anyone else the session is dropped.
+3. The throttle counts the login against the player's address. A loopback browser (dev) sends no frame, so local
+   logins are byte-for-byte what they were.
+
+Run the proxy against an hds from the same release: an older hds doesn't know `F0` and drops the login.
+HeadlessClient scenario `auth-forwarded-address` checks it end to end (20 failures from one forwarded address lock that
+address; another forwarded address and the proxy itself still log in).
+
+The proxy also caps connections and login attempts per address itself (above), before auth is involved.
+
+### Caddy
+
+The whole site, with the front door's routes above:
+
+```
+play.example.org {
+	encode zstd gzip
+	handle /proxy/ws {
+		rewrite * /ws
+		reverse_proxy 127.0.0.1:5175
+	}
+	handle /api/* {
+		reverse_proxy 127.0.0.1:11080
+	}
+	handle {
+		root * /srv/mxo-web/dist
+		file_server
+	}
+}
+```
+
+Caddy terminates TLS (automatic certificates), proxies WebSockets without extra settings, and sets `X-Forwarded-For`
+to the address it saw (it ignores a client-sent one unless `trusted_proxies` says otherwise), so the proxy runs with
+`--trusted-proxy 127.0.0.1`.
+
+### nginx
+
+```
+location = /proxy/ws {
+    proxy_pass http://127.0.0.1:5175/ws;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Forwarded-For $remote_addr;   # replace, never append a client-sent value
+    proxy_read_timeout 3600s;                         # the default 60 s drops quiet sessions
+    proxy_send_timeout 3600s;
+}
+```
+
+### Running it
+
+The proxy loads HeadlessClient and hds from a vendored build (docs: `web/proxy/MxoProxy.csproj`):
+
+```
+dotnet build tools/HeadlessClient -c Debug      # builds hds too
+cd web && npm ci && npm run proxy:vendor && npm run build
+dotnet run --project proxy -c Release -- --public \
+  --server 127.0.0.1:10001:10002:10000 \
+  --allowed-origin https://play.example.org \
+  --trusted-proxy 127.0.0.1
+```
+
+It prints the origins, trusted proxies and limits it runs with, and exits with status 2 and a reason on a refused
+setting.
+
+### Production smoke
+
+`web/tools/proxy-smoke.mjs` checks a running `--public` proxy: the configured origin is accepted, a foreign origin, a
+local page and a missing `Origin` get 403, the per-address cap answers 429, a session without a login is closed (1008),
+and a login sent with an `X-Forwarded-For` address reaches auth (forwarded as `F0`) and returns the character list.
+
+```
+# a persistent emulator, e.g. the dev proxy's disposable one (its log prints the ports), then:
+dotnet run --project web/proxy --no-build -- --public --port 5497 --server 127.0.0.1:<auth>:<margin>:<world> \
+  --allowed-origin https://play.example.org --trusted-proxy 127.0.0.1 --max-sessions-per-ip 2 --login-deadline 5
+node --experimental-websocket web/tools/proxy-smoke.mjs --url ws://127.0.0.1:5497/ws --origin https://play.example.org \
+  --per-ip 2 --login-deadline 5 --login webrunner --pass x
+```
+
+### Memory
+
+Each session streams: `WorldSession.Streaming` writes every RPC, view list, creation and problem to a channel as it
+arrives, and `BrowserSession.StreamLoopAsync` forwards it, keeping nothing. (The proxy used to copy the world session's
+whole, never-trimmed history every 10 ms, so memory grew with a session's length and CPU with its square.) The pump
+starts before the world session request, so the world setup the client needs still arrives first and in order. In
+dev the channel is unbounded (it holds only what the browser hasn't read yet); in production it is bounded by
+`--max-backlog`, and a browser that falls that far behind is shed instead of stalling the world session's acks.
+
+`web/tools/proxy-soak.mjs` holds sessions in the world (walking, and optionally chatting) and samples the proxy:
+
+```
+node --experimental-websocket web/tools/proxy-soak.mjs --url ws://127.0.0.1:5471/ws --pid <proxy pid> --minutes 15 --chat 5
+```
+
+Measured 2026-12-02 (two sessions, 15 minutes, both proxies on the same loaded machine):
+
+| Proxy | Setup | Forwarded | Private bytes | Live heap (after a full GC) |
+| --- | --- | --- | --- | --- |
+| master (history copies) | dev, observer | ~3,700 | 92.6 → 269.1 MB (+9.8 MB/min) | n/a |
+| this change (streaming) | dev, observer | ~3,700 | 120.6 → 102.0 MB (−0.7 MB/min) | +0.35 MB/min* |
+| this change (streaming) | `--server` (no dev server, no observer), sessions in view of each other, chatting 5/s | 24,300 | 109.9 → 105.3 MB (−0.24 MB/min) | 17.7 → 17.9 MB (0.0 MB/min) |
+
+\* In dev the proxy also keeps the disposable server's whole console output in memory (for `/dev/log`) and the
+observer's history (a HeadlessPlayer for the harness): dev-only growth that a `--server` or `--public` proxy doesn't
+have. Each session's own memory is flat.

@@ -19,9 +19,9 @@ namespace hds.accounts
         public TimeSpan IpMaxLock { get; set; } = TimeSpan.FromHours(1);
 
         /// <summary>
-        /// Loopback is exempt from the per-IP limit (not the per-account one): everyone who plays through mxo-web's
-        /// proxy reaches auth from the proxy's address, and one bad typist shouldn't lock them all out.
-        /// MXO_AUTH_THROTTLE_LOOPBACK=1 turns the exemption off.
+        /// Loopback is exempt from the per-IP limit (not the per-account one): local tools and harnesses log in from it.
+        /// mxo-web's proxy forwards each browser's own address (auth/ForwardedClientAddress.cs), which is counted
+        /// instead, so web players are limited per player. MXO_AUTH_THROTTLE_LOOPBACK=1 turns the exemption off.
         /// </summary>
         public bool ExemptLoopback { get; set; } = true;
 

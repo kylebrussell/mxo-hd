@@ -31,6 +31,8 @@ public static class ProxyHost
         }
 
         ConcurrentDictionary<string, BrowserSession> sessions = new();
+        OriginPolicy origins = new(options.AllowedOrigins, options.Production);
+        ConnectionGate gate = new(options.Limits);
         Observer? observer = null;
         using CancellationTokenSource shutdown = new();
         try
@@ -40,7 +42,7 @@ public static class ProxyHost
 
             WebApplicationBuilder builder = WebApplication.CreateBuilder();
             builder.Logging.SetMinimumLevel(LogLevel.Warning);
-            builder.WebHost.UseUrls($"http://127.0.0.1:{options.Port}");
+            builder.WebHost.UseUrls(options.ListenUrl);
             WebApplication app = builder.Build();
             // No protocol keepalive: .NET 8 sends it as an unsolicited Pong every interval, which Node 20's WebSocket
             // (the tools under tools/) delivers as a message with data null: the "bare null frame" of docs/STAGE6.md.
@@ -51,20 +53,49 @@ public static class ProxyHost
             {
                 if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
                 string origin = context.Request.Headers.Origin.ToString();
-                if (origin.Length > 0 && !IsLocalOrigin(origin)) { context.Response.StatusCode = 403; return; }
-                using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
-                using BrowserSession session = new(socket, address, Log);
-                sessions[session.Id] = session;
-                Log($"[{session.Id}] browser connected ({(origin.Length > 0 ? origin : "no origin")})");
+                System.Net.IPAddress client = ClientAddress.Resolve(context.Connection.RemoteIpAddress,
+                    context.Request.Headers["X-Forwarded-For"].ToString(), options.TrustedProxies);
+                if (!origins.Allows(origin))
+                {
+                    if (options.Production) Log($"refused origin {(origin.Length > 0 ? origin : "(none)")} from {client}");
+                    context.Response.StatusCode = 403;
+                    return;
+                }
+                ConnectionGate.Verdict verdict = gate.TryAdmit(client);
+                if (verdict != ConnectionGate.Verdict.Admitted)
+                {
+                    Log($"refused {client}: {verdict}");
+                    context.Response.StatusCode = verdict == ConnectionGate.Verdict.ServerFull ? 503 : 429;
+                    context.Response.Headers.RetryAfter = verdict == ConnectionGate.Verdict.ServerFull ? "30" : "60";
+                    return;
+                }
                 try
                 {
-                    await session.RunAsync(new { t = "hello", session = session.Id, dev = dev != null, observer = observer?.Handle,
-                        server = new { address.Host, address.AuthPort, address.MarginPort, address.WorldPort } });
+                    using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+                    // The browser's address goes to auth for its per-address lockout; loopback (dev) is sent as nothing,
+                    // so a local session's login is byte-for-byte what it was.
+                    using BrowserSession session = new(socket, address, Log, options.Limits,
+                        System.Net.IPAddress.IsLoopback(client) ? null : client);
+                    sessions[session.Id] = session;
+                    Log($"[{session.Id}] browser connected ({(origin.Length > 0 ? origin : "no origin")}{(options.Production ? ", " + client : "")})");
+                    try
+                    {
+                        // Production says nothing about the emulator behind it.
+                        object hello = options.Production
+                            ? new { t = "hello", session = session.Id, dev = false, observer = (string?)null }
+                            : new { t = "hello", session = session.Id, dev = dev != null, observer = observer?.Handle,
+                                server = new { address.Host, address.AuthPort, address.MarginPort, address.WorldPort } };
+                        await session.RunAsync(hello);
+                    }
+                    finally { sessions.TryRemove(session.Id, out _); }
                 }
-                finally { sessions.TryRemove(session.Id, out _); }
+                finally { gate.Release(client); }
             });
 
-            app.MapGet("/health", () => Results.Json(new { ok = true, sessions = sessions.Count, dev = dev != null }));
+            app.MapGet("/health", (int? gc) => !options.Production
+                // Not in production: the managed heap too, live after a full collection with ?gc=1 (docs/HOSTING.md "Memory").
+                ? Results.Json(new { ok = true, sessions = sessions.Count, dev = dev != null, heapBytes = GC.GetTotalMemory(gc == 1) })
+                : Results.Json(new { ok = true, sessions = sessions.Count, dev = false }));
             if (dev != null)
             {
                 // Dev-only evidence endpoints: what the disposable server saved and said. Never on a real server.
@@ -90,13 +121,39 @@ public static class ProxyHost
                 app.MapPost("/dev/shutdown", (IHostApplicationLifetime life) => { life.StopApplication(); return Results.Ok(); });
             }
 
+            // Pre-login deadline and idle timeout (production limits; off in dev).
+            if (options.Limits.LoginDeadline > TimeSpan.Zero || options.Limits.IdleTimeout > TimeSpan.Zero)
+            {
+                _ = Task.Run(async () =>
+                {
+                    using PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
+                    try
+                    {
+                        while (await timer.WaitForNextTickAsync(shutdown.Token))
+                        {
+                            long now = Environment.TickCount64;
+                            foreach (BrowserSession s in sessions.Values) s.CheckTimers(now);
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                });
+            }
+
             app.Lifetime.ApplicationStopping.Register(() =>
             {
                 shutdown.Cancel();
                 foreach (BrowserSession s in sessions.Values) s.Dispose(); // ends open sockets so the host stops promptly
             });
-            Log($"proxy listening on ws://127.0.0.1:{options.Port}/ws -> {address.Host} auth {address.AuthPort} margin {address.MarginPort} world {address.WorldPort}" +
-                (dev != null ? " (disposable dev server)" : ""));
+            Log($"proxy listening on {options.ListenUrl.Replace("http", "ws")}/ws -> {address.Host} auth {address.AuthPort} margin {address.MarginPort} world {address.WorldPort}" +
+                (dev != null ? " (disposable dev server)" : "") + (options.Production ? " (production)" : ""));
+            if (options.Production)
+            {
+                ProxyLimits l = options.Limits;
+                Log($"production: origins {string.Join(", ", options.AllowedOrigins)}; trusted proxies " +
+                    (options.TrustedProxies.Count == 0 ? "none (the TCP peer is the client)" : string.Join(", ", options.TrustedProxies)) +
+                    $"; sessions {l.MaxSessions} ({l.MaxSessionsPerIp} per address, {l.ConnectsPerMinutePerIp} connects/min); login within {l.LoginDeadline.TotalSeconds:0} s, " +
+                    $"{l.MaxLoginAttempts} attempts; idle {l.IdleTimeout.TotalSeconds:0} s; {l.MessagesPerSecond}/s burst {l.MessageBurst}; backlog {l.MaxBacklog}; send timeout {l.SendTimeout.TotalSeconds:0} s");
+            }
             if (dev != null)
                 Log("dev accounts: " + string.Join(", ", DevServer.Seeds.GroupBy(s => s.User).Select(g => $"{g.Key} ({string.Join("/", g.Select(s => s.Handle))})")) +
                     "; any password");
@@ -116,8 +173,6 @@ public static class ProxyHost
         }
     }
 
-    private static bool IsLocalOrigin(string origin) =>
-        Uri.TryCreate(origin, UriKind.Absolute, out Uri? u) && (u.Host is "127.0.0.1" or "localhost" or "[::1]");
 }
 
 /// <summary>

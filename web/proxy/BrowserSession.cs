@@ -17,6 +17,11 @@ namespace MxoProxy;
 ///                    {t:"rpc", src, n, hex} {t:"view", src, hex} {t:"creation", src, view, goid, spawn, name, attrs}
 ///                    {t:"deselected", charId} {t:"created", charId, handle} {t:"problem", src, text} {t:"error", text}
 /// The proxy doesn't interpret game records: the browser decodes RPCs and view lists (src/net/protocol.ts).
+///
+/// The world session streams (WorldSession.Streaming): each record is forwarded as it arrives and nothing is kept, so a
+/// session's memory doesn't grow with its length. In production (docs/HOSTING.md) the stream is bounded and a browser
+/// that can't keep up is shed, and the <see cref="ProxyLimits"/> close connections that don't log in in time, go idle,
+/// send too fast or guess passwords.
 /// </summary>
 public sealed class BrowserSession : IDisposable
 {
@@ -43,12 +48,68 @@ public sealed class BrowserSession : IDisposable
     public string Id { get; } = Guid.NewGuid().ToString("N")[..6];
     public uint CharId { get; private set; }
 
+    private readonly ProxyLimits limits;
+    /// <summary>The browser's address (ClientAddress.Resolve): forwarded to auth for its per-address lockout.</summary>
+    private readonly System.Net.IPAddress? clientAddress;
+    private readonly MessageRateLimiter rate;
+    private long lastInbound = Environment.TickCount64;
+    private readonly long connectedAt = Environment.TickCount64;
+    private int loginAttempts;
+    private int closing;
+    /// <summary>Messages from the browser, and the most in any one second (logged at close: evidence for the rate limit).</summary>
+    private long inbound;
+    private int peakPerSecond, thisSecond;
+    private long secondStart = Environment.TickCount64;
+
     public BrowserSession(WebSocket socket, ServerAddress server, Action<string> log)
+        : this(socket, server, log, ProxyLimits.Dev, null)
+    {
+    }
+
+    public BrowserSession(WebSocket socket, ServerAddress server, Action<string> log, ProxyLimits limits, System.Net.IPAddress? clientAddress)
     {
         this.socket = socket;
         this.server = server;
         this.log = log;
+        this.limits = limits;
+        this.clientAddress = clientAddress;
+        rate = new MessageRateLimiter(limits.MessagesPerSecond, limits.MessageBurst);
         if (RttMs > 0) outbound = StartOutbound();
+    }
+
+    /// <summary>Logged in (an auth ticket): the pre-login deadline no longer applies.</summary>
+    public bool LoggedIn => ticket != null;
+
+    /// <summary>
+    /// Ends the connection for a limit: a close frame with the reason, then (within 2 s) abort, which ends the receive
+    /// loop if the browser didn't answer; the host then disposes the session (the world quit included).
+    /// </summary>
+    public void Shed(WebSocketCloseStatus status, string reason)
+    {
+        if (Interlocked.Exchange(ref closing, 1) != 0) return;
+        log($"[{Id}] shed: {reason}");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using CancellationTokenSource t = new(TimeSpan.FromSeconds(2));
+                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived) await socket.CloseOutputAsync(status, reason, t.Token);
+                // A browser answers the close and the receive loop ends; one that doesn't is cut off. Not at once: a
+                // reset right behind the close frame can make the peer discard it unread.
+                for (int i = 0; i < 20 && socket.State != WebSocketState.Closed && socket.State != WebSocketState.Aborted; i++) await Task.Delay(100);
+            }
+            catch (Exception) { }
+            try { socket.Abort(); } catch (Exception) { }
+        });
+    }
+
+    /// <summary>Pre-login deadline and idle timeout; the host calls this about once a second.</summary>
+    public void CheckTimers(long now)
+    {
+        if (limits.LoginDeadline > TimeSpan.Zero && ticket == null && now - connectedAt > limits.LoginDeadline.TotalMilliseconds)
+            Shed(WebSocketCloseStatus.PolicyViolation, "no login in time");
+        else if (limits.IdleTimeout > TimeSpan.Zero && now - Interlocked.Read(ref lastInbound) > limits.IdleTimeout.TotalMilliseconds)
+            Shed(WebSocketCloseStatus.NormalClosure, "idle");
     }
 
     public Task SendAsync(object? message)
@@ -83,8 +144,19 @@ public sealed class BrowserSession : IDisposable
             return;
         }
         await sendLock.WaitAsync();
-        try { await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None); }
+        try
+        {
+            if (limits.SendTimeout <= TimeSpan.Zero) await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+            else
+            {
+                // A browser that stops reading fills its TCP window and the send waits: past the timeout, it's shed.
+                using CancellationTokenSource t = new(limits.SendTimeout);
+                try { await socket.SendAsync(bytes, WebSocketMessageType.Text, true, t.Token); }
+                catch (OperationCanceledException) { Shed(WebSocketCloseStatus.PolicyViolation, "slow consumer (send timed out)"); }
+            }
+        }
         catch (WebSocketException) { }
+        catch (ObjectDisposedException) { }
         finally { sendLock.Release(); }
     }
 
@@ -140,6 +212,16 @@ public sealed class BrowserSession : IDisposable
                 message.Write(buffer, 0, result.Count);
                 if (message.Length > 1 << 20) return;
             } while (!result.EndOfMessage);
+            long now = Environment.TickCount64;
+            Interlocked.Exchange(ref lastInbound, now);
+            inbound++;
+            if (now - secondStart >= 1000) { secondStart = now; thisSecond = 0; }
+            if (++thisSecond > peakPerSecond) peakPerSecond = thisSecond;
+            if (!rate.TryTake())
+            {
+                Shed(WebSocketCloseStatus.PolicyViolation, "message rate limit");
+                return;
+            }
             await onMessage(message.ToArray());
         }
     }
@@ -165,10 +247,15 @@ public sealed class BrowserSession : IDisposable
         {
             case "login":
             {
+                if (limits.MaxLoginAttempts > 0 && ++loginAttempts > limits.MaxLoginAttempts)
+                {
+                    Shed(WebSocketCloseStatus.PolicyViolation, "too many login attempts");
+                    return;
+                }
                 string user = m.GetProperty("user").GetString() ?? "";
                 string pass = m.TryGetProperty("pass", out JsonElement p) ? p.GetString() ?? "" : "";
                 using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(20));
-                ticket = await AuthLogin.LoginAsync(server.Host, server.AuthPort, user, pass, timeout.Token);
+                ticket = await AuthLogin.LoginAsync(server.Host, server.AuthPort, user, pass, clientAddress, timeout.Token);
                 log($"[{Id}] auth ok for {user}: {ticket.Characters.Count} characters");
                 await SendAsync(new { t = "auth", userId = ticket.UserId, characters = ticket.Characters.Select(c => new { c.Handle, c.CharId }) });
                 break;
@@ -278,8 +365,10 @@ public sealed class BrowserSession : IDisposable
             records = margin.CharacterData.OrderBy(kv => kv.Key)
                 .Select(kv => new { type = kv.Key, name = MarginTypeName(kv.Key), hex = WireFormat.ToHex(kv.Value) }).ToArray(),
         });
-        // Margin must stay open for the whole world session (the server answers the UDP open on it).
-        world = new WorldSession(server.Host, server.WorldPort);
+        // Margin must stay open for the whole world session (the server answers the UDP open on it). Streaming, and
+        // the pump starts before the session request, so everything from the first world packet on (the world setup
+        // the client needs) reaches the browser in order, and nothing is kept afterwards.
+        world = WorldSession.Streaming(server.Host, server.WorldPort, limits.MaxBacklog);
         worldStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         CancellationToken token = worldStop.Token;
         WorldSession w = world;
@@ -302,10 +391,17 @@ public sealed class BrowserSession : IDisposable
     /// ends one: it sends the quit, and the server releases the character at once instead of reaping a silent
     /// endpoint after 30 s. The server answers 80 fd; a lost datagram is resent once.
     /// </summary>
-    private static void QuitWorld(WorldSession w, Action<string> log)
+    /// <param name="watch">Whether the world stream may be read here (its pump has stopped): else the quit goes out blind.</param>
+    private static void QuitWorld(WorldSession w, Action<string> log, bool watch)
     {
-        int before = w.RpcSnapshot().Count;
-        bool Answered() => w.RpcSnapshot().Skip(before).Any(r => r.Bytes.Length >= 2 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0xfd);
+        // The pump has stopped, so this is the stream's only reader now: what comes after the quit isn't forwarded.
+        bool Answered()
+        {
+            if (!watch) return false;
+            while (w.Events.TryRead(out WorldEvent? e))
+                if (e is WorldRpcEvent { Rpc.Bytes: { Length: >= 2 } b } && b[0] == 0x80 && b[1] == 0xfd) return true;
+            return false;
+        }
         w.SendRpcs(new byte[] { 0x80, 0xfe, 0x00 });
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -323,13 +419,14 @@ public sealed class BrowserSession : IDisposable
     private void StopWorld()
     {
         worldStop?.Cancel();
-        try { pump?.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        bool pumpDone = pump == null;
+        try { pumpDone = pump?.Wait(TimeSpan.FromSeconds(2)) ?? true; } catch (AggregateException) { pumpDone = true; }
         worldStop?.Dispose();
         worldStop = null;
         pump = null;
         if (world != null && worldUp && !quitSent)
         {
-            try { QuitWorld(world, text => log($"[{Id}] {text}")); }
+            try { QuitWorld(world, text => log($"[{Id}] {text}"), pumpDone); }
             catch (Exception e) { log($"[{Id}] quit failed: {e.Message}"); }
         }
         worldUp = false;
@@ -350,7 +447,55 @@ public sealed class BrowserSession : IDisposable
         _ => $"type{type:x2}",
     };
 
-    /// <summary>Forwards whatever the world session has received since the last look, in arrival order.</summary>
+    private static object RpcMessage(RpcRecord r, string src) => new { t = "rpc", src, n = (r.ListCounter + r.Index) & 0xffff, hex = r.Hex };
+
+    private static object CreationMessage(ViewCreation v, string src) => new
+    {
+        t = "creation", src, view = v.ViewId, goid = v.Goid, spawn = v.SpawnId, name = v.Name,
+        attrs = v.Attributes.ToDictionary(a => a.Key, a => WireFormat.ToHex(a.Value)),
+    };
+
+    private static async Task SendRpcAsync(RpcRecord r, Func<object, Task> send, string src)
+    {
+        long picked = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        await send(RpcMessage(r, src));
+        byte[] b = r.Bytes;
+        if (src == "self" && b.Length >= 4 && b[0] == 0x80 && b[1] == 0xac)
+        {
+            CastBarTrace.Enqueue((picked, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Convert.ToHexString(b, 0, 4)));
+            while (CastBarTrace.Count > 200) CastBarTrace.TryDequeue(out _);
+        }
+    }
+
+    /// <summary>
+    /// Forwards a streaming world session's events as they arrive, in arrival order (WorldSession.Streaming). Returns
+    /// false if the stream overflowed: the browser fell <see cref="ProxyLimits.MaxBacklog"/> events behind.
+    /// </summary>
+    public static async Task<bool> StreamLoopAsync(WorldSession world, Func<object, Task> send, string src, CancellationToken cancel)
+    {
+        try
+        {
+            await foreach (WorldEvent e in world.Events.ReadAllAsync(cancel))
+            {
+                switch (e)
+                {
+                    case WorldRpcEvent r: await SendRpcAsync(r.Rpc, send, src); break;
+                    case WorldCreationEvent c: await send(CreationMessage(c.Creation, src)); break;
+                    case WorldViewEvent v: await send(new { t = "view", src, hex = WireFormat.ToHex(v.ViewSection) }); break;
+                    case WorldProblemEvent p: await send(new { t = "problem", src, text = p.Text }); break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (WorldStreamOverflowException) { return false; }
+        catch (System.Threading.Channels.ChannelClosedException e) when (e.InnerException is WorldStreamOverflowException) { return false; }
+        return true;
+    }
+
+    /// <summary>
+    /// The dev observer (a HeadlessPlayer, whose world session keeps its history for the harness's waits): forwards
+    /// what arrived since the last look, copying only the new records.
+    /// </summary>
     public static async Task PumpLoopAsync(WorldSession world, Func<object, Task> send, string src, CancellationToken cancel)
     {
         int rpcs = 0, views = 0, creations = 0, problems = 0;
@@ -361,41 +506,26 @@ public sealed class BrowserSession : IDisposable
             if (version != seen)
             {
                 seen = version;
-                List<RpcRecord> r = world.RpcSnapshot();
-                for (; rpcs < r.Count; rpcs++)
-                {
-                    long picked = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    await send(new { t = "rpc", src, n = (r[rpcs].ListCounter + r[rpcs].Index) & 0xffff, hex = r[rpcs].Hex });
-                    byte[] b = r[rpcs].Bytes;
-                    if (src == "self" && b.Length >= 4 && b[0] == 0x80 && b[1] == 0xac)
-                    {
-                        CastBarTrace.Enqueue((picked, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Convert.ToHexString(b, 0, 4)));
-                        while (CastBarTrace.Count > 200) CastBarTrace.TryDequeue(out _);
-                    }
-                }
-                List<ViewCreation> c = world.CreationSnapshot();
-                for (; creations < c.Count; creations++)
-                {
-                    ViewCreation v = c[creations];
-                    await send(new { t = "creation", src, view = v.ViewId, goid = v.Goid, spawn = v.SpawnId, name = v.Name,
-                        attrs = v.Attributes.ToDictionary(a => a.Key, a => WireFormat.ToHex(a.Value)) });
-                }
-                List<byte[]> vs = world.ViewSnapshot();
-                for (; views < vs.Count; views++) await send(new { t = "view", src, hex = WireFormat.ToHex(vs[views]) });
-                IReadOnlyList<string> p = world.Problems;
-                for (; problems < p.Count; problems++) await send(new { t = "problem", src, text = p[problems] });
+                foreach (RpcRecord r in world.RpcsFrom(rpcs)) { await SendRpcAsync(r, send, src); rpcs++; }
+                foreach (ViewCreation c in world.CreationsFrom(creations)) { await send(CreationMessage(c, src)); creations++; }
+                foreach (byte[] v in world.ViewsFrom(views)) { await send(new { t = "view", src, hex = WireFormat.ToHex(v) }); views++; }
+                foreach (string p in world.ProblemsFrom(problems)) { await send(new { t = "problem", src, text = p }); problems++; }
             }
             try { await Task.Delay(10, cancel); } catch (OperationCanceledException) { return; }
         }
     }
 
-    private Task PumpAsync(WorldSession w, string src, CancellationToken cancel) => PumpLoopAsync(w, SendAsync, src, cancel);
+    private async Task PumpAsync(WorldSession w, string src, CancellationToken cancel)
+    {
+        if (!await StreamLoopAsync(w, SendAsync, src, cancel))
+            Shed(WebSocketCloseStatus.PolicyViolation, $"slow consumer ({limits.MaxBacklog} world events behind)");
+    }
 
     public void Dispose()
     {
         if (stop.IsCancellationRequested) return;
         stop.Cancel();
         StopWorld();
-        log($"[{Id}] closed");
+        log($"[{Id}] closed after {(Environment.TickCount64 - connectedAt) / 1000} s, {inbound} messages in (peak {peakPerSecond}/s)");
     }
 }
