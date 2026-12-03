@@ -108,17 +108,19 @@ describe('player info model and commands', () => {
     expect(sent).toEqual(['81 92 details WebScout', '81 92 details Nobody', '81 94 own background', '81 96 save 9 bytes (0 upload record(s))', '81 96 save 1 bytes (0 upload record(s))']);
   });
 
-  it('routes /details, /setbackground and /getbackground', () => {
+  it('routes /details (always your own, client.dll 0x6225a08f), /setbackground and /getbackground; no /r', () => {
     const calls: [string, string][] = [], said: string[] = [];
     let target: { view: number; spawn: number; name: string; kind: string } | null = null;
-    const h = { sys: (t: string) => said.push(t), str: () => undefined, target: () => target, playerInfo: (c: string, a: string) => calls.push([c, a]), afk: { on: false } } as unknown as CommandHost;
+    const h = { sys: (t: string) => said.push(t), str: () => undefined, target: () => target, selfName: () => 'WebRunner', lastTeller: () => 'WebScout', tell: () => calls.push(['tell', '']), playerInfo: (c: string, a: string) => calls.push([c, a]), afk: { on: false } } as unknown as CommandHost;
     runCommand('/details WebScout', h);
     runCommand('/details', h);
     target = { view: 9, spawn: 1, name: 'QAFriend', kind: 'player' };
     runCommand('/details', h);
     runCommand('/setbackground', h);
     runCommand('/getbackground', h);
-    expect(calls).toEqual([['details', 'WebScout'], ['details', 'QAFriend'], ['set', ''], ['get', '']]);
-    expect(said).toEqual(['Usage: /details <handle> (or target a player)']);
+    runCommand('/r hi', h);
+    runCommand('/reply hi', h);
+    expect(calls).toEqual([['details', 'WebRunner'], ['details', 'WebRunner'], ['details', 'WebRunner'], ['set', ''], ['get', '']]);
+    expect(said).toEqual(['Unrecognized command.  Please try again.', 'Unrecognized command.  Please try again.']);
   });
 });

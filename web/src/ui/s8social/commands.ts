@@ -34,7 +34,7 @@ export interface CommandHost {
   /** [parity] #35 a buddy add with client.dll's local refusals (HudSend.addBuddy); without it the command sends 80 d6 as is. */
   friend?(name: string): void;
   position(): [number, number, number] | null;
-  /** The last player who sent you a tell (for /r). */
+  /** The last player who sent you a tell (for the Reply Chat key, row 29; the stock client has no /r). */
   lastTeller(): string | null;
   emote(id: number, paired: boolean): void;
   open(win: 'crew' | 'faction' | 'team' | 'emotes' | 'vendor' | 'compile' | 'trade' | 'mail'): void;
@@ -136,7 +136,9 @@ export const COMMANDS: Command[] = [
   { ids: [0x6000005e], words: ['follow'], help: 'follow your target, or the character named', run: (a, h) => { h.follow?.(a.trim().split(/\s+/)[0] ?? ''); } },
   // [parity] #26 /hardline (0x02000147, client.dll 0x6223ebd0 -> 0x621c6930): the Operator's box naming the nearest hardline, and a waypoint
   { ids: [0x02000147], words: ['hardline'], help: 'the Operator points you to the nearest hardline', run: (_a, h) => { if (h.hardline) h.hardline(); else h.sys('Unrecognized command.  Please try again.'); } },
-  { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
+  // [parity] #35 no /r or /reply: "/r" (0x02000056) has no code refs in client.dll and the 7.6005 command table
+  // (0x62254020) doesn't register it, so the stock client says "Unrecognized command.  Please try again." (Reply Chat,
+  // 0x520001b9, is a key binding: row 29.)
   { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.area); } },
   // [parity] a shout is an area line with the bShout byte (28 10 01): the district hears it, drawn "Name shouts>: text"
   { ids: [0x2e000006, 0xaa0000ed], words: ['shout'], help: 'shout to the district (28 10 01)', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.area, true); } },
@@ -258,11 +260,11 @@ export const COMMANDS: Command[] = [
   // /ccr and /report (and the Options tab's Support) at the page last chosen. /ccr is not crew chat (that is /cc).
   { ids: [0x3e000006], words: ['bug'], help: 'CS Assist: report a bug', run: (_a, h) => (h.support ? h.support(true) : h.sys('CS Assist is not available.')) },
   { ids: [0x2e000011, 0x02000133], words: ['ccr', 'report'], help: 'CS Assist: help, the knowledge base and your tickets', run: (_a, h) => (h.support ? h.support(false) : h.sys('CS Assist is not available.')) },
-  // Player Info (the radial's Info): /details [handle], else your player target: 81 92 → InfoPanel_Player.uia.
-  { ids: [0xc60027c5], words: ['details'], help: '/details [handle]: Info on a player (your target when no handle)', run: (a, h) => {
-    const t = h.target(); const who = a.trim() || (t?.kind === 'player' ? t.name : '');
-    if (!who) { h.sys('Usage: /details <handle> (or target a player)'); return; }
-    if (h.playerInfo) h.playerInfo('details', who); else h.sys('Player Info is not available.');
+  // [parity] #35 /details is your own Info: client.dll's case (0x6225a08f) reads no argument, closes views 0x4a 0x49 0x4b
+  // 0x4c and opens 0x49 (the Info panel; the 3D menu's Info opens it on the target, 0x620238f1) on your own character.
+  // Another player's Info is the 3D / Target right-click menu's Info. Here: 81 92 <your handle> → InfoPanel_Player.uia.
+  { ids: [0xc60027c5], words: ['details'], help: "your own Info (a player's Info is on their right-click menu)", run: (_a, h) => {
+    if (h.playerInfo) h.playerInfo('details', h.selfName()); else h.sys('Player Info is not available.');
   } },
   { ids: [0xc60027bb], words: ['setbackground'], help: 'edit your background', run: (_a, h) => (h.playerInfo ? h.playerInfo('set', '') : h.sys('The Background Editor is not available.')) },
   { ids: [0xc60027ba], words: ['getbackground'], help: 'your background, in chat', run: (_a, h) => (h.playerInfo ? h.playerInfo('get', '') : h.sys('Backgrounds are not available.')) },

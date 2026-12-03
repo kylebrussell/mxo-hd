@@ -41,7 +41,8 @@ export interface ItemsWindows {
   /** Opens the shared stock PopupMenu.uia (itemMenu) with custom entries (used by Inventory, Abilities, Loot, Vendor). */
   openItemMenu?: (entries: PopupMenuEntry[], at?: { x: number; y: number }) => boolean;
   closeItemMenu?: () => void;
-  toasts: { at: number; text: string }[];
+  /** The level-ups seen (the Status window's Upgrade button pulses; PARITY-GAPS #35: no toast of our own). */
+  levelUps: number;
   /** Opens or closes one of the HUD's windows by name (the lane A ones too: storage, upgrade, loot). */
   toggle(name: string, open?: boolean): void;
 }
@@ -54,7 +55,6 @@ const ITEMS_CSS = `
 .uia-doll.sel, .uia-cell.sel { outline: 1px solid #ffe070 !important; }
 .uia-dropover { outline: 1px dashed #ffe070 !important; }
 .uia-listitem.sel { background: rgba(64, 255, 64, .2); }
-.mxo-items-toast { position: absolute; left: 50%; top: 150px; transform: translateX(-50%); pointer-events: none; text-align: center; padding: 6px 16px; background: rgba(0, 0, 0, .6); border: 1px solid rgba(64, 255, 64, .5); transition: opacity .6s; z-index: 5; max-width: 420px; }
 `;
 let cssIn = false;
 
@@ -64,7 +64,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   // A timer, not rAF: the windows (and the level-up feedback) must follow the server while the page is in the background too.
   const rerender = () => { if (!queued) { queued = true; setTimeout(() => { queued = false; render(); }, 16); } };
   const cx = createItemsContext(host.core, rerender);
-  const w: ItemsWindows = { cx, toasts: [], toggle: (n, open) => host.toggle(n, open) };
+  const w: ItemsWindows = { cx, levelUps: 0, toggle: (n, open) => host.toggle(n, open) };
   w.infoPanel = buildInfoPanel(host, cx);
   w.inventory = buildInventory(host, cx, w.infoPanel);
   const openMenu = (entries: PopupMenuEntry[], at?: { x: number; y: number }) => w.inventory?.split.openEntries(entries, at) ?? false;
@@ -90,23 +90,14 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     status.onClick('CUIButton-0', () => w.levelup!.open(undefined, 'attributes'));
   }
 
-  // Level-up feedback: a toast over the screen with the client's own text.
-  const toast = h('div', { class: 'mxo-items-toast' });
-  toast.style.opacity = '0';
-  document.querySelector('.mxo-hud-uia .uia-screen')?.append(toast);
-  let seenLevels = cx.model.levelUps.length, seenAdvice = cx.model.advice.length, toastUntil = 0;
-  const show = (text: string) => {
-    w.toasts.push({ at: performance.now(), text });
-    toast.replaceChildren(...text.split(/\r?\n/).map((t) => h('div', {}, host.txt(t, host.color('Text_Chat_System_Important', '#fd4')))));
-    toast.style.opacity = '1';
-    toastUntil = performance.now() + 6000;
-  };
+  // [parity] #35 Level-up: the stock client shows the server's own feedback line (2e 17 ... 0x60000089, ProgressionPackets.
+  // BuildLevelUpMessage) in the chat popup, and EventMessage.uia (../uia/missions.ts); the web's own toast ("Level N ...
+  // N attribute points to spend (Character -> Upgrade).") is gone. The Status window's Upgrade button still pulses.
+  let seenLevels = cx.model.levelUps.length, seenAdvice = cx.model.advice.length;
   function render() {
     const m = cx.model;
     for (; seenLevels < m.levelUps.length; seenLevels++) {
-      const l = m.levelUps[seenLevels];
-      const s = host.core.data.str(0x60000089) ?? 'You gain a level.';
-      show(`Level ${l.to}\n${s}\n${m.attributePool().free} attribute points to spend (Character → Upgrade).`);
+      w.levelUps++;
       status?.el.querySelector('[data-name="CUIButton-0"]')?.classList.add('uia-fx-pulse');
     }
     // The advice (81 8c) goes to the stock PDA message box (src/ui/parity/pda-box.ts), as client.dll shows it, not a toast.
@@ -127,10 +118,9 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     windows,
     render,
     tick() {
-      if (toastUntil && performance.now() > toastUntil) { toast.style.opacity = '0'; toastUntil = 0; }
       if (cx.notice && cx.notice.until < performance.now()) { cx.notice = null; w.inventory?.render(); }
     },
-    close() { cx.dispose(); w.inventory?.split.dispose(); w.infoPanel?.dispose(); toast.remove(); if (currentItems === w) currentItems = undefined; },
+    close() { cx.dispose(); w.inventory?.split.dispose(); w.infoPanel?.dispose(); if (currentItems === w) currentItems = undefined; },
   };
 }
 
