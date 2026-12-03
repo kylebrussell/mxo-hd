@@ -16,6 +16,7 @@
  *  - Static Elevator panel / Door / Dynamic Subway car: `Use` / `Open` / `Close`
  */
 import { following } from './follow'; // [parity] PARITY-GAPS #36
+import { giveByDrop, giveDrop } from './give-to-npc'; // [parity] PARITY-GAPS #27
 import type { AssetStore } from '../../assets';
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
@@ -487,6 +488,38 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
   document.addEventListener('contextmenu', onDocContext);
   offs.push(() => document.removeEventListener('contextmenu', onDocContext));
 
+  // ---- [parity] #27 a bag item dropped on the 3D view (client.dll drop destination 0 -> 0x621eb790, ./give-to-npc.ts)
+  const DRAG_SLOT = 'application/x-mxo-slot'; // ../items/inventory.ts
+  const onDragOver = (e: DragEvent) => { if (o.inWorld() && e.dataTransfer?.types.includes(DRAG_SLOT)) e.preventDefault(); };
+  const onDrop = async (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes(DRAG_SLOT)) return;
+    e.preventDefault();
+    const slot = Number(e.dataTransfer.getData(DRAG_SLOT));
+    if (!o.inWorld() || !Number.isInteger(slot) || !state.inventory.has(slot)) return;
+    const hit = pickAt(e.clientX, e.clientY);
+    // Only an NPC (interface 0x31) takes the give path; a player's is the trade request (81 82), not built here
+    if (hit?.kind !== 'target' || hit.target.kind !== 'npc') return;
+    const ms = o.missions();
+    const target = hit.target;
+    // the item's name for "You hand over the %s." (the GOB lookup may not be cached yet)
+    const goid = state.inventory.get(slot)?.goid ?? 0;
+    const name = await o.hud.data.item(goid).then((n) => n.name, () => o.hud.core.named('item', goid).name);
+    const sent = giveByDrop(slot, target, {
+      missionItem: (s) => ms?.active?.items.get(s),
+      npcKey: (view) => { const n = ms?.npcs.get(view); return n && !n.usable ? n.missionKey : null; },
+      itemName: () => name,
+      str: (id) => o.hud.data.str(id),
+      sys: (t) => { state.sys(t); state.changed(); },
+      rpc: (b) => { if (o.client.open) o.client.rpc(b); },
+    });
+    o.log?.(`[parity] bag slot ${slot} dropped on ${target.name}: ${sent ? 'give (66)' : 'refused'}`);
+  };
+  o.canvas.addEventListener('dragover', onDragOver);
+  o.canvas.addEventListener('drop', onDrop);
+  offs.push(() => { o.canvas.removeEventListener('dragover', onDragOver); o.canvas.removeEventListener('drop', onDrop); });
+  giveDrop.current = { canvas: o.canvas, project: (view) => controller.projectEntity(view), where: (view) => liveEntityPos(view) };
+  offs.push(() => { giveDrop.current = null; });
+
   function liveEntityPos(view: number): V3 | null {
     const now = performance.now();
     const wEn = o.world.entities.get(view);
@@ -495,7 +528,7 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
     return p ? [p[0], p[1], p[2]] : null;
   }
 
-  return {
+  const controller: WorldMenuController = {
     get open() { return win.open; },
     get target() { return win.target; },
     window: win,
@@ -526,4 +559,5 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
       offs.length = 0;
     },
   };
+  return controller;
 }

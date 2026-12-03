@@ -16,6 +16,8 @@ import type { InfoPanelWindow } from './info-panel';
 import type { PopupMenuEntry } from './split-window';
 import { buildDetailsOnlyMenu } from './item-menu';
 import { h } from '../dom';
+import { putByDrop } from '../parity/give-to-npc';
+import { missionsOf } from '../../game/missions';
 
 export function buildLoot(
   host: UiaModuleHost,
@@ -29,6 +31,20 @@ export function buildLoot(
   const win: ModuleWindow = { ids: ['loot'], render: () => render(), onToggle: (open) => { if (!open && model.loot?.open) cx.send.lootClose(); } };
   view.onClick('Container_Button_TakeAll', () => cx.send.lootAll());
   view.onClick('Container_Button_Close', () => { cx.send.lootClose(); host.setVisible('loot', false); });
+  // [parity] #27 a bag item dropped on the window: 81 21 <slot> when it is this container's mission item (../parity/give-to-npc.ts)
+  const bg = view.node('Container_BG')?.el;
+  if (bg) {
+    const DRAG_SLOT = 'application/x-mxo-slot'; // ./inventory.ts
+    bg.addEventListener('dragover', (e) => { if (model.loot?.open && e.dataTransfer?.types.includes(DRAG_SLOT)) e.preventDefault(); });
+    bg.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.types.includes(DRAG_SLOT)) return;
+      e.preventDefault();
+      const slot = Number(e.dataTransfer.getData(DRAG_SLOT));
+      const l = model.loot;
+      if (!l?.open || !Number.isInteger(slot) || !core.state.inventory.has(slot)) return;
+      putByDrop(slot, l.listId, missionsOf(core.client).active?.items.get(slot), (b) => { if (core.client.open) core.client.rpc(b); });
+    });
+  }
   let shownAt = 0;
   const list = view.content('Container_List', 'uia-list')!;
   if (!list.classList.contains('uia-noscrollbar')) view.bindScroll('Container_Slider', list);
