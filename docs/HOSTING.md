@@ -556,7 +556,7 @@ examples above: `/proxy/ws` to `127.0.0.1:5175/ws` and `/api/*` to `127.0.0.1:11
 | Service | Image | Published | Healthcheck | Stop |
 |---|---|---|---|---|
 | `mysql` | `mysql:8.0` | nothing | `mysqladmin ping` over TCP | 60 s |
-| `hds` | `deploy/Dockerfile` target `hds` | `127.0.0.1:11080` (account API) | auth port accepts a connection | SIGTERM, `stop_grace_period` 90 s |
+| `hds` | `deploy/Dockerfile` target `hds` | `127.0.0.1:11080` (account API) | `GET /api/health` on the account API answers 200 | SIGTERM, `stop_grace_period` 90 s |
 | `proxy` | `deploy/Dockerfile` target `proxy` | `127.0.0.1:5175` (WebSocket) | `GET /health` answers 200 | SIGTERM, 20 s |
 
 - **Start order.** hds waits for MySQL to be healthy, and the proxy for hds. hds applies the migrations on its first

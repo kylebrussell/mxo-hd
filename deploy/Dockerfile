@@ -27,11 +27,13 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS hds
 # Config.xml is optional: without one the bundled Config.xml.dist applies and MXO_DB_* override it.
 COPY --from=build /out/hds /app
 COPY deploy/docker/hds-entrypoint.sh /usr/local/bin/hds-entrypoint
-RUN chmod 755 /usr/local/bin/hds-entrypoint \
+COPY deploy/docker/hds-healthcheck.sh /usr/local/bin/hds-healthcheck
+RUN chmod 755 /usr/local/bin/hds-entrypoint /usr/local/bin/hds-healthcheck \
  && mkdir -p /var/log/mxo-hd /run/mxo \
  && chown app:app /var/log/mxo-hd /run/mxo
 WORKDIR /var/log/mxo-hd
 ENV MXO_ENV=production \
+    ASPNETCORE_HTTP_PORTS= \
     MXO_AUTH_PORT=12000 \
     MXO_MARGIN_PORT=12001 \
     MXO_WORLD_PORT=12001
@@ -40,13 +42,14 @@ EXPOSE 12000/tcp 12001/tcp 12001/udp 11080/tcp
 # runs the server as app. exec keeps dotnet as PID 1, so docker stop's SIGTERM reaches the graceful shutdown.
 ENTRYPOINT ["hds-entrypoint"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=4 \
-  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/${MXO_AUTH_PORT:-11000}' || exit 1
+  CMD ["hds-healthcheck"]
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS proxy
 COPY --from=build /out/vendor /vendor
 COPY --from=build /out/proxy /app
 WORKDIR /app
 ENV MXO_ENV=production \
+    ASPNETCORE_HTTP_PORTS= \
     MXO_PROXY_VENDOR=/vendor \
     MXO_PROXY_BIND=0.0.0.0 \
     MXO_PROXY_PORT=5175
