@@ -325,7 +325,36 @@ namespace hds
             {
                 ApplyNpcTaunt(caster, mob);
             }
+            // TauntAggro's human branch: hostile players in the same radius are not taunted; both sides get a line.
+            foreach (WorldClient player in AbilityHostile.PlayersInArea(caster, x, y, z, radius))
+                TellTauntImmune(caster, player);
             return taunted;
+        }
+
+        // stringtable_client, tempmods.py TauntAggro (1281-1290)
+        public const uint CannotTauntHumans = 0x600000f5; // ID_ABILITY_CANNOT_TAUNT_HUMANS "Redpills are immune to taunt!"
+        public const uint TauntTarget = 0xc6001950;       // ID_CLIENT_ABILITY_TAUNT_TARGET "%2s taunts you."
+
+        /// <summary>
+        /// TauntAggro on a non-NPC subject (tempmods.py:1283-1286): the caster gets ID_ABILITY_CANNOT_TAUNT_HUMANS and the
+        /// player ID_CLIENT_ABILITY_TAUNT_TARGET, both naming TauntAbility (647) with no extra data ([0]), and nothing else.
+        /// The NPC branch's ID_CLIENT_ABILITY_TAUNT_CASTER call passes tempMod.Source where SendAbilityOutputToCasterMsg
+        /// wants a message object (msg.subjectLocator), so it raises after setMostHated and sends no line; none is sent here.
+        /// </summary>
+        internal static void TellTauntImmune(WorldClient caster, WorldClient player)
+        {
+            string casterName = TimedEffects.PlayerName(caster), playerName = TimedEffects.PlayerName(player);
+            if (caster.messageQueue != null)
+            {
+                caster.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(CannotTauntHumans, true, Taunt, casterName, playerName, 0));
+                caster.FlushQueue();
+            }
+            if (player.messageQueue != null)
+            {
+                player.messageQueue.addRpcMessage(AbilityMessages.AboutAbility(TauntTarget, false, Taunt, casterName, playerName, 0));
+                player.FlushQueue();
+            }
+            Output.WriteDebugLog("[SPECIAL] Taunt: " + playerName + " is a redpill and immune to taunt");
         }
 
         // Shared consumer of the exact TauntAggro initializer. Selection belongs to

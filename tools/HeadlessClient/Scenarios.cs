@@ -439,6 +439,7 @@ public static partial class Scenarios
         new Scenario("combat-specials-npc", CombatSpecialsNpc, new Dictionary<string, string>(StillNpcs) { ["MXO_DEV_COMMANDS"] = "1", ["MXO_POISON_KNIFE_QA"] = "combat-style-regression" }),
         new Scenario("combat-exile-weapons", CombatExileWeapons, StillNpcs),
         new Scenario("combat-specials-pvp", CombatSpecialsPvp, StillNpcs, Timeout: TimeSpan.FromMinutes(4)),
+        new Scenario("ability-taunt-redpill-lines", TauntRedpillLines, PvpOpponentsFixture.Environment),
         new Scenario("native-crafting-requests", NativeCraftingRequests, StillNpcs),
         new Scenario("compile-session-authority", CompileSessionAuthority, StillNpcs),
         new Scenario("writer-session-authority", WriterSessionAuthority, StillNpcs),
