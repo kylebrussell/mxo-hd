@@ -3,11 +3,22 @@
  *   dance     /dance1../dance5 send stance 34 11..15 (client.dll 0x622235e0: 0x11 + n - 1); /dance one of them
  *   hardline  /hardline: the Operator's MessageBox "The closest synchronized hardline is <name> in <district>.  I've
  *             created a waypoint for you to follow." (0x02000142) and a waypoint at that hardline's booth
+ *   [part 2: targeting and combat, ./combat-commands.ts]
+ *   range        /range on the observer: "[WebWatcher] is N meters away." (N = ceil(distance / 100)); untargeted "Not a
+ *                valid target."
+ *   assist       /assist untargeted "Not a valid target.", /assist <yourself> "You cannot assist yourself.", /assist
+ *                WebWatcher sends 81 50 <view u16> <spawn u8> 00
+ *   face         /face on the observer turns you toward it
+ *   targetdamage /targetdamage sends 3b
+ *   targetenemy  /targetenemy targets the nearest living non-friend NPC within 5000, or says "No enemy target in range."
+ *   attackfire   /attack runs Close Combat, /fire runs Fire! (the combat layer's engage / fire)
+ *   use          /use 1 casts the shown page's first slot; /use 11 and /use 1 21 do nothing
+ *   loc          /loc prints "X: %I  Y: %I  Z: %I" in metres (not the web's old "Location: x, y, z")
  */
 import type { Hud } from '../index';
 import { extraWaypoints } from '../uia/missions';
 
-export interface SlashE2eOptions { hud: Hud; log(s: string): void }
+export interface SlashE2eOptions { hud: Hud; log(s: string): void; feet?(): readonly number[] | null }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<T>(f: () => T | null | undefined | false, what: string, ms = 10000, every = 100): Promise<T> {
   const t0 = performance.now();
@@ -56,12 +67,98 @@ export async function slashE2e(o: SlashE2eOptions) {
       const ok = title === 'Operator' && /^The closest synchronized hardline is [^.]+ in [^.]+\.  I've created a waypoint for you to follow\.$/.test(text ?? '') && !!wp;
       return { pass: ok, title, text, waypoint: wp?.pos ?? null };
     });
+    // ---- part 2: targeting and combat
+    const st = hud.state;
+    const sysSince = (n: number) => st.chat.slice(n).filter((c) => c.line.kind === 'system').map((c) => c.line.text);
+    const run = async (line: string, ms = 400) => { const n = st.chat.length; chat(line); await sleep(ms); return sysSince(n); };
+    const watcher = await until(() => [...st.entities.values()].find((e) => e.kind === 'player' && e.name === 'WebWatcher' && e.pos), 'the observer WebWatcher in view', 15000);
+    const targetOf = async (view: number | null) => { hud.send.target(view); await until(() => (st.target ?? null) === view, `target ${view}`, 4000); };
+    const dist = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    await step('range', async () => {
+      await targetOf(watcher.view);
+      const feet = o.feet?.() ?? null;
+      const on = await run('/range');
+      await targetOf(null);
+      const off = await run('/range');
+      const want = feet && watcher.pos ? `[WebWatcher] is ${Math.ceil(dist(watcher.pos, feet) / 100)} meters away.` : null;
+      return { pass: on.length === 1 && on[0] === want && off.length === 1 && off[0] === 'Not a valid target.', on, off, want };
+    });
+    await step('assist', async () => {
+      await targetOf(null);
+      const none = await run('/assist');
+      const self = await run('/assist ' + st.self.name);
+      const n = sent.length;
+      const named = await run('/assist WebWatcher');
+      const rec = sent.slice(n).find((b) => b[0] === 0x81 && b[1] === 0x50);
+      const want = [0x81, 0x50, watcher.view & 0xff, (watcher.view >> 8) & 0xff, watcher.spawn & 0xff, 0];
+      return { pass: none[0] === 'Not a valid target.' && self[0] === 'You cannot assist yourself.' && named.length === 0 && !!rec && rec.join() === want.join(), none, self, named, rec: rec ?? null };
+    });
+    await step('face', async () => {
+      const cam = (window as any).mxoPlay.cam;
+      await targetOf(watcher.view);
+      const feet = o.feet?.();
+      const want = feet && watcher.pos ? Math.atan2(watcher.pos[0] - feet[0], watcher.pos[2] - feet[2]) : NaN;
+      cam.yaw = want + 2;
+      const lines = await run('/face');
+      const d = Math.abs(Math.atan2(Math.sin(cam.yaw - want), Math.cos(cam.yaw - want)));
+      await targetOf(null);
+      return { pass: d < 1e-6 && lines.length === 0, yaw: cam.yaw, want, lines };
+    });
+    await step('targetdamage', async () => {
+      const n = sent.length;
+      const lines = await run('/targetdamage');
+      const rec = sent.slice(n).find((b) => b.length === 1 && b[0] === 0x3b);
+      return { pass: !!rec && lines.length === 0, lines };
+    });
+    await step('targetenemy', async () => {
+      await targetOf(null);
+      const feet = o.feet?.();
+      const lines = await run('/targetenemy', 800);
+      const cand = feet ? [...st.entities.values()].filter((e) => e.kind === 'npc' && !e.isDead && e.pos && dist(e.pos, feet) <= 5000).sort((a, b) => dist(a.pos!, feet) - dist(b.pos!, feet)) : [];
+      const t = st.target != null ? st.entities.get(st.target) : undefined;
+      const ok = cand.length
+        ? !!t && t.kind === 'npc' && !!t.pos && !!feet && dist(t.pos, feet) <= 5000 && lines.length === 0
+        : t == null && lines[0] === 'No enemy target in range.';
+      const r = { pass: ok, lines, target: t ? { name: t.name, d: t.pos && feet ? Math.round(dist(t.pos, feet)) : null } : null, nearest: cand[0] ? { name: cand[0].name, d: Math.round(dist(cand[0].pos!, feet!)) } : null };
+      await targetOf(null);
+      return r;
+    });
+    await step('attackfire', async () => {
+      const act = (window as any).mxoPlay.combat?.act;
+      if (!act) return { pass: false, error: 'no combat layer' };
+      const calls: string[] = [];
+      const e0 = act.engage, f0 = act.fire;
+      act.engage = () => { calls.push('engage'); return false; }; act.fire = () => { calls.push('fire'); return false; };
+      let lines: string[] = [];
+      try { lines = [...await run('/attack'), ...await run('/fire')]; } finally { act.engage = e0; act.fire = f0; }
+      return { pass: calls.join() === 'engage,fire' && lines.length === 0, calls, lines };
+    });
+    await step('use', async () => {
+      const casts: number[] = [];
+      // WebRunner may have nothing loaded: then a stand-in in the first slot for the step (taken out after)
+      const stub = st.loaded.size === 0 ? 0 : null;
+      if (stub != null) st.loaded.set(stub, { id: 0x7fff0001, level: 1 });
+      const c0 = hud.send.cast;
+      hud.send.cast = (id: number) => { casts.push(id); };
+      let lines: string[] = [];
+      const pane = hud.hotbar?.pane ?? 0;
+      const first = [...st.loaded.entries()].sort((a, b) => a[0] - b[0])[pane * 10]?.[1].id;
+      try { lines = [...await run('/use 1'), ...await run('/use 11'), ...await run('/use 1 21')]; } finally { hud.send.cast = c0; if (stub != null) st.loaded.delete(stub); }
+      return { pass: first != null && casts.join() === String(first) && lines.length === 0, casts, first: first ?? null, pane, stub: stub != null };
+    });
+    await step('loc', async () => {
+      const feet = o.feet?.();
+      const lines = await run('/loc');
+      const c = (v: number) => Math.trunc(v * 0.01 + 0.5);
+      const want = feet ? `X: ${c(feet[0])}  Y: ${c(feet[1])}  Z: ${c(feet[2])}` : null;
+      return { pass: lines.length === 1 && lines[0] === want, lines, want };
+    });
   } catch (e) {
     out.error = (e as Error).message;
   } finally {
     client.rpc = orig;
   }
-  out.pass = !out.error && Object.keys(steps).length === 2 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 10 && Object.values(steps).every((s) => s.pass);
   log(`slash e2e: ${JSON.stringify(out)}`);
   return out;
 }
