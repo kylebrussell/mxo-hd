@@ -3627,3 +3627,58 @@ pairs, the last two in reversed order):
 control and ~2,200 (~67 MiB) until the world settles. About half are single hosted records (`rec/<rid>`, 151 between
 select and control, ~860 after), and the rest are prebuilt sector entries. The select screen's line-up costs 136
 record requests. Coalescing records (per sector or per look) is the next request-count item.
+
+### Frame round 29 (2026-12-03) — prebuilt data keyed as the client asks for it; interiors prebuilt on request
+
+**Where it went.** Round 28's hosted runs showed the asset workers parsing prefabs and props (`caches:`,
+hundreds of misses) although the host served prebuilt sector bundles, and ~2,000 single-record requests per run.
+The CDN log showed why: the client asked for `ext0` and `ext2` bundles but never for `ext1`. The client's tier-1
+key carries its LOD switch, `near × lodBias`, from the player's preset through `worldQuality` (render/settings.ts).
+Medium's `drawDistance` 1.25 puts it at 7,500 (`…-ext1-7500-600`), while `tools/prebuild.ts` used the `QUALITY`
+table's 6,000 (`…-ext1-6000-600`). Every mid-tier sector was then built in the workers from raw records, on the path
+players will use.
+
+**What changed:**
+
+- **Matching tier params.** `tools/prebuild.ts` builds with `presetWorldQuality(name)`, the same quality a player
+  on that preset streams with. `--preset` takes a list (`medium,high`): tiers 0 and 2 don't depend on the preset, so
+  each extra preset only adds its own tier 1. The prebuilt data stays the same size (3.2 GiB raw, 462 MiB brotli for
+  the Slums).
+- **Baked lightmaps cached.** An interior room's baked lightmap is now derived data: the `lightmaps` job reads and
+  writes `lm-<iprf>-<room>` in the derived cache (OPFS, or the host's prebuilt entries). A warm or prebuilt client
+  no longer fetches and parses the `.iprf` to bake it again.
+- **`--interiors` (opt-in).** Prebuilds each sector's interior index and every lightmapped interior part, with their
+  textures and lightmaps.
+
+**Measured, matching tier params** (same build and server; the host's prebuilt data from the old prebuild vs this
+one; hosted, cold, 100/20 Mbit/s and 50 ms RTT on every target, `stand=10` and the route; order old, new, new, old):
+
+| run | hosted requests (MiB) | prebuilt requests (MiB) | all requests (MiB) | workers' ArrayBuffers | workers building ext |
+|---|---:|---:|---:|---:|---:|
+| f-old1 | 2,040 (47.9) | 1,151 (43.8) | 3,191 (91.7) | 52.24 MiB | yes: 1,271 prop, 281 prefab misses |
+| f-fix1 | **1,798** (44.0) | 1,199 (47.5) | **2,997** (91.5) | **40.35 MiB** | no |
+| f-fix2 | **1,814** (44.2) | 1,199 (47.5) | **3,013** (91.7) | **41.14 MiB** | no |
+| f-old2 | 2,054 (48.4) | 1,151 (43.8) | 3,205 (92.2) | 53.36 MiB | yes |
+
+- **The mid-tier bundles now come from the host:** 48 `ext1` entries per run, which were never asked for before.
+  That means ~240 fewer record requests (`.eprf` prefabs 327 → 160), −6 % requests overall, the same bytes, and no
+  exterior builds in the workers. Their ArrayBuffers drop by ~12 MiB.
+- Load time is unchanged: select → controllable was 0.9–1.2 s in all four runs; the near ring was prebuilt
+  correctly before too. The main thread's CPU p95 on the route was 4.1/4.1 ms on the old data and 3.3/3.4 ms on the
+  new, on a machine at 63–78 % CPU (indicative only).
+
+**Measured, `--interiors`** (the same setup and order; interior parts and lightmaps prebuilt vs not):
+
+| | all requests (MiB) | hosted record requests | workers parsing interiors |
+|---|---:|---:|---:|
+| without (i-old1 / i-old2) | 3,211 (92.3) / 3,247 (91.9) | 2,060 / 2,096 | 97–105 `.iprf`, 49–50 `.sidi` misses |
+| with (i-int1 / i-int2) | 3,089 (96.0) / 2,991 (95.7) | 1,248 / 1,150 | none |
+
+- Prebuilt interiors halve the record requests, but each player downloads ~4 % more bytes, since a built part with
+  its RGBA lightmaps is larger than the records it replaces. The host's prebuilt data grows about eightfold (the Slums:
+  26,836 parts, ~22 GiB raw, 3.9 GiB brotli, against 3.2 GiB / 462 MiB). It stays opt-in until a host wants to trade
+  storage for client CPU.
+- **Left on the hosted path:** ~1,750 single-record requests until settled, mostly main-thread loads such as props
+  and statics, characters and textures. Coalescing them is the next request-count item.
+- Tests: `tests/prebuild-match.test.ts` checks that every preset's prebuilt tier keys equal the client's (and that
+  medium's tier 1 is 7,500, not the table's 6,000), and that a cached lightmap is served without opening the install.

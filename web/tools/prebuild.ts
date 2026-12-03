@@ -5,7 +5,7 @@
  * are byte for byte what a browser would have put in its OPFS cache, under the same keys.
  *
  *   npx vite-node tools/prebuild.ts -- --out <dir> [--world slums] [--preset medium] [--around x,z] [--radius 30000]
- *        [--tiers 0,1,2] [--no-slod] [--no-textures] [--no-nav] [--env bluesky2,default] [--jobs 8] [--brotli 9]
+ *        [--tiers 0,1,2] [--no-slod] [--no-textures] [--no-nav] [--interiors] [--env bluesky2,default] [--jobs 8] [--brotli 9]
  *
  * - Reads the install at MXO_INSTALL (or web/.env.local) read-only.
  * - Writes `<out>/v<CACHE_VERSION>-<install key>/`: `<key>.bin` (as the OPFS cache), `<key>.bin.br` (brotli, what a
@@ -27,6 +27,7 @@ import { MxoWasm } from '../src/wasm';
 import { CACHE_VERSION, DerivedStore, derivedDirName, installKey } from '../src/cache/opfs';
 import { bundleTextures, tierParams } from '../src/world/sector-build';
 import { boxDistanceXZ, quality } from '../src/world/quality';
+import { PRESET_NAMES, presetWorldQuality, type PresetName } from '../src/render/settings';
 import type { Job } from '../src/workers/protocol';
 import { buildSectorNavPack, navPackKey, packSectorNav } from '../src/world/sector-nav-pack';
 import type { NavPolygon } from '../src/world/nav';
@@ -47,7 +48,12 @@ if (!root) { console.error('prebuild: set MXO_INSTALL (or web/.env.local) to the
 
 const world = opt('world', 'slums')!;
 const metr = WORLDS[world] ?? world;
-const preset = quality(opt('preset', 'medium'));
+// docs/PERF.md frame round 29: the tiers exactly as the client asks for them. The client's quality is the player's
+// preset through worldQuality (render/settings.ts): drawDistance scales tier 1's LOD switch (medium 1.25 -> 7500, not
+// the QUALITY table's 6000), so a prebuild keyed on the table missed every tier-1 bundle and hosted clients built them
+// from raw records. A list (`--preset medium,high`) adds each preset's tier 1; tiers 0 and 2 don't depend on it.
+const presets = opt('preset', 'medium')!.split(',').map((n) => (PRESET_NAMES as string[]).includes(n) ? presetWorldQuality(n as PresetName) : quality(n));
+const preset = presets[0];
 const tiers = (opt('tiers', '0,1,2')!).split(',').map(Number);
 const around = opt('around')?.split(',').map(Number);
 const radius = Number(opt('radius', 'Infinity'));
@@ -93,6 +99,8 @@ const infos = parseMetr(await h.ctx.store.readPath(metr));
 let sectors = infos.map((s) => ({ s, d: around ? boxDistanceXZ([around[0], 0, around[1]], s.min, s.max) : 0 })).filter((x) => x.d <= radius).sort((a, b) => a.d - b.d).map((x) => x.s);
 if (shard) sectors = sectors.filter((_, i) => i % shard[1] === shard[0]);
 const tp = tierParams(preset);
+/** Each tier's distinct params over the presets asked for (bundleCacheKey includes them). */
+const tierVariants = tiers.map((t) => [...new Map(presets.map((p) => { const x = tierParams(p)[t]; return [`${x.lodDistance}-${x.propMinSize}`, x] as const; })).values()]);
 const tag = shard ? `[${shard[0]}/${shard[1]}] ` : '';
 console.log(`${tag}prebuild ${world} (${metr}), ${preset.name}, ${sectors.length} sectors, tiers ${tiers.join(',')} -> ${dir}`);
 
@@ -105,15 +113,27 @@ if (!shard || shard[0] === 0) await run({ type: 'gobTables' });
 const slod = new Map(slodIdx.type === 'slodIndex' ? slodIdx.index : []);
 const textures = new Set<number>();
 const inav = new Map<number, Promise<NavPolygon[] | null>>();
-let built = 0, failed = 0;
+let built = 0, failed = 0, interiorParts = 0;
+const lightmaps = new Set<string>();
 for (const [i, s] of sectors.entries()) {
-  for (const tier of tiers) {
-    const r = await run({ type: 'ext', sector: s, tier, params: tp[tier], metr });
+  for (const [ti, tier] of tiers.entries()) for (const params of tierVariants[ti]) {
+    const r = await run({ type: 'ext', sector: s, tier, params, metr });
     if (r.type === 'bundle') { built++; for (const t of bundleTextures(r.bundle).textures) textures.add(t); } else failed++;
   }
   // the sector's nav and statics as one entry (src/world/sector-nav-pack.ts), what the page reads before control
   if (!flag('no-nav') && s.nav && h.ctx.store.has(s.nav) && !(await cache.get(navPackKey(metr, s.index)))) {
     try { await cache.put(navPackKey(metr, s.index), packSectorNav(await buildSectorNavPack(h.ctx.store, s, inav))); } catch { failed++; }
+  }
+  // docs/PERF.md frame round 29, opt-in (`--interiors`): the sector's interiors as the client asks for them near the camera
+  // (the placement index, then one lightmapped part per placement), with their textures and baked lightmaps. Measured: ~8x
+  // the prebuilt data (3.9 GiB brotli for the Slums) for about the same requests and bytes per player, less worker work.
+  if (flag('interiors') && s.sidi) {
+    const idx = await run({ type: 'intIndex', sector: s, metr });
+    const n = idx.type === 'intIndex' ? idx.boxes.length / 6 : 0;
+    for (let k = 0; k < n; k++) {
+      const r = await run({ type: 'intPart', sector: s, index: k, lightmaps: true, metr });
+      if (r.type === 'bundle') { built++; interiorParts++; const t = bundleTextures(r.bundle); for (const x of t.textures) textures.add(x); for (const x of t.lightmaps) lightmaps.add(x); } else failed++;
+    }
   }
   if (!flag('no-slod') && slod.has(s.path.toLowerCase())) {
     const r = await run({ type: 'slod', sector: s, rid: slod.get(s.path.toLowerCase())!, metr });
@@ -124,6 +144,8 @@ for (const [i, s] of sectors.entries()) {
 if (!flag('no-textures')) {
   const list = [...textures];
   for (let i = 0; i < list.length; i += 32) await run({ type: 'textures', rids: list.slice(i, i + 32) });
+  const lms = [...lightmaps];
+  for (let i = 0; i < lms.length; i += 32) await run({ type: 'lightmaps', keys: lms.slice(i, i + 32) });
 }
 // compress what this process wrote (brotli, as a CDN would send it)
 const enc = promisify(brotliCompress);
@@ -135,7 +157,7 @@ for (const k of cache.written) {
   await writeFile(join(dir, k + '.bin.br'), c);
   raw += b.length; packed += c.length;
 }
-console.log(`${tag}done: ${built} bundles (${failed} failed), ${textures.size} textures, ${cache.written.length} entries written, ${(raw / 1048576).toFixed(1)} MiB -> ${(packed / 1048576).toFixed(1)} MiB brotli, ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+console.log(`${tag}done: ${built} bundles (${failed} failed; ${interiorParts} interior parts), ${textures.size} textures, ${lightmaps.size} lightmaps, ${cache.written.length} entries written, ${(raw / 1048576).toFixed(1)} MiB -> ${(packed / 1048576).toFixed(1)} MiB brotli, ${((performance.now() - t0) / 1000).toFixed(0)} s`);
 if (!shard) await writeIndex();
 // open install handles (NodeFS) can keep a shard alive after its work; it's done
 process.exit(failed && !built ? 1 : 0);

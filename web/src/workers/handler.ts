@@ -28,6 +28,9 @@ import { txaToRgba } from '../ui/install/pixels';
 import { uiArtCacheKey } from '../ui/uia/art';
 import type { NavPolygon } from '../world/nav';
 
+/** docs/PERF.md frame round 29: the derived-cache key of one baked interior room lightmap (`<iprf rid>:<room>`). */
+export const lightmapCacheKey = (key: string) => `lm-${key.replace(':', '-')}`;
+
 export interface HandlerOptions {
   fs: InstallFS;
   supportsBC: boolean;
@@ -150,16 +153,23 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
           return { result: { type: 'textures', textures: out }, transfer };
         }
         case 'lightmaps': {
-          const ctx = await open(), store = ctx.store;
           const out: DecodedTexture[] = [];
           for (const key of job.keys) {
             const [ridS, roomS] = key.split(':');
             const rid = Number(ridS) >>> 0, room = Number(roomS);
+            // docs/PERF.md frame round 29: a baked room lightmap is derived data too (prebuilt by tools/prebuild.ts, else
+            // kept in OPFS), so a hosted client doesn't fetch and parse the interior's .iprf records to bake it again
+            const ck = lightmapCacheKey(key);
             try {
+              const hit = cache ? await cache.get(ck) : null;
+              if (hit) { if (hit.length) out.push(decodeTextureBlob(hit)); continue; }
+              const ctx = await open();
               const ip = await iprf(ctx, rid);
               const r = ip?.rooms[room];
               const lm = ip && r ? bakeRoomLightmap(ip, r) : null;
-              if (lm) out.push(rgbaTexture(key, lm.width, lm.height, lm.rgba, false));
+              const t = lm ? rgbaTexture(key, lm.width, lm.height, lm.rgba, false) : null;
+              if (cache) void cache.put(ck, t ? encodeTexture(t) : new Uint8Array(0));
+              if (t) out.push(t);
             } catch { /* leave unlit */ }
           }
           return { result: { type: 'textures', textures: out }, transfer: [...new Set(out.flatMap(textureTransfer))] };

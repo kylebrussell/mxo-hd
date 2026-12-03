@@ -297,6 +297,12 @@ export function snapDetail(v: unknown, fallback: number): number {
   return BUILDING_DETAIL.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a), BUILDING_DETAIL[0] as number);
 }
 
+/**
+ * docs/PERF.md frame round 29: the world quality a player on this preset streams with (first run, nothing changed), i.e.
+ * the tier params its derived keys carry; tools/prebuild.ts builds with it so a host's prebuilt data matches.
+ */
+export function presetWorldQuality(name: PresetName): Quality { return worldQuality(defaultSettings(name)); }
+
 export function worldQuality(s: RenderSettings): Quality {
   const preset = matchPreset(s);
   const tier = preset === 'low' ? 'low' : preset === 'high' ? 'high' : preset === 'remastered' ? 'ultra'
