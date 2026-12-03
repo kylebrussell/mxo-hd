@@ -464,6 +464,33 @@ public sealed class ServerInstance : IDisposable
     public string SourceAssembly => process.StartInfo.ArgumentList[0];
     public int ProcessId => process.Id; // Read-only metrics for this harness-owned process.
     public bool HasExited => process.HasExited;
+    public int? ExitCode => process.HasExited ? process.ExitCode : null;
+
+    /// <summary>Types one operator console line on the server's standard input (redirected and kept open for this).</summary>
+    public void SendConsoleCommand(string line)
+    {
+        process.StandardInput.WriteLine(line);
+        process.StandardInput.Flush();
+    }
+
+    /// <summary>
+    /// The operator's graceful stop: console 'shutdown 0', then wait for the process to save everyone and exit by
+    /// itself. Returns false if it was still running at the timeout (the caller's Dispose then kills it).
+    /// </summary>
+    public async Task<bool> ShutdownGracefullyAsync(TimeSpan timeout)
+    {
+        SendConsoleCommand("shutdown 0");
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            await process.WaitForExitAsync(deadline.Token);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
 
     public string OutputTail(int lines)
     {

@@ -170,6 +170,9 @@ namespace hds
         /// </summary>
         public bool IsBot { get; private set; }
 
+        /// <summary>1 once FinalSave has written this session's last position (quit, reap or shutdown).</summary>
+        internal int finalSaveDone;
+
         public static WorldClient CreateBot(string key)
         {
             lock (WorldServer.Clients)

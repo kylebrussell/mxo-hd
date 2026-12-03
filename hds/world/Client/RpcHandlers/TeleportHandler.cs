@@ -374,20 +374,8 @@ namespace hds
         /// Persist the player's latest position/RSI before immediate quit release (6ea9f0b05 / #1465), since
         /// ReleaseAfterQuit stops the client before the 20 s TimersThread autosave can flush recent movement.
         /// </summary>
-        internal static void SaveOnQuit(WorldClient client, Action<WorldClient> save = null)
-        {
-            if (!ShouldSaveOnQuit(client)) return;
-            try
-            {
-                if (save != null) save(client);
-                else Store.dbManager?.WorldDbHandler?.SavePlayer(client);
-                client.playerData.lastSaveTime = TimeUtils.getUnixTimeUint32();
-            }
-            catch (Exception ex)
-            {
-                Output.WriteLine("[SESSION] Quit save failed for charId " + client.playerData.getCharID() + ": " + ex.Message);
-            }
-        }
+        internal static void SaveOnQuit(WorldClient client, Action<WorldClient> save = null) =>
+            FinalSave.Save(client, "quit", save);
 
         /// <summary>
         /// 81 4c from a dead player. Retail (three deaths in the afterwhoruneo/morpheuzzz captures) healed the

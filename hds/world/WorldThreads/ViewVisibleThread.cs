@@ -282,7 +282,7 @@ namespace hds
             List<WorldClient> aliveClients = new List<WorldClient>();
             Dictionary<uint, SpatialGrid<int>> clientIndexGrids = new Dictionary<uint, SpatialGrid<int>>();
             Dictionary<ulong, WorldClient> clientsByEntity = new Dictionary<ulong, WorldClient>();
-            while (true)
+            while (!StopRequested)
             {
               long scaleStart=ScaleDiagnostics.Start;
               // An exception escaping this loop ends the thread and the server; log it and try again next pass.
@@ -359,7 +359,7 @@ namespace hds
                 Output.WriteLine("[VIEWS] Visibility pass failed: " + ex);
               }
                 finally {if(scaleStart!=0){SnapshotClientsInto(postPassClients);ScaleDiagnostics.VisibilityCompleted(scaleStart,postPassClients);}}
-                Thread.Sleep(500);
+                SleepUnlessStopping(500);
             }
         }
 
@@ -2119,6 +2119,8 @@ namespace hds
 
                 try
                 {
+                // Last position/RSI before anything below changes state; after a confirmed quit this is a no-op.
+                FinalSave.Save(deadClient, "disconnect");
                 TradeHandler.Abort(deadClient);
                 SubwayHandler.OnDisconnect(deadClient);
                 DataMining.OnDisconnect(deadClient);
@@ -2180,7 +2182,6 @@ namespace hds
                 // ToDo: Cleanup Missions (kill all running missions the player have)
                 // ToDo: Cleanup Teams (if your mission team has more than one player, you need to announce an update for the mission team to your mates)
                 // ToDo: Announce friendlists from other users that you are going offline (just collect all players whohave this client in list and send the packet)
-                // ToDo: Finally save the current character Data to the Database^^
             }
 
         }

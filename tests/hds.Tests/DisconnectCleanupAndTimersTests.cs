@@ -47,8 +47,13 @@ public class DisconnectCleanupAndTimersTests : IDisposable
     public class NoOpWorldDbProxy : DispatchProxy
     {
         public uint LastOfflineCharId;
+        public readonly List<uint> SavedCharIds = new();
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IWorldDBHandler.SavePlayer) && args?.Length >= 1 && args[0] is WorldClient saved)
+            {
+                SavedCharIds.Add(saved.playerData.getCharID());
+            }
             if (targetMethod?.Name == nameof(IWorldDBHandler.SetOnlineStatus) && args?.Length >= 1 && args[0] is uint cid)
             {
                 LastOfflineCharId = cid;
@@ -155,6 +160,49 @@ public class DisconnectCleanupAndTimersTests : IDisposable
         }
         Assert.Equal(0, deadClient.PendingPacketCount);
         Assert.Equal(7001u, ((NoOpWorldDbProxy)(object)dbProxy).LastOfflineCharId);
+    }
+
+    [Fact]
+    public void ReapOfDroppedConnectionSavesLastPositionOnceAndNotAgainAfterQuitSave()
+    {
+        var world = (WorldServer)RuntimeHelpers.GetUninitializedObject(typeof(WorldServer));
+        world.objMan = new ObjectManager();
+        Store.world = world;
+        var margin = (MarginServer)RuntimeHelpers.GetUninitializedObject(typeof(MarginServer));
+        SetField(margin, "listLock", new object());
+        SetField(margin, "clientList", new List<MarginClient>());
+        Store.margin = margin;
+        var dbProxy = DispatchProxy.Create<IWorldDBHandler, NoOpWorldDbProxy>();
+        var db = (NoOpWorldDbProxy)(object)dbProxy;
+        Store.dbManager = new DatabaseManager { WorldDbHandler = dbProxy };
+
+        // A dropped connection: no 80 fe 00, the idle reap is the last chance to write the newest position.
+        const string droppedKey = "127.0.0.1:41011";
+        world.objMan.PushClient(droppedKey);
+        var dropped = MakeClient(7011, 880011UL, "Dropped", alive: true);
+        dropped.playerInstance = world.objMan.GetAssignedObject(droppedKey);
+        dropped.playerInstance.CharacterName.setValue(StringUtils.stringToBytes("Dropped"));
+        dropped.Alive = false;
+
+        // A confirmed quit already saved (80 fe 00); its reap must not write again.
+        const string quitKey = "127.0.0.1:41012";
+        world.objMan.PushClient(quitKey);
+        var quit = MakeClient(7012, 880012UL, "Quitter", alive: true);
+        quit.playerInstance = world.objMan.GetAssignedObject(quitKey);
+        quit.playerInstance.CharacterName.setValue(StringUtils.stringToBytes("Quitter"));
+        TeleportHandler.SaveOnQuit(quit);
+        quit.Alive = false;
+        Assert.Equal(new[] { 7012u }, db.SavedCharIds);
+
+        WorldServer.Clients[droppedKey] = dropped;
+        WorldServer.Clients[quitKey] = quit;
+        var both = new List<WorldClient> { dropped, quit };
+        typeof(WorldThreads).GetMethod("CleanDeadPlayers", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, new object[] { both, both });
+
+        Assert.Equal(new[] { 7012u, 7011u }, db.SavedCharIds);
+        Assert.False(WorldServer.Clients.ContainsKey(droppedKey));
+        Assert.False(WorldServer.Clients.ContainsKey(quitKey));
     }
 
     [Fact]
