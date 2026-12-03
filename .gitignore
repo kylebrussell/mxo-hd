@@ -98,3 +98,6 @@ Config*.xml
 /keys/
 *.key.xml
 *.pub.xml
+
+# scripts/backup-db.sh default output
+/backups/
