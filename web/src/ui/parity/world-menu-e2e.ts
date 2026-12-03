@@ -34,7 +34,8 @@ export async function worldMenuE2e(o: {
   const menu = wm.menu;
   const { hud, client } = o;
   const state = hud.state;
-  const startFeet = wm.feet();
+  const SAFE_SPOT: [number, number, number] = [16300, 495, 3300]; // > 1600u from Richland Agents (aggro range 1200u)
+  const HOME_SPOT: [number, number, number] = [17020, 495, 2693];
 
   const out: Record<string, unknown> = {};
   const isLootOpen = () => {
@@ -42,13 +43,14 @@ export async function worldMenuE2e(o: {
     return !!el && el.style.display !== 'none' && getComputedStyle(el).display !== 'none';
   };
   try {
+    // Move out of [17620, 495, 3093] (5 m from Agent Wilson) immediately so no level-50 Agent aggros during the check
+    wm.moveTo(SAFE_SPOT);
     // Wait for UIA skin so PopupMenu.uia and Target_Window are mounted
     await until(() => document.querySelector<HTMLElement>('[data-name="Target_Window"]'), 'UIA HUD Target_Window', 10000);
     await wm.tick(3);
 
     // ------------------------------------------------------------ 1. Living hostile NPC 3D right-click + Target_Window right-click
-    // Stay at the safe post-base position (never walk through Agent patrols); both 3D picking and ?killtarget work up to 2400u.
-    const f0 = wm.feet()!;
+    const f0 = wm.feet() ?? SAFE_SPOT;
     const pickLivingNpc = () => [...state.entities.values()]
       .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.pos && e.goid !== 6520)
       .filter((e) => Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]) <= 2400)
@@ -158,11 +160,18 @@ export async function worldMenuE2e(o: {
       const fNow = wm.feet()!;
       const nearV = soc.vendors.near(fNow, 8000, 1500)[0] ?? soc.vendors.all()[0];
       if (nearV) {
-        // Step directly beside the vendor (without walking across nearby Agent patrols) so CanOpenVendor range passes.
+        // Step directly beside the vendor (on the side away from any nearby Agent) so CanOpenVendor range passes safely.
         const dv = Math.hypot(nearV.pos[0] - fNow[0], nearV.pos[2] - fNow[2]);
         if (dv > 300) {
-          const dx = (fNow[0] - nearV.pos[0]) / (dv || 1);
-          const dz = (fNow[2] - nearV.pos[2]) / (dv || 1);
+          const agents = [...state.entities.values()].filter((e) => e.kind === 'npc' && /^Agent\b/i.test(e.name) && e.pos);
+          let dx = (fNow[0] - nearV.pos[0]) / (dv || 1);
+          let dz = (fNow[2] - nearV.pos[2]) / (dv || 1);
+          const nearA = agents.sort((a, b) => Math.hypot(a.pos![0] - nearV.pos[0], a.pos![2] - nearV.pos[2]) - Math.hypot(b.pos![0] - nearV.pos[0], b.pos![2] - nearV.pos[2]))[0];
+          if (nearA) {
+            const ad = Math.hypot(nearV.pos[0] - nearA.pos![0], nearV.pos[2] - nearA.pos![2]) || 1;
+            dx = (nearV.pos[0] - nearA.pos![0]) / ad;
+            dz = (nearV.pos[2] - nearA.pos![2]) / ad;
+          }
           wm.moveTo([nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180]);
           await sleep(350);
         }
@@ -181,10 +190,11 @@ export async function worldMenuE2e(o: {
           'Vendor.uia / 81 0d after Buy click',
           6000,
         );
-        // Close vendor cleanly (clicking Vendor_Button_Close sends 81 10)
+        // Close vendor cleanly (clicking Vendor_Button_Close sends 81 10) and step back to safe spot
         const vClose = document.querySelector<HTMLElement>('[data-name="Vendor_Button_Close"]');
         if (vClose) vClose.click();
         if (soc.vendor.win?.isOpen) soc.vendor.win.show(false);
+        wm.moveTo(SAFE_SPOT);
         Object.assign(vendorOut, {
           mxoId: '0x' + nearV.mxoId.toString(16),
           label: nearV.label,
@@ -243,6 +253,6 @@ export async function worldMenuE2e(o: {
   } finally {
     menu.close();
     wm.withdraw();
-    if (startFeet) wm.moveTo(startFeet);
+    wm.moveTo(HOME_SPOT);
   }
 }
