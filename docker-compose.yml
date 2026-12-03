@@ -1,3 +1,6 @@
+# Development database only: fixed dev passwords, port 3306 published and the SQL/reality_hd.sql fixtures.
+# For hosting players use deploy/docker-compose.prod.yml (secrets, no published port, no seed accounts);
+# see docs/HOSTING.md.
 services:
   mysql:
     image: mysql:8.0

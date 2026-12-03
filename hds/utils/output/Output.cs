@@ -202,6 +202,7 @@ namespace hds
 			{
 				try
 				{
+					RotateIfFull(fullPath, payload.Length, LogRotation.MaxBytes, LogRotation.Keep);
 					using (var stream = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
 					using (var writer = new StreamWriter(stream, Utf8NoBom))
 					{
@@ -218,6 +219,37 @@ namespace hds
 				{
 					return;
 				}
+			}
+		}
+
+		/// <summary>
+		/// Size-based rotation for the file logs (ServerLog.txt, DebugLog.txt, PacketLog.txt, ...): when an append would
+		/// take a file past maxBytes, it becomes name.1 (name.1 becomes name.2, and so on, keeping `keep` old files) and a
+		/// fresh file starts. maxBytes 0 turns it off. Only the log writer thread calls this.
+		/// </summary>
+		internal static void RotateIfFull(string fullPath, long incomingBytes, long maxBytes, int keep)
+		{
+			if (maxBytes <= 0) return;
+			try
+			{
+				var info = new FileInfo(fullPath);
+				if (!info.Exists || info.Length == 0 || info.Length + incomingBytes <= maxBytes) return;
+				keep = Math.Max(1, keep);
+				string oldest = fullPath + "." + keep;
+				if (File.Exists(oldest)) File.Delete(oldest);
+				for (int i = keep - 1; i >= 1; i--)
+				{
+					string from = fullPath + "." + i;
+					if (File.Exists(from)) File.Move(from, fullPath + "." + (i + 1));
+				}
+				File.Move(fullPath, fullPath + ".1");
+			}
+			catch (IOException)
+			{
+				// A reader holding the file without FileShare.Delete: keep appending, try again next batch.
+			}
+			catch (UnauthorizedAccessException)
+			{
 			}
 		}
 

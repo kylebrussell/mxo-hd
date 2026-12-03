@@ -1,0 +1,48 @@
+# Production MySQL for mxo-hd. The repository's docker-compose.yml stays the development database.
+#
+#   deploy/make-secrets.sh                       # once: random passwords in deploy/secrets/ (gitignored)
+#                                                # (run it first: a missing secret file becomes an empty directory)
+#   docker compose -p mxo-prod -f deploy/docker-compose.prod.yml up -d
+#
+# - No passwords in this file: the root and app passwords are Docker secrets read from deploy/secrets/.
+# - No published port: MySQL is reachable only on this compose network. When hds runs on the host instead, add
+#   -f deploy/docker-compose.host-db.yml, which publishes it on 127.0.0.1 only.
+# - A new volume starts from deploy/mysql-init/01-schema.sql: schema and reference data, no accounts or
+#   characters. The server finishes the schema at startup (docs/HOSTING.md, "Upgrading the server").
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MXO_DB_NAME:-reality_hd}
+      MYSQL_USER: ${MXO_DB_USER:-mxo}
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+      MYSQL_PASSWORD_FILE: /run/secrets/mysql_password
+    secrets:
+      - mysql_root_password
+      - mysql_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --skip-name-resolve
+    healthcheck:
+      # Over TCP: the entrypoint's temporary init server (loading mysql-init/) has networking off, so this stays
+      # unhealthy until the schema is in and the real server is up.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /run/secrets/mysql_root_password)\" mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 60s
+
+secrets:
+  mysql_root_password:
+    file: ./secrets/mysql_root_password
+  mysql_password:
+    file: ./secrets/mysql_password
+
+volumes:
+  mysql_data:

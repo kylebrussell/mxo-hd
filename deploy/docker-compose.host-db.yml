@@ -1,0 +1,7 @@
+# Add to deploy/docker-compose.prod.yml when hds runs on the host rather than in that compose network:
+#   docker compose -p mxo-prod -f deploy/docker-compose.prod.yml -f deploy/docker-compose.host-db.yml up -d
+# Publishes MySQL on the loopback interface only (never 0.0.0.0). MXO_DB_HOST_PORT picks the host port.
+services:
+  mysql:
+    ports:
+      - "127.0.0.1:${MXO_DB_HOST_PORT:-3306}:3306"

@@ -24,6 +24,7 @@ namespace hds{
                 _params.Password = RequiredText(values, "databasePassword");
                 _params.Motd = OptionalText(values, "motd", "");
                 _params.DbType = OptionalText(values, "dbType", "mysql").ToLower();
+                ApplyDbEnvironment(_params);
                 return;
             }
 
@@ -40,7 +41,34 @@ namespace hds{
             _params.Password = RequiredText(values, "Password");
             _params.Motd = OptionalText(values, "Motd", "");
             _params.DbType = OptionalText(values, "DbType", "mysql").ToLower();
+            ApplyDbEnvironment(_params);
+		}
 
+		/// <summary>
+		/// Environment overrides for a deployment that keeps secrets out of Config.xml: MXO_DB_HOST, MXO_DB_PORT,
+		/// MXO_DB_USER, and MXO_DB_PASSWORD or MXO_DB_PASSWORD_FILE (a Docker/systemd secret file; its first line wins
+		/// over MXO_DB_PASSWORD). Unset keeps the Config.xml values, so development is unchanged.
+		/// </summary>
+		internal static void ApplyDbEnvironment(DbParams db, Func<string, string> env = null)
+		{
+			env ??= Environment.GetEnvironmentVariable;
+			string host = env("MXO_DB_HOST");
+			if (!string.IsNullOrWhiteSpace(host)) db.Host = host.Trim();
+			string port = env("MXO_DB_PORT");
+			if (!string.IsNullOrWhiteSpace(port)) db.Port = int.Parse(port.Trim(), System.Globalization.CultureInfo.InvariantCulture);
+			string user = env("MXO_DB_USER");
+			if (!string.IsNullOrWhiteSpace(user)) db.Username = user.Trim();
+			string passwordFile = env("MXO_DB_PASSWORD_FILE");
+			string password = env("MXO_DB_PASSWORD");
+			if (!string.IsNullOrWhiteSpace(passwordFile))
+			{
+				using var reader = new StreamReader(passwordFile.Trim());
+				db.Password = (reader.ReadLine() ?? "").TrimEnd();
+			}
+			else if (!string.IsNullOrEmpty(password))
+			{
+				db.Password = password;
+			}
 		}
 	
 		/// <summary>MXO_DB_NAME replaces the configured database name, so side-by-side servers can each have their own.</summary>
