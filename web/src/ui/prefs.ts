@@ -29,6 +29,8 @@ export interface HudPrefs extends HudLayout {
   bitmapFonts: boolean;
   /** Show the toolbar's second row (Image_ToolBar_alt), as the retail client does. */
   secondHotbar: boolean;
+  /** Compass.uia minimized state (client.dll CompassMinimized 0x6207cc39: Compass_ButtonShow vs Compass_ButtonHide). */
+  compassMinimized: boolean;
   /** Chat streams (Chat_Streams.uia): subscribed, and which list shows them (the system list on top, or the text list). */
   chatStreams: Record<string, { on: boolean; panel: 'system' | 'text' }>;
   /** [parity] Chat Options' Colors: colormap entries the user recoloured (name → '#rrggbb'), as the stock Accept writes them. */
@@ -51,7 +53,7 @@ export const CHAT_STREAMS: { id: string; name: string; panel: 'system' | 'text' 
 ];
 const defaultStreams = () => Object.fromEntries(CHAT_STREAMS.map((s) => [s.id, { on: true, panel: s.panel }]));
 const cleanLayout = (): HudLayout => ({ windows: {}, frames: {}, snapGrid: false, snapEdges: true });
-const DEFAULTS = { bitmapFonts: true, secondHotbar: true };
+const DEFAULTS = { bitmapFonts: true, secondHotbar: true, compassMinimized: false };
 const safeId = (id: string) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id) && id !== 'constructor' && id !== 'prototype';
 const record = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -107,6 +109,7 @@ export function sanitizePrefs(o: unknown): HudPrefs {
   }
   if (typeof o.bitmapFonts === 'boolean') p.bitmapFonts = o.bitmapFonts;
   if (typeof o.secondHotbar === 'boolean') p.secondHotbar = o.secondHotbar;
+  if (typeof o.compassMinimized === 'boolean') p.compassMinimized = o.compassMinimized;
   if (Array.isArray(o.profiles)) for (const entry of o.profiles.slice(0, MAX_PROFILES)) {
     if (!record(entry) || typeof entry.name !== 'string' || !record(entry.layout)) continue;
     try {
