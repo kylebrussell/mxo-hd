@@ -4,8 +4,9 @@
  *   prompt   the prompt is the active channel's "Area>"
  *   tell     typing "/t WebScout " empties the input and the prompt reads "Tell WebScout>"; Enter sends the tell
  *            ("whisper to WebScout>…" once delivered) and the prompt is "Area>" again
- *   refused  "/cc " and "/tc " outside a crew / team: the word goes, "You are not in a Crew." / "You are not on a
- *            Mission Team." are printed and the prompt stays "Area>"
+ *   refused  "/cc " "/tc " "/fc ": in that group the prompt becomes "Crew>" … (Escape drops it); outside it the word
+ *            goes, "You are not in a Crew." / "You are not on a Mission Team." / "You are not in a Faction." are
+ *            printed and the prompt stays "Area>" (at least one refusal is required)
  *   own      "/s " on Area only removes the word
  *   reply    WebScout tells us; Reply Chat gives "Tell WebScout>", Escape drops it; Send Tell To Selected on
  *            WebScout targeted gives it too, and an empty Enter drops it without sending
@@ -77,15 +78,25 @@ export async function chatInputE2e(o: ChatInputE2eOptions) {
       return { pass: before === 'Area>' && emptied && after === 'Area>', before, during, emptied, after };
     });
     await step('refused', async () => {
-      const at = st.chat.length;
-      type('/cc ');
-      const crewLine = await until(() => sysLines(at).includes('You are not in a Crew.'), '"You are not in a Crew."', 3000);
-      const v1 = input()!.value, p1 = prompt();
-      type('/tc ');
-      const teamLine = await until(() => sysLines(at).includes('You are not on a Mission Team.'), '"You are not on a Mission Team."', 3000);
-      const v2 = input()!.value, p2 = prompt();
-      key('Escape');
-      return { pass: crewLine && teamLine && v1 === '' && v2 === '' && p1 === 'Area>' && p2 === 'Area>', v1, p1, v2, p2 };
+      // each word either switches the line (a group you're in: "Crew>") or is refused with client.dll's line
+      const groups = [
+        { word: '/cc ', name: 'Crew>', line: 'You are not in a Crew.', inIt: !!(st.crew || st.self.crewId) },
+        { word: '/tc ', name: 'Team>', line: 'You are not on a Mission Team.', inIt: !!(st.team || st.self.teamId) },
+        { word: '/fc ', name: 'Faction>', line: 'You are not in a Faction.', inIt: !!st.self.factionId },
+      ];
+      const seen: Record<string, unknown>[] = [];
+      for (const g of groups) {
+        const at = st.chat.length;
+        type(g.word);
+        if (g.inIt) await until(() => prompt() === g.name, `"${g.name}"`, 3000).catch(() => null);
+        else await until(() => sysLines(at).includes(g.line), `"${g.line}"`, 3000).catch(() => null);
+        const v = input()!.value, p = prompt(), refused = sysLines(at).includes(g.line);
+        key('Escape');
+        const ok = v === '' && (g.inIt ? p === g.name && !refused : p === 'Area>' && refused);
+        seen.push({ word: g.word.trim(), inIt: g.inIt, v, p, refused, ok, back: prompt() });
+      }
+      const refusals = seen.filter((x) => !x.inIt).length;
+      return { pass: refusals > 0 && seen.every((x) => x.ok && x.back === 'Area>'), refusals, seen };
     });
     await step('own', async () => {
       type('/s ');
