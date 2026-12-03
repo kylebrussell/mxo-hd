@@ -8,6 +8,9 @@
  *       (immediately after `mov byte ptr [esi+0xae], 1` on entering interlock).
  *     - Sole `UIManager::CloseView(0x0e)` (`0x62020400`) in the binary is at `0x621a090e` inside `0x621a08f0`
  *       (immediately after `mov byte ptr [edi+0xae], 0` on exiting interlock; `0x621a091b` then refreshes ToolBar `0x22`).
+ *     - That view is Interlock.uia (./interlock.ts). Its tactic bar is hidden by the stock cvar CombatUINoTacticsBar
+ *       (default 1, 0x620bc306), so the stock client draws no tactics bar in interlock either; the web draws Interlock.uia's
+ *       own bar when the player turns CombatUINoTacticsBar off (HUD Options > Interlock tactics bar).
  *     - Outside interlock, native MxO shows no action bar above the compass (`01-mara-street.jpg`, `04-hud-status.jpg`,
  *       `04b-hud-inventory.jpg`). Close Combat and Free Fire are initiated from `ToolBar.uia` (`Button_Force_Combat` ->
  *       `0x62103680`, `Button_Free_Fire` -> `0x62103570`).
@@ -32,12 +35,12 @@ export const COMBAT_ACTIONS_RECT = { x: 190, y: 498, w: 420, h: 30 } as const;
  * - Stock `.uia` HUD (`stockHud === true`):
  *   - `combat-buffs` (`BuffsHud.uia`) and `combat-round` (hidden until interlock) stay mounted.
  *   - `combat-log` is omitted (combat lines route to `Chat_Window_Main`'s System pane).
- *   - `combat-actions` is mounted only while `inCombat` is true (matching `OpenView(0x0e)` / `CloseView(0x0e)`).
+ *   - `combat-actions` is never mounted: Interlock.uia (view 0x0e, opened and closed with the fight) takes its place.
  */
 export function combatPanelMounted(id: CombatPanelId, stockHud: boolean, inCombat: boolean): boolean {
   if (!stockHud) return true;
   if (id === 'combat-log') return false;
-  if (id === 'combat-actions') return inCombat;
+  if (id === 'combat-actions') return false;
   return true;
 }
 

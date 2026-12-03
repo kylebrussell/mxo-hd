@@ -11,11 +11,11 @@ describe('stock HUD combat panel lifecycle (client.dll 0x6219f1c7 / 0x621a090e)'
     }
   });
 
-  it('omits combat-log and hides combat-actions outside interlock on the stock .uia HUD', () => {
+  it('omits combat-log and the HTML tactics bar on the stock .uia HUD (Interlock.uia replaces it)', () => {
     expect(combatPanelMounted('combat-log', true, false)).toBe(false);
     expect(combatPanelMounted('combat-log', true, true)).toBe(false);
     expect(combatPanelMounted('combat-actions', true, false)).toBe(false);
-    expect(combatPanelMounted('combat-actions', true, true)).toBe(true);
+    expect(combatPanelMounted('combat-actions', true, true)).toBe(false);
     expect(combatPanelMounted('combat-buffs', true, false)).toBe(true);
     expect(combatPanelMounted('combat-round', true, false)).toBe(true);
   });

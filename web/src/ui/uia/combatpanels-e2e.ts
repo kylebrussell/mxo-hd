@@ -8,10 +8,10 @@
  *     has no raw `Buff on: ability` debug lines.
  *  2. Clicking ToolBar.uia's Button_Force_Combat and Button_Free_Fire with no target routes the refusal lines into
  *     Chat_SystemList_Anchor.
- *  3. Approaching a nearby non-Agent NPC and clicking Button_Force_Combat enters live interlock: panel-combat-actions
- *     mounts with no scrollbars, Engage/Fire hidden (they live on ToolBar.uia), and all six interlock buttons visible,
- *     while panel-combat-log stays unmounted.
- *  4. Clicking Withdraw exits interlock cleanly and unmounts panel-combat-actions again.
+ *  3. Approaching a nearby non-Agent NPC and clicking Button_Force_Combat enters live interlock: Interlock.uia (view
+ *     0x0e) opens in its place and panel-combat-actions (the web's old HTML tactics bar) stays unmounted, as does
+ *     panel-combat-log (./interlock.ts; ?e2e=interlock covers the window itself).
+ *  4. A withdraw (the Withdraw key's action) exits interlock cleanly and closes Interlock.uia again.
  */
 import type { Hud } from '../index';
 import type { CombatMount } from '../../combat/mount';
@@ -86,35 +86,25 @@ export async function combatPanelsE2e(o: CombatPanelsE2eOptions) {
       combat.act.target(cand.e.view);
       await sleep(300);
       q('[data-name="Button_Force_Combat"]')!.click();
-      started = !!await until(() => combat.ui.inCombat && drawn(q('.mxo-cp.cbar')), 8000, 150);
+      started = !!await until(() => combat.ui.inCombat && q('.uia-view[data-layout="interlock"]')?.dataset.open === '1', 8000, 150);
       tried.push({ view: cand.e.view, name: cand.e.name, d: Math.round(cand.d), started });
     }
 
     let inInterlock: Record<string, unknown> = { started, tried };
     if (started) {
       await sleep(200);
-      const cbar = q('.mxo-cp.cbar')!;
-      const body = cbar.parentElement!;
-      const interlockActs = ['speed', 'power', 'grab', 'block', 'withdraw', 'stand-down'];
       inInterlock = {
         started: true,
         tried,
-        actionsDrawn: drawn(cbar),
-        bodyOverflow: getComputedStyle(body).overflow,
-        scrollWidth: body.scrollWidth,
-        clientWidth: body.clientWidth,
-        scrollHeight: body.scrollHeight,
-        clientHeight: body.clientHeight,
-        noScrollbar: body.scrollWidth <= body.clientWidth + 1 && body.scrollHeight <= body.clientHeight + 1,
-        engageHidden: !drawn(cbar.querySelector('[data-act="engage"]')),
-        fireHidden: !drawn(cbar.querySelector('[data-act="fire"]')),
-        interlockButtonsDrawn: interlockActs.every((a) => drawn(cbar.querySelector(`[data-act="${a}"]`))),
+        interlockOpen: q('.uia-view[data-layout="interlock"]')?.dataset.open === '1',
+        actionsPanelMounted: !!q('[data-name="Panel_combat-actions"]'),
+        actionsDrawn: drawn(q('.mxo-cp.cbar')),
         logStillUnmounted: !q('[data-name="Panel_combat-log"]') && !drawn(q('.mxo-cp.clog')),
       };
 
-      // 4. Click Withdraw inside the interlock bar and verify combat-actions unmounts on combatEnd.
-      cbar.querySelector<HTMLElement>('[data-act="withdraw"]')!.click();
-      const ended = !!await until(() => !combat.ui.inCombat && !drawn(q('.mxo-cp.cbar')), 45000, 200);
+      // 4. Withdraw (the key's action) and verify Interlock.uia closes on combatEnd.
+      combat.act.withdraw();
+      const ended = !!await until(() => !combat.ui.inCombat && q('.uia-view[data-layout="interlock"]')?.dataset.open !== '1', 45000, 200);
       out.afterExit = {
         ended,
         actionsPanelMounted: !!q('[data-name="Panel_combat-actions"]'),
@@ -129,9 +119,8 @@ export async function combatPanelsE2e(o: CombatPanelsE2eOptions) {
     out.pass = !rest.actionsPanelMounted && !rest.actionsDrawn && !rest.logPanelMounted && !rest.logDrawn
       && !rest.buffDebugInSystemChat
       && engageRouted && fireRouted
-      && inInterlock.started === true && inInterlock.actionsDrawn === true
-      && inInterlock.noScrollbar === true && inInterlock.engageHidden === true
-      && inInterlock.fireHidden === true && inInterlock.interlockButtonsDrawn === true
+      && inInterlock.started === true && inInterlock.interlockOpen === true
+      && inInterlock.actionsPanelMounted === false && inInterlock.actionsDrawn === false
       && inInterlock.logStillUnmounted === true
       && exit.ended === true && !exit.actionsPanelMounted && !exit.actionsDrawn && !exit.logPanelMounted;
   } catch (e) {

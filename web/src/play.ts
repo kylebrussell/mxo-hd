@@ -580,6 +580,8 @@ function remountHud() {
     entityPos: (view) => world.entities.get(view)?.pos, freeFireSlot: () => combat?.freeFireSlot, forceCombat: () => combat?.forceCombat,
     forceCombatAct: () => { combat?.act.engage(); }, freeFireAct: () => { combat?.act.fire(); },
     selectForceCombat: (sel) => { combat?.selectForceCombat(sel); }, selectFreeFire: (slot) => { combat?.selectFreeFire(slot); },
+    interlockTactic: (t, setting) => { combat?.act.tactic(t, setting); }, interlockWithdraw: () => { combat?.act.withdraw(); },
+    interlockTacticNow: () => combat?.ui.tactic ?? null, interlockWithdrawing: () => !!combat?.withdrawing,
     openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); },
     toggleCrew: () => { void social?.crew.toggle(); }, toggleFaction: () => { void social?.faction.toggle(); },
     openBackground: () => { parity?.playerInfo('set', ''); },

@@ -30,7 +30,7 @@ import type { AvatarsApi } from '../game/avatars';
 import type { EntityStore } from '../game/entities';
 import type { ProxyClient } from '../net/client';
 import {
-  GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatSelection,
+  GOID_IL_COMBAT_HANDLER, Tactic, type TacticType, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatSelection,
   encodeCombatStance, encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
@@ -217,7 +217,9 @@ export interface CombatMount {
   /** Each frame: FX simulation, audio listener, damage numbers. */
   frame(now: number, dt: number, eye: Vec3, forward: Vec3): void;
   /** Actions (also on the buttons and keys). */
-  act: { engage(): boolean; tactic(t: Tactic): void; nextTactic(): void; withdraw(): void; fire(): boolean; standDown(): void; target(view: number | null): void };
+  act: { engage(): boolean; tactic(t: Tactic, setting?: TacticType | number): void; nextTactic(): void; withdraw(): void; fire(): boolean; standDown(): void; target(view: number | null): void };
+  /** Whether the pending move is a withdraw (asked for, or the server's next move says so) until a tactic or the end. */
+  readonly withdrawing: boolean;
   /** The Free Fire weapon's inventory slot (0x6b = none, fists). */
   readonly freeFireSlot: number;
   /** Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */
@@ -298,6 +300,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const motions: CombatChecks['motions'] = [];
   let inFight = false;
   let currentTactic: Tactic = Tactic.Speed;
+  let withdrawing = false;
 
   const name = (e: EntityId | undefined) => e === undefined ? 'someone' : e === o.selfId ? 'You' : world.entities.get(e)?.name ?? `#${e}`;
   const ui = new CombatHud(o.container, {
@@ -382,7 +385,8 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
           if (motions.length > 100) motions.splice(0, 50);
           break;
         case 'death': deaths.push(e.entity); break;
-        case 'nextMove': currentTactic = e.tactic as Tactic; break;
+        case 'nextMove': currentTactic = e.tactic as Tactic; withdrawing = e.withdrawing; break;
+        case 'combatEnd': withdrawing = false; break;
         default: break;
       }
       ui.emit(e);
@@ -507,9 +511,9 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
       void audio.resume();
       return true;
     },
-    tactic(t) { currentTactic = t; ui.setTactic(t); send(encodeTactic(t)); },
+    tactic(t, setting) { currentTactic = t; withdrawing = false; ui.setTactic(t); send(encodeTactic(t, setting ? { type: setting as TacticType } : {})); },
     nextTactic() { act.tactic(((currentTactic + 1) % 4) as Tactic); },
-    withdraw() { send(encodeLeaveCombat(true)); ui.log('Trying to withdraw…'); },
+    withdraw() { withdrawing = true; send(encodeLeaveCombat(true)); ui.log('Trying to withdraw…'); },
     fire() {
       const t = targetHandle();
       if (t === undefined) { ui.log('No target to fire at.', 'miss'); return false; }
@@ -555,6 +559,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     controller, ui, audio, fx, placements, act,
     get inFight() { return inFight; },
     get inOpener() { return openers.some((r) => r.endedAt === undefined && r.fighters.includes(o.selfId)); },
+    get withdrawing() { return withdrawing; },
     get freeFireSlot() { return freeFireSlot; },
     get forceCombat() { return forceCombat; },
     selectForceCombat(sel) {

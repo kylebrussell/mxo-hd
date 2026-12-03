@@ -47,6 +47,14 @@ export interface HudGame {
   freeFireAct?(): void;
   /** CombatPicker.uia close-combat selection (client.dll 0x6219f460 -> 3e): fighting style ability or bag weapon slot. */
   selectForceCombat?(sel: { ability?: number; slot?: number }): void;
+  /** Interlock.uia tactic buttons (client.dll 0x620baba0 -> 0x620ba5a0 -> 0x6219c5a0, the 42 tactic message). */
+  interlockTactic?(tactic: number, setting: number): void;
+  /** Interlock.uia Interlock_Button_Withdraw (CbWd, 0x620baa00 -> 0x6219ebd0(1), the 44 01 withdraw). */
+  interlockWithdraw?(): void;
+  /** The pending tactic the fight holds (view +0x18d), for the Active_Tactic_Border. */
+  interlockTacticNow?(): number | null;
+  /** Whether the pending move is a withdraw (0x620b7a50 picks Withdraw's button then). */
+  interlockWithdrawing?(): boolean;
   /** CombatPicker.uia free-fire selection (client.dll 0x6219f340 -> 3f): bag weapon slot (or 0x6b for fists). */
   selectFreeFire?(slot: number): void;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */

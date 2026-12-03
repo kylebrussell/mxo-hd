@@ -62,6 +62,7 @@ import * as CM from './chat-menu';
 import * as CMP from './compass-menu';
 import * as CI from '../parity/chat-input'; // [parity] PARITY-GAPS #22
 import { openLauncher } from './corner-buttons';
+import { INTERLOCK_RID, TOOLBAR_HIDDEN_WITH_TACTICS_BAR, activeTacticButton, centreOn, interlockAction, interlockHiddenAtSetup, interlockTacticsBarShown, packTacticBackgrounds } from './interlock';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
 import { moduleLayouts, uiaModules, type UiaModuleHost, type UiaModuleInstance, type ModuleWindow, type ModuleWindowName, type MountOptions } from './modules';
@@ -99,6 +100,8 @@ export const HUD_LAYOUTS = {
   optionsMenu: { rid: 0x020000a1, file: 'PopupMenu', root: 'Popup_Frame', required: false },
   // Stock ToolBar Close Combat / Free Fire style picker (client.dll 0x6207726a, view 0x4e, CombatPicker.uia 0x7a000034).
   combatPicker: { rid: COMBAT_PICKER_RID, file: 'CombatPicker', root: 'CombatPicker_Background', required: false },
+  // The close-combat window (client.dll viewinterlock.cpp, view 0x0e; ./interlock.ts): open while in interlock.
+  interlock: { rid: INTERLOCK_RID, file: 'Interlock', root: 'Interlock_Tactic_Bar', required: false },
   // The loading screen (client.dll viewsplash.cpp, view 0x31; ./loading-splash.ts): shown by play.ts while a world loads.
   splash: { rid: 0x0200007e, file: 'Splash', root: 'Background_Image', required: false },
   // The cursor tooltip every widget, ability and item tooltip is drawn in (client.dll viewcursor.cpp, ./mouse-text.ts).
@@ -233,15 +236,15 @@ export interface UiaHotbar { readonly pane: number; setPane(n: number): void; st
 export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<HudView & { barAbility(i: number): number | undefined; hotbar: UiaHotbar; replyChat(): void; tellSelected(): void }> {
   const prefs = hudPrefs();
   const panels = new Map<string, { el: HTMLElement; opts: PanelOptions }>();
-  let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar;
+  let fontsOn = prefs.prefs.bitmapFonts, secondOn = prefs.prefs.secondHotbar, barOn = prefs.prefs.combatTacticsBar;
   let open: string[] = [];
   const hud = new HudRebuilds(await buildUiaHud(root, core, L), () => buildUiaHud(root, core, L), {
     leave(old) { open = old.openWindows(); for (const id of panels.keys()) old.removePanel(id); },
     enter(next) { for (const [id, pn] of panels) next.addPanel(id, pn.el, pn.opts); next.restoreWindows(open); },
   });
   const off = prefs.subscribe((p) => {
-    if (p.bitmapFonts === fontsOn && p.secondHotbar === secondOn) return;
-    fontsOn = p.bitmapFonts; secondOn = p.secondHotbar;
+    if (p.bitmapFonts === fontsOn && p.secondHotbar === secondOn && p.combatTacticsBar === barOn) return;
+    fontsOn = p.bitmapFonts; secondOn = p.secondHotbar; barOn = p.combatTacticsBar;
     void hud.request();
   });
   return {
@@ -777,6 +780,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   // ToolBar_FreeFirePickerButton (TbFF 0x62103100) toggle the Close Combat / Free Fire style & weapon picker.
   const combatPicker = mount('combatPicker', ['CombatPicker_Background'], false, 'combatPicker', false);
   let pickerMode: CombatPickerMode | null = null;
+  /** Which button the picker hangs from: the ToolBar's, or Interlock.uia's Interlock_StylePicker (0x620b77f0). */
+  let pickerFrom: 'toolbar' | 'interlock' = 'toolbar';
+  let interlockView: UiaView | undefined;
   let pickerAdvancedOpen = false;
   let pickerKey = '';
   let pickerBasicGrid: HTMLElement | null = null;
@@ -802,8 +808,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
   placeCombatPicker = () => {
     if (!combatPicker || !pickerMode || !isVisible('combatPicker')) return;
-    const p = placed.get('combatPicker'), tp = placed.get('toolbar');
-    const btn = toolbar.node(pickerMode === 'closeCombat' ? 'ToolBar_StylePickerButton' : 'ToolBar_FreeFirePickerButton');
+    const p = placed.get('combatPicker'), tp = placed.get(pickerFrom);
+    const btn = pickerFrom === 'interlock' ? interlockView?.node('Interlock_StylePicker')
+      : toolbar.node(pickerMode === 'closeCombat' ? 'ToolBar_StylePickerButton' : 'ToolBar_FreeFirePickerButton');
     if (!p || !tp || !btn) return;
     const tk = scaleOf(tp);
     const btnRect = { x: tp.at.x + (btn.cur.x - tp.view.box.x) * tk, y: tp.at.y + (btn.cur.y - tp.view.box.y) * tk, w: btn.cur.w * tk, h: btn.cur.h * tk };
@@ -880,10 +887,11 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     }
     if (pickerAdvGrid) pickerAdvGrid.replaceChildren(...grid.advanced.map((e, i) => makePickerCell(pickerMode!, e, i)));
   }
-  function toggleCombatPicker(mode: CombatPickerMode) {
+  function toggleCombatPicker(mode: CombatPickerMode, from: 'toolbar' | 'interlock' = 'toolbar') {
     if (!combatPicker) return;
-    if (pickerMode === mode && isVisible('combatPicker')) { closeCombatPicker(); return; }
+    if (pickerMode === mode && pickerFrom === from && isVisible('combatPicker')) { closeCombatPicker(); return; }
     pickerMode = mode;
+    pickerFrom = from;
     pickerAdvancedOpen = false;
     combatPicker.show('CombatPicker_Advanced_Background', false);
     renderCombatPicker();
@@ -899,12 +907,77 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const t = e.target as Node | null;
     if (t && (combatPicker.el.contains(t)
       || toolbar.node('ToolBar_StylePickerButton')?.el.contains(t)
-      || toolbar.node('ToolBar_FreeFirePickerButton')?.el.contains(t))) return;
+      || toolbar.node('ToolBar_FreeFirePickerButton')?.el.contains(t)
+      || interlockView?.node('Interlock_StylePicker')?.el.contains(t))) return;
     closeCombatPicker();
   };
   addEventListener('keydown', onPickerEsc, true);
   addEventListener('pointerdown', onPickerOutside, true);
   cleanups.push(() => { removeEventListener('keydown', onPickerEsc, true); removeEventListener('pointerdown', onPickerOutside, true); });
+  // ================================================================ the close-combat window (Interlock.uia, view 0x0e; ./interlock.ts)
+  // Built hidden; OpenView(0x0e) on entering interlock (0x6219f1c7), CloseView on leaving (0x621a090e). With the stock
+  // cvars (CombatUINoTacticsBar 1, CombatUINoWWCode 1) the constructor leaves nothing of it drawn; the web's
+  // "Interlock tactics bar" option is CombatUINoTacticsBar 0.
+  const tacticsBarOn = prefs.prefs.combatTacticsBar;
+  interlockView = mount('interlock', undefined, false, 'interlock', false);
+  let interlockOpen = false;
+  if (interlockView) {
+    const il = interlockView;
+    frames.delete('interlock'); // opened and closed by the fight, not a window of its own
+    il.el.dataset.tacticsBar = tacticsBarOn ? '1' : '0';
+    for (const n of interlockHiddenAtSetup({ noTacticsBar: !tacticsBarOn, noWWCode: true })) il.show(n, false);
+    if (tacticsBarOn) {
+      for (const n of interlockTacticsBarShown()) il.show(n, true);
+      const styleBg = il.node('Interlock_StyleBG');
+      if (styleBg) {
+        const widths = Object.fromEntries(['Interlock_SpeedBG_Button', 'Interlock_PowerBG_Button', 'Interlock_GrabBG_Button', 'Interlock_BlockBG_Button'].map((n) => [n, il.node(n)?.cur.w ?? 36]));
+        for (const [n, at] of Object.entries(packTacticBackgrounds(styleBg.cur, widths))) {
+          const bg = il.node(n);
+          // 0x620b91c7 moves the background; its button keeps its place in it (SnapTo None)
+          if (bg) il.setRect(n, { x: at.x, y: at.y, w: bg.cur.w, h: bg.cur.h });
+        }
+      }
+    }
+    // The buttons' actions (0x620baba0), whatever the cvars: hidden ones simply can't be clicked.
+    for (const node of il.nodes) {
+      const act = interlockAction(node.w.action);
+      if (!act || node.w.className !== 'Button') continue;
+      il.onClick(node.w.name, () => {
+        if (act.kind === 'tactic') { game.interlockTactic?.(act.tactic, act.setting); renderInterlock(); }
+        else if (act.kind === 'withdraw') { game.interlockWithdraw?.(); renderInterlock(); }
+        else toggleCombatPicker('closeCombat', 'interlock');
+      });
+    }
+  }
+  /** Opens/closes the view with the fight and keeps Button_Style's icon and the Active_Tactic_Border current. */
+  function renderInterlock() {
+    const il = interlockView;
+    if (!il) return;
+    const fight = !!game.inFight?.();
+    if (fight !== interlockOpen) {
+      interlockOpen = fight;
+      setVisible('interlock', fight);
+      if (!fight && pickerFrom === 'interlock') closeCombatPicker();
+      // 0x62102ab0: with the tactics bar on, the ToolBar's Force Combat widgets give way to it for the fight
+      if (tacticsBarOn) for (const n of TOOLBAR_HIDDEN_WITH_TACTICS_BAR) toolbar.show(n, !fight);
+      il.el.dataset.open = fight ? '1' : '0';
+    }
+    if (!fight || !tacticsBarOn) return;
+    // Button_Style: the Force Combat style's icon (0x620b8350)
+    const fc = forceCombatIcon(game.forceCombat?.(), (slot) => state.inventory.get(slot)?.goid);
+    const n = fc.kind === 'item' ? named('item', fc.goid) : named('ability', fc.id);
+    il.icon('Interlock_Button_Style', n?.icon);
+    // Active_Tactic_Border centred on the pending tactic's button (0x620b7a50); it lives inside the queue's
+    // Player_Next_Tactic, so with CombatUINoWWCode 1 it is not drawn, as in the client.
+    const which = activeTacticButton(game.interlockTacticNow?.(), !!game.interlockWithdrawing?.());
+    const btn = which ? il.node(which) : undefined, border = il.node('Interlock_Active_Tactic_Border');
+    il.show('Interlock_Active_Tactic_Border', !!btn);
+    if (btn && border) {
+      const at = centreOn(btn.cur, border.cur);
+      if (at.x !== border.cur.x || at.y !== border.cur.y) il.setRect('Interlock_Active_Tactic_Border', { x: at.x, y: at.y, w: border.cur.w, h: border.cur.h });
+    }
+    il.el.dataset.tactic = which ?? '';
+  }
   const casting = mount('casting', ['Casting_BG'], false);
   // Stock CUIWipe cooldown radial sweep (client.dll 0x621064c7..0x62106504, ./toolbar-cooldown.ts): one overlay child
   // inside each Image_Icon (covering the 32x32 icon, underneath Image_Number), driven by rAF only while active.
@@ -2422,7 +2495,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     for (const m of mods) m.render?.();
   }
   const off = core.onChange(renderAll);
-  const timer = setInterval(() => { renderTarget(); renderBar(); renderCompass(); renderMap(); renderPopup(); for (const m of mods) m.tick?.(); }, 250);
+  const timer = setInterval(() => { renderTarget(); renderBar(); renderInterlock(); renderCompass(); renderMap(); renderPopup(); for (const m of mods) m.tick?.(); }, 250);
   const keyO = (e: KeyboardEvent) => { if (e.code === 'KeyO' && !(e.target as HTMLElement).matches?.('input, select, textarea')) toggleOptions(); };
   addEventListener('keydown', keyO);
 
@@ -2518,6 +2591,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       head('Interface'),
       check('Client bitmap fonts (.ffa)', p.bitmapFonts, (v) => prefs.set({ bitmapFonts: v }), 'Draw text with the original FranklinGothic bitmap fonts; off: the system font'),
       check('Second hotbar row', p.secondHotbar, (v) => prefs.set({ secondHotbar: v }), 'The toolbar\'s second row (abilities 11-20 of the pane)'),
+      check('Interlock tactics bar', p.combatTacticsBar, (v) => prefs.set({ combatTacticsBar: v }), 'Speed, Power, Grab, Block and Withdraw buttons in close combat (the client\'s CombatUINoTacticsBar 0; off in the stock client)'),
       line(`HUD scale ${s.toFixed(2)} (Graphics > Resolution > HUD scale; 0 = automatic). Windows keep to the screen edge or corner they belong to.`, '', { color: color('Text_Disabled') }),
       h('div', { class: 'uia-opt-row' },
         h('button', { type: 'button', onclick: () => { toggleOptions(false); root.dispatchEvent(new Event('hud-layout')); } }, 'Edit HUD Layout'),
