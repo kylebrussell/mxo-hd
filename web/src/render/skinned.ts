@@ -207,7 +207,13 @@ export class PoseArena {
     const data = new Float32Array(n / 4);
     data.set(this.data);
     this.data = data;
-    this.buffer = this.make(n); // the old buffer is left to the garbage collector (see above)
+    const old = this.buffer;
+    this.buffer = this.make(n);
+    if (typeof this.device.queue?.onSubmittedWorkDone === 'function') {
+      void this.device.queue.onSubmittedWorkDone().then(() => old.destroy?.(), () => {});
+    } else {
+      old.destroy?.();
+    }
     this.version++;
     this.lo = 0; this.hi = this.top;
   }

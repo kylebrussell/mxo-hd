@@ -418,10 +418,10 @@ async function storagePhase(o: ItemsHostOptions, w: ItemsWindows, chat: Chat, rp
   chat('?die');
   await sleep(1500);
   hud.send.respawn();
-  const la = await until(() => o.district!() === 901, 40000, 250);
+  const la = await until(() => (o.phase ? o.phase() === 'loadingArea' : o.district!() === 901), 40000, 250);
   out.loadingArea = !!la;
   if (!la) return { ...out, pass: false, error: 'not in the Loading Area' };
-  await sleep(2500);
+  await sleep(1000);
   // Deposit.
   const it = item()!, count = it.count;
   let mark = rpcMark();

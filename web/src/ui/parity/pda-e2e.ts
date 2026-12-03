@@ -29,6 +29,18 @@ export async function pdaE2e(o: PdaE2eOptions) {
   const out: Record<string, unknown> = {};
   try {
     const level0 = hud.state.self.level ?? 0;
+    // A freshly created character starts at level 1, so jumping straight to 15 queues 5 advice messages (3, 8, 9, 10, 15).
+    // Raise past level 10 first and dismiss the earlier advice so level 15's advice (0x0400057d) is tested on its own.
+    if (level0 < 10) {
+      hud.core.submitChat(`?addexp ${experienceForLevel(10)}`, 'area');
+      await until(() => (hud.state.self.level ?? 0) >= 10, 'level 10 or more', 15000);
+      await until(() => box()?.shown(), 'earlier level-up advice', 10000);
+      for (let i = 0; i < 8 && box()?.shown(); i++) {
+        box()!.win!.view.node('MB_Button_Close')?.el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await sleep(150);
+      }
+      await until(() => !box()?.shown(), 'earlier advice boxes closed', 5000);
+    }
     hud.core.submitChat(`?addexp ${experienceForLevel(15)}`, 'area');
     await until(() => (hud.state.self.level ?? 0) >= 15, 'level 15 or more', 15000);
     const shown = await until(() => box()?.shown(), 'the PDA message box', 10000);

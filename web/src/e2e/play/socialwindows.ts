@@ -60,8 +60,8 @@ const run: PlayE2e = async ({ hud, log, play }) => {
   let P: { win: any; social: SocialMount; hud: Hud } | null = null;
   try {
     const pwin = await until(
-      () => (frame.contentWindow as any)?.mxoSocial && (frame.contentWindow as any)?.mxoHud?.state.self.name === 'WebScout' && (frame.contentWindow as any),
-      'WebScout in world', 120000, 500,
+      () => (frame.contentWindow as any)?.mxoSocial && (frame.contentWindow as any)?.mxoHud?.state.self.name === 'WebScout' && (frame.contentWindow as any)?.mxoHud?.skin && (frame.contentWindow as any),
+      'WebScout in world (with UIA skin)', 120000, 500,
     );
     P = { win: pwin, social: pwin.mxoSocial as SocialMount, hud: pwin.mxoHud as Hud };
     const pst = P.hud.state, pm = P.social.model;

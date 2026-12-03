@@ -55,4 +55,24 @@ describe('pose arena (docs/PERF.md frame round 3)', () => {
     a.flush(); // the whole used range goes to the new buffer
     expect(writes.at(-1)).toEqual({ buffer: 2, offset: 0, bytes: 1024 + 4, first: 7 }); // the old data and the new write
   });
+  it('destroys the retired buffer once submitted GPU work completes', async () => {
+    const destroyed: number[] = [];
+    let releaseWork!: () => void;
+    let made = 0;
+    const d = {
+      limits: { minUniformBufferOffsetAlignment: 256, minStorageBufferOffsetAlignment: 256 },
+      createBuffer: (desc: GPUBufferDescriptor) => { const id = ++made; return { id, size: desc.size, destroy: () => destroyed.push(id) }; },
+      queue: {
+        writeBuffer: () => {},
+        onSubmittedWorkDone: () => new Promise<void>((r) => { releaseWork = r; }),
+      },
+    } as unknown as GPUDevice;
+    const a = new PoseArena(d, 1024);
+    a.alloc(1024);
+    a.alloc(1024); // triggers grow -> schedules destroy of buffer 1 after onSubmittedWorkDone
+    expect(destroyed).toEqual([]);
+    releaseWork();
+    await Promise.resolve();
+    expect(destroyed).toEqual([1]);
+  });
 });

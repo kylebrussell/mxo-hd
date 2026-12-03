@@ -284,11 +284,15 @@ export function mountSocial(o: SocialOptions) {
   offs.push(hud.core.onChange(() => { vendor.render(); trade.render(); compile.render(); crew.render(); faction.render(); team.render(); }));
   offs.push(hud.onViewChange(() => {
     // The windows were drawn with the CSS view's context: draw them again with the client's art and fonts.
+    const reopen = { crew: crew.isOpen, faction: faction.isOpen, team: team.isOpen };
     for (const w of [vendor, trade, compile]) { w.win?.show(false); w.win = null; }
     for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); w.win = null; w.create = null; }
     crew.closeMenu(); crew.menu = null;
     team.win?.show(false); team.win = null; teamFind.reset(); factionPanels.reset();
     sync();
+    if (reopen.crew) void crew.toggle(true);
+    if (reopen.faction) void faction.toggle(true);
+    if (reopen.team) void team.toggle(true);
   }));
 
   // ---- input actions (src/input/actions.ts)

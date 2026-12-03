@@ -277,8 +277,8 @@ export class CharacterPreview {
     this.schedule(this._fastPoll ? previewNextWaitMs(fps, performance.now() - now) : 0);
   }
 
-  /** Drop the character, its buffers and textures (the windows are closed). */
-  private release() {
+  /** Drop the character, its buffers and textures (the windows are closed or the world is unloading). */
+  release() {
     if (this.character) this.renderer.remove(this.character);
     this.character = null; this.model = null;
     this.renderer.pruneTextures();
