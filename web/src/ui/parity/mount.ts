@@ -10,6 +10,10 @@
  * window (./simulacra.ts), CS Assist (./support-*.ts).
  */
 import { UploadStatusBox } from './upload-status';
+import { nearestHardlineText, nearestOf, operatorStr, OPERATOR_STR, type HardlineSpot } from './hardline-waypoint';
+import { extraWaypoints } from '../uia/missions';
+import { confirmBox } from '../s8social/dialogs';
+import type { Win } from '../s8social/win';
 import type { AssetStore } from '../../assets';
 import type { ProxyClient, ProxyEvent } from '../../net/client';
 import type { Hud } from '../index';
@@ -55,6 +59,8 @@ export interface ParityOptions {
   feet?(): readonly number[] | null | undefined;
   /** In the Loading Area or near a hardline booth (the stock client sends mail items only from there). */
   nearHardline?(): boolean;
+  /** [parity] #26 the hardlines of the district we are in, named (play.ts hardlinesOf + st_hardlinenames). */
+  hardlines?(): Promise<HardlineSpot[]>;
   log?(s: string): void;
 }
 export type ParityMount = ReturnType<typeof mountParity>;
@@ -228,11 +234,27 @@ export function mountParity(o: ParityOptions) {
   }));
   offs.push(hud.onViewChange(() => { pdaBox.win?.show(false); pdaBox.win = null; void pdaBox.sync(); subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); simWin.reset(); void simWin.sync(); const cs = supportWin.isOpen; supportWin.reset(); if (cs) { support.close(); } }));
 
+  // ---- /hardline (PARITY-GAPS #26): the Operator's box and a waypoint at the nearest hardline (./hardline-waypoint.ts)
+  let operatorBoxes = 0;
+  async function nearestHardline(): Promise<{ name: string; text: string } | null> {
+    const f = o.feet?.(), list = (await o.hardlines?.()) ?? [];
+    const h = f ? nearestOf(list, f) : null;
+    if (!h) return null;
+    extraWaypoints.set('hardline', { pos: [h.pos[0], h.pos[1], h.pos[2]] });
+    const text = nearestHardlineText(h.name, (id) => data.str(id));
+    operatorBoxes++;
+    void confirmBox(host, operatorStr(OPERATOR_STR.title, (id) => data.str(id)), text, true, { onOpen: (w) => { lastOperatorBox = w; } });
+    return { name: h.name, text };
+  }
+  let lastOperatorBox: Win | null = null;
+
   const api = {
     subway, subwayWin, useSubwayCar, lines, collector, collectorWin, useCollector, collectors, mail, mailWin, pdaBox, upload,
     /** /mail: Phone > Email. */
     openMail() { void mailWin.open(); },
     market, marketWin, info, infoWin, playerInfo, release, releaseWin, sim, simWin, support, supportWin,
+    /** /hardline (#26). */
+    nearestHardline, get operatorBox() { return lastOperatorBox; }, get operatorBoxes() { return operatorBoxes; },
     /** /bug (true), /ccr and /report (false): CS Assist (0x6223ce60). */
     openSupport(bug: boolean) { void supportWin.open(bug); },
     /** A booth's or the Loading Area's Marketplace. */

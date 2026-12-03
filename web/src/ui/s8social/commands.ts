@@ -51,6 +51,8 @@ export interface CommandHost {
   support?(bug: boolean): void;
   /** [parity] PARITY-GAPS #36 /follow (src/ui/parity/follow.ts): a handle, or '' for the target. */
   follow?(name: string): void;
+  /** [parity] #26 /hardline: the nearest hardline (src/ui/parity/hardline-waypoint.ts). */
+  hardline?(): void;
 }
 
 /** "Unrecognized command.  Please try again." and the /afk lines "You are now marked AFK." / "You are no longer marked AFK.". */
@@ -68,11 +70,19 @@ const roomOp = (op: number, n: number, usage: string): Run => (args, h) => {
   h.rpc(S.roomRecord(op, ...parts.slice(0, n), ...(n === 1 && op === S.ROOM_OP.create ? ['', ''] : n === 1 && op === S.ROOM_OP.enter ? [''] : [])));
 };
 
+/** [parity] #26 the stance /danceN sends (client.dll 0x622235e0): 0x11 + N - 1 for N 1..5, else one of them at random. */
+export function danceStance(word: string, rand = Math.random): number {
+  const n = Number(/\d$/.exec(word)?.[0] ?? 0);
+  return S.STANCE.dance + (n >= 1 && n <= 5 ? n - 1 : Math.floor(rand() * 5));
+}
+
 export const COMMANDS: Command[] = [
   // ---- chat channels
   { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || !text) { h.sys('Usage: /t <handle> <text>'); return; } h.tell(who, text); } },
   // [parity] #36 /follow [handle] (0x6000005e, client.dll 0x62258c4b): CanFollow's refusals are the controller's
   { ids: [0x6000005e], words: ['follow'], help: 'follow your target, or the character named', run: (a, h) => { h.follow?.(a.trim().split(/\s+/)[0] ?? ''); } },
+  // [parity] #26 /hardline (0x02000147, client.dll 0x6223ebd0 -> 0x621c6930): the Operator's box naming the nearest hardline, and a waypoint
+  { ids: [0x02000147], words: ['hardline'], help: 'the Operator points you to the nearest hardline', run: (_a, h) => { if (h.hardline) h.hardline(); else h.sys('Unrecognized command.  Please try again.'); } },
   { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
   { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
   // [parity] a shout is an area line with the bShout byte (28 10 01): the district hears it, drawn "Name shouts>: text"
@@ -144,7 +154,9 @@ export const COMMANDS: Command[] = [
   // ---- stances (EmoteHandler 296-340: 34 <stance>, 33 stand)
   { ids: [0x2e00000f], words: ['sit'], help: 'sit down', run: (_a, h) => h.rpc(S.stanceRecord(S.STANCE.sit)) },
   { ids: [0x26000019], words: ['stand'], help: 'stand up', run: (_a, h) => h.rpc(S.standRecord()) },
-  { ids: [0x3a00000a, 0x3a00000b, 0x3a000073, 0x3a000074], words: ['dance', 'dance1', 'dance2', 'dance3'], help: 'dance (stances 0x11..0x14)', run: (_a, h, w) => h.rpc(S.stanceRecord(S.STANCE.dance + (Number(/\d$/.exec(w)?.[0] ?? 0)))) },
+  // [parity] #26 client.dll 0x622235e0(n): /dance1../dance5 (0x3a00000b, 0x3a000073..76) are stances 0x11 + n - 1; /dance
+  // (0x3a00000a, n = 0) picks one of the five at random
+  { ids: [0x3a00000a, 0x3a00000b, 0x3a000073, 0x3a000074, 0x3a000075, 0x3a000076], words: ['dance', 'dance1', 'dance2', 'dance3', 'dance4', 'dance5'], help: 'dance (stances 0x11..0x15)', run: (_a, h, w) => h.rpc(S.stanceRecord(danceStance(w))) },
   // ---- position and session
   { ids: [0x2e000014], words: ['whereami'], help: 'the server\'s idea of where you are', run: (_a, h) => h.rpc(G.whereAmIRecord()) },
   // /stuck (0x3a000052) sends 81 55. The stock client first runs a local check (0x62605da0) and says "You do not appear to

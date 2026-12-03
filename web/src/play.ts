@@ -1141,6 +1141,13 @@ async function nearestHardlineSpot(): Promise<[number, number, number] | null> {
   const h = f && d ? nearestHardline(await hardlinesOf(d.logical), f[0], f[2]) : null;
   return h ? [h.spot[0], h.spot[1], h.spot[2]] : null;
 }
+/** [parity] #26 /hardline: this district's named hardlines (the booths), for the Operator's nearest one. */
+async function districtHardlines() {
+  const d = SN.districtOfMetr(net.metr ?? '');
+  if (!d) return [];
+  const [list, names] = await Promise.all([hardlinesOf(d.logical), hardlineNames()]);
+  return list.filter((h) => h.nameId && names.has(h.nameId)).map((h) => ({ name: names.get(h.nameId)!, pos: [h.pos[0], h.pos[1], h.pos[2]] as V3 }));
+}
 let socialHud: Hud | undefined;
 function startSocial() {
   // The same character's social model carries on across world loads: it would replay the client's history, which keeps
@@ -1154,11 +1161,12 @@ function startSocial() {
     openMail: () => parity?.openMail(), // [parity]
     playerInfo: (c, a) => parity?.playerInfo(c, a), // [parity]
     support: (bug) => parity?.openSupport(bug), // [parity]
+    hardline: () => { void parity?.nearestHardline(); }, // [parity] #26 /hardline
     client, hud: gameHud, store, input, world, avatars: () => avatars, selfId: SELF_MARKER, position: () => net.feet,
     statics: () => objects?.statics ?? [], jackOut: () => { jackOut(); }, logout: () => { void logout(); }, log,
     screen: () => ({ viewProj: backend?.viewProj() ?? undefined, canvas }),
   });
-  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, statics: () => objects?.statics ?? [], feet: () => net.feet, nearHardline, log }); // [parity]
+  parity?.destroy(); parity = mountParity({ client, hud: gameHud, store, metr: () => net.metr, statics: () => objects?.statics ?? [], feet: () => net.feet, nearHardline, hardlines: districtHardlines, log }); // [parity]
 }
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
