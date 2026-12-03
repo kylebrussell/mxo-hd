@@ -5,6 +5,7 @@
  *   shout  WebScout /shout (28 10 01)    -> "WebScout shouts>: <text>", the 2e bShout byte set
  *   tell   WebScout tells us             -> "WebScout whispers><text>"; our /r -> "whisper to WebScout><text>" at home and
  *          "WebRunner whispers><text>" at WebScout
+ *          a tell to a handle nobody has -> "<handle> does not exist or is not online." and no "whisper to" line
  *   room   a chat room line              -> "[<room>] WebScout: <text>"
  */
 import type { Hud } from '../index';
@@ -75,7 +76,12 @@ export async function chatLinesE2e(o: ChatLinesE2eOptions) {
       const outRow = await until(() => row(document, outWant), outWant);
       const peerWant = `WebRunner whispers>back ${tag}`;
       const peerRow = await until(() => row(frame!.contentDocument!, peerWant), peerWant);
-      return { pass: true, inRow, outRow, peerRow };
+      // a tell nobody can take: no "whisper to" line, the stock refusal instead (2c, 0x622564b0 -> 0x3e000008)
+      hud.core.submitChat(`/t NoSuchHandle${tag} lost ${tag}`, 'area');
+      const failWant = `NoSuchHandle${tag} does not exist or is not online.`;
+      const failRow = await until(() => row(document, failWant), failWant);
+      const noEcho = !row(document, `whisper to NoSuchHandle${tag}>lost ${tag}`);
+      return { pass: noEcho, inRow, outRow, peerRow, failRow, noEcho };
     });
     await step('room', async () => {
       const room = `r${tag}`;

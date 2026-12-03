@@ -71,6 +71,8 @@ export class HudState {
   serverPos: { pos: V3; at: number } | null = null;
   /** Buddy list (80 d7 / 80 de / 80 df / 80 db): handle → online, and client.dll's status (./parity/buddy-list.ts). */
   buddies = new Map<string, Buddy>();
+  /** [parity] Tells sent and not yet answered (2c), by their counter: their line is drawn with the answer. */
+  pendingTells = new Map<number, { handle: string; text: string }>();
   /** [parity] Stock client strings for the buddy / ignore lines (set by the HUD core once the install is read). */
   strings?: (id: number) => string | undefined;
   /** Round trips of the 81 4d echo: token → when it was sent; the last measured latency in ms. */
@@ -260,7 +262,17 @@ export class HudState {
     let ok = true;
     switch (op) {
       case 0x2e: { const l = G.parseChatLine(b); if (l) { if (!this.chatFilters.some((f) => !f(l))) this.chat.push({ at, line: l }); } else ok = false; break; }
-      case 0x2c: { const r = G.parseTellResult(b); if (r && !r.delivered) this.chat.push({ at, line: { kind: 'system', type: 7, channel: 'system', charId: 0, from: null, text: G.tellFailureText(r.status) } }); break; }
+      case 0x2c: {
+        // [parity] your tell's line comes with its answer, as client.dll draws it (G.tellFailureText)
+        const r = G.parseTellResult(b);
+        if (!r) { ok = false; break; }
+        const t = this.pendingTells.get(r.counter);
+        if (!t) break;
+        this.pendingTells.delete(r.counter);
+        if (G.tellDelivered(r.status)) this.chat.push({ at, mine: true, line: { kind: 'player', type: G.CHANNEL.tell, channel: 'tell', charId: 0, from: `to ${t.handle}`, to: t.handle, text: t.text } });
+        else this.sys(G.tellFailureText(t.handle, this.strings), at);
+        break;
+      }
       case 0x80e5: { const x = G.parseExp(b); if (x) this.exp = x.exp; break; }
       case 0x80e6: { const x = G.parseExpGain(b); if (x) this.expGains.push({ at, gain: x.gain, type: x.type }); else ok = false; break; }
       case 0x80e4: { const x = G.parseInfo(b); if (x) this.info = x.info; break; }

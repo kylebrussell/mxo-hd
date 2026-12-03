@@ -131,8 +131,10 @@ describe('game RPCs', () => {
     // mxo-hd PR 1193: the recipient ignores you (LTOBJSRV_SOECHAT_IGNORING); the line is our wording (stock unrecorded)
     const ign = G.parseTellResult(bytes(0x2c, 9, 0x54, 0, 0, 0x0e))!;
     expect(ign).toEqual({ counter: 9, delivered: false, status: G.TELL_STATUS.ignoring });
-    expect(G.tellFailureText(ign.status)).toBe('Your message could not be delivered.');
-    expect(G.tellFailureText(G.TELL_STATUS.noSuchHandle)).toMatch(/not online/);
+    expect(G.tellFailureText('Neo')).toBe('Neo does not exist or is not online.');
+    expect(G.tellDelivered(G.TELL_STATUS.delivered)).toBe(true);
+    expect(G.tellDelivered(G.TELL_STATUS.ignoring)).toBe(false);
+    expect(G.tellDelivered(G.TELL_STATUS.noSuchHandle)).toBe(false);
     expect(G.parseTellResult(bytes(0x2c, 1, 0x84, 0, 0, 0x8e))).toMatchObject({ delivered: true, status: G.TELL_STATUS.delivered });
   });
 

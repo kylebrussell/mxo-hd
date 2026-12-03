@@ -134,9 +134,10 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
     tell(handle, text) {
       // [s8social] A tell to someone you ignore stays here, with the stock client's own line (stringtable 0x02000148).
       if (state.ignored.has(handle.toLowerCase())) { state.sys(data.str(BLOCKING_STRING) ?? BLOCKING_TEXT); state.changed(); return; }
-      rpc(G.tellTo(handle, text, tellCounter++ & 0xff));
-      state.chat.push({ at: performance.now(), mine: true, line: { kind: 'player', type: G.CHANNEL.tell, channel: 'tell', charId: 0, from: `to ${handle}`, to: handle, text } });
-      state.changed();
+      // [parity] the line "whisper to <handle>>text" is drawn when the server answers (2c, client.dll 0x622564b0)
+      const counter = tellCounter++ & 0xff;
+      state.pendingTells.set(counter, { handle, text });
+      rpc(G.tellTo(handle, text, counter));
     },
     target(view) {
       state.staticTarget = null; // [s8social]

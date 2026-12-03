@@ -164,11 +164,16 @@ export function parseTellResult(rec: Uint8Array): { counter: number; delivered: 
   return { counter: rec[1], delivered: rec[2] === 0x84, status: dv(rec).getUint32(2, true) };
 }
 /**
- * The chat line for an undelivered tell. The stock text for the ignoring refusal isn't recorded (no retail capture),
- * so that line is our wording; the offline / unknown line is Stage 5's.
+ * [parity] What client.dll does with a 2c (0x622564b0): it finds the tell it sent with that counter; a success
+ * (status < 1 as a signed u32) draws your own line then ("whisper to %s>text", 0x62255df0), a failure turns the tell
+ * into a system line (0x62251fc0): for a tell "%s does not exist or is not online." (0x3e000008) with the recipient,
+ * whatever the failure code (no such handle, offline, or ignoring you), and "Unknown chat error." (0x3e000009) for
+ * any other chat type.
  */
-export function tellFailureText(status: number): string {
-  return status === TELL_STATUS.ignoring ? 'Your message could not be delivered.' : 'That player is not online (tell not delivered).';
+export const TELL_FAILED = { id: 0x3e000008, text: '%s does not exist or is not online.' } as const;
+export const tellDelivered = (status: number) => (status | 0) < 1;
+export function tellFailureText(handle: string, str?: (id: number) => string | undefined): string {
+  return (str?.(TELL_FAILED.id) ?? TELL_FAILED.text).replace(/%s/, handle);
 }
 
 // ---------------------------------------------------------------- targeting, position

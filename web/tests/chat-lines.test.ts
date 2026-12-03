@@ -36,4 +36,15 @@ describe('chat lines as client.dll 0x62068300 builds them', () => {
     expect([...G.chatTo(0x10, 'x', true).slice(0, 3)]).toEqual([0x28, 0x10, 0x01]);
     expect([...G.chatTo(0x10, 'x').slice(0, 3)]).toEqual([0x28, 0x10, 0x00]);
   });
+  it('draws your tell when the server answers it, or says it was not delivered (0x622564b0)', async () => {
+    const { HudState } = await import('../src/ui/state');
+    const st = new HudState({ creations: [], rpcs: [], on: () => () => {} } as any);
+    st.pendingTells.set(4, { handle: 'Neo', text: 'hi' });
+    st.pendingTells.set(5, { handle: 'Nobody', text: 'yo' });
+    st.onRpc(new Uint8Array([0x2c, 4, 0x84, 0, 0, 0x8e]), 0);
+    st.onRpc(new Uint8Array([0x2c, 5, 0x41, 0, 0, 0x0e]), 0);
+    st.onRpc(new Uint8Array([0x2c, 9, 0x41, 0, 0, 0x0e]), 0);
+    expect(st.chat.map((c) => [c.mine ?? false, G.chatPrefix(c.line) + c.line.text])).toEqual([[true, 'whisper to Neo>hi'], [false, 'Nobody does not exist or is not online.']]);
+    expect(st.pendingTells.size).toBe(0);
+  });
 });
