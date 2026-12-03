@@ -15,6 +15,8 @@ namespace hds
             string[] commands = data.Split(' ');
 
             string command = commands[0].ToLower();
+            // Deny by default: nothing below runs unless the account's GM level or a dev/test server allows it.
+            if (!CommandGate.Admit(Store.currentClient, command)) return;
             if (ClientActionsHandler.Dev(Store.currentClient, commands)) return;
             if (QaLoadout.Dev(Store.currentClient, commands)) return;
             if (AbilityAcquisitionQa.Dev(Store.currentClient, commands)) return;
@@ -60,7 +62,8 @@ namespace hds
 
                 if (command.Equals("?fix") && commands.Length > 1)
                 {
-                    int maxRPC = int.Parse(commands[1]);
+                    // The RPC counter is 16 bits; more iterations only flooded the caller (and the server).
+                    int maxRPC = Math.Clamp(int.Parse(commands[1]), 0, UInt16.MaxValue + 1);
                     for (int i = 0; i < maxRPC; i++)
                     {
                         Store.currentClient.playerData.setRPCCounter((UInt16) i);
@@ -694,7 +697,7 @@ namespace hds
                     pak.sendSystemChatMessage(Store.currentClient, "Rsi changed!", "BROADCAST");
                 }
 
-                if (command.Contains("?updatersi"))
+                if (command.Equals("?updatersi"))
                 {
                     int[] current = Store.currentClient.playerData.getRsiValues();
                     byte[] rsiData = PacketsUtils.getRSIBytes(current);
@@ -716,13 +719,13 @@ namespace hds
                     DataMining.Dev(Store.currentClient, commands);
                 }
 
-                if (command.StartsWith("?message"))
+                if (command.Equals("?message"))
                 {
                     byte[] theMessage = PacketsUtils.createSystemMessageWithoutRPC(commands[1]);
                     Store.world.sendRPCToAllPlayers(theMessage);
                 }
 
-                if (command.Contains("?moa"))
+                if (command.Equals("?moa"))
                 {
                     string hexMoa = commands[1];
                     byte[] moaRSI = StringUtils.hexStringToBytes(hexMoa);
@@ -756,7 +759,7 @@ namespace hds
                     }
                 }
 
-                if (command.StartsWith("?playfx"))
+                if (command.Equals("?playfx"))
                 {
                     string fxHEDID = commands[1];
                     DynamicArray din = new DynamicArray();
@@ -785,7 +788,7 @@ namespace hds
                     Store.currentClient.messageQueue.addObjectMessage(din.getBytes(), false);
                 }
 
-                if (command.Contains("?send"))
+                if (command.Equals("?send"))
                 {
                     // Sends a packet from a file
                     string filename = "packet.txt";
@@ -805,7 +808,7 @@ namespace hds
                     }
                 }
 
-                if (command.Contains("?mob"))
+                if (command.Equals("?mob"))
                 {
                     UInt32[] rsiIDs = new UInt32[10];
                     rsiIDs[0] = 0xB7010058;
@@ -868,7 +871,7 @@ namespace hds
                 }
 
 
-                if (command.Contains("?sendrpc"))
+                if (command.Equals("?sendrpc"))
                 {
                     // sends a RPC Packet from a File
                     string filename = "rpcpacket.txt";
@@ -887,7 +890,7 @@ namespace hds
                     }
                 }
 
-                if (command.Contains("?checkrpc"))
+                if (command.Equals("?checkrpc"))
                 {
                     DynamicArray din = new DynamicArray();
                     din.append(StringUtils.hexStringToBytes(
@@ -895,7 +898,7 @@ namespace hds
                     Store.currentClient.messageQueue.addRpcMessage(din.getBytes());
                 }
 
-                if (command.Contains("?testrpc"))
+                if (command.Equals("?testrpc"))
                 {
                     UInt16 maxRPC = 255;
                     // Just to reference 

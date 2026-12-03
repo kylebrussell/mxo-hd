@@ -219,8 +219,8 @@ namespace hds
         public static void Snoop(WorldClient client, int opcode, byte[] body)
         {
             if (client?.playerData == null || client.playerData.worldChangePending) return;
-            // A login identity, never a GM flag/name/manager supplied by the request.
-            if (!ClientActionRequests.TrustedGm(client.playerData.getCharID(), Environment.GetEnvironmentVariable("MXO_GM_CHARACTER_IDS")))
+            // A login identity (users.gm_level or MXO_GM_CHARACTER_IDS), never a GM flag/name/manager supplied by the request.
+            if (GmAccess.LevelOf(client) < GmLevel.GameMaster)
             { Notice(client, "Snoop requires server-granted GM privileges."); client.FlushQueue(); return; }
             var db = Store.dbManager.WorldDbHandler;
             if (opcode == 0x157)

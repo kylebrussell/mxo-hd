@@ -9,7 +9,7 @@ namespace hds
     /// <summary>Disposable native-QA bridge to the ordinary 80 ae handler; never grants an ability.</summary>
     public static class QaLoadout
     {
-        private static bool DisposableDatabase(string database) =>
+        public static bool DisposableDatabase(string database) =>
             database != null && database.StartsWith("mxotest_", StringComparison.Ordinal) &&
             database.Length > 8 && database.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
