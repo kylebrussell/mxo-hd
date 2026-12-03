@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Disposable fixture: one keyed hostile that attacks on sight, beside a passer-by and far from its mission's holder. -->
+<mission id="399913" title="Mission Outsider Fixture" description="Only the holder's team may fight its mission's hostile."
+ plot="1" order="1" org="3" district="1" districtName="slums" contact="Flood" exp="50" info="60">
+ <npc id="1" handle="Keyed Guard" type="HOSTILE" x="23828" y="495" z="14284" rsi="ec020058" level="50" maxHP="25" attacksOnSight="1"/>
+ <phase leave="0">
+  <objective goal="1" text="Defeat the keyed guard" type="Defeat" npc="1"/>
+ </phase>
+</mission>
