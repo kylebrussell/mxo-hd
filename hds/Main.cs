@@ -73,11 +73,14 @@ namespace hds{
                 }                
 				
 				Store.dbManager.WorldDbHandler.ResetOnlineStatus();
-                Store.dbManager.WorldDbHandler.EnsureTransactionalInventory();
-                Store.dbManager.WorldDbHandler.EnsureMissionPersistence();
-                Store.dbManager.MarginDbHandler.EnsureCharacterCreationStorage();
-                Store.dbManager.WorldDbHandler.EnsureVendorBuyback();
-                AccountStore.FromConfig().EnsureSchema();
+                // Versioned schema: the old Ensure* baseline, then numbered migrations (schema_version).
+                databases.SchemaMigrations.RunAtStartup();
+                if (Array.IndexOf(args, "--migrate") >= 0)
+                {
+                    Output.WriteLine("Schema is up to date; exiting (--migrate).");
+                    Output.FlushLogs(5000);
+                    Environment.Exit(0); // the world threads above are already running
+                }
                 if (!ServerKeyCommands.CheckAccountKeysForStartup(AccountStore.FromConfig(), DeploymentEnvironment.IsProduction, Console.Error))
                 {
                     // WorldThreads already started foreground threads, so returning from Main would not end the process.
