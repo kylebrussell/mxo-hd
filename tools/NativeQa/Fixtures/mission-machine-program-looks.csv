@@ -1,4 +1,0 @@
-district_id;district;handle;level;hpM;hpC;rsi;x_pos;y_pos;z_pos;rotation;is_defeated;is_lootable
-1;slums;Robot Look 8f080058;50;30000;30000;8f080058;23828;495;14284;0;false;false
-1;slums;Accelerated Machine 6801004e;50;30000;30000;6801004e;24078;495;14284;0;false;false
-1;slums;Agent Look 3600004e;50;30000;30000;3600004e;24328;495;14284;0;false;false

@@ -455,6 +455,11 @@ namespace hds
                     DevKillTarget.Handle(Store.currentClient, commands);
                 }
 
+                if (command.Equals("?npclook"))
+                {
+                    DevNpcLook.Handle(Store.currentClient, commands);
+                }
+
                 if (command.Equals("?tradebot"))
                 {
                     // Dev command: trade with a partner played by the server, to test the trade window with one client
