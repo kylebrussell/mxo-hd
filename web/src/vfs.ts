@@ -85,12 +85,14 @@ export function getBlockIdleMs(): number { return blockIdleMs; }
  */
 const readers: WeakRef<HttpRangeFS>[] = [];
 (globalThis as { __mxoFsStats?: () => unknown }).__mxoFsStats = () => {
-  const t = { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 } };
+  const t = { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 }, records: { fetched: 0, bytes: 0 } };
   for (const r of readers) {
     const fs = r.deref();
     if (!fs) continue;
     const b = fs.blockStats, w = fs.wholeStats();
     t.blocks.fetched += b.fetched; t.blocks.hits += b.hits; t.blocks.released += b.released; t.blocks.held += fs.heldBlocks;
+    const rc = fs.recordStats();
+    if (rc) { t.records.fetched += rc.fetched; t.records.bytes += rc.bytes; }
     if (w) { t.wholes.fetched += w.fetched; t.wholes.hits += w.hits; t.wholes.released += w.released; t.wholes.held += w.held; t.wholes.heldBytes += w.heldBytes; }
   }
   return t;
@@ -114,6 +116,8 @@ export class HttpRangeFS implements InstallFS {
   }
   /** Whole-file counters (HostedFS), null for a ranged-only reader. */
   wholeStats(): { fetched: number; hits: number; released: number; held: number; heldBytes: number } | null { return null; }
+  /** docs/PERF.md frame round 30: hosted single records this thread fetched (HostedFS) and their bytes, decompressed. */
+  recordStats(): { fetched: number; bytes: number } | null { return null; }
   get label(): string { return `dev server ${this.base}`; }
 
   private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
@@ -258,6 +262,9 @@ export class HostedFS extends HttpRangeFS {
     if (!this.wholeOk.size && this.wholeSweeper) { clearInterval(this.wholeSweeper); this.wholeSweeper = null; }
   }
 
+  private recordCounts = { fetched: 0, bytes: 0 };
+  override recordStats() { return this.recordCounts; }
+
   wholeStats() {
     let heldBytes = 0;
     for (const w of this.wholeOk.values()) heldBytes += w.bytes;
@@ -304,10 +311,13 @@ export class HostedFS extends HttpRangeFS {
   readRecord(rid: number): Promise<Uint8Array | null> | null {
     if (!this.manifest.records) return null;
     const file = 'rec/' + (rid >>> 0).toString(16).padStart(8, '0');
+    this.recordCounts.fetched++;
     // not kept here: AssetStore callers keep what they parse, and the HTTP cache has the bytes
     return fetch(this.hosted + file).then(async (r) => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return new Uint8Array(await r.arrayBuffer());
+      const b = new Uint8Array(await r.arrayBuffer());
+      this.recordCounts.bytes += b.byteLength;
+      return b;
     }).catch((e) => { reportAsset('fallback', file, e); return null; });
   }
 }

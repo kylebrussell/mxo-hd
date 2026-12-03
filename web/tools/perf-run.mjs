@@ -247,8 +247,9 @@ try {
     for (const [sid] of workerSessions) {
       const st = await fsStats(sid);
       if (!st) continue;
-      fs.workers ??= { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 } };
+      fs.workers ??= { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 }, records: { fetched: 0, bytes: 0 } };
       for (const g of ['blocks', 'wholes']) for (const k of Object.keys(fs.workers[g])) fs.workers[g][k] += st[g]?.[k] ?? 0;
+      if (st.records) { fs.workers.records.fetched += st.records.fetched; fs.workers.records.bytes += st.records.bytes; }
     }
     for (const [sid, name] of workerSessions) { const u = await used(sid); if (u) byWorker.push({ name, ...u }); }
     const workersMiB = +byWorker.reduce((a, w) => a + w.mib, 0).toFixed(2);
@@ -276,7 +277,7 @@ try {
     const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC; buffers main ${heap.mainBuffersMiB ?? '?'} + workers ${heap.workerBuffersMiB} MiB` : '';
     const cs = heap?.caches && Object.keys(heap.caches).length ? Object.entries(heap.caches).map(([k, v]) => `${k} ${v.entries} ${(v.bytes / 1048576).toFixed(1)} MiB (${v.misses} miss, ${v.hits} hit, ${v.evicted} out)`).join(', ') : '';
     const cacheLine = cs ? `\n  caches (all workers): ${cs}` : '';
-    const fw = (w) => w ? `wholes ${w.wholes.held} held ${(w.wholes.heldBytes / 1048576).toFixed(1)} MiB (${w.wholes.fetched} fetched, ${w.wholes.hits} hits, ${w.wholes.released} let go), blocks ${w.blocks.held} held (${w.blocks.fetched} fetched, ${w.blocks.released} let go)` : '-';
+    const fw = (w) => w ? `wholes ${w.wholes.held} held ${(w.wholes.heldBytes / 1048576).toFixed(1)} MiB (${w.wholes.fetched} fetched, ${w.wholes.hits} hits, ${w.wholes.released} let go), blocks ${w.blocks.held} held (${w.blocks.fetched} fetched, ${w.blocks.released} let go)${w.records?.fetched ? `, records ${w.records.fetched} fetched (${(w.records.bytes / 1048576).toFixed(1)} MiB)` : ''}` : '-';
     const fsLine = heap?.fs && (heap.fs.page || heap.fs.workers) ? `\n  fs:    page ${fw(heap.fs.page)}; workers ${fw(heap.fs.workers)}` : '';
     const hs = (x) => x ? `${x.held}/${x.total} ${(x.bytes / 1048576).toFixed(2)} MiB` : '?';
     const histLine = history ? `\n  history: rpcs ${hs(history.rpcs)}, views ${hs(history.views)}, creations ${hs(history.creations)}, problems ${hs(history.problems)} (held/received, payload)` : '';
