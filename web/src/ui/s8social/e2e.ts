@@ -61,6 +61,42 @@ async function until<T>(f: () => T | null | undefined | false, what: string, ms 
 }
 const click = (el: HTMLElement | undefined, what: string) => { if (!el) throw new Error('no widget ' + what); el.dispatchEvent(new MouseEvent('click', { bubbles: true })); };
 
+/**
+ * The nearest vendor NPC drawn in the world (a .sidgo designer static, mxo-hd PR 1184), opened as a player does: walk
+ * up to it, click it (target), press E: the client sends 80 c8 <its static id> 02 00 and the server opens its stock
+ * (81 0d), shown in Vendor.uia. Shared by ?e2e=social's vendor step and ?e2e=firsthour (src/e2e/firsthour.ts).
+ */
+export async function openNearestVendor(o: Pick<SocialE2eOptions, 'social' | 'hud' | 'client' | 'feet' | 'walkTo' | 'props' | 'snap'>) {
+  const { social, hud, client } = o;
+  const m = social.model, vw = social.vendor;
+  const npc = await until(() => { const f = o.feet(); return f && social.vendors.near(f, 6000, 3000)[0]; }, 'a vendor NPC near the spawn', 20000);
+  const drawn = await until(() => o.props?.()?.drawnNear(npc.pos, 50).find((p: any) => p.mxoId === npc.mxoId), 'the vendor NPC drawn (props)', 20000).catch(() => null);
+  const front: [number, number] = [npc.pos[0] + Math.sin(npc.yaw) * 160, npc.pos[2] + Math.cos(npc.yaw) * 160];
+  await o.walkTo(front[0], front[1]).catch(() => null);
+  const fAt = o.feet();
+  social.targetVendor(npc);
+  const targeted = hud.state.staticTarget?.mxoId === npc.mxoId;
+  if (params.has('snap')) await o.snap?.('vendor-npc');
+  const opensAt = performance.now();
+  // Watch what E sends (the client's rpc), then press it.
+  const sentUse: string[] = [];
+  const rpc0 = client.rpc.bind(client);
+  (client as any).rpc = (b: Uint8Array) => { if (b[0] === 0x80 && b[1] === 0xc8) sentUse.push(Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')); return rpc0(b); };
+  const key = (type: string) => window.dispatchEvent(new KeyboardEvent(type, { code: 'KeyE', key: 'e', bubbles: true }));
+  try {
+    key('keydown'); await sleep(80); key('keyup');
+    await until(() => m.vendor && m.vendor.openedAt >= opensAt, 'the vendor window (81 0d) after E', 10000);
+  } finally { (client as any).rpc = rpc0; }
+  const v = m.vendor!;
+  const want = Array.from(useVendorRecord(npc.mxoId), (x) => x.toString(16).padStart(2, '0')).join('');
+  const usedRecord = sentUse.includes(want);
+  await until(() => vw.isOpen, 'Vendor.uia');
+  const w = vw.win!.view;
+  const npcInfo = { mxoId: '0x' + npc.mxoId.toString(16), goid: npc.goid, label: npc.label, pos: npc.pos.map((x) => Math.round(x)), drawn: drawn ? { model: drawn.model } : null,
+    walkedTo: fAt ? Math.round(Math.hypot(fAt[0] - npc.pos[0], fAt[2] - npc.pos[2])) : null, targeted, sent: sentUse, usedRecord };
+  return { v, w, npc, drawn, targeted, usedRecord, npcInfo };
+}
+
 export async function socialE2e(o: SocialE2eOptions) {
   const { social, hud, client, log } = o;
   const st = hud.state, m = social.model;
@@ -88,36 +124,9 @@ export async function socialE2e(o: SocialE2eOptions) {
   await step('vendor', async () => {
     const glasses = await grant(44010); // EFGlasses_A1_C5_8: VendorPrice 760,500
     const vw = social.vendor;
-    // A vendor NPC drawn in the world (a .sidgo designer static, mxo-hd PR 1184): the nearest to the spawn. Walk up to
-    // it, click it (target), press E: the client sends 80 c8 <its static id> 02 00 and the server opens its stock.
-    const npc = await until(() => { const f = o.feet(); return f && social.vendors.near(f, 6000, 3000)[0]; }, 'a vendor NPC near the spawn', 20000);
-    const drawn = await until(() => o.props?.()?.drawnNear(npc.pos, 50).find((p: any) => p.mxoId === npc.mxoId), 'the vendor NPC drawn (props)', 20000).catch(() => null);
-    const front: [number, number] = [npc.pos[0] + Math.sin(npc.yaw) * 160, npc.pos[2] + Math.cos(npc.yaw) * 160];
-    await o.walkTo(front[0], front[1]).catch(() => null);
-    const fAt = o.feet();
-    social.targetVendor(npc);
-    const targeted = hud.state.staticTarget?.mxoId === npc.mxoId;
-    if (params.has('snap')) await o.snap?.('vendor-npc');
-    const opensAt = performance.now();
-    // Watch what E sends (the client's rpc), then press it.
-    const sentUse: string[] = [];
-    const rpc0 = client.rpc.bind(client);
-    (client as any).rpc = (b: Uint8Array) => { if (b[0] === 0x80 && b[1] === 0xc8) sentUse.push(Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')); return rpc0(b); };
-    const key = (type: string) => window.dispatchEvent(new KeyboardEvent(type, { code: 'KeyE', key: 'e', bubbles: true }));
-    try {
-      key('keydown'); await sleep(80); key('keyup');
-      await until(() => m.vendor && m.vendor.openedAt >= opensAt, 'the vendor window (81 0d) after E', 10000);
-    } finally { (client as any).rpc = rpc0; }
-    const v = m.vendor!;
-    const want = Array.from(useVendorRecord(npc.mxoId), (x) => x.toString(16).padStart(2, '0')).join('');
-    const usedRecord = sentUse.includes(want);
-    await until(() => vw.isOpen, 'Vendor.uia');
-    const w = vw.win!.view;
-    const r: Record<string, unknown> = {
-      npc: { mxoId: '0x' + npc.mxoId.toString(16), goid: npc.goid, label: npc.label, pos: npc.pos.map((x) => Math.round(x)), drawn: drawn ? { model: drawn.model } : null,
-        walkedTo: fAt ? Math.round(Math.hypot(fAt[0] - npc.pos[0], fAt[2] - npc.pos[2])) : null, targeted, sent: sentUse, usedRecord },
-      stock: v.items, info0: st.info,
-    };
+    const opened = await openNearestVendor(o);
+    const { v, w, drawn, targeted, usedRecord } = opened;
+    const r: Record<string, unknown> = { npc: opened.npcInfo, stock: v.items, info0: st.info };
     // Appraise, then sell the granted glasses.
     vw.sel = { kind: 'bag', id: glasses.slot }; vw.render();
     let t = performance.now();

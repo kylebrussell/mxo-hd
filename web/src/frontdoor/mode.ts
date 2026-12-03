@@ -7,7 +7,7 @@
  *   and password links; the dev panel's proxy box, folder chooser, `?sector` / `?save + DB` buttons, the debug overlay and
  *   fly mode (F) are hidden or off; dev URL parameters (`?e2e`, `?auto`, `?walk`, `?user`, `?assets`, `?hosted`, `?derived`)
  *   are ignored and asset locations come from mxo-config.json (src/frontdoor/config.ts).
- * - **dev**: everything as it was. `?frontdoor=1` (and `?e2e=frontdoor`) previews the production front door on a dev
+ * - **dev**: everything as it was. `?frontdoor=1` (and `?e2e=frontdoor`, `?e2e=firsthour`) previews the production front door on a dev
  *   build, with dev URL parameters still honoured so it runs on a QA pair.
  */
 
@@ -31,7 +31,7 @@ export function buildEnv(): 'production' | 'dev' {
 
 export function webMode(params: URLSearchParams, env: 'production' | 'dev' = buildEnv()): WebMode {
   if (env === 'production') return { production: true, frontdoor: true, devControls: false, devParams: false };
-  const frontdoor = params.get('frontdoor') === '1' || params.get('e2e') === 'frontdoor';
+  const frontdoor = params.get('frontdoor') === '1' || params.get('e2e') === 'frontdoor' || params.get('e2e') === 'firsthour';
   return { production: false, frontdoor, devControls: !frontdoor, devParams: true };
 }
 

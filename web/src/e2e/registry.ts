@@ -6,7 +6,7 @@
  * ANDs `pass` into the run's, as the inline dispatch did.
  *
  * The longer checks that drive play.ts's own state (create, items, perf, world, pad, worker, mission, fight,
- * opener, throws, travel, jackout, relog) stay in play.ts.
+ * opener, throws, travel, jackout, relog, frontdoor, firsthour) stay in play.ts.
  */
 import type { Hud } from '../ui/index';
 import type { parityE2e } from '../ui/parity/e2e';
