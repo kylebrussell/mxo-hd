@@ -241,13 +241,22 @@ try {
         for (const f of Object.keys(a)) a[f] += v[f] ?? 0;
       }
     }
+    // docs/PERF.md frame round 28: the install readers' blocks and hosted whole files, on the page and in every worker
+    const fsStats = async (sid) => { const r = await c.send('Runtime.evaluate', { expression: 'JSON.stringify(globalThis.__mxoFsStats?.() ?? null)', returnByValue: true }, sid).catch(() => null); return r?.result?.value ? JSON.parse(r.result.value) : null; };
+    const fs = { page: await fsStats(), workers: null };
+    for (const [sid] of workerSessions) {
+      const st = await fsStats(sid);
+      if (!st) continue;
+      fs.workers ??= { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 } };
+      for (const g of ['blocks', 'wholes']) for (const k of Object.keys(fs.workers[g])) fs.workers[g][k] += st[g]?.[k] ?? 0;
+    }
     for (const [sid, name] of workerSessions) { const u = await used(sid); if (u) byWorker.push({ name, ...u }); }
     const workersMiB = +byWorker.reduce((a, w) => a + w.mib, 0).toFixed(2);
     const workerBuffersMiB = +byWorker.reduce((a, w) => a + (w.buffersMiB ?? 0), 0).toFixed(2);
     // grouped by script (hashed bundle names: asset-worker-<hash>.js and the render worker)
     const kinds = {};
     for (const w of byWorker) { const k = w.name.replace(/-[\w-]{8}(?=\.js$)/, ''); (kinds[k] ??= { n: 0, mib: 0, buffersMiB: 0 }); kinds[k].n++; kinds[k].mib = +(kinds[k].mib + w.mib).toFixed(2); kinds[k].buffersMiB = +(kinds[k].buffersMiB + (w.buffersMiB ?? 0)).toFixed(2); }
-    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds, caches };
+    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds, caches, fs };
   }
   const cdnStats = cdn ? await fetch(cdn + '/__stats?log=1').then((r) => r.json()).catch(() => null) : null;
   const unthrottled = throttled.filter((t) => !t.network);
@@ -267,9 +276,11 @@ try {
     const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC; buffers main ${heap.mainBuffersMiB ?? '?'} + workers ${heap.workerBuffersMiB} MiB` : '';
     const cs = heap?.caches && Object.keys(heap.caches).length ? Object.entries(heap.caches).map(([k, v]) => `${k} ${v.entries} ${(v.bytes / 1048576).toFixed(1)} MiB (${v.misses} miss, ${v.hits} hit, ${v.evicted} out)`).join(', ') : '';
     const cacheLine = cs ? `\n  caches (all workers): ${cs}` : '';
+    const fw = (w) => w ? `wholes ${w.wholes.held} held ${(w.wholes.heldBytes / 1048576).toFixed(1)} MiB (${w.wholes.fetched} fetched, ${w.wholes.hits} hits, ${w.wholes.released} let go), blocks ${w.blocks.held} held (${w.blocks.fetched} fetched, ${w.blocks.released} let go)` : '-';
+    const fsLine = heap?.fs && (heap.fs.page || heap.fs.workers) ? `\n  fs:    page ${fw(heap.fs.page)}; workers ${fw(heap.fs.workers)}` : '';
     const hs = (x) => x ? `${x.held}/${x.total} ${(x.bytes / 1048576).toFixed(2)} MiB` : '?';
     const histLine = history ? `\n  history: rpcs ${hs(history.rpcs)}, views ${hs(history.views)}, creations ${hs(history.creations)}, problems ${hs(history.problems)} (held/received, payload)` : '';
-    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${cacheLine}${histLine}`);
+    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${cacheLine}${fsLine}${histLine}`);
   }
   await c.send('Browser.close').catch(() => null);
   c.close();

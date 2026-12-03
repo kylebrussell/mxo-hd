@@ -3563,3 +3563,67 @@ each, on the machine at 81–98 % CPU. Heap is after a forced GC, summed over th
 - Tests: `tests/byte-lru.test.ts` covers `estimateBytes` (shared stores counted once), byte eviction with the newest
   kept, unsized entries never evicted, the count cap for the A/B, and `cachedBy` sharing, sizing, failures and a
   replaced entry.
+
+### Frame round 28 (2026-12-03) — a hosted install's whole files let go once idle (`&blockidle=0`)
+
+**Where it went.** Measured on the production path: the install's browser layout (`tools/host-install.ts`) and
+prebuilt derived data (`tools/prebuild.ts --around 17020,2693`), both served by `tools/cdn-serve.mjs`, with
+`perf-run --cdn … --derived --hosted`. In that setup the page held ~137 MiB of ArrayBuffers after the load, against
+~64 MiB from the raw install after round 26, and the asset workers held ~104 MiB. A dominator analysis of the page's
+heap snapshot put 78 MiB of it in `HostedFS.wholes`. `HostedFS` fetches a hosted whole file once and keeps the
+decompressed bytes for the whole session:
+
+- the GOB extent (`extent/gameobjects.gob`, 2.2 MiB sent brotli-compressed, 62.7 MiB decompressed);
+- `rezmap.ltb` (6.7 MB);
+- the `.metr` world and the music.
+
+Each asset worker kept its own `rezmap.ltb`: 6 × 6.4 MiB = 38.5 MiB, although `RezMap` keeps only its compact
+tables once parsed. The CDN sees each file once (the browser's HTTP cache serves the other threads), so the copies
+cost memory, not bytes.
+
+**What changed** (`src/vfs.ts`):
+
+- `HostedFS` records when each fetched whole file was last read, and lets it go after the same idle time as the read
+  blocks (round 26: 15 s, `&blockidle=0` keeps both).
+  - A failed fetch stays recorded, as before, so later reads still go straight to the raw install.
+  - A later read fetches the file again. The hosted files are immutable, so that comes from the browser's HTTP cache,
+    not the CDN.
+- `globalThis.__mxoFsStats` sums, per thread, the blocks and whole files fetched, served again, let go and still held.
+- `tools/perf-run.mjs` prints these counts as an `fs:` line for the page and the workers.
+
+**Measured, memory** (same build, server and CDN; hosted + derived, unthrottled, `stand=60&run=0`, cold, alternating,
+2 runs each):
+
+| run | page ArrayBuffers | workers' ArrayBuffers | page whole files held | workers' whole files held | whole files fetched (page / workers) |
+|---|---:|---:|---:|---:|---:|
+| m-off1 (`&blockidle=0`) | 138.31 MiB | 104.32 MiB | 59 files, 79.5 MiB | 6, 38.5 MiB | 59 / 6 |
+| m-on1 | **59.28 MiB** | **60.73 MiB** | 5, 0.5 MiB | 0 | 59 / 6 |
+| m-off2 (`&blockidle=0`) | 137.83 MiB | 105.57 MiB | 54, 79.1 MiB | 6, 38.5 MiB | 54 / 6 |
+| m-on2 | **59.01 MiB** | **62.84 MiB** | 2, 0.2 MiB | 0 | 54 / 6 |
+
+- **−79 MiB on the page and −43 MiB across the workers**, about 120 MiB in all, on the path players will use. No file
+  was fetched again in these runs: the fetch counts match.
+
+**Measured, cold load** (the same, throttled to 100/20 Mbit/s and 50 ms RTT on every target, `stand=3&run=0`; four
+pairs, the last two in reversed order):
+
+| run | controllable from login | select → controllable | requests / MiB to control | requests to settled |
+|---|---:|---:|---:|---:|
+| l-off1 / l-on1 | 5,300 / 6,552 ms | 1,188 / 2,258 ms | 349 / 387 req, 11.9 / 12.1 MiB | 2,174 / 2,211 |
+| l-off2 / l-on2 | 5,538 / 7,733 ms | 1,597 / 2,770 ms | 389 / 468 req, 12.1 / 12.6 MiB | 2,172 / 2,178 |
+| l-on3 / l-off3 (reversed) | 6,376 / 6,947 ms | 1,301 / 3,496 ms | 357 / 427 req, 11.9 / 12.5 MiB | 2,188 / 2,187 |
+| l-on4 / l-off4 (reversed) | 5,540 / 5,831 ms | 1,422 / 1,439 ms | 381 / 372 req, 12.1 / 14.0 MiB | 2,197 / 2,213 |
+
+- Load time doesn't change beyond noise. In the first two pairs the "on" run came second and was slower. With the
+  order reversed, the "off" run, now second, was the slower one (3,496 vs 1,301 ms) or the two were even. The cost
+  follows the slot, not the build: a run that directly follows another on the same server is slower (the machine
+  was at 75–99 % CPU).
+- Requests and bytes to control and to settled are the same within run-to-run spread, so the idle release adds no
+  fetches during a load.
+- Tests: `tests/hosted-whole-idle.test.ts` (fake timers) covers keeping a whole file while it's read, letting it go
+  once idle, fetching it again on a later read, and keeping it with idle 0, as before.
+
+**Still to do on this path, measured in these runs:** a cold hosted load makes about 380 requests (~12 MiB) before
+control and ~2,200 (~67 MiB) until the world settles. About half are single hosted records (`rec/<rid>`, 151 between
+select and control, ~860 after), and the rest are prebuilt sector entries. The select screen's line-up costs 136
+record requests. Coalescing records (per sector or per look) is the next request-count item.

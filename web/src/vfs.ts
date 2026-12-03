@@ -79,6 +79,23 @@ let blockIdleMs = BLOCK_IDLE_MS;
 export function setBlockIdleMs(ms: number): void { blockIdleMs = ms; }
 export function getBlockIdleMs(): number { return blockIdleMs; }
 
+/**
+ * docs/PERF.md frame round 28: every HTTP install reader in this thread, for `globalThis.__mxoFsStats` (read by
+ * tools/perf-run.mjs on the page and in each worker): blocks and whole files fetched, served again, let go, held.
+ */
+const readers: WeakRef<HttpRangeFS>[] = [];
+(globalThis as { __mxoFsStats?: () => unknown }).__mxoFsStats = () => {
+  const t = { blocks: { fetched: 0, hits: 0, released: 0, held: 0 }, wholes: { fetched: 0, hits: 0, released: 0, held: 0, heldBytes: 0 } };
+  for (const r of readers) {
+    const fs = r.deref();
+    if (!fs) continue;
+    const b = fs.blockStats, w = fs.wholeStats();
+    t.blocks.fetched += b.fetched; t.blocks.hits += b.hits; t.blocks.released += b.released; t.blocks.held += fs.heldBlocks;
+    if (w) { t.wholes.fetched += w.fetched; t.wholes.hits += w.hits; t.wholes.released += w.released; t.wholes.held += w.held; t.wholes.heldBytes += w.heldBytes; }
+  }
+  return t;
+};
+
 /** Browser: the dev server's read-only /install/ route (HTTP Range requests against the local install). */
 export class HttpRangeFS implements InstallFS {
   /**
@@ -92,7 +109,11 @@ export class HttpRangeFS implements InstallFS {
   private sweeper: ReturnType<typeof setInterval> | null = null;
   /** docs/PERF.md frame round 26: blocks fetched, reads served from a kept block, blocks let go for idleness. */
   readonly blockStats = { fetched: 0, hits: 0, released: 0 };
-  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64, readonly idleMs = blockIdleMs) {}
+  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64, readonly idleMs = blockIdleMs) {
+    if (typeof WeakRef === 'function') readers.push(new WeakRef(this));
+  }
+  /** Whole-file counters (HostedFS), null for a ranged-only reader. */
+  wholeStats(): { fetched: number; hits: number; released: number; held: number; heldBytes: number } | null { return null; }
   get label(): string { return `dev server ${this.base}`; }
 
   private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
@@ -181,6 +202,15 @@ export interface HostedManifest {
  */
 export class HostedFS extends HttpRangeFS {
   private wholes = new Map<string, Promise<Uint8Array>>();
+  /**
+   * docs/PERF.md frame round 28: the whole files fetched (not failed), with when each was last read and its size. A
+   * file nobody read for `idleMs` is let go (a later read fetches it again, from the browser's HTTP cache: hosted files
+   * are immutable); before, every thread kept each whole file it had read for the session (the GOB extent alone is
+   * ~63 MB decompressed, rezmap.ltb 6.7 MB in the page and in every asset worker).
+   */
+  private wholeOk = new Map<string, { used: number; bytes: number }>();
+  private wholeSweeper: ReturnType<typeof setInterval> | null = null;
+  private wholeCounts = { fetched: 0, hits: 0, released: 0 };
   private wholeSet: Set<string>;
   private constructor(base: string, readonly hosted: string, readonly manifest: HostedManifest) {
     super(base);
@@ -195,18 +225,43 @@ export class HostedFS extends HttpRangeFS {
     return new HostedFS(base, h, await r.json());
   }
 
-  /** One fetch per file, kept (the browser's HTTP cache shares it with the other workers). */
+  /** One fetch per file while it is in use (the browser's HTTP cache shares it with the other workers). */
   private whole(file: string): Promise<Uint8Array> {
     let p = this.wholes.get(file);
-    if (!p) {
-      p = fetch(this.hosted + file.split('/').map(encodeURIComponent).join('/')).then(async (r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return new Uint8Array(await r.arrayBuffer());
-      });
-      // a failure is kept too: later reads of the file go straight to the raw install
-      this.wholes.set(file, p);
-    }
+    const ok = this.wholeOk.get(file);
+    if (ok) ok.used = performance.now();
+    if (p) { this.wholeCounts.hits++; return p; }
+    this.wholeCounts.fetched++;
+    p = fetch(this.hosted + file.split('/').map(encodeURIComponent).join('/')).then(async (r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const b = new Uint8Array(await r.arrayBuffer());
+      this.wholeOk.set(file, { used: performance.now(), bytes: b.byteLength });
+      if (this.idleMs > 0) {
+        if (!this.wholeSweeper) {
+          this.wholeSweeper = setInterval(() => this.sweepWholes(), Math.max(1000, this.idleMs / 3));
+          (this.wholeSweeper as { unref?: () => void }).unref?.();
+        }
+      }
+      return b;
+    });
+    // a failure is kept too: later reads of the file go straight to the raw install
+    this.wholes.set(file, p);
     return p;
+  }
+
+  private sweepWholes() {
+    const old = performance.now() - this.idleMs;
+    for (const [file, w] of this.wholeOk) {
+      if (w.used > old) continue;
+      this.wholes.delete(file); this.wholeOk.delete(file); this.wholeCounts.released++;
+    }
+    if (!this.wholeOk.size && this.wholeSweeper) { clearInterval(this.wholeSweeper); this.wholeSweeper = null; }
+  }
+
+  wholeStats() {
+    let heldBytes = 0;
+    for (const w of this.wholeOk.values()) heldBytes += w.bytes;
+    return { ...this.wholeCounts, held: this.wholeOk.size, heldBytes };
   }
 
   /**
