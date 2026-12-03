@@ -3359,3 +3359,41 @@ of all live sampled objects**) was `RezMap.parse()` (`formats/rezmap.ts`):
   heap across the page and its 6 asset workers. Tests: `tests/compact-rezmap.test.ts` (packed/loose/high-uint32/missing
   parity with `parseLegacy`, non-zero `byteOffset`, unbucketed fallback and duplicate-rid last-wins semantics, lazy
   `.records` materialization, `AssetStore.has()`, and `&compactrez=0` bypass).
+
+### Frame round 25 (2026-12-03) — the proxy client's history bounded (`&clientcap=0`); worker heap in perf-run
+
+**Where it went.** `ProxyClient` (`src/net/client.ts`) kept every record the proxy sent for the whole connection:
+`rpcs`, `views`, `creations` and `problems` were plain arrays that only grew. Since PR1644 the proxy streams with flat
+memory, so this was the browser-side half of the same leak. At the Mara spawn the page receives about 5 view lists a
+second (most of the records), a few hundred RPCs and creations per world entry and more as the player moves or fights:
+`?e2e=perf&stand=120` ended holding 706 view lists, 96 RPCs and 97 creations after 3.5 minutes, and nothing was ever
+let go. Measured per held record (forced GC, `process.memoryUsage().heapUsed + arrayBuffers`, the page's own shapes):
+a view list (89-byte payload) **346 B**, an RPC (51 B) **336 B**, a creation (24 attributes) **~1.6 KB**.
+
+**What changed:**
+
+- `History<T>` (`src/net/client.ts`): a ring of the newest `capacity` records whose `length` still counts every record
+  ever pushed, so the idioms the page uses keep their meaning: `at(-1)` is the record a listener was just called for,
+  `mark = h.length; … h.slice(mark)` returns what came after the mark (even once the mark itself has been let go),
+  `find` / `some` / `filter` / `map` / iteration run over what is held, and `toJSON` / spread give an array. It has no
+  index signature, so every `x[x.length - 1]` read became `x.at(-1)` (13 call sites) and the type checker finds any
+  other index read.
+- `HISTORY_CAPS = { rpcs: 5000, views: 500, creations: 2000, problems: 500 }`. Every reader was checked:
+  - listeners read the newest record (`at(-1)`): play.ts, HUD state, items, missions, social, parity, combat;
+  - waits look back over seconds (`slice(mark)`, `at >= since`): play.ts `enterLoaded` / `loadInto`, the e2e checks,
+    `items/ranged.ts`, `items/mount.ts`;
+  - models replay the history once, when built: missions at connect, the HUD state at select, items with the `.uia`
+    view (after the first world load), social at each world load. A world entry is ~100 RPCs and creations, far
+    inside the caps.
+  - Views are only ever read as the newest (and by the missions replay at connect, when there are none yet).
+- Social was the one model rebuilt late in a session: `startSocial` ran after **every** world load and its new
+  `SocialModel` replayed every RPC since connect. It now carries the same character's model on (`mountSocial({ model })`,
+  `destroy(true)`), which is what the replay recomputed; a new HUD (select) still starts a new model.
+- `&clientcap=0` keeps everything (the A/B); `&clientcaps=views:100,rpcs:200` overrides some caps (`?e2e=history`).
+  The dev panel shows `rpcs in N (M kept)`.
+- `tools/perf-run.mjs` now attaches to every worker the page starts (held at start only when throttling, as before)
+  and ends each run with two lines, saved in the JSON as `heap` and `history`:
+  - `heap:` the V8 heap after a forced GC (`HeapProfiler.collectGarbage`, `Runtime.getHeapUsage`) on the page and on
+    each worker, grouped by script, so A/B runs show worker memory next to the main thread's;
+  - `history:` the records the proxy client holds of those it received, per stream, with their payload. It reads
+    master's plain arrays the same way, so master and head compare directly.

@@ -2,7 +2,7 @@
  * Stage 8 lane C in play.html, one call (docs/STAGE8-SOCIAL.md):
  *
  *   const social = mountSocial({ client, hud, store, input, world, avatars: () => avatars, selfId, position });
- *   social.destroy();   // with the HUD
+ *   social.destroy();   // with the HUD (destroy(true) + { model: social.model }: the same character's next world)
  *
  * Vendors, money, secure trade, crafting, crew / faction / team windows, the chat's slash commands, the ignore list,
  * chat rooms and emotes, all against the server (src/net/economy.ts, src/net/social.ts) in the client's own layouts.
@@ -52,6 +52,11 @@ export interface SocialOptions {
   /** The avatar id of your own body (view 2 on the wire). */
   selfId: number;
   position(): V3 | null;
+  /**
+   * The previous mount's model (the same character after a world load), carried on instead of a new one replaying the
+   * client's history, which holds only recent records (src/net/client.ts HISTORY_CAPS, docs/PERF.md frame round 25).
+   */
+  model?: SocialModel;
   /** The world's statics (vendor NPCs are designer statics the server opens with 80 c8 <id> 02): src/world/objects.ts. */
   statics?(): readonly StaticLike[];
   /** The last frame's view-projection and the game canvas, for clicking a vendor NPC to target it. */
@@ -72,7 +77,7 @@ export function mountSocial(o: SocialOptions) {
   if (!cssDone && typeof document !== 'undefined') { const s = document.createElement('style'); s.textContent = S8_CSS + TEAM_FIND_CSS; document.head.append(s); cssDone = true; }
   const state = hud.state, data = hud.data;
   const rpc = (b: Uint8Array) => { if (client.open) client.rpc(b); };
-  const model = new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }), (id) => data.str(id));
+  const model = o.model ?? new SocialModel(client, () => ({ charId: state.self.charId, name: state.self.name }), (id) => data.str(id));
   state.socialHandlesGroupReplies = true;
   state.stockInviteBoxes = true; // [parity] invitations in the stock box
   state.autoDecline = (kind) => model.autoIgnore.ignores(kind); // [parity] /autoignore joinmission
@@ -100,7 +105,7 @@ export function mountSocial(o: SocialOptions) {
     send: (b, note) => { rpc(b); o.log?.(`team find: ${note}`); }, sys: (t) => { state.sys(t); state.changed(); },
     str: (id) => data.str(id) ?? TF_FALLBACK[id] ?? '', level: () => state.self.level || 1, changed: () => { teamFind.render(); team.render(); },
   }), { invite: (h) => team.invite(h), discipline: (id) => (id ? hud.core.named('ability', id).name : '') });
-  offs.push(client.on((e) => { if (e.t === 'rpc' && e.src === 'self') teamFind.m.onRpc(client.rpcs[client.rpcs.length - 1].bytes); }));
+  offs.push(client.on((e) => { if (e.t === 'rpc' && e.src === 'self') teamFind.m.onRpc(client.rpcs.at(-1)!.bytes); }));
   const factionPanels = new FactionPanels({ host, hud, model, rpc, log: o.log });
   const crew = new CrewWindow(group), faction = new FactionWindow(group, factionPanels), team = new TeamWindow(group, teamFind), invites = new InviteBoxes(group);
 
@@ -372,13 +377,14 @@ export function mountSocial(o: SocialOptions) {
     setIdleAfkMs(ms: number) { idleAfkMs = ms; },
     /** Every chat channel byte this module sends on (for the e2e). */
     paired: PAIRED_IDS,
-    destroy() {
+    /** `keepModel`: the model goes on to the next mount (`model` option) instead of stopping. */
+    destroy(keepModel = false) {
       for (const f of offs) f();
       for (const w of [vendor, trade, compile]) w.win?.show(false);
       for (const w of [crew, faction]) { w.win?.show(false); w.create?.show(false); }
       crew.closeMenu();
       team.win?.show(false); teamFind.reset(); factionPanels.reset(); emoteWin.toggle(false);
-      model.destroy();
+      if (!keepModel) model.destroy();
     },
   };
   (window as any).mxoSocial = api;

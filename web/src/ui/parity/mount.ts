@@ -220,7 +220,7 @@ export function mountParity(o: ParityOptions) {
   const onRpc = (b: Uint8Array) => { if (!pdaBox.onRpc(b) && !collector.onRpc(b) && !mail.onRpc(b) && !market.onRpc(b) && !info.onRpc(b) && !sim.onRpc(b) && !support.onRpc(b)) subway.onRpc(b); };
   offs.push(client.on((e: ProxyEvent) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
-    onRpc(client.rpcs[client.rpcs.length - 1].bytes);
+    onRpc(client.rpcs.at(-1)!.bytes);
   }));
   offs.push(hud.onViewChange(() => { pdaBox.win?.show(false); pdaBox.win = null; void pdaBox.sync(); subwayWin.win?.show(false); subwayWin.win = null; void subwayWin.sync(); collectorWin.reset(); void collectorWin.sync(); const reopen = mailWin.isOpen; mailWin.reset(); if (reopen) void mailWin.open(); const mk = marketWin.isOpen; marketWin.reset(); if (mk) void marketWin.open(); infoWin.reset(); releaseWin.reset(); void releaseWin.sync(); simWin.reset(); void simWin.sync(); const cs = supportWin.isOpen; supportWin.reset(); if (cs) { support.close(); } }));
 

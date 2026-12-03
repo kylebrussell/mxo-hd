@@ -76,8 +76,8 @@ export class ItemsModel {
   private onEvent(e: ProxyEvent) {
     if (e.t === 'margin') { queueMicrotask(() => { this.fromMargin(); this.changed(); }); return; }
     if (e.t === 'creation') { this.onCreation(e); return; }
-    if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs[this.client.rpcs.length - 1]; if (this.onRpc(r.bytes, r.at)) this.changed(); return; }
-    if (e.t === 'view' && e.src === 'self') { if (this.onView(this.client.views[this.client.views.length - 1].bytes)) this.changed(); }
+    if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs.at(-1)!; if (this.onRpc(r.bytes, r.at)) this.changed(); return; }
+    if (e.t === 'view' && e.src === 'self') { if (this.onView(this.client.views.at(-1)!.bytes)) this.changed(); }
   }
 
   private onCreation(e: Extract<ProxyEvent, { t: 'creation' }>) {

@@ -30,7 +30,7 @@ c.on((e: ProxyEvent) => {
   if (e.t === 'hello') return;
   log({ e });
   if (e.t === 'rpc' && e.src === 'self') {
-    const r = c.rpcs[c.rpcs.length - 1].bytes;
+    const r = c.rpcs.at(-1)!.bytes;
     const op = opcodeOf(r);
     const chat = parseChat(r);
     if (op !== 0x2e || chat) console.log(`[${T()}s]   <- ${op.toString(16).padStart(2, '0')} (${r.length} B)${chat ? ': ' + chat.text.slice(0, 140) : ' ' + hex(r.subarray(0, 24))}`);

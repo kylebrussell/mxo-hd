@@ -188,8 +188,8 @@ export class MissionState {
 
   // ---------------------------------------------------------------- traffic
   private onEvent(e: ProxyEvent) {
-    if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs[this.client.rpcs.length - 1]; this.onRpc(r.bytes, r.at); }
-    else if (e.t === 'view' && e.src === 'self') { const v = this.client.views[this.client.views.length - 1]; this.onView(v.bytes, v.at); }
+    if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs.at(-1)!; this.onRpc(r.bytes, r.at); }
+    else if (e.t === 'view' && e.src === 'self') { const v = this.client.views.at(-1)!; this.onView(v.bytes, v.at); }
     else if (e.t === 'creation' && e.src === 'self') this.onCreation(e);
     else if (e.t === 'margin') this.onMargin(e);
   }
