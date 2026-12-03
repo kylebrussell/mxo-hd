@@ -34,6 +34,7 @@ import { pickEntity } from '../../combat/mount';
 import { DUEL_CONSIDER_MS, DUEL_FALLBACK, DUEL_STRINGS, duelChallengeText, duelLine } from '../../net/duel';
 import { hexAttrUint } from '../../net/attrs';
 import type { Win } from './win';
+import { following } from '../parity/follow'; // [parity] PARITY-GAPS #36
 
 type V3 = [number, number, number];
 export interface SocialOptions {
@@ -171,6 +172,13 @@ export function mountSocial(o: SocialOptions) {
     lastTeller: () => [...state.chat].reverse().find((e) => e.line.channel === 'tell' && !e.mine && e.line.from)?.line.from ?? null,
     emote, open: (w) => void openWindow(w), trade: () => startTrade(), afk, setAfk, toggleSafeChat, jackOut: o.jackOut, logout: o.logout,
     level: () => state.self.level, demeanor: () => player.demeanors.get(2), playerInfo: o.playerInfo, support: o.support,
+    // [parity] #36 /follow [handle] (client.dll 0x62258c4b): a named character nearby, else the target
+    follow: (name) => {
+      const f = following.current;
+      if (!f) return;
+      if (name) f.startByName(name, [...state.entities.values()].map((e) => ({ view: e.view, kind: e.kind, name: e.name, pos: e.pos, dead: e.isDead, conditions: e.conditions })));
+      else f.start(state.target);
+    },
   };
   const onLine = (text: string) => runCommand(text, cmd);
   hud.core.commands.unshift(onLine);

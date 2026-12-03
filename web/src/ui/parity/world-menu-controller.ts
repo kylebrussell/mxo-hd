@@ -15,6 +15,7 @@
  *  - Static Hardline booth: opens the stock hardline `PopupMenu.uia`
  *  - Static Elevator panel / Door / Dynamic Subway car: `Use` / `Open` / `Close`
  */
+import { following } from './follow'; // [parity] PARITY-GAPS #36
 import type { AssetStore } from '../../assets';
 import type { ProxyClient } from '../../net/client';
 import type { Hud } from '../index';
@@ -215,6 +216,7 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
       canInviteTeam,
       canRecruitCrew,
       canRecruitFaction,
+      canFollow: target.kind === 'player' && !!following.current?.canFollow(target.view),
     };
   }
 
@@ -253,6 +255,9 @@ export function mountWorldMenu(o: WorldMenuControllerOptions): WorldMenuControll
           if (state.target !== target.view) o.hud.send.target(target.view);
           o.combat()?.act.engage();
         }
+        break;
+      case 'follow': // [parity] #36 (./follow.ts)
+        if (target.kind === 'player') following.current?.start(target.view);
         break;
       case 'details':
         if (target.kind === 'player') o.parity()?.playerInfo('details', target.name);

@@ -156,6 +156,7 @@ describe.skipIf(!existsSync(`${installDir}/rezmap.ltb`))('real install WORLD_MEN
       search: 'Search',
       fire: 'Fire!',
       closeCombat: 'Close Combat',
+      follow: 'Follow',
       details: 'Details',
       tell: 'Send a /tell',
       trade: 'Trade',

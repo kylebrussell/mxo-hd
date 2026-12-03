@@ -33,6 +33,7 @@ export const WORLD_MENU_STR = {
   search: 0x01000032,         // NPC_BASE UseSearch/NameID ("Search")
   fire: 0xb200000d,           // CombatComponent TbFr ("Fire!")
   closeCombat: 0x01000019,    // CombatComponent TbFC ("Close Combat")
+  follow: 0x3a000034,         // CharacterComponent CFlw ("Follow"), PARITY-GAPS #36
   details: 0x28000080,        // CharacterComponent DPIn ("Details")
   tell: 0x0200012c,           // CharacterComponent ChTT ("Send a /tell")
   trade: 0xaa000079,          // Trade ("Trade")
@@ -55,6 +56,7 @@ export type WorldMenuAction =
   | 'search'
   | 'fire'
   | 'closeCombat'
+  | 'follow'
   | 'details'
   | 'tell'
   | 'trade'
@@ -121,6 +123,8 @@ export interface WorldMenuContext {
   canRecruitCrew?: boolean;
   /** True when we are a faction leader able to recruit crews (`0x62633c47..b4`). */
   canRecruitFaction?: boolean;
+  /** [parity] #36 CanFollow 0x6221dd60(target, -1) passes (./follow.ts). */
+  canFollow?: boolean;
 }
 
 export interface WorldMenuItem {
@@ -207,7 +211,8 @@ export function buildWorldMenuItems(target: WorldMenuTarget, ctx: WorldMenuConte
         if (ctx.hasRangedWeapon) add('fire', 'TbFr', WORLD_MENU_STR.fire, 'Fire!');
         add('closeCombat', 'TbFC', WORLD_MENU_STR.closeCombat, 'Close Combat');
       }
-      // CharacterComponent::GetContextActions (0x625af980)
+      // CharacterComponent::GetContextActions (0x625af980): Follow first when CanFollow passes (0x625af9d9)
+      if (ctx.canFollow) add('follow', 'CFlw', WORLD_MENU_STR.follow, 'Follow');
       add('details', 'DPIn', WORLD_MENU_STR.details, 'Details');
       add('tell', 'ChTT', WORLD_MENU_STR.tell, 'Send a /tell');
       if (!target.isDead && !ctx.selfDead) add('trade', 'NoOp', WORLD_MENU_STR.trade, 'Trade');

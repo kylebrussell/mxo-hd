@@ -49,6 +49,8 @@ export interface CommandHost {
   playerInfo?(cmd: 'details' | 'set' | 'get', arg: string): void;
   /** [parity] CS Assist (src/ui/parity/support-*.ts): true for /bug. */
   support?(bug: boolean): void;
+  /** [parity] PARITY-GAPS #36 /follow (src/ui/parity/follow.ts): a handle, or '' for the target. */
+  follow?(name: string): void;
 }
 
 /** "Unrecognized command.  Please try again." and the /afk lines "You are now marked AFK." / "You are no longer marked AFK.". */
@@ -69,6 +71,8 @@ const roomOp = (op: number, n: number, usage: string): Run => (args, h) => {
 export const COMMANDS: Command[] = [
   // ---- chat channels
   { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || !text) { h.sys('Usage: /t <handle> <text>'); return; } h.tell(who, text); } },
+  // [parity] #36 /follow [handle] (0x6000005e, client.dll 0x62258c4b): CanFollow's refusals are the controller's
+  { ids: [0x6000005e], words: ['follow'], help: 'follow your target, or the character named', run: (a, h) => { h.follow?.(a.trim().split(/\s+/)[0] ?? ''); } },
   { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
   { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
   // [parity] a shout is an area line with the bShout byte (28 10 01): the district hears it, drawn "Name shouts>: text"

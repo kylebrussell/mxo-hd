@@ -89,6 +89,8 @@ import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
 import { mountParity, type ParityMount } from './ui/parity/mount'; // [parity]
+import { FollowController, following } from './ui/parity/follow'; // [parity] PARITY-GAPS #36 Follow
+import { PVP_FLAG } from './ui/state';
 import { missionsOf } from './game/missions';
 import { hasPlayE2e, runPlayE2e, type PlayHooks } from './e2e/registry';
 import { mark as perfMark, FrameWindow } from './perf/perf';
@@ -2371,6 +2373,23 @@ function inputStep(now: number) {
   move(dt);
 }
 
+// [parity] PARITY-GAPS #36: Follow (src/ui/parity/follow.ts). /follow, the 3D menu's Follow and CanFollow's refusals; the
+// frame loop below walks us toward the target while no movement key is down.
+const follow = new FollowController({
+  entity: (view) => { const e = gameHud?.state.entities.get(view); return e ? { view: e.view, kind: e.kind, name: e.name, pos: e.pos, dead: e.isDead, conditions: e.conditions } : undefined; },
+  selfView: () => gameHud?.state.self.view ?? -1,
+  selfName: () => gameHud?.state.self.name ?? '',
+  feet: () => (net.inWorld ? net.feet : null),
+  hostile: (t) => {
+    const duel = social?.model.duelOpponent;
+    return (!!gameHud?.state.self.pvp && ((t.conditions ?? 0) & PVP_FLAG) !== 0) || (duel != null && (duel & 0xffff) === t.view);
+  },
+  sys: (t) => { gameHud?.state.sys(t); gameHud?.state.changed(); },
+  str: (id) => gameHud?.data.str(id),
+});
+following.current = follow;
+Object.defineProperty((window as any).mxoPlay, 'follow', { get: () => follow });
+
 function move(dt: number) {
   input.mode = fly ? 'fly' : null;
   // Mouse look (pointer locked), turn keys, right stick and touch drag, in radians.
@@ -2398,10 +2417,19 @@ function move(dt: number) {
   }
   // Walking: always step (gravity keeps acting when no key is down), then put the camera on the body.
   if (combat?.inFight || combat?.inOpener) { dx = 0; dz = 0; } // interlocked (or an opener's move): the round places us
+  // [parity] #36 Follow: a movement key, a fight or a jump cancels it; otherwise it steers us toward the target
+  let tilt = m.tilt;
+  if (follow.active) {
+    if (Math.hypot(dx, dz) > 0 || combat?.inFight || combat?.inOpener) follow.stop('moved');
+    else {
+      const d = follow.step(performance.now() / 1000);
+      if (d) { dx = d[0]; dz = d[1]; tilt = 1; cam.yaw = Math.atan2(d[0], d[1]); }
+    }
+  }
   const l = Math.hypot(dx, dz);
   const f0 = net.feet;
   // Keys walk at full speed in any direction; a stick or touch stick part-way over walks slower (tilt < 1).
-  const step = v * Math.min(1, m.tilt);
+  const step = v * Math.min(1, tilt);
   const to: V3 = l > 0 ? [f0[0] + (dx / l) * step, f0[1], f0[2] + (dz / l) * step] : [...f0];
   stepFeet(to, dt);
   placeCamera();
