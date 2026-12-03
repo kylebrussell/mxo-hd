@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="The Matrix Online, revived by its community and playable in your browser." />
+  <title>The Matrix Online</title>
+  <style>
+    html { background: #020604; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at top, #0c1c11, #020604 70%); }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; box-sizing: border-box; }
+    header .title { font: 600 clamp(28px, 6vw, 52px)/1.05 "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; letter-spacing: .16em;
+      color: #b8ffc4; text-shadow: 0 0 18px rgba(60,255,120,.4); margin: 12px 0 4px; }
+    header .sub { letter-spacing: .28em; text-transform: uppercase; font-size: 12px; color: #8fe39b; margin: 0 0 18px; }
+    .grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+    @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+    .stack { display: grid; gap: 16px; }
+    #check.ok { border-color: #3f8f52; } #check.bad { border-color: #8f3f3f; }
+    #check .state { font-size: 15px; } #check.bad .state { color: #ffb4a8; } #check.ok .state { color: #9dff9d; }
+    #check ul { margin: 6px 0 0; padding-left: 18px; }
+    #play { display: inline-block; text-decoration: none; margin-top: 10px; }
+    #play[aria-disabled="true"] { opacity: .6; }
+    section.text p { margin: 6px 0; }
+    footer { margin-top: 28px; font-size: 12px; color: #7f9c84; }
+    noscript { display: block; padding: 16px; color: #ffb4a8; }
+  </style>
+</head>
+<body>
+  <noscript>This page and the game need JavaScript.</noscript>
+  <main class="fd" id="frontdoor"></main>
+  <script type="module" src="/src/frontdoor/welcome.ts"></script>
+</body>
+</html>
