@@ -10,9 +10,17 @@
  */
 import type { ModuleWindow, UiaModuleHost } from '../uia/modules';
 import type { ItemsContext } from './context';
+import type { InfoPanelWindow } from './info-panel';
+import type { PopupMenuEntry } from './split-window';
+import { buildDetailsOnlyMenu } from './item-menu';
 import { h } from '../dom';
 
-export function buildLoot(host: UiaModuleHost, cx: ItemsContext) {
+export function buildLoot(
+  host: UiaModuleHost,
+  cx: ItemsContext,
+  infoPanel?: InfoPanelWindow,
+  openMenu?: (entries: PopupMenuEntry[], at?: { x: number; y: number }) => boolean,
+) {
   const { core, model } = cx;
   const view = host.mount('loot', ['Container_BG']);
   if (!view) return undefined;
@@ -43,6 +51,19 @@ export function buildLoot(host: UiaModuleHost, cx: ItemsContext) {
         ic, host.txt(n.name, host.color(it.mission ? 'Text_Chat_System_Important' : 'Text_Normal')), take);
       r.dataset.goid = String(it.goid);
       if (it.mission) r.dataset.mission = '1';
+      r.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const entries = buildDetailsOnlyMenu().map((spec) => ({
+          action: spec.action,
+          fourcc: spec.fourcc,
+          text: host.str(spec.stringId) ?? spec.fallback,
+          onClick: () => { void infoPanel?.openItem(it.goid); },
+        }));
+        if (!openMenu?.(entries, { x: e.clientX, y: e.clientY })) {
+          void infoPanel?.openItem(it.goid);
+        }
+      });
       list.append(r);
     }
     if (!l.info && !l.items.length) list.append(host.line(l.taken.length || l.infoTaken ? 'Taken.' : 'Empty.', '', { color: host.color('Text_Disabled') }));

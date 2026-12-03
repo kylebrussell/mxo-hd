@@ -2239,7 +2239,7 @@ input.register('hardline.travel', () => { void travelFromNearestBooth(); });
 input.register('session.jackOut', () => { jackOut(); });
 input.register('session.logout', () => { void logout().catch((e) => log('logout: ' + (e as Error).message)); });
 input.register('ui.graphics', () => gfxPanel?.toggle());
-bindHudActions(input, () => gameHud, () => !worldMenu?.open);
+bindHudActions(input, () => gameHud, () => !worldMenu?.open && !items?.windows?.infoPanel?.isOpen && !items?.windows?.inventory?.split.menuOpen);
 /** The key-binding window (F9), also offered inside the HUD's options window. */
 const keyPanel = new InputPanel(input);
 input.register('ui.keybindings', () => keyPanel.toggle());

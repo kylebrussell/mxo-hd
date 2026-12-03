@@ -17,6 +17,8 @@ import { Win, colorOf, fmtInfo, listIn, row, writeText, type WinHost } from './w
 import { promptText } from './dialogs';
 import { tradeOtherAccept } from '../uia/list-colors';
 import { COMPILE_RESULTS, NOT_ENOUGH_INFO, compileSeconds, fillName, storedCompileRecord, type ArchiveCode } from '../../net/compile';
+import { currentItems } from '../items';
+import { buildDetailsOnlyMenu, ITEM_MENU_FALLBACK, ITEM_MENU_STR, setVendorMenuBridge } from '../items/item-menu';
 
 export interface EconCtx {
   host: WinHost;
@@ -35,7 +37,14 @@ const itemName = (c: EconCtx, i: { goid: number; descriptor?: number }) => (i.go
 export class VendorWindow {
   win: Win | null = null;
   sel: { kind: 'stock' | 'bag'; id: number } | null = null;
-  constructor(private c: EconCtx) {}
+  constructor(private c: EconCtx) {
+    setVendorMenuBridge({
+      get isOpen() { return !!this.self.win?.isOpen; },
+      appraise: (slot) => this.sell(slot, true),
+      sell: (slot) => this.sell(slot, false),
+      self: this,
+    } as { isOpen: boolean; appraise(s: number): void; sell(s: number): void; self: VendorWindow });
+  }
 
   get isOpen() { return !!this.win?.isOpen; }
   async ensure(): Promise<Win | null> {
@@ -72,21 +81,74 @@ export class VendorWindow {
       const n = this.c.named(goid);
       const price = n.price ?? 100;
       const can = hud.state.info >= price;
-      rows.push(row(hud, n.name, {
+      const rEl = row(hud, n.name, {
         icon: n.icon, right: fmtInfo(price), selected: this.sel?.kind === 'stock' && this.sel.id === goid, title: n.description,
         color: can ? undefined : colorOf(hud, 'Text_Disabled', '#888'),
         onclick: () => { this.sel = { kind: 'stock', id: goid }; this.render(); }, ondblclick: () => this.buy(goid),
-      }));
+      });
+      rEl.dataset.vendorStockGoid = String(goid);
+      rEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.sel = { kind: 'stock', id: goid };
+        this.render();
+        const items = currentItems;
+        const entries = buildDetailsOnlyMenu().map((spec) => ({
+          action: spec.action,
+          fourcc: spec.fourcc,
+          text: hud.data.str(spec.stringId) ?? spec.fallback,
+          onClick: () => { void items?.infoPanel?.openItem(goid); },
+        }));
+        if (!items?.openItemMenu?.(entries, { x: e.clientX, y: e.clientY })) {
+          void items?.infoPanel?.openItem(goid);
+        }
+      });
+      rows.push(rEl);
     }
     rows.push(head('Your items'));
     for (const it of bag(hud)) {
       const n = this.c.named(it.goid);
       const quote = model.quotes.get(it.goid);
-      rows.push(row(hud, `${itemName(this.c, it)}${it.count > 1 ? ' ×' + it.count : ''}`, {
+      const bEl = row(hud, `${itemName(this.c, it)}${it.count > 1 ? ' ×' + it.count : ''}`, {
         icon: n.icon, right: quote !== undefined ? `${fmtInfo(quote)} (appraised)` : `slot ${it.slot}`,
         selected: this.sel?.kind === 'bag' && this.sel.id === it.slot,
         onclick: () => { this.sel = { kind: 'bag', id: it.slot }; this.render(); }, ondblclick: () => this.sell(it.slot),
-      }));
+      });
+      bEl.dataset.vendorBagSlot = String(it.slot);
+      bEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.sel = { kind: 'bag', id: it.slot };
+        this.render();
+        const items = currentItems;
+        const entries = [
+          {
+            action: 'details',
+            fourcc: 'InfO',
+            text: hud.data.str(ITEM_MENU_STR.details) ?? ITEM_MENU_FALLBACK.details,
+            onClick: () => {
+              if (it.ability) void items?.infoPanel?.openAbility(it.ability.id, { level: it.ability.level });
+              else void items?.infoPanel?.openItem(it.goid, { slot: it.slot, count: it.count });
+            },
+          },
+          {
+            action: 'appraise',
+            fourcc: 'MApr',
+            text: hud.data.str(ITEM_MENU_STR.appraise) ?? ITEM_MENU_FALLBACK.appraise,
+            onClick: () => this.sell(it.slot, true),
+          },
+          {
+            action: 'sell',
+            fourcc: 'MSel',
+            text: hud.data.str(ITEM_MENU_STR.sell) ?? ITEM_MENU_FALLBACK.sell,
+            onClick: () => this.sell(it.slot, false),
+          },
+        ];
+        if (!items?.openItemMenu?.(entries, { x: e.clientX, y: e.clientY })) {
+          void items?.infoPanel?.openItem(it.goid, { slot: it.slot, count: it.count });
+        }
+      });
+      rows.push(bEl);
     }
     list.replaceChildren(...rows);
     w.view.disabled('Vendor_Buy', !(v && this.sel?.kind === 'stock'));

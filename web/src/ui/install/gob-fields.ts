@@ -23,6 +23,32 @@ export const ABILITY_FIELDS = [
   'Ability/CastValidTarget', 'Ability/HideFromBuffedUI', 'Ability/StatusCategory',
   'Ability/MouseOverTextAddition', 'Ability/ValueType',
 ] as const;
+
+/**
+ * Item & tool GOB fields read by `client.dll` `0x621eea70` (`InfoPanel.uia` Details stats) and `viewinventory.cpp`
+ * (`0x620c0306` / `0x625d98c0` / `0x625da0d0` right-click menu predicates). Shared with `ABILITY_FIELDS` in the
+ * same single-pass attribute table walk so opening Details never re-reads the 44 MB attribute tables.
+ */
+export const ITEM_FIELDS = [
+  'Tool/BaseDamage', 'BaseDamage',
+  'Tool/DeltaDamage', 'DeltaDamage',
+  'Tool/IsArmorPiercing',
+  'Tool/Range',
+  'Tool/Charges', 'CodeObj/Charges', 'Charges',
+  'Tool/ActivatedAbility', 'InvItem/ActivatedAbility', 'ActivatedAbility',
+  'Tool/ActivatedAbilityRequiresEquip', 'InvItem/ActivatedAbilityRequiresEquip', 'ActivatedAbilityRequiresEquip',
+  'InvItem/NonTradeable', 'NonTradeable',
+  'InvItem/NonSellable', 'NonSellable',
+  'InvItem/CantBeRepaired', 'CantBeRepaired',
+  'InvItem/PurityCantDecay', 'PurityCantDecay',
+  'InvItem/StabilityCantDecay', 'StabilityCantDecay',
+  'InvItem/Singleton',
+  'InvItem/Complexity', 'Complexity',
+  'InvItem/VendorPrice', 'VendorPrice',
+  'Info/StoryLayoutType', 'StoryLayoutType',
+] as const;
+
+export const ALL_GOB_FIELDS = [...ABILITY_FIELDS, ...ITEM_FIELDS] as const;
 /**
  * Prerequisite fields live in components of type 39 under many names (AbilityPrerequisite, AblReq_Awakened,
  * AblReq_HyperDodge …, 60+ of them): they are matched by suffix (AbilityPrerequisites.Parse in mxo-hd).
@@ -105,10 +131,11 @@ export function readRecordFields(b: Uint8Array, tables: FieldTable[]): Record<st
 export class AbilityFields {
   private tables: Promise<FieldTable[]> | null = null;
   private cache = new Map<number, Promise<Record<string, number>>>();
+  private goidCache = new Map<number, Promise<Record<string, number>>>();
   constructor(private src: ByteSource, private gob: Gob) {}
 
   private load() {
-    return (this.tables ??= this.src.read(GOB_START + this.gob.header.attrsAt, this.gob.header.componentsAt - this.gob.header.attrsAt).then((b) => parseFieldTables(b, ABILITY_FIELDS, PREREQ_SUFFIXES)));
+    return (this.tables ??= this.src.read(GOB_START + this.gob.header.attrsAt, this.gob.header.componentsAt - this.gob.header.attrsAt).then((b) => parseFieldTables(b, ALL_GOB_FIELDS, PREREQ_SUFFIXES)));
   }
 
   /** The fields of ability `id` (empty when the GOB has no such template). */
@@ -118,6 +145,17 @@ export class AbilityFields {
       const e = this.gob.index.get(abilityKey(id));
       p = e ? this.load().then(async (t) => readRecordFields(await this.src.read(GOB_START + e.offset, e.size), t)) : Promise.resolve({});
       this.cache.set(id, p);
+    }
+    return p;
+  }
+
+  /** The fields of any game object `goid` (items, tools, weapons; empty when absent). */
+  ofGoid(goid: number): Promise<Record<string, number>> {
+    let p = this.goidCache.get(goid);
+    if (!p) {
+      const e = this.gob.index.get(goid >>> 0);
+      p = e ? this.load().then(async (t) => readRecordFields(await this.src.read(GOB_START + e.offset, e.size), t)) : Promise.resolve({});
+      this.goidCache.set(goid, p);
     }
     return p;
   }

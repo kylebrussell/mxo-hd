@@ -20,6 +20,8 @@ import { h } from '../dom';
 import { buildSplit } from './split-window';
 import { canSplit } from './split';
 import { bagOccupancy, bagTabFallback, bagTabStyle, inventoryInfoText, inventoryShortName } from './inventory-view';
+import type { InfoPanelWindow } from './info-panel';
+import { buildInventoryMenuItems, getVendorMenuBridge } from './item-menu';
 
 /** Paper doll widgets → worn slots. */
 export const DOLL: Record<string, EquipName> = {
@@ -27,7 +29,7 @@ export const DOLL: Record<string, EquipName> = {
   Inventory_Pants: 'pants', Inventory_Leggings: 'leggings', Inventory_Shoes: 'shoes', Inventory_Wep_Slot: 'weapon', Inventory_Hack_Slot: 'hack',
 };
 
-export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
+export function buildInventory(host: UiaModuleHost, cx: ItemsContext, infoPanel?: InfoPanelWindow) {
   const { core } = cx;
   const { state, named } = core;
   const view = host.mount('inventory', ['Inventory_Base']);
@@ -61,7 +63,38 @@ export function buildInventory(host: UiaModuleHost, cx: ItemsContext) {
     el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('uia-dropover'); const f = Number(e.dataTransfer!.getData(dragType)); if (f) drop(f, s); });
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (canSplit(s, state.inventory.get(s))) { select(null); split?.openMenu(s, { x: e.clientX, y: e.clientY }); }
+      e.stopPropagation();
+      const it = state.inventory.get(s);
+      if (!it) return;
+      select(null);
+      const vb = getVendorMenuBridge();
+      const specs = buildInventoryMenuItems(s, it, {
+        vendorOpen: !!vb?.isOpen,
+        fields: cx.itemFieldsNow(it.goid),
+      });
+      if (!specs.length) return;
+      const entries = specs.map((spec) => ({
+        action: spec.action,
+        fourcc: spec.fourcc,
+        text: host.str(spec.stringId) ?? spec.fallback,
+        onClick: () => {
+          switch (spec.action) {
+            case 'split': split?.choose(s); break;
+            case 'unequip': cx.send.unequip(s); break;
+            case 'details':
+              if (it.ability) void infoPanel?.openAbility(it.ability.id, { level: it.ability.level });
+              else void infoPanel?.openItem(it.goid, { slot: s, count: it.count });
+              break;
+            case 'recycle': cx.send.recycle(s); break;
+            case 'appraise': vb?.appraise(s); break;
+            case 'sell': vb?.sell(s); break;
+            case 'activate': cx.send.use(s); break;
+          }
+        },
+      }));
+      if (!split?.openEntries(entries, { x: e.clientX, y: e.clientY }) && canSplit(s, it)) {
+        split?.choose(s);
+      }
     });
     el.addEventListener('click', (e) => {
       if (split?.dropOnSlot(s)) { e.stopPropagation(); return; }

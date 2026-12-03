@@ -80,6 +80,15 @@ export class GameData {
     return f ? f.of(id) : {};
   }
 
+  /** An item or tool's named GOB fields (install/gob-fields.ts ITEM_FIELDS + prerequisites), sharing the same reader. */
+  async itemFields(goid: number): Promise<Record<string, number>> {
+    this.ensure();
+    await this.ready;
+    this.fields ??= this.store && this.gob ? this.store.fs.open(GOB_PACK).then((src) => new AbilityFields(src, this.gob!)) : null;
+    const f = await this.fields;
+    return f ? f.ofGoid(goid) : {};
+  }
+
   async item(goid: number): Promise<Named> {
     this.ensure();
     await this.ready;

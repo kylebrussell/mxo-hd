@@ -30,6 +30,13 @@ export interface SplitInventory {
   icon(slot: number): string | undefined;
 }
 
+export interface PopupMenuEntry {
+  action: string;
+  text: string;
+  fourcc?: string;
+  onClick(): void;
+}
+
 export function buildSplit(host: UiaModuleHost, cx: ItemsContext, inv: SplitInventory) {
   if (!cssDone) { document.head.append(h('style', {}, CSS)); cssDone = true; }
   const { state } = cx.core;
@@ -44,6 +51,8 @@ export function buildSplit(host: UiaModuleHost, cx: ItemsContext, inv: SplitInve
   menuV?.show('Popup_Icon_More', false);
 
   let menuSlot: number | null = null;
+  let menuActive = false;
+  let currentEntries: { action: string; text: string; fourcc?: string }[] = [];
   let entry: AmountEntry | null = null;
   let entrySlot: number | null = null;
   let carry: SplitCarry | null = null;
@@ -51,23 +60,50 @@ export function buildSplit(host: UiaModuleHost, cx: ItemsContext, inv: SplitInve
   const sent: { source: number; dest: number; amount: number; at: number }[] = [];
 
   // ---------------------------------------------------------------- PopupMenu.uia
+  function openEntries(entries: PopupMenuEntry[], at?: { x: number; y: number }): boolean {
+    if (!entries.length || !menuV) return false;
+    cancel();
+    menuActive = true;
+    menuSlot = null;
+    currentEntries = entries.map((e) => ({ action: e.action, text: e.text, fourcc: e.fourcc }));
+    const list = menuV.content('Popup_List', 'uia-list split-rows')!;
+    const rows = entries.map((item) => {
+      const r = h('div', {
+        class: 'split-row',
+        onclick: () => { closeMenu(); item.onClick(); },
+      });
+      r.dataset.action = item.action;
+      if (item.fourcc) r.dataset.fourcc = item.fourcc;
+      r.append(host.txt(item.text, host.color('Text_Normal', '#fff')));
+      return r;
+    });
+    list.replaceChildren(...rows);
+    menuV.show('Popup_Icon_More', false);
+    // Size Popup_Frame/Popup_BG/Popup_List to fit the entry count (client.dll 0x6207bcce: 22 px per row).
+    const rowH = 22;
+    const listH = Math.max(rowH, entries.length * rowH + 4);
+    const frameH = listH + 14;
+    const frame = menuV.node('Popup_Frame')?.el;
+    const bg = menuV.node('Popup_BG')?.el;
+    const listNode = menuV.node('Popup_List')?.el;
+    if (frame) frame.style.height = frameH + 'px';
+    if (bg) bg.style.height = (frameH - 6) + 'px';
+    if (listNode) listNode.style.height = listH + 'px';
+    menuV.el.style.height = frameH + 'px';
+    host.setVisible('itemMenu', true);
+    host.front('itemMenu');
+    if (at) placeAt(menuV.el, at);
+    return true;
+  }
   function openMenu(slot: number, at?: { x: number; y: number }) {
     const it = state.inventory.get(slot);
     if (!canSplit(slot, it)) return false;
     cancel();
     if (!menuV) return choose(slot); // no PopupMenu.uia in this install: straight to the amount
     menuSlot = slot;
-    const list = menuV.content('Popup_List', 'uia-list split-rows')!;
-    const r = h('div', { class: 'split-row', onclick: () => { const s = menuSlot; closeMenu(); if (s != null) choose(s); } });
-    r.dataset.action = 'split';
-    r.append(host.txt(S('menu'), host.color('Text_Normal', '#fff')));
-    list.replaceChildren(r);
-    host.setVisible('itemMenu', true);
-    host.front('itemMenu');
-    if (at) placeAt(menuV.el, at);
-    return true;
+    return openEntries([{ action: 'split', fourcc: 'Insq', text: S('menu'), onClick: () => choose(slot) }], at);
   }
-  function closeMenu() { menuSlot = null; host.setVisible('itemMenu', false); }
+  function closeMenu() { menuSlot = null; menuActive = false; currentEntries = []; host.setVisible('itemMenu', false); }
   /** The stock menu opens at the mouse (0x6207c790 gets the click's position). */
   function placeAt(el: HTMLElement, at: { x: number; y: number }) {
     const parent = el.parentElement;
@@ -139,10 +175,14 @@ export function buildSplit(host: UiaModuleHost, cx: ItemsContext, inv: SplitInve
   const follow = (e: PointerEvent) => { if (carryEl) { carryEl.style.left = e.clientX / zoom() + 'px'; carryEl.style.top = e.clientY / zoom() + 'px'; } };
   const zoom = () => Number(getComputedStyle(document.documentElement).getPropertyValue('--mxo-ui-scale')) || 1;
   const outside = (e: PointerEvent) => {
-    if (menuSlot != null && menuV && !menuV.el.contains(e.target as Node)) closeMenu();
+    if (menuActive && menuV && !menuV.el.contains(e.target as Node)) closeMenu();
     if (carry && !inv.view.el.contains(e.target as Node)) cancel();
   };
-  const key = (e: KeyboardEvent) => { if (e.key !== 'Escape') return; if (carry) cancel(); if (menuSlot != null) closeMenu(); };
+  const key = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    if (carry) cancel();
+    if (menuActive) { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(); }
+  };
   const rightClick = (e: MouseEvent) => { if (carry) { e.preventDefault(); e.stopPropagation(); cancel(); } };
   addEventListener('pointermove', follow, true);
   addEventListener('pointerdown', outside, true);
@@ -187,10 +227,11 @@ export function buildSplit(host: UiaModuleHost, cx: ItemsContext, inv: SplitInve
   }
 
   return {
-    openMenu, closeMenu, choose, ok, cancel, dropOnSlot, dropOnPage,
+    openMenu, openEntries, closeMenu, choose, ok, cancel, dropOnSlot, dropOnPage,
     get carry() { return carry; },
     get entry() { return entry; },
-    get menuOpen() { return menuSlot != null; },
+    get menuOpen() { return menuActive; },
+    menuItems: () => currentEntries.slice(),
     get amountOpen() { return entry != null; },
     menuView: menuV, amountView: amountV,
     /** The 68s this window sent (for checks). */

@@ -16,6 +16,9 @@ import { isAbilityDescriptor, memoryCapacity, levelForExperience } from '../../n
 import { abilityId } from '../../net/margin';
 import { prerequisites } from '../install/gob-fields';
 import type { ItemsContext } from './context';
+import type { InfoPanelWindow } from './info-panel';
+import type { PopupMenuEntry } from './split-window';
+import { buildDetailsOnlyMenu } from './item-menu';
 import { h } from '../dom';
 
 export interface AbilityRow { id: number; level: number; slot: number; loaded: boolean; loadedSlot?: number }
@@ -41,7 +44,13 @@ export function memoryUsed(loaded: Map<number, { id: number }>, cost: (id: numbe
   return used;
 }
 
-export function buildAbilities(host: UiaModuleHost, cx: ItemsContext, openUpgrade: (id: number) => void) {
+export function buildAbilities(
+  host: UiaModuleHost,
+  cx: ItemsContext,
+  openUpgrade: (id: number) => void,
+  infoPanel?: InfoPanelWindow,
+  openMenu?: (entries: PopupMenuEntry[], at?: { x: number; y: number }) => boolean,
+) {
   const { core } = cx;
   const { state, named, send } = core;
   const view = host.mount('abilities', ['Frame', 'CUIWindow-14', 'Button_Close', 'CUIStaticText-0']);
@@ -88,6 +97,21 @@ export function buildAbilities(host: UiaModuleHost, cx: ItemsContext, openUpgrad
     const n = named('ability', r.id);
     const el = h('div', { class: 'uia-row' + (sel === r.id ? ' sel' : ''), onclick: () => { sel = r.id; render(); } });
     el.dataset.ability = String(r.id);
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sel = r.id;
+      render();
+      const entries = buildDetailsOnlyMenu().map((spec) => ({
+        action: spec.action,
+        fourcc: spec.fourcc,
+        text: host.str(spec.stringId) ?? spec.fallback,
+        onClick: () => { void infoPanel?.openAbility(r.id, { level: r.level }); },
+      }));
+      if (!openMenu?.(entries, { x: e.clientX, y: e.clientY })) {
+        void infoPanel?.openAbility(r.id, { level: r.level });
+      }
+    });
     const ic = h('i', { class: 'uia-icon' });
     if (n.icon) ic.style.backgroundImage = `url("${n.icon}")`;
     ic.addEventListener('dblclick', () => send.cast(r.id));
