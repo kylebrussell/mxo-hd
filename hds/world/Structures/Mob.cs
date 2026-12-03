@@ -673,7 +673,6 @@ namespace hds
                 if (missionInstance != 0)
                 {
                     // Retail talkable mission NPCs carry the mission's key: 00 <instance u16> 02 (Regulus: 00 48 00 02).
-                    // Hostile mission NPCs don't get it: with it the client stayed locked in close combat after the kill.
                     themob.MissionKey.enable();
                     themob.MissionKey.setValue(new byte[] { missionPhase, (byte)missionInstance, (byte)(missionInstance >> 8), 0x02 });
                 }
@@ -701,7 +700,12 @@ namespace hds
                     themob.TakerActiveTracker.setValue(0x01);
                 }
             }
-            if (!isFriendly && hostileMissionKey)
+            // Retail's hostile mission NPCs carried the key too (Merovingian Soldier 00 9a 02 02 and 00 93 02 03 with
+            // IsEnemy, Checksum 00 92 02 03, Angol 00 98 02 02; luizoe captures), matching the own-view key the owner and
+            // their team get on accept. client.dll's opponent test (0x625ed830, keys compared at 0x625ed8eb without the
+            // first byte) refuses a keyed NPC whose key differs from the player's, so only the mission's own players can
+            // attack it, as in retail. The tutorial's opponents already carried it (hostileMissionKey).
+            if (!isFriendly && (hostileMissionKey || missionInstance != 0))
             {
                 themob.MissionKey.enable();
                 themob.MissionKey.setValue(new byte[] { missionPhase, (byte)missionInstance, (byte)(missionInstance >> 8), 0x02 });
