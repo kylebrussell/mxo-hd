@@ -13,6 +13,8 @@ User=mxo
 Group=mxo
 Environment=MXO_ENV=production
 Environment=MXO_PROXY_VENDOR=/opt/mxo-hd/vendor
+# Server GC that sizes its heaps to the load (DATAS): about a third of the memory on a many-CPU host (docs/HOSTING.md "Docker").
+Environment=DOTNET_GCDynamicAdaptationMode=1
 EnvironmentFile=/etc/mxo-hd/proxy.env
 WorkingDirectory=/opt/mxo-hd/proxy
 ExecStart=/usr/bin/dotnet /opt/mxo-hd/proxy/MxoProxy.dll
