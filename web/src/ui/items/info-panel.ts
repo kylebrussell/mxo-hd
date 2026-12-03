@@ -308,7 +308,9 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
     render();
     host.setVisible('infoPanel', true);
     host.front('infoPanel');
-    await Promise.all([cx.core.data.item(goid), cx.itemFields(goid)]);
+    const [, f] = await Promise.all([cx.core.data.item(goid), cx.itemFields(goid)]);
+    const prereqIds = [...prerequisites(f).abilities.keys()];
+    if (prereqIds.length) await Promise.all(prereqIds.map((id) => cx.core.data.ability(id)));
     if (open && subject?.kind === 'item' && subject.goid === goid) render();
   }
 
@@ -318,7 +320,9 @@ export function buildInfoPanel(host: UiaModuleHost, cx: ItemsContext) {
     render();
     host.setVisible('infoPanel', true);
     host.front('infoPanel');
-    await Promise.all([cx.core.data.ability(id), cx.fields(id)]);
+    const [, f] = await Promise.all([cx.core.data.ability(id), cx.fields(id)]);
+    const prereqIds = [...prerequisites(f).abilities.keys()];
+    if (prereqIds.length) await Promise.all(prereqIds.map((pid) => cx.core.data.ability(pid)));
     if (open && subject?.kind === 'ability' && subject.id === id) render();
   }
 

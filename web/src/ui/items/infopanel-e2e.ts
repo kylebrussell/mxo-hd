@@ -255,19 +255,32 @@ export async function infoPanelE2e(o: {
       dx = (nearV.pos[0] - nearA.pos![0]) / ad;
       dz = (nearV.pos[2] - nearA.pos![2]) / ad;
     }
-    wm?.moveTo([nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180]);
-    await sleep(300);
-    client.rpc(useVendorRecord(nearV.mxoId));
-    await until(() => soc.vendor.isOpen && (soc.model.vendor?.items.length ?? 0) > 0, 'Vendor.uia open with stock', 8000);
-    await sleep(200);
+    const vendorStand: [number, number, number] = [nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180];
+    wm?.moveTo(vendorStand);
+    await wm?.tick(3);
+    await sleep(500);
+    let nextVendorAsk = 0;
+    await until(() => {
+      if (soc.vendor.isOpen && (soc.model.vendor?.items.length ?? 0) > 0) return true;
+      const now = performance.now();
+      if (now >= nextVendorAsk) {
+        wm?.moveTo(vendorStand);
+        client.rpc(useVendorRecord(nearV.mxoId));
+        nextVendorAsk = now + 2000;
+      }
+      return false;
+    }, 'Vendor.uia open with stock', 12000);
+    await sleep(250);
 
     // 4a. Right-click first Vendor stock row -> Details -> InfoPanel.uia
     const stockRow = await until(() => soc.vendor.win?.view.el.querySelector<HTMLElement>('[data-vendor-stock-goid]'), 'Vendor stock row', 4000);
     const stockGoid = Number(stockRow.dataset.vendorStockGoid);
+    await items.cx.core.data.item(stockGoid);
     rightClickEl(stockRow);
     await until(() => sp.menuOpen, 'PopupMenu.uia on Vendor stock right-click', 3000);
     sp.menuView!.el.querySelector<HTMLElement>('.split-row[data-action="details"]')!.click();
     await until(() => panel.isOpen && panel.subject?.kind === 'item' && panel.subject.goid === stockGoid, 'InfoPanel.uia for vendor stock item', 4000);
+    await sleep(150);
     const stockInfoName = panel.view.node('Info_NameData')?.el.textContent?.trim() ?? '';
     panel.close();
 
