@@ -511,6 +511,7 @@ public static partial class Scenarios
         new Scenario("who-command", WhoCommand, StillNpcs),
         new Scenario("shout-area-chat", ShoutAreaChat, StillNpcs),
         new Scenario("rate-limit-chat-flood", RateLimitChatFlood, RateLimitsOn),
+        new Scenario("movement-speed-hack", MovementSpeedHack, MovementChecksOn),
         new Scenario("tell-recipient-parity", TellRecipientParity, StillNpcs),
         new Scenario("server-settings-parity", ServerSettingsParity, new Dictionary<string, string>(StillNpcs)
         {

@@ -90,6 +90,10 @@ foreach (Scenario scenario in selected)
                 {
                     throw new ScenarioFailure("Passed its checks, but: " + problems);
                 }
+                // MXO_HEADLESS_KEEP_LOGS=1 keeps a passing run's server log too (e.g. to grep it for [MOVE] or [RATE] lines).
+                if (Environment.GetEnvironmentVariable("MXO_HEADLESS_KEEP_LOGS") == "1")
+                    await File.WriteAllTextAsync(Path.Combine(logDirectory, scenario.Name.Replace(' ', '-') + "-" + run + ".log"),
+                        context.Server.FullOutput());
             }
             catch (Exception ex)
             {

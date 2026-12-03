@@ -429,6 +429,41 @@ under it.
 At startup the server logs the limits it runs with (`[RATE] RPC rate limits on: ...`). Checks: `RpcRateLimitsTests`,
 HeadlessClient `rate-limit-chat-flood`.
 
+## Movement checks
+
+hds checks every position a client reports for itself and puts the player back where the server has them when the
+report is impossible. It's the same correction a stunned or rooted player gets (`ControlActions.CorrectPosition`), so
+both clients already handle it. On by default only with `MXO_ENV=production`; development and QA see no change.
+
+What's impossible (world units are centimetres; horizontal distance unless noted):
+
+- **A teleport-sized jump:** one update more than 150 m from the last accepted position.
+- **Sustained speed:** distance is paid from a budget that refills at 40 m a second and holds 120 m. The run is
+  16 m/s and Hyper Speed adds 45 %; a full Hyper Jump covers 80 m. A speed hack gets the burst and then the budget's
+  rate at most, and once it's 150 m ahead of the server every report counts as a jump.
+- **Outside the district:** more than 500 m outside the box around the district's static objects
+  (`data/staticObjects_*.csv`), in any direction. Vertical movement is otherwise free: falls and Hyper Jumps climb and
+  drop fast.
+
+Legitimate teleports happen on the server, which sets the player's position: hardlines, elevators, subway cars,
+`?gotopos`, mission doors, respawn, Hyper Jump landings and world changes. Whenever the server's position differs from
+the last one the check accepted, it starts again from there with a full budget. A report still in flight from before
+such a teleport is put back to the new spot, which is where the client already is.
+
+The log gets at most one line per player every 10 s:
+`[MOVE] Speeder (char 1234) put back: a 500 m jump in one update (limit 150 m) (12 since the last line)`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MXO_MOVE_CHECKS` | `1` in production, `0` otherwise | `1` on, `0` off, `log` (log what would be put back, put nothing back) |
+| `MXO_MOVE_TELEPORT` | `15000` | the largest single-update move, in world units |
+| `MXO_MOVE_SPEED` | `4000` | the budget's refill, world units a second |
+| `MXO_MOVE_BURST` | `12000` | the budget's size |
+| `MXO_MOVE_BOUNDS_MARGIN` | `50000` | how far outside the district's box is still allowed |
+
+`log` is a good first week setting on a new server: it shows whether anything legitimate trips the checks before they
+act. Checks: `MovementChecksTests`, HeadlessClient `movement-speed-hack`.
+
 ## Keys
 
 The native login protocol's RSA keys must be this deployment's own. The keys committed in the repository are dev and test
