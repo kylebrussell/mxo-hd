@@ -5,6 +5,7 @@
  * interiors' prefabs). As an entry (prebuilt by tools/prebuild.ts on a host, else kept in OPFS after the first build)
  * it is one read.
  */
+import type { ByteLru } from './byte-lru';
 import type { SectorInfo } from '../formats/metr';
 import {
   indexPackedNavRegions, NAV_EDGE_F_STRIDE, NAV_POLY_STRIDE, parseNav,
@@ -35,7 +36,7 @@ export function navPackKey(metr: string, sector: number): string {
 }
 
 /** Builds a sector's pack from its records (no server placement shift: as the page loads nav, docs/WORLDOBJ.md). */
-export async function buildSectorNavPack(src: SectorNavSource, s: SectorInfo, inav: Map<number, Promise<NavPolygon[] | null>>): Promise<SectorNavPack> {
+export async function buildSectorNavPack(src: SectorNavSource, s: SectorInfo, inav: Map<number, Promise<NavPolygon[] | null>> | ByteLru<number, Promise<NavPolygon[] | null>>): Promise<SectorNavPack> {
   const read = async (rid: number) => (rid && src.has(rid) ? src.read(rid) : null);
   const [navB, sidB, sidiB, sidgB] = [read(s.nav), read(s.sid), read(s.sidi), read(s.sidg)];
   for (const p of [sidB, sidiB, sidgB]) p.catch(() => {});

@@ -17,6 +17,7 @@ import { find, parseChunkFile, payload } from '../formats/chunk';
 import { iprfEntries, parseInav, type InavPolygon } from '../formats/iprf';
 import { parseInteriorInstances, type InteriorInstance } from '../formats/sidi';
 import type { NavEdge, NavPolygon } from './nav';
+import { ByteLru, cachedBy } from './byte-lru';
 
 /** What nav needs of a placement (sidi.ts InteriorInstance): world units, sector-local. */
 export type InteriorPlacement = Pick<InteriorInstance, 'rid' | 'pivot' | 'boxMin' | 'boxMax' | 'rotation'>;
@@ -167,7 +168,7 @@ export interface LoadedSectorNav {
  * numbering of the others is kept.
  */
 export async function loadSectorNav(src: SectorNavSource, info: { nav: number; sidi: number }, outdoor: NavPolygon[][],
-  cache: Map<number, Promise<NavPolygon[] | null>>, o: { serverShift?: boolean } = {}): Promise<LoadedSectorNav> {
+  cache: Map<number, Promise<NavPolygon[] | null>> | ByteLru<number, Promise<NavPolygon[] | null>>, o: { serverShift?: boolean } = {}): Promise<LoadedSectorNav> {
   let placements: InteriorPlacement[] = [];
   let serverShift = 0;
   if (info.sidi && src.has(info.sidi)) {
@@ -177,11 +178,10 @@ export async function loadSectorNav(src: SectorNavSource, info: { nav: number; s
     if (o.serverShift !== false) serverShift = serverPlacementShift(sidi, (r) => src.has(r));
   }
   const interiors = await Promise.all(placements.map(async (p) => {
-    let c = cache.get(p.rid);
-    if (!c) {
-      c = src.has(p.rid) ? src.read(p.rid).then(parseIprfNav).catch(() => null) : Promise.resolve(null);
-      cache.set(p.rid, c);
-    }
+    const load = () => (src.has(p.rid) ? src.read(p.rid).then(parseIprfNav) : Promise.resolve(null));
+    let c: Promise<NavPolygon[] | null> | undefined;
+    if (cache instanceof ByteLru) c = cachedBy(cache, p.rid, load); // docs/PERF.md frame round 27: bounded in bytes
+    else if (!(c = cache.get(p.rid))) { c = load().catch(() => null); cache.set(p.rid, c); }
     const polys = await c;
     return polys ? placePolygons(polys, p) : [];
   }));

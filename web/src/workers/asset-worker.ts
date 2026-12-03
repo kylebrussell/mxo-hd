@@ -8,6 +8,7 @@ import { MxoWasm } from '../wasm';
 import { FileListFS } from '../platform/filelist-fs';
 import { DerivedCache, installKey } from '../cache/opfs';
 import { Handler, createHandler } from './handler';
+import { setBuildCacheByCount } from '../world/sector-build';
 import type { FromWorker, InitOptions, ToWorker } from './protocol';
 
 let handler: Promise<Handler> | undefined;
@@ -17,6 +18,7 @@ export { installKey };
 async function init(o: InitOptions): Promise<Handler> {
   if (o.compactRezMap !== undefined) setCompactRezMapEnabled(o.compactRezMap);
   if (o.blockIdleMs !== undefined) setBlockIdleMs(o.blockIdleMs);
+  if (o.buildCacheByCount !== undefined) setBuildCacheByCount(o.buildCacheByCount);
   const fs: InstallFS = o.source.kind === 'http' ? (o.source.hosted ? await HostedFS.open(o.source.base, o.source.hosted) : new HttpRangeFS(o.source.base))
     : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([

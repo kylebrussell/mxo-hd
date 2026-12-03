@@ -1338,8 +1338,8 @@ delay; step 3; 2 pairs each):
    worker helps, because cloning the parsed result costs as much as parsing it.
 2. Per-frame CPU left: nameplate layout (`Nameplates.layout`), character animation (`mul`, `evaluate`), the HUD's
    flip-books, and the remaining character shadow draws.
-3. The JS heap: the character library keeps every raw file it reads (`CharacterLibrary.bytes`), and the 512 KB read
-   blocks hold up to 32 MiB per reader. It didn't show as a cost in the profiles.
+3. ~~The JS heap: the character library keeps every raw file it reads (`CharacterLibrary.bytes`), and the 512 KB read
+   blocks hold up to 32 MiB per reader. It didn't show as a cost in the profiles.~~ Done in frame round 26.
 4. ~~Re-check the Claude browser pane (3072x2304) on the built bundle.~~ Done in frame round 1: the pane's hidden-page
    throttling (a plain page runs at 3 fps there too). The high-resolution cost itself is addressed by the resolution
    cap.
@@ -3503,3 +3503,63 @@ both arms):
   workers together from ~440 to ~265 MiB.
 - Tests: `tests/block-idle.test.ts` (fake timers) checks that a re-read block stays, idle blocks go, a later read
   fetches again with the right bytes, and `idleMs` 0 keeps blocks until the LRU cap, as before.
+
+### Frame round 27 (2026-12-03) — the asset workers' build caches bounded in bytes (`&workercache=count`)
+
+**Where it went.** After rounds 25–26, round 25's `heap:` line still showed 155–172 MiB of V8 heap in the six asset
+workers after a perf run, and 258 MiB after `?e2e=travel`. A heap snapshot of one worker, with dominators computed,
+put it in the build context's caches:
+
+- the sector `.sidi` instance lists (`sidis`, up to 128 entries; one sector's list is ~7 MiB of objects);
+- parsed interiors (`iprfs`, 160);
+- prefabs and props (`eprfs` 600, `props` 1,200);
+- the interiors' nav polygons the nav packer keeps (`navInteriors` in `workers/handler.ts`), a `Map` with no bound
+  at all.
+
+The caps counted entries, and interiors and sector lists vary from a few KB to several MiB. Each worker keeps its own
+copy, and what it builds goes to the derived cache anyway, so these caches only pay off while the same worker builds
+neighbouring sectors.
+
+**What changed:**
+
+- `src/world/byte-lru.ts`: `ByteLru`, an LRU bounded by bytes. An entry is set while it parses, then sized once it
+  settles; the oldest sized entries go while the total is over budget, and the newest always stays.
+- `estimateBytes` estimates an entry's size by walking the parsed graph: objects, arrays, boxed numbers, strings,
+  and typed-array stores counted once.
+- `cachedBy` shares a load and sizes the entry once it settles.
+- `BUILD_CACHE_BUDGETS` per worker: `eprfs` and `props` 4 MiB each (small, reused all the time, and never full in
+  these runs); `iprfs` and `sidis` 3 MiB each.
+- The interior nav cache is a `ByteLru` of 2 MiB, also on the shared `loadSectorNav` path.
+- The lightmaps job goes through the same `iprf` cache.
+- `&workercache=count` restores the old count caps (and an unbounded nav cache); the workers get it through
+  `InitOptions.buildCacheByCount`.
+- Each asset worker exposes its cache counters (`globalThis.__mxoWorkerStats`), and `tools/perf-run.mjs` prints them
+  as a `caches:` line: entries, estimated MiB, misses, hits, evictions, summed over the workers.
+
+**Measured:** the same build and server, cold profiles, alternating `&workercache=count` and the default, 2 runs
+each, on the machine at 81–98 % CPU. Heap is after a forced GC, summed over the six workers.
+
+| run | workers V8 heap | workers ArrayBuffers | iprfs / sidis / nav misses | estimated cache MiB (iprfs + sidis + nav) |
+|---|---:|---:|---:|---:|
+| base count1 | 106.65 MiB | 92.15 MiB | 32 / 27 / 342 | 45.6 + 43.8 + 30.6 |
+| base **bytes1** | **48.33 MiB** | 62.31 MiB | 44 / 36 / 347 | 11.4 + 11.4 + 11.5 |
+| base count2 | 114.76 MiB | 106.43 MiB | 37 / 32 / 305 | 52.7 + 52.9 + 29.2 |
+| base **bytes2** | **49.41 MiB** | 64.29 MiB | 57 / 36 / 330 | 12.5 + 12.2 + 11.7 |
+| travel count1 | 258.02 MiB | 369.62 MiB | 159 / 74 / 532 | 240.4 + 138.1 + 57.5 |
+| travel **bytes1** | **65.82 MiB** | 109.27 MiB | 199 / 70 / 424 | 12.9 + 25.7 + 11.7 |
+| travel count2 | 213.50 MiB | 298.90 MiB | 126 / 53 / 423 | 188.3 + 116.0 + 44.0 |
+| travel **bytes2** | **64.92 MiB** | 116.62 MiB | 193 / 62 / 445 | 15.3 + 25.7 + 11.6 |
+
+- **The workers' V8 heap drops by more than half on `base`** (106.7 / 114.8 → 48.3 / 49.4 MiB). On `travel`, where
+  two districts' worth of interiors had piled up, it drops by about 70 % (258.0 / 213.5 → 65.8 / 64.9 MiB). Their
+  ArrayBuffers drop with it (370 / 299 → 109 / 117 MiB on `travel`), and what the caches hold no longer grows with
+  the distance travelled.
+- **The cost is a few re-parses:** up to ~20 more interior parses per `base` run across six workers, and 35–70
+  more on `travel`. `sidis` and nav miss about as often as before. Prefab and prop misses are unchanged, since their
+  budgets were never reached.
+- Both arms passed `base` and `travel` in every run. The main thread is unchanged: these caches live only in
+  workers. In a hosted install with prebuilt derived data, the workers rarely build, so this matters most when they
+  do: sectors outside the prebuilt area, or a raw install.
+- Tests: `tests/byte-lru.test.ts` covers `estimateBytes` (shared stores counted once), byte eviction with the newest
+  kept, unsized entries never evicted, the count cap for the A/B, and `cachedBy` sharing, sizing, failures and a
+  replaced entry.

@@ -24,6 +24,8 @@ export interface InitOptions {
   compactRezMap?: boolean;
   /** docs/PERF.md frame round 26: idle release of the install's read blocks (0 for `&blockidle=0` A/B). */
   blockIdleMs?: number;
+  /** docs/PERF.md frame round 27: the build caches capped by count, as before (`&workercache=count` A/B). */
+  buildCacheByCount?: boolean;
 }
 
 export type Job =

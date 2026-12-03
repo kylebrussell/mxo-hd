@@ -3,6 +3,7 @@
  * (LocalExecutor in pool.ts, also used by tests and Node tools). It owns an AssetStore over the install, the
  * parsed material libraries, prefab/prop/interior caches and a WASM instance; nothing here touches the GPU or DOM.
  */
+import { ByteLru } from '../world/byte-lru';
 import { AssetStore } from '../assets';
 import { mergeMaterialLibraries } from '../formats/mla';
 import { parseIprf } from '../formats/iprf';
@@ -13,7 +14,7 @@ import type { InstallFS } from '../vfs';
 import { MxoWasm } from '../wasm';
 import { DerivedStore, bundleCacheKey } from '../cache/opfs';
 import { SectorBundle, bundleContentHash, bundleTransfer, decodeBundle, encodeBundle, textureTransfer, DecodedTexture, encodeTexture, decodeTextureBlob } from '../world/bundle';
-import { BuildContext, buildExterior, buildInterior, buildInteriorIndex, buildInteriorPart, buildSlod, createBuildContext } from '../world/sector-build';
+import { BuildContext, NAV_INTERIORS_BUDGET, buildCacheByCount, iprf, buildExterior, buildInterior, buildInteriorIndex, buildInteriorPart, buildSlod, createBuildContext } from '../world/sector-build';
 import { decodeTexture, rgbaTexture } from '../world/texture-decode';
 import { mergeSilhouettes } from '../world/hlod';
 import type { Job, JobResult, SkyAssets } from './protocol';
@@ -54,9 +55,14 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
     return built = createBuildContext(store, materials, o.wasm ?? null);
   })();
   if (!o.lazy) await open();
+  // docs/PERF.md frame round 27: what the caches hold, for tools/perf-run.mjs (read over CDP in each worker)
+  (globalThis as { __mxoWorkerStats?: () => unknown }).__mxoWorkerStats = () => ({
+    eprfs: built?.eprfs.stats, props: built?.props.stats, iprfs: built?.iprfs.stats, sidis: built?.sidis.stats, navInteriors: navInteriors.stats,
+  });
   const cache = o.cache ?? null;
   /** Interiors' nav polygons (by prefab rid), shared by the sectors this worker packs. */
-  const navInteriors = new Map<number, Promise<NavPolygon[] | null>>();
+  // docs/PERF.md frame round 27: bounded in bytes (it was a Map that grew with every interior prefab packed)
+  const navInteriors = buildCacheByCount() ? new ByteLru<number, Promise<NavPolygon[] | null>>(Infinity) : new ByteLru<number, Promise<NavPolygon[] | null>>(NAV_INTERIORS_BUDGET);
 
   const bundle = async (key: string, build: () => Promise<SectorBundle>) => {
     if (cache) {
@@ -150,9 +156,7 @@ export async function createHandler(o: HandlerOptions): Promise<Handler> {
             const [ridS, roomS] = key.split(':');
             const rid = Number(ridS) >>> 0, room = Number(roomS);
             try {
-              let p = ctx.iprfs.get(rid);
-              if (!p) { p = store.read(rid).then(parseIprf).catch(() => null); ctx.iprfs.set(rid, p); }
-              const ip = await p;
+              const ip = await iprf(ctx, rid);
               const r = ip?.rooms[room];
               const lm = ip && r ? bakeRoomLightmap(ip, r) : null;
               if (lm) out.push(rgbaTexture(key, lm.width, lm.height, lm.rgba, false));
