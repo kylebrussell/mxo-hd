@@ -394,6 +394,10 @@ public static partial class Scenarios
                         Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM char_missions WHERE charId={p.CharId} AND missionId={id}"),"Relog grants no completion");
                         carryProofs.Add(new{CarryXp=carryXp,CarryCash=carryCash,carried.Identity,carried.Started,carried.Phase,Item=6796,Slot=slot,InventoryBefore=itemBefore,InventoryAfter=itemAfter,Before=carried,After=restored});
                         rpcStart=0;viewsStart=0;sectionsStart=0;nextCreationCursor=0;missionCreationCursor=0;completionCursor=0;
+                        // The restored session replays completed goals (80 a0 <goal> 06 00 01) only after its loading completes.
+                        // Choosing the next goal before that replay arrived picked the already completed goal again, whose
+                        // repeated use the server rightly ignores, and the carry relog then ran again: one more relog per lost race.
+                        await p.WaitUntilAsync(()=>restored.Done.All(goal=>Done(goal)),"restored session replays its completed goals",TimeSpan.FromSeconds(30));
                     }
                 }
                 var endState=await WaitSaved(s=>s==null||s.Phase!=phase||(s.Flags.TryGetValue("waitingForExit",out bool waiting)&&waiting),"phase goals durably complete");
