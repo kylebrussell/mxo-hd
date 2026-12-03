@@ -42,15 +42,15 @@ public class AdvancedSimulacraOwnerNoticeMode : NativeQaMode
         extraQaMetadata: new() { ["ScopedStockRows"] = useProxyOverride ? "594" : "594,616,617", ["NativeCloseableRows"] = 1, ["MemoryUsed"] = Memory },
         readyMessages: new[] { Stand }.Concat(useProxyOverride ? new[]
         {
-            $"Server setting {WorldConfig.RemoteProxySheetVariable}=Simulacra.{Rifle}. Choose Coder Style on page 2 slot 1. Clear selection and press slot 2 for Remote Proxy 5.0. After 8 s expect level 44 Rifle Simulacrum on both views, one 81 76 and one private 'You summoned a level 44 Rifle Simulacrum.' Expect 120 IS (600->480) and 8 s own reuse.",
-            "Type /ordersimulacra All Deactivate. Expect stock 81 7a, one 81 77 for the current pet, window closes and the Rifle body disappears. Once reuse ends, press slot 2 again, confirm a fresh Rifle with a different ID, one notice and another 120 IS (480->360). Deactivate it and confirm its own single removal."
+            $"Server setting {WorldConfig.RemoteProxySheetVariable}=Simulacra.{Rifle}. Choose Coder Style on page 2 slot 1. Clear selection and press slot 2 for Remote Proxy 5.0. After 8 s expect level 44 Rifle Simulacrum on both views, one 81 76 and one 'You create a simulacra.' (81 67 0xc600011e, ability 594, [0]). Expect 120 IS (600->480) and 8 s own reuse.",
+            "Type /ordersimulacra All Deactivate. Expect stock 81 7a, one 81 77 for the current pet, window closes and the Rifle body disappears. Once reuse ends, press slot 2 again, confirm a fresh Rifle with a different ID, one 'You create a simulacra.' line and another 120 IS (480->360). Deactivate it and confirm its own single removal."
         } : new[]
         {
-            "Choose Coder Style on page 2 slot 1. Press slot 2 for Remote Proxy 5.0. After 8 s expect a level-44 proxy from the six-sheet stock pool, one 81 76 window, [ABILITY-COST] paid=120 IS=600->480 and 8 s own reuse. One visible owner notice reads 'You summoned a level 44 <sheet> Simulacrum.' Check the System tab if needed.",
-            "Use slot 3 for Logic Daemon 4.0. Retain the complete first stock 616 request. After 8 s expect the old 81 77, one new 81 76, level-44 Nuker, [ABILITY-COST] paid=150 IS=480->330 and 10 s own reuse. The owner sees one 'You summoned a level 44 Nuker Simulacrum.'",
-            "Press slot 4 for Patch Daemon 3.0 (617). Retain its complete first stock request. After 8 s expect only the old Nuker 81 77 and one Healer 81 76, level 44 with 1725 max HP, [ABILITY-COST] paid=170 IS=330->160 and 10 s own reuse. Expect exactly one 'You summoned a level 44 Healer Simulacrum.'",
+            "Choose Coder Style on page 2 slot 1. Press slot 2 for Remote Proxy 5.0. After 8 s expect a level-44 proxy from the six-sheet stock pool, one 81 76 window, [ABILITY-COST] paid=120 IS=600->480 and 8 s own reuse. The owner's chat shows one 'You create a simulacra.' (81 67 1e 01 00 c6, ability 594, [0]).",
+            "Use slot 3 for Logic Daemon 4.0. Retain the complete first stock 616 request. After 8 s expect the old 81 77, one new 81 76, level-44 Nuker, [ABILITY-COST] paid=150 IS=480->330 and 10 s own reuse. The owner sees one 'You create a simulacra.' (81 67 0xc600011e, ability 616).",
+            "Press slot 4 for Patch Daemon 3.0 (617). Retain its complete first stock request. After 8 s expect only the old Nuker 81 77 and one Healer 81 76, level 44 with 1725 max HP, [ABILITY-COST] paid=170 IS=330->160 and 10 s own reuse. Expect exactly one 'You create a simulacra.' (81 67 0xc600011e, ability 617).",
             """Type ?health 100. Wound QAFriend with helper {"actor":"QAFriend","action":"chat","text":"?health 100"}. Verify two [VITALS] char=110 pet=<new ID> ability=617 HP increases around 3 s apart, with no 617 heal on QAFriend. Type /ordersimulacra All Deactivate, verify one 81 77 and the Healer body gone, then confirm no later 617 heal. Projected DONE +1 (617) after stock proof.""",
-            "The notice uses the existing private stock-visible system channel and server wording. This mode uses the default Proxy pool. The original localized string ID remains open."
+            "The summon line is simulacra.py *_Subject ID_CLIENT_ABILITY_CREATE_SIMULACRA_CASTER (0xc600011e), sent only to the owner. This mode uses the default Proxy pool."
         }).ToArray());
 
     private static string Stand =>
@@ -113,11 +113,9 @@ public class AdvancedSimulacraOwnerNoticeMode : NativeQaMode
                 Check.Equal(CoderPets.WeaponOf(CoderPets.Kind.Proxy, Rifle), BitConverter.ToUInt32(watchedPet.Attributes["EquippedItemID"]),
                     "The selected sheet also equips the Rifle role's item");
 
-            string notice = $"You summoned a level {Level} {pet.Name}.";
-            await StockAbilityProfile.ObserveAsync(owner, rpcAt, frame => IsNotice(frame) &&
-                System.Text.Encoding.ASCII.GetString(frame.Bytes).Contains(notice, StringComparison.Ordinal), "One new owner notice");
+            await StockAbilityProfile.ObserveAsync(owner, rpcAt, frame => IsNoticeFor(frame, Proxy), "One 81 67 0xc600011e summon line");
             Check.Equal(1, owner.World.RpcSnapshot().Skip(rpcAt).Count(IsNotice), "A successful summon reports one owner notice");
-            Check.That(!observer.World.RpcSnapshot().Any(IsNotice), "The stock-visible private notice only reaches its owner");
+            Check.That(!observer.World.RpcSnapshot().Any(IsNotice), "The summon line only reaches its owner");
             await EvidenceRetestWire.TimerAsync(owner, rpcAt, Proxy, AbilityCooldowns.OwnTimer, 8);
             await owner.WaitUntilAsync(() => owner.World.ViewSnapshot().Skip(viewsAt)
                 .SelectMany(AbilityParityCoderSweepMode.InnerStrengthUpdates).Contains(expectedIs),

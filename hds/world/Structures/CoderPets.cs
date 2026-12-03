@@ -964,6 +964,19 @@ namespace hds
             return OwnerDistanceMetres(pet) <= range;
         }
 
+        public const UInt32 CreateSimulacraCaster = 0xc600011e; // ID_CLIENT_ABILITY_CREATE_SIMULACRA_CASTER "You create a simulacra."
+
+        /// <summary>
+        /// Every summon's <c>*_Subject</c> callback (ability/hacker/simulacra.py LogicDaemon1-4, PatchDaemon1-3,
+        /// RemoteProxy1-5) sends <c>ID_CLIENT_ABILITY_CREATE_SIMULACRA_CASTER</c> to its caster right after
+        /// <c>createSimulacrum</c>, naming the summon ability, with no extra data (<c>[0]</c> on the wire).
+        /// </summary>
+        internal static byte[] SummonLine(WorldClient caster, UInt16 ability)
+        {
+            string name = TimedEffects.PlayerName(caster);
+            return AbilityMessages.AboutAbility(CreateSimulacraCaster, true, ability, name, name, 0);
+        }
+
         /// <summary>The cast finished.</summary>
         internal static void Land(WorldClient caster, UInt16 id, OwnPetCast cast, bool summonUnloaded = false)
         {
@@ -974,12 +987,10 @@ namespace hds
                     if (!summonUnloaded && AbilityPassives.IsLoaded(caster, id))
                     {
                         Pet summoned = SpawnForLocked(caster, id);
-                        if (summoned != null && (id == 594 || id == 616 || id == 617))
+                        if (summoned != null && caster.messageQueue != null)
                         {
-                            // These shipped callbacks notify their owner. The localized string ID
-                            // is unavailable, so use the stock-visible private system channel.
-                            new ServerPackets().sendSystemChatMessage(caster,
-                                $"You summoned a level {summoned.Mob.getLevel()} {summoned.Mob.getName()}.", "BROADCAST");
+                            caster.messageQueue.addRpcMessage(SummonLine(caster, id));
+                            caster.FlushQueue();
                         }
                     }
                     else if (StarterSummonRequiresLoaded(id))

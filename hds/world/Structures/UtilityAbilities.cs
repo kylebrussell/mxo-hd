@@ -37,6 +37,8 @@ namespace hds
         public const UInt32 TeleportingCaster = 0x7a00015b;     // "You begin to teleport a team member to your location."
         public const UInt32 TeleportingTeamCaster = 0x7a000164; // "You begin to teleport your team to your location."
         public const UInt32 RecallAcrossConstructs = 0x7a0002a1; // "You cannot recall that player. He is in a different construct."
+        public const UInt32 TeleportingInCombat = 0xc6001aa2;   // ID_CLIENT_TELEPORTING_INCOMBAT "%3s is currently in combat and cannot be teleported."
+        public const UInt32 TeleportingDead = 0xc6001aa5;       // ID_CLIENT_TELEPORTING_DEAD "%3s is dead and cannot be teleported."
         public const UInt32 ToolFail = 0x6000002e;              // ID_ABILITY_TOOL_FAIL "A tool is required to activate this ability."
         public const UInt32 HackConstructAbilityFail = 0x60000025; // "HackConstruct ability is required."
         public const UInt32 HackConstructFactionFail = 0x60000027; // "You must be in a faction to hack constructs."
@@ -482,26 +484,17 @@ namespace hds
             string casterName = TimedEffects.PlayerName(caster);
             foreach (WorldClient target in targets)
             {
-                // RecallTeamMember_DirectObject
-                if (target.playerData.getDistrictId() != caster.playerData.getDistrictId() ||
-                    !target.Alive || !RecallRecipientInWorld(target.playerData))
+                // RecallTeamMember_DirectObject (ability/hacker/misc.py:17-30): each refusal is the caster's 81 67 line naming
+                // RecallTeamMemberAbility (382) for both abilities, with the recipient as %3s.
+                UInt32? refusal = RecallDirectObjectRefusal(caster, target);
+                if (refusal.HasValue)
                 {
-                    ToCaster(caster, RecallAcrossConstructs, ability, TimedEffects.PlayerName(target));
+                    ToCaster(caster, refusal.Value, RecallTeamMember, TimedEffects.PlayerName(target));
                     caster.FlushQueue();
+                    Output.WriteDebugLog($"[UTILITY] Recall: {TimedEffects.PlayerName(target)} refused 0x{refusal.Value:x8}");
                     continue;
                 }
                 string targetName = TimedEffects.PlayerName(target);
-                var combat = CombatManager.GetHandler(target);
-                if (combat.isCombatRunning || combat.HasActiveInterlock)
-                {
-                    RecallFailed(caster, $"{targetName} is in combat and cannot be recalled.");
-                    continue;
-                }
-                if (target.playerData.isDead || target.playerData.duelDeath)
-                {
-                    RecallFailed(caster, $"{targetName} is dead and cannot be recalled.");
-                    continue;
-                }
 
                 ToTarget(target, TeleportingTarget, ability, casterName);
                 // RecallMissionTeam_DirectObject calls the team member callback for every recipient.
@@ -515,12 +508,20 @@ namespace hds
             }
         }
 
-        private static void RecallFailed(WorldClient caster, string text)
+        /// <summary>
+        /// RecallTeamMember_DirectObject's checks in script order: a different construct or a loading area
+        /// (<c>ID_CLIENT_RECALL_ACROSS_CONSTRUCTS</c>), then <c>Interlock.IsInCombat</c> (<c>ID_CLIENT_TELEPORTING_INCOMBAT</c>),
+        /// then <c>IsDead</c> (<c>ID_CLIENT_TELEPORTING_DEAD</c>). Null: the recipient is teleported.
+        /// </summary>
+        internal static UInt32? RecallDirectObjectRefusal(WorldClient caster, WorldClient target)
         {
-            // The two script names have no verified local string IDs. Publish the refusal through the system text channel.
-            new ServerPackets().sendSystemChatMessage(caster, text, "BROADCAST");
-            caster.FlushQueue();
-            Output.WriteDebugLog($"[UTILITY] Recall: {text}");
+            if (target.playerData.getDistrictId() != caster.playerData.getDistrictId() ||
+                !target.Alive || !RecallRecipientInWorld(target.playerData))
+                return RecallAcrossConstructs;
+            var combat = CombatManager.GetHandler(target);
+            if (combat.isCombatRunning || combat.HasActiveInterlock) return TeleportingInCombat;
+            if (target.playerData.isDead || target.playerData.duelDeath) return TeleportingDead;
+            return null;
         }
 
         internal static bool RecallRecipientInWorld(ClientData data) =>
