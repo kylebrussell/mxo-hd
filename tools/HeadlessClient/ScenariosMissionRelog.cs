@@ -190,7 +190,12 @@ public static partial class Scenarios
             await original.EnterWorldAsync();await original.WaitForRpcAsync("80 9c");
             var restored=await Checkpoint(original);Rollback842Fixture.Phase0(restored);Check.Equal(identity,restored.Identity,"Seed transition preserves acceptance identity");
             Check.Equal(started,restored.Started,"Seed transition preserves Started");
-            byte[] self=original.World.CreationSnapshot().Single(c=>c.ViewId==2).Attributes["Position"];
+            // World entry can deliver the own-view creation more than once before the checkpoint read; every copy in this
+            // cold session must carry the same exact restored pose, and the latest is the one in effect.
+            var selves=original.World.CreationSnapshot().Where(c=>c.ViewId==2).ToArray();
+            Check.That(selves.Length>0&&selves.All(c=>c.Attributes.TryGetValue("Position",out var at)&&at.SequenceEqual(selves[^1].Attributes["Position"])),
+                "Every cold own-view creation carries the same restored pose");
+            byte[] self=selves[^1].Attributes["Position"];
             var coldSelf=new[]{BitConverter.ToDouble(self),BitConverter.ToDouble(self,8),BitConverter.ToDouble(self,16)};
             operations.Add(new{Step="exact842-cold-phase0",InitialSeed=Rollback842Fixture.InitialSeed,Phase1Seed=Rollback842Fixture.Phase1Seed,
                 PredecessorPid=oldPid,PredecessorExited=exited,SavedPosition=savedPosition,ColdSelf=coldSelf,RawBefore=rawBefore,RawAfter=await Raw("exact842-restored-phase0")});
