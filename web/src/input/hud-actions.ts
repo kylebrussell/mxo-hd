@@ -18,7 +18,7 @@ export const HUD_KEYS: Record<string, string> = {
 };
 for (let n = 1; n <= 10; n++) HUD_KEYS[`hotbar.slot${n}`] = `Digit${n % 10}`;
 
-export function bindHudActions(input: InputManager, hud: () => Hud | undefined): () => void {
+export function bindHudActions(input: InputManager, hud: () => Hud | undefined, canClearTarget: () => boolean = () => true): () => void {
   input.claim(Object.values(HUD_KEYS));
   const offs: (() => void)[] = [];
   for (const [action, code] of Object.entries(HUD_KEYS)) offs.push(input.register(action, () => { if (hud()) input.replay(code); }));
@@ -38,6 +38,6 @@ export function bindHudActions(input: InputManager, hud: () => Hud | undefined):
   }
   offs.push(input.register('hotbar.next', () => hud()?.hotbar?.step(1)));
   offs.push(input.register('hotbar.prev', () => hud()?.hotbar?.step(-1)));
-  offs.push(input.register('target.clear', () => { const h = hud(); if (h && h.state.target != null) h.send.target(null); }));
+  offs.push(input.register('target.clear', () => { if (!canClearTarget()) return; const h = hud(); if (h && h.state.target != null) h.send.target(null); }));
   return () => offs.forEach((f) => f());
 }

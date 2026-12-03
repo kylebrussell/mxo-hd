@@ -16,6 +16,7 @@ import type { portraitE2e } from '../ui/uia/portrait-e2e';
 import type { conditionsE2e } from '../ui/uia/conditions-e2e';
 import type { pvpE2e } from '../ui/s8social/pvp-e2e';
 import type { pdaE2e } from '../ui/parity/pda-e2e';
+import type { WorldMenuController } from '../ui/parity/world-menu-controller';
 
 type Opts<F extends (o: any) => unknown> = Parameters<F>[0];
 
@@ -34,6 +35,16 @@ export interface PlayHooks {
   preview: Pick<Opts<typeof portraitE2e>, 'preview' | 'sample'>;
   combatUi(): Opts<typeof conditionsE2e>['combat'];
   phase: Opts<typeof pvpE2e>['phase'];
+  /** [parity] 3D world right-click PopupMenu.uia controller and camera/move helpers for ?e2e=worldmenu. */
+  worldMenu?(): {
+    menu: WorldMenuController | undefined;
+    canvas: HTMLCanvasElement;
+    feet(): [number, number, number] | null;
+    walkTo(x: number, z: number): Promise<[number, number, number] | null>;
+    lookAt(pos: readonly number[]): void;
+    tick(n?: number): Promise<unknown>;
+    withdraw(): void;
+  };
 }
 
 export interface PlayE2eContext { hud: Hud; log(s: string): void; play: PlayHooks }

@@ -180,6 +180,31 @@ export class HudState {
     if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before || s.pvp !== pvpBefore || s.conditions !== condBefore) this.changed();
   }
 
+  /**
+   * [parity] Non-self entity vitals / death from the full view parser (src/net/views.ts). `SendNpcDies` sends part
+   * mask 07 (flags + movement + attributes), which onView's attribute-only (04) scan does not match; feeding the
+   * decoded IsDead / Health / ConditionStateFlags updates here keeps Target.uia and corpse right-click Search in sync.
+   */
+  onEntityAttrs(view: number, attrs?: Record<string, Uint8Array | undefined>, dead?: boolean) {
+    const en = this.entities.get(view);
+    if (!en) return;
+    const before = [en.health, en.maxHealth, en.isDead, en.conditions].join();
+    if (attrs) {
+      const n = (k: string, max: number) => { const v = attrUint(attrs[k]); return v !== undefined && v <= max ? v : undefined; };
+      en.health = n('Health', 65000) ?? en.health;
+      en.maxHealth = n('MaxHealth', 65000) || en.maxHealth;
+      const d = attrUint(attrs.IsDead);
+      if (d !== undefined) en.isDead = d === 1;
+      const flags = attrUint(attrs.ConditionStateFlags);
+      if (flags !== undefined) en.conditions = flags;
+    }
+    if (dead !== undefined) {
+      en.isDead = dead;
+      if (dead) en.health = 0;
+    }
+    if ([en.health, en.maxHealth, en.isDead, en.conditions].join() !== before) this.changed();
+  }
+
   onView(section: Uint8Array) {
     this.stats.views++;
     const okVitals = (v: AttrValues) => {

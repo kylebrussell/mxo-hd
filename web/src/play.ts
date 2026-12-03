@@ -72,6 +72,7 @@ import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
 import { HardlineWindows } from './ui/parity/hardline-window'; // [parity] the stock hardline windows (PARITY-GAPS #10)
 import { ElevatorWindow } from './ui/parity/elevator-panel'; // [parity] the stock elevator panel (PARITY-GAPS #15)
+import { mountWorldMenu, type WorldMenuController } from './ui/parity/world-menu-controller'; // [parity] 3D world right-click PopupMenu.uia
 import { SelectScreen, fetchDevRsi, rememberLook, selectEntries } from './game/select';
 import { leakTrace, memorySnapshot, startLeakTrace, trackGpuMemory, type MemorySnapshot } from './game/memory';
 import * as SN from './net/session';
@@ -486,7 +487,12 @@ async function login() {
         // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
         // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
-        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs && !ev.guessed) gameHud?.state.onSelfAttrs(ev.attrs);
+        // [parity] non-self entity vitals / death (SendNpcDies part 07) also stay synced in HudState for Target.uia and corpse Search
+        for (const ev of r.events) {
+          if (ev.type !== 'update' || ev.guessed) continue;
+          if (ev.view === 2) { if (ev.attrs) gameHud?.state.onSelfAttrs(ev.attrs); }
+          else { const wEn = world.entities.get(ev.view); if (ev.attrs || wEn) gameHud?.state.onEntityAttrs(ev.view, ev.attrs, wEn?.dead); }
+        }
         // [openers] every positional own-view update (a list can carry one, then an attribute-only one: world.own keeps the last)
         for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.state?.pos) { net.ownPositions.push({ at: performance.now(), pos: [...ev.state.pos], flags: ev.state.flags }); if (net.ownPositions.length > 200) net.ownPositions.shift(); }
         onOwnCorrection();
@@ -548,6 +554,19 @@ function remountHud() {
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
   hardlineUi?.destroy(); hardlineUi = new HardlineWindows(gameHud, () => store, log); // [parity] with the HUD, so the Loading Area has it too
   elevatorUi?.reset(); elevatorUi = new ElevatorWindow(hardlineUi.host); // [parity] ElevatorPanel.uia
+  worldMenu?.destroy();
+  worldMenu = mountWorldMenu({
+    hud: gameHud, client, store: () => store, canvas,
+    viewProj: () => backend?.viewProj() ?? null,
+    world, avatars: () => avatars, combat: () => combat, social: () => social, parity: () => parity,
+    missions: () => missionsOf(client!), objects: () => objects,
+    feet: () => net.feet, inWorld: () => net.inWorld,
+    suppressContextMenu: () => hyperJumpAim.active,
+    openBooth: (d) => openBooth(d),
+    usePanel: (d) => { elevatorAt = d; client?.rpc(staticUseRecord(d.mxoId, SN.PANEL_USE)); log(`use elevator panel 0x${d.mxoId.toString(16)} (sector ${d.sector})`); },
+    useDoorStatic: (d) => { client?.rpc(staticUseRecord(d.mxoId, 3)); log(`use door 0x${d.mxoId.toString(16)} (goid ${d.goid})`); },
+    log,
+  });
 }
 
 /** Character select: the account's characters as avatars in a row, a button each, and the create form. */
@@ -1088,6 +1107,23 @@ function playHooks(): PlayHooks {
     preview: { preview: () => (window as any).mxoPlay.preview?.info(), sample: (x, y) => (window as any).mxoPlay.preview?.samplePortrait(x, y) ?? Promise.resolve(null) },
     combatUi: () => combat?.ui,
     phase: () => session.phase,
+    worldMenu: () => ({
+      menu: worldMenu,
+      canvas,
+      feet: () => (net.feet ? [...net.feet] as V3 : null),
+      walkTo: (x, z) => walkTo(x, z, RUN, 15000),
+      lookAt: (pos) => {
+        if (!net.feet) return;
+        const dx = pos[0] - net.feet[0], dz = pos[2] - net.feet[2];
+        const dy = pos[1] - (net.feet[1] + EYE);
+        const horiz = Math.hypot(dx, dz) || 1;
+        cam.yaw = Math.atan2(dx, dz);
+        cam.pitch = Math.max(-0.8, Math.min(0.8, Math.atan2(dy, horiz)));
+        drawFrame(performance.now(), 0);
+      },
+      tick: (n = 2) => tick(n),
+      withdraw: () => { combat?.act.withdraw(); },
+    }),
   };
 }
 
@@ -1335,6 +1371,7 @@ let panelRemove: (() => void) | null = null;
 /** [parity] The booth menu, the hardline selection windows and the exit prompt in the stock layouts (the panel without them). */
 let hardlineUi: HardlineWindows | undefined;
 let elevatorUi: ElevatorWindow | undefined;
+let worldMenu: WorldMenuController | undefined;
 /** The booth used last (its hardline is the source of 81 8e) and the elevator panel used last. */
 let boothAt: { logical: number; hardline: number; mxoId: number; name: string } | null = null;
 let elevatorAt: StaticObject | null = null;
@@ -1376,6 +1413,7 @@ async function teardownWorld(why: string) {
   memNote(`before unload (${why})`);
   session.bumpGeneration(); // loads still running for this world drop their results
   net.inWorld = false;
+  worldMenu?.close();
   moves.controller.abort(`world unload (${why})`);
   combat?.dispose(); combat = undefined;
   if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
@@ -1409,7 +1447,7 @@ async function leaveToSelect(why: string) {
   const t = performance.now();
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // no HUD at character select
+  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; worldMenu?.destroy(); worldMenu = undefined; // no HUD at character select
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
@@ -2151,7 +2189,7 @@ input.register('hardline.travel', () => { void travelFromNearestBooth(); });
 input.register('session.jackOut', () => { jackOut(); });
 input.register('session.logout', () => { void logout().catch((e) => log('logout: ' + (e as Error).message)); });
 input.register('ui.graphics', () => gfxPanel?.toggle());
-bindHudActions(input, () => gameHud);
+bindHudActions(input, () => gameHud, () => !worldMenu?.open);
 /** The key-binding window (F9), also offered inside the HUD's options window. */
 const keyPanel = new InputPanel(input);
 input.register('ui.keybindings', () => keyPanel.toggle());
