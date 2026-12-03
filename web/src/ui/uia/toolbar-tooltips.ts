@@ -24,6 +24,7 @@
  *     (name + 0x7a000267 "{c:DDE205}Range: {/c}%Im" when Range > 0) when a weapon is selected.
  */
 import { fillParams, stripUiMarkup } from './render';
+import type { MouseTextInfo } from './mouse-text';
 
 export const TOOLBAR_TIP_STR = {
   levelCap: 0x7a00025e,         // "Level %I/%I"
@@ -58,6 +59,49 @@ function fmtTemplate(str: ((id: number) => string | undefined) | undefined, id: 
   let i = 0;
   const filled = raw.replace(/%g/g, () => String(args[i++] ?? ''));
   return stripUiMarkup(fillParams(filled, ...args.slice(i)));
+}
+
+/** A client string with %g and the other parameters filled, its {c:…} markup kept (MouseText.uia draws it). */
+function fmtRich(str: ((id: number) => string | undefined) | undefined, id: number, fallback: string, ...args: (string | number)[]): string {
+  const raw = str?.(id) ?? fallback;
+  let i = 0;
+  const filled = raw.replace(/%g/g, () => String(args[i++] ?? ''));
+  return fillParams(filled, ...args.slice(i));
+}
+
+/**
+ * The stock ToolBar ability tooltip as the record MouseText.uia shows (client.dll FormatTooltip 0x621eea70 for a 0x2e
+ * ability proxy): the icon (+0x38, 0x621eebb2), the name as the title (0x621e6310), the level line as the description
+ * (+0x0c, 0x621e9304 / 0x621e9320) and the cost / re-use lines as the statistics (+0x18, joined by 0x7a00024a), with
+ * Ability/MouseOverTextAddition appended to them (0x621eddfd).
+ */
+export function abilityMouseText(input: AbilityTooltipInput & { icon?: string }): MouseTextInfo {
+  const { name, fields, str } = input;
+  const level = input.level ?? 0;
+  const cap = fields?.['Ability/AbilityLevelCap'] ?? 0;
+  const rank = fields?.['Ability/AbilityRank'] ?? 3;
+  let description = '';
+  if (level > 0) {
+    if (cap > 0) description = fmtRich(str, TOOLBAR_TIP_STR.levelCap, 'Level %I/%I', level, cap);
+    else if (rank < 2) description = fmtRich(str, TOOLBAR_TIP_STR.level, 'Level (%I)', level);
+  }
+  const stats: string[] = [];
+  const isCost = fields?.['Ability/AbilityInnerStrengthCost'] ?? 0;
+  if (isCost > 0) stats.push(fmtRich(str, TOOLBAR_TIP_STR.isCost, '{c:DDE205}IS Cost: {/c}%i', isCost));
+  const memCost = fields?.['Ability/InventoryMemCost'] ?? 0;
+  if (memCost > 0) stats.push(fmtRich(str, TOOLBAR_TIP_STR.memCost, '{c:DDE205}Memory Cost: {/c}%I', memCost));
+  const recast = fields?.['Ability/RecastTime'] ?? 0;
+  if (recast > 0) stats.push(fmtRich(str, TOOLBAR_TIP_STR.reuseTimer, '{c:DDE205}Re-use Timer: {/c}%gsecs', formatPrintfG(recast)));
+  const noteId = fields?.['Ability/MouseOverTextAddition'];
+  const note = noteId ? str?.(noteId) : undefined;
+  if (note) stats.push(note);
+  return { title: name, description, statistics: stats.join('\n'), icon: input.icon };
+}
+
+/** The stock item tooltip for a ToolBar weapon (FormatTooltip 0x621eea70): the name, and the Range line under it. */
+export function weaponMouseText(input: WeaponTooltipInput & { icon?: string }): MouseTextInfo {
+  const stats = input.range && input.range > 0 ? fmtRich(input.str, TOOLBAR_TIP_STR.range, '{c:DDE205}Range: {/c}%Im', Math.round(input.range)) : '';
+  return { title: input.name, statistics: stats, icon: input.icon };
 }
 
 /** Formats a stock ToolBar ability tooltip (client.dll 0x621e9260 + 0x621edcb0). */

@@ -53,7 +53,8 @@ import { cooldownSweep } from './toolbar-cooldown';
 import { CASTING_INTERRUPTED_STR, castingBarState } from './casting-bar';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
-import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './toolbar-tooltips';
+import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip, abilityMouseText, weaponMouseText } from './toolbar-tooltips';
+import { MOUSE_TEXT_RID, MOUSE_TEXT_CSS, MouseTextController, setMouseText } from './mouse-text';
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import * as CM from './chat-menu';
 import * as CMP from './compass-menu';
@@ -93,6 +94,8 @@ export const HUD_LAYOUTS = {
   optionsMenu: { rid: 0x020000a1, file: 'PopupMenu', root: 'Popup_Frame', required: false },
   // Stock ToolBar Close Combat / Free Fire style picker (client.dll 0x6207726a, view 0x4e, CombatPicker.uia 0x7a000034).
   combatPicker: { rid: COMBAT_PICKER_RID, file: 'CombatPicker', root: 'CombatPicker_Background', required: false },
+  // The cursor tooltip every widget, ability and item tooltip is drawn in (client.dll viewcursor.cpp, ./mouse-text.ts).
+  mouseText: { rid: MOUSE_TEXT_RID, file: 'MouseText', root: 'MT_Frame', required: false },
 } as const;
 export type HudLayoutKey = keyof typeof HUD_LAYOUTS;
 
@@ -253,7 +256,7 @@ export async function mountUiaHud(root: HTMLElement, core: HudCore, L: HudLayout
  */
 async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Promise<UiaHudView> {
   const yieldNow = () => new Promise<void>((r) => { const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler; if (s?.yield) s.yield().then(r, r); else setTimeout(r, 0); });
-  if (!cssInjected) { document.head.append(h('style', {}, UIA_CSS + FONT_CSS + HUD_UIA_CSS)); cssInjected = true; }
+  if (!cssInjected) { document.head.append(h('style', {}, UIA_CSS + FONT_CSS + HUD_UIA_CSS + MOUSE_TEXT_CSS)); cssInjected = true; }
   const prefs = hudPrefs();
   const { state, data, send, named, game } = core;
   root.innerHTML = '';
@@ -695,6 +698,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const fcBtn = toolbar.node('Button_Force_Combat');
     if (fcBtn) fcBtn.el.title = fcTip;
     icon.el.title = fcTip;
+    // MouseText.uia: FormatTooltip's record with the mode set to 1 (0x62103a91)
+    const fcInfo = n ? { ...(fc.kind === 'item' ? weaponMouseText({ name: n.name, range: n.range, str: strRaw }) : abilityMouseText({ name: n.name, fields: f, str: strRaw })), mode: 1 as const } : { title: fcTip, mode: 1 as const };
+    setMouseText(fcBtn?.el, fcInfo);
+    setMouseText(icon.el, fcInfo);
   }
   /** Free Fire's icon (0x62103be0) & tooltip (0x62103cc1 empty fists, 0x62103e36..0x62103e62 weapon). */
   function renderFreeFire() {
@@ -713,6 +720,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const ffBtn = toolbar.node('Button_Free_Fire');
     if (ffBtn) ffBtn.el.title = ffTip;
     icon.el.title = ffTip;
+    const ffInfo = ff.kind === 'item' && n ? { ...weaponMouseText({ name: n.name, range: n.range, str: strRaw }), mode: 1 as const } : undefined;
+    setMouseText(ffBtn?.el, ffInfo);
+    setMouseText(icon.el, ffInfo);
     if (ff.kind === 'item') { toolbar.icon('Image_Icon_FreeFire', n?.icon); return; }
     toolbar.icon('Image_Icon_FreeFire', undefined);
     if (!tex || !ref) return;
@@ -812,6 +822,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       cell.dataset.ability = String(entry.id);
       if (n?.icon) cell.style.backgroundImage = `url("${n.icon}")`;
       cell.title = n ? formatAbilityTooltip({ name: n.name, level: lvl, fields: f, str: strRaw }) : `ability ${entry.id}`;
+      if (n) setMouseText(cell, abilityMouseText({ name: n.name, level: lvl, fields: f, str: strRaw, icon: n.icon }));
       cell.addEventListener('click', () => {
         closeCombatPicker();
         game.selectForceCombat?.({ ability: entry.id });
@@ -824,6 +835,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       cell.dataset.goid = String(entry.goid);
       if (n?.icon) cell.style.backgroundImage = `url("${n.icon}")`;
       cell.title = n ? formatWeaponTooltip({ name: n.name, range: n.range, str: strRaw }) : `item ${entry.goid}`;
+      if (n) setMouseText(cell, weaponMouseText({ name: n.name, range: n.range, str: strRaw, icon: n.icon }));
       cell.addEventListener('click', () => {
         closeCombatPicker();
         if (mode === 'closeCombat') game.selectForceCombat?.({ slot: entry.slot });
@@ -962,6 +974,10 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       if (btn) btn.el.title = slotTip;
       const ic = toolbar.node('Image_Icon' + i + sfx);
       if (ic) ic.el.title = slotTip;
+      // MouseText.uia: the slot's shortcut record (0x621043d6, FormatTooltip 0x621eea70: icon, name, level, costs)
+      const slotInfo = n ? abilityMouseText({ name: n.name, level: a![1].level, fields: f, str: strRaw, icon: n.icon }) : undefined;
+      setMouseText(btn?.el, slotInfo);
+      setMouseText(ic?.el, slotInfo);
     }
   }
   let castRaf = 0;
@@ -2402,10 +2418,17 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (v && document.pointerLockElement) document.exitPointerLock();
   }
 
+  // ================================================================ the cursor tooltip (MouseText.uia, ./mouse-text.ts)
+  const mtFrame = L.layouts.mouseText?.roots.find((r) => r.name === 'MT_Frame');
+  const mtView = mtFrame ? new UiaView(L.layouts.mouseText!, ctx, [mtFrame], 'mouseText') : undefined;
+  if (mtView) screen.append(mtView.el);
+  const mouseText = mtView ? new MouseTextController({ view: mtView, root, screen, fonts, str: strRaw, scale: uiScale }) : undefined;
+  if (mouseText) cleanups.push(() => mouseText.destroy());
+
   await yieldNow();
   renderAll();
   screen.style.visibility = '';
-  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, optionsMenu, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs, statusFx };
+  (window as any).mxoUia = { placed, layouts: L, toggle, toggleOptions, optionsMenu, sizeChat, prefs, fonts, setFlipBooksInCanvas, inputs, statusFx, mouseText };
   if (L.errors.length) console.warn('[hud] uia:', L.errors.join('; '));
 
   return {
