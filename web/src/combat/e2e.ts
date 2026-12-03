@@ -12,6 +12,7 @@ import type { Hud } from '../ui';
 import { Tactic } from '../net/combat';
 import type { CombatChecks, CombatMount } from './mount';
 import type { Vec3 } from './types';
+import { killableAtLevel } from '../game/e2e-targets';
 
 export interface FightHost {
   combat: CombatMount;
@@ -45,7 +46,9 @@ function nearestNpc(h: FightHost, exclude: Set<number>) {
   const f = h.feet();
   return [...h.world.entities.values()]
     .filter((e) => e.kind === 'npc' && e.pos && !e.dead && !exclude.has(e.view) && !TOO_STRONG.test(e.name ?? '') && Math.abs(e.pos[1] - f[1]) < 200
-      && (h.hud.state.entities.get(e.view)?.health ?? 1) > 0)
+      && (h.hud.state.entities.get(e.view)?.health ?? 1) > 0
+      // not one far above us: the level 79 Crusader here paid a jump to level 50 (src/game/e2e-targets.ts)
+      && killableAtLevel(h.hud.state.entities.get(e.view)?.level, h.hud.state.self.level))
     .map((e) => ({ e, d: Math.hypot(e.pos![0] - f[0], e.pos![2] - f[2]) }))
     .sort((a, b) => a.d - b.d)[0];
 }
