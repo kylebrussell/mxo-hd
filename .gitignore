@@ -93,3 +93,8 @@ Config*.xml
 
 # Current generated ability review bundle; tracked snapshot updates are explicit.
 /artifacts/ability-audit/
+
+# Deployment RSA keys (hds --generate-keys). Keep them outside the repository; these patterns are a safety net.
+/keys/
+*.key.xml
+*.pub.xml

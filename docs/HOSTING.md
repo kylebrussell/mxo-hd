@@ -390,3 +390,42 @@ Measured 2026-12-02 (two sessions, 15 minutes, both proxies on the same loaded m
 \* In dev the proxy also keeps the disposable server's whole console output in memory (for `/dev/log`) and the
 observer's history (a HeadlessPlayer for the harness): dev-only growth that a `--server` or `--public` proxy doesn't
 have. Each session's own memory is flat.
+
+## Keys
+
+The native login protocol's RSA keys must be this deployment's own. The keys committed in the repository are dev and test
+fixtures: anyone can use them to forge tickets for any account, or to read native logins. The full guide is
+[SERVER-KEYS.md](SERVER-KEYS.md).
+
+1. **Generate** the keys once, outside the repository:
+
+   ```bash
+   dotnet hds.dll --generate-keys /etc/mxo-hd/keys
+   ```
+
+   This writes `auth-server.key.xml` and `root.key.xml` (secret, mode 600) and `auth-server.pub.xml` and `root.pub.xml` (public).
+   It refuses to overwrite existing keys.
+2. **Configure** hds with `MXO_RSA_KEY_DIR=/etc/mxo-hd/keys`, or with `MXO_AUTH_RSA_KEY_FILE` and `MXO_ROOT_RSA_KEY_FILE`
+   together for secret stores that mount files under their own names. Keep the directory readable only by the hds service
+   account, mount it read-only in containers, and back it up offline. At startup hds prints the key source and fingerprints,
+   never the keys.
+3. **Production refuses** to start (exit code 2, before any port opens) when:
+   - no keys are configured;
+   - either key is a committed fixture;
+   - any account still has the account key published in `SQL/reality_hd.sql`. Run `dotnet hds.dll --rekey-accounts` to fix
+     that.
+4. **Web-first posture (recommended):** set `MXO_BIND_ADDRESS=127.0.0.1` so auth (TCP 11000), margin (TCP 10000) and world
+   (UDP 10000) stay private. Expose only the web proxy, behind TLS. Production still requires deployment keys.
+5. **Stock client (optional, later):** the 7.6005 launcher trusts only the root public key baked into `launcher.exe`. To build a
+   launcher for your server, run:
+
+   ```bash
+   python3 scripts/patch-client-launcher.py launcher.exe --root-key /etc/mxo-hd/keys/root.pub.xml
+   ```
+
+   Then open the native ports. The root fingerprint the script prints must match the one hds prints at startup.
+6. **Rotate keys:**
+   - The auth server key: `--generate-keys <dir> --server-only`, then restart. Patched launchers keep working, and players log
+     in again.
+   - The root key: `--generate-keys <dir> --force`, then re-patch and redistribute the launcher.
+   - Account keys: `--rekey-accounts --all`.

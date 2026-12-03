@@ -2,14 +2,17 @@
 """Report whether MxO client executables embed the auth server's RSA public key.
 
 The client only accepts an auth server whose signing key matches one compiled
-into the executable. This script pulls the RSA moduli out of
-hds/utils/encryption/MxoRSA.cs and searches each given file for them in both
-big- and little-endian byte order. It also reports partial (32-byte prefix)
-hits so a near-match or a different key layout is visible.
+into the executable. This script pulls the dev fixture RSA moduli out of
+hds/utils/encryption/MxoRSA.cs, plus a deployment's public keys when
+MXO_RSA_KEY_DIR (or --key-dir) points at the directory `hds --generate-keys`
+wrote, and searches each given file for them in both big- and little-endian
+byte order. It also reports partial (32-byte prefix) hits so a near-match or a
+different key layout is visible.
 
-Usage: scripts/client-key-check.py <matrix.exe> [<launcher.exe> ...]
+Usage: scripts/client-key-check.py [--key-dir <dir>] <matrix.exe> [<launcher.exe> ...]
 """
 import base64
+import os
 import re
 import sys
 from pathlib import Path
@@ -30,6 +33,19 @@ def load_keys():
     return keys
 
 
+def load_deployment_keys(key_dir):
+    keys = {}
+    for name in ("auth-server.pub.xml", "root.pub.xml"):
+        path = Path(key_dir) / name
+        if not path.is_file():
+            continue
+        xml = path.read_text()
+        modulus = base64.b64decode(re.search(r"<Modulus>(.*?)</Modulus>", xml, re.S).group(1).strip())
+        exponent = int.from_bytes(base64.b64decode(re.search(r"<Exponent>(.*?)</Exponent>", xml, re.S).group(1).strip()), "big")
+        keys[f"deployment {name}"] = (modulus, exponent)
+    return keys
+
+
 def find_all(data, needle):
     hits, start = [], 0
     while (idx := data.find(needle, start)) != -1:
@@ -38,8 +54,11 @@ def find_all(data, needle):
     return hits
 
 
-def main(paths):
+def main(paths, key_dir=None):
     keys = load_keys()
+    key_dir = key_dir or os.environ.get("MXO_RSA_KEY_DIR", "").strip() or None
+    if key_dir:
+        keys.update(load_deployment_keys(key_dir))
     for name, (modulus, exponent) in keys.items():
         print(f"{name}: {len(modulus) * 8}-bit, e={exponent}, modulus starts {modulus[:8].hex()}")
     found_any = False
@@ -63,6 +82,14 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    key_dir = None
+    if "--key-dir" in argv:
+        i = argv.index("--key-dir")
+        if i + 1 >= len(argv):
+            sys.exit(__doc__)
+        key_dir = argv[i + 1]
+        del argv[i:i + 2]
+    if not argv:
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(argv, key_dir))

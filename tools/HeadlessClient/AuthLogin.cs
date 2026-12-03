@@ -58,6 +58,9 @@ public static class AuthLogin
         {
             throw new InvalidDataException("Expected a public key reply, got " + WireFormat.ToHex(keyReply));
         }
+        // PublicKeyId (+0x09): 4 for the dev fixture keys, derived from the key for a deployment's own keys. The auth
+        // request has to echo it, as launcher.exe does.
+        uint publicKeyId = BitConverter.ToUInt32(keyReply, 9);
         int modulusOffset = BitConverter.ToUInt16(keyReply, 13);
         byte exponent = keyReply[15];
         int modulusLength = BitConverter.ToUInt16(keyReply, modulusOffset);
@@ -75,7 +78,7 @@ public static class AuthLogin
         // two-byte frame prefix on the front, so it reads these at 3 and 44.
         byte[] request = new byte[42 + encryptedBlob.Length];
         request[0] = AuthRequest;
-        BitConverter.GetBytes(4u).CopyTo(request, 1);
+        BitConverter.GetBytes(publicKeyId).CopyTo(request, 1);
         encryptedBlob.CopyTo(request, 42);
         await stream.WriteAsync(FramedReader.Frame(request), cancel);
 

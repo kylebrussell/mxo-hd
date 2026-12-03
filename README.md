@@ -131,6 +131,9 @@ Connecting the real Matrix Online **7.6005** client requires two adjustments (de
    python3 scripts/patch-client-launcher.py /path/to/MxO/launcher.exe
    ```
    Back up the stock `launcher.exe` and replace it with the generated `launcher_hd.exe` (keep the filename `launcher.exe`).
+   Without `--root-key` this uses the committed **dev** root key, which is fine for a local server. A server other people use runs
+   on its own keys (`hds --generate-keys`); patch with `--root-key <keys>/root.pub.xml` for it. See [docs/SERVER-KEYS.md](docs/SERVER-KEYS.md)
+   and [docs/HOSTING.md](docs/HOSTING.md).
 2. **Point the client at the local server in `autoexec.cfg`** (not `useropts.cfg`, which the temp copy cannot resolve by relative path):
    ```ini
    UseLaunchPad = 0

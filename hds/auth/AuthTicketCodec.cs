@@ -65,20 +65,32 @@ namespace hds.auth
             return data;
         }
 
-        public static byte[] Sign(byte[] signedData) => new MxoRSA().signWithMD5(new Md5().digest(signedData));
+        /// <summary>Signs with this process's auth server key (MxoRSA.Current).</summary>
+        public static byte[] Sign(byte[] signedData) => Sign(MxoRSA.Current, signedData);
+
+        public static byte[] Sign(ServerKeySet keys, byte[] signedData) => new MxoRSA(keys).signWithMD5(new Md5().digest(signedData));
 
         public static bool TryVerify(byte[] signature, byte[] signedData, uint nowUnix, out VerifiedTicket ticket)
         {
-            return TryVerify(signature, signedData, nowUnix, GraceSeconds, out ticket);
+            return TryVerify(MxoRSA.Current, signature, signedData, nowUnix, GraceSeconds, out ticket);
         }
 
         public static bool TryVerify(byte[] signature, byte[] signedData, uint nowUnix, int graceSeconds, out VerifiedTicket ticket)
+        {
+            return TryVerify(MxoRSA.Current, signature, signedData, nowUnix, graceSeconds, out ticket);
+        }
+
+        /// <summary>
+        /// Accepts only a ticket signed by <paramref name="keys"/>' auth server key. That key's private half is what stops
+        /// forged tickets, which is why a public server must not run on the committed dev fixture (docs/SERVER-KEYS.md).
+        /// </summary>
+        public static bool TryVerify(ServerKeySet keys, byte[] signature, byte[] signedData, uint nowUnix, int graceSeconds, out VerifiedTicket ticket)
         {
             ticket = null;
             if (signature == null || signedData == null || signature.Length != SignatureSize ||
                 signedData.Length != SignedDataSize || signedData[0] != 0x01 || signedData[80] != 0x00 || signedData[81] != 0x11)
                 return false;
-            if (!MxoRSA.VerifyWithServerKey(new Md5().digest(signedData), signature)) return false;
+            if (!MxoRSA.VerifyWithServerKey(keys, new Md5().digest(signedData), signature)) return false;
 
             uint expires = BitConverter.ToUInt32(signedData, ExpiryOffset);
             if ((ulong)expires + (ulong)Math.Max(0, graceSeconds) < nowUnix) return false;

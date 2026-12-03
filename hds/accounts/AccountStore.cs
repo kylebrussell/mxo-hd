@@ -451,10 +451,30 @@ namespace hds.accounts
             public int Rekeyed;
             public int Shared;
             public int Invalid;
+            public int Published;
         }
 
         /// <summary>
-        /// Gives every account whose key is shared with another account, or isn't a valid 768-bit e=17 key, a fresh one.
+        /// How many accounts still use an account key whose private half is in the repository (the seed key in
+        /// SQL/reality_hd.sql). MXO_ENV=production refuses to start while this isn't zero.
+        /// </summary>
+        public int CountAccountsWithPublishedKey()
+        {
+            int count = 0;
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT publicModulus FROM users";
+            using MySqlDataReader reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!reader.IsDBNull(0) && AccountKeys.IsPublished((byte[])reader.GetValue(0))) count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// Gives every account whose key is shared with another account, published in the repository (the seed key), or
+        /// isn't a valid 768-bit e=17 key, a fresh one.
         /// Accounts that already have a unique valid key are left alone, so it's safe to run again. Prints nothing
         /// about the keys themselves.
         /// </summary>
@@ -481,9 +501,11 @@ namespace hds.accounts
             {
                 bool shared = row.N != null && counts[Convert.ToHexString(row.N)] > 1;
                 bool invalid = !AccountKeys.IsValid(row.N, row.D, row.E);
+                bool published = AccountKeys.IsPublished(row.N);
                 if (shared) result.Shared++;
                 if (invalid) result.Invalid++;
-                if (!all && !shared && !invalid) continue;
+                if (published) result.Published++;
+                if (!all && !shared && !invalid && !published) continue;
                 AccountKey key = AccountKeys.Generate();
                 using MySqlConnection connection = Open();
                 using MySqlCommand update = connection.CreateCommand();
