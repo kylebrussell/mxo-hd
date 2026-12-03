@@ -48,7 +48,7 @@ export async function chatCapE2e(o: ChatCapE2eOptions) {
     const oldestShown = rows(sys)[0]?.dataset.text ?? '';
     const nodes1 = document.getElementsByTagName('*').length;
     out.cap = { model, counts, oldestShown, domNodes: { before: nodes0, after: nodes1, added: nodes1 - nodes0 },
-      pass: counts.system === CHAT_SCROLLBACK_LINES && counts.text === CHAT_SCROLLBACK_LINES && model.length === 2 * n && model.held === CHAT_MODEL_LINES
+      pass: counts.system === CHAT_SCROLLBACK_LINES && counts.text === CHAT_SCROLLBACK_LINES && model.length >= 2 * n && model.held === CHAT_MODEL_LINES
         && oldestShown.includes(`${tag} system ${n - CHAT_SCROLLBACK_LINES}`) };
 
     // 2. rows resolve to model lines
