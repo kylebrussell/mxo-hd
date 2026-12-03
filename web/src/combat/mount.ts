@@ -445,7 +445,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   let freeFireSlot = 0x6b;
   const offClient = client.on((e) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
-    const r = client.rpcs[client.rpcs.length - 1];
+    const r = client.rpcs.at(-1)!;
     if (!r) return;
     controller.rpcRecord(r.bytes);
     const xp = parseExpGain(r.bytes);

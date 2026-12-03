@@ -91,7 +91,7 @@ export async function throwsE2e(h: ThrowsHost) {
   const added: { at: number; slot: number; goid: number }[] = [];
   const offClient = h.client.on((e) => {
     if (e.t !== 'rpc' || e.src !== 'self') return;
-    const a = parseItemAdd(h.client.rpcs[h.client.rpcs.length - 1]?.bytes ?? new Uint8Array());
+    const a = parseItemAdd(h.client.rpcs.at(-1)?.bytes ?? new Uint8Array());
     if (a) added.push({ at: performance.now(), slot: a.slot, goid: a.goid });
   });
 

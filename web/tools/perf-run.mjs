@@ -10,6 +10,10 @@
  * --fresh deletes the profile directory first (cold: no OPFS derived cache, no HTTP cache). Without it a second run with
  * the same --profile is the warm load. The vite dev server and the game proxy must already be running.
  *
+ * Every run ends with (docs/PERF.md frame round 25) a `heap:` line, the V8 heap after a forced GC on the page and on
+ * each worker it started (asset workers, the render worker), grouped by script, and a `history:` line, the records the
+ * page's proxy client holds of those it received, with their payload; both are saved in the JSON (`heap`, `history`).
+ *
  * --size is the viewport in CSS pixels and --dpr its device pixel ratio, so `--size 1536x1152 --dpr 2` renders
  * 3072x2304 device pixels like a high-DPI laptop. The ratio comes from Chrome's --force-device-scale-factor: an emulated
  * one (Emulation.setDeviceMetricsOverride's deviceScaleFactor) changes devicePixelRatio but not ResizeObserver's
@@ -136,20 +140,24 @@ try {
     if (cpuRate > 1) await c.send('Emulation.setCPUThrottlingRate', { rate: cpuRate }, sessionId).catch((e) => sessionId ? null : console.error('cpu throttle:', e.message));
   };
   const workers = [];
-  if (net || cpuRate > 1) {
-    c.on((m) => {
-      if (m.method !== 'Target.attachedToTarget') return;
-      const sid = m.params.sessionId;
-      workers.push(m.params.targetInfo.type);
-      void (async () => {
-        await throttleTarget(sid, m.params.targetInfo.type);
-        await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => null);
-        await c.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => null);
-      })();
-    });
-    await throttleTarget();
-    await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-  }
+  // Every worker the page starts (asset workers, the render worker) is attached, so its heap can be read at the end
+  // (docs/PERF.md frame round 25); with throttling it is held at start until throttled, as before.
+  const workerSessions = new Map(); // sessionId -> script name
+  const holdWorkers = !!(net || cpuRate > 1);
+  c.on((m) => {
+    if (m.method === 'Target.detachedFromTarget') { workerSessions.delete(m.params.sessionId); return; }
+    if (m.method !== 'Target.attachedToTarget') return;
+    const sid = m.params.sessionId, info = m.params.targetInfo;
+    workers.push(info.type);
+    if (info.type === 'worker') workerSessions.set(sid, (info.url || info.title || 'worker').split(/[/?#]/).filter(Boolean).pop() ?? 'worker');
+    void (async () => {
+      if (holdWorkers) await throttleTarget(sid, info.type);
+      await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: holdWorkers, flatten: true }, sid).catch(() => null);
+      if (holdWorkers) await c.send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => null);
+    })();
+  });
+  if (holdWorkers) await throttleTarget();
+  await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: holdWorkers, flatten: true });
   if (cdn) await fetch(cdn + '/__stats', { method: 'POST' }).catch((e) => console.error('cdn stats:', e.message));
   const traceChunks = [];
   let traceDone = null;
@@ -202,11 +210,39 @@ try {
     await done;
     writeFileSync(join(out, `${label}.trace.json`), JSON.stringify({ traceEvents: traceChunks }));
   }
+  // docs/PERF.md frame round 25: what the proxy client holds (records and their bytes per stream; master's plain arrays
+  // read the same), then the V8 heap after a forced GC on the page and on every worker.
+  const history = result ? await c.send('Runtime.evaluate', { returnByValue: true, expression: `(() => {
+    const c = window.mxoPlay?.client; if (!c) return null;
+    const one = (h, size) => { let n = 0, bytes = 0; for (const x of h) { n++; bytes += size(x); } return { total: h.length, held: n, bytes }; };
+    const attrs = (e) => Object.entries(e.attrs ?? {}).reduce((a, [k, v]) => a + k.length + String(v).length, 0) * 2;
+    return { rpcs: one(c.rpcs, (r) => r.bytes.byteLength), views: one(c.views, (v) => v.bytes.byteLength), creations: one(c.creations, attrs), problems: one(c.problems, (p) => p.length * 2) };
+  })()` }).then((r) => r?.result?.value ?? null, () => null) : null;
+  let heap = null;
+  if (result) {
+    // V8 heap (usedSize) and ArrayBuffer backing stores (backingStorageSize: typed arrays, fetched blocks, WASM memory)
+    const mb = (x) => +(x / 1048576).toFixed(2);
+    const used = async (sid) => {
+      await c.send('HeapProfiler.collectGarbage', {}, sid).catch(() => null);
+      const h = await c.send('Runtime.getHeapUsage', {}, sid).catch(() => null);
+      return h ? { mib: mb(h.usedSize), buffersMiB: h.backingStorageSize != null ? mb(h.backingStorageSize) : null } : null;
+    };
+    const main = await used();
+    const mainMiB = main?.mib ?? null, mainBuffersMiB = main?.buffersMiB ?? null;
+    const byWorker = [];
+    for (const [sid, name] of workerSessions) { const u = await used(sid); if (u) byWorker.push({ name, ...u }); }
+    const workersMiB = +byWorker.reduce((a, w) => a + w.mib, 0).toFixed(2);
+    const workerBuffersMiB = +byWorker.reduce((a, w) => a + (w.buffersMiB ?? 0), 0).toFixed(2);
+    // grouped by script (hashed bundle names: asset-worker-<hash>.js and the render worker)
+    const kinds = {};
+    for (const w of byWorker) { const k = w.name.replace(/-[\w-]{8}(?=\.js$)/, ''); (kinds[k] ??= { n: 0, mib: 0, buffersMiB: 0 }); kinds[k].n++; kinds[k].mib = +(kinds[k].mib + w.mib).toFixed(2); kinds[k].buffersMiB = +(kinds[k].buffersMiB + (w.buffersMiB ?? 0)).toFixed(2); }
+    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds };
+  }
   const cdnStats = cdn ? await fetch(cdn + '/__stats?log=1').then((r) => r.json()).catch(() => null) : null;
   const unthrottled = throttled.filter((t) => !t.network);
   if (unthrottled.length) { console.error(`${label}: ${unthrottled.length} of ${throttled.length} targets NOT throttled (${unthrottled.map((t) => t.type).join(', ')})`); exitCode = 1; }
   clearInterval(cpuTimer);
-  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, dpr, throttle, net, cpuRate, workers, throttled, machineCpu: machineCpu(), cdn: cdnStats, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
+  writeFileSync(join(out, `${label}.json`), JSON.stringify({ label, query, size, dpr, throttle, net, cpuRate, workers, throttled, machineCpu: machineCpu(), cdn: cdnStats, heap, history, console: consoleLines, result, lines: lines?.result?.value ? JSON.parse(lines.result.value) : [] }, null, 1));
   if (!result) { console.error(`${label}: no result in ${limit / 1000} s`); exitCode = 1; }
   else {
     const p = result.perf ?? {};
@@ -216,7 +252,11 @@ try {
     const gm = p.run?.memory?.gpu, rw = p.run?.world, jh = p.run?.memory?.jsHeapMiB;
     const mib = (b) => b != null ? (b / 1048576).toFixed(1) : '?';
     const gpuLine = gm || rw ? `\n  gpu:   total ${gm?.totalMiB ?? '?'} MiB (buf ${gm?.bufferMiB ?? '?'}, tex ${gm?.textureMiB ?? '?'}; world ${mib(rw?.gpuBytes)} MiB [buf ${mib(rw?.bufferBytes)}, tex ${mib(rw?.textureBytes)}], extCache ${mib(rw?.extReuse?.cacheBytes)}/${mib(rw?.extReuse?.capBytes)}, intCache ${mib(rw?.intParts?.cacheBytes)}/${mib(rw?.intParts?.capBytes)}, tier ${rw?.cacheBudget?.tier ?? '?'}; jsHeap ${jh ?? '?'} MiB)` : '';
-    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}`);
+    const kinds = heap ? Object.entries(heap.kinds).map(([k, v]) => `${v.n}x ${k} ${v.mib} + ${v.buffersMiB}`).join(', ') : '';
+    const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC; buffers main ${heap.mainBuffersMiB ?? '?'} + workers ${heap.workerBuffersMiB} MiB` : '';
+    const hs = (x) => x ? `${x.held}/${x.total} ${(x.bytes / 1048576).toFixed(2)} MiB` : '?';
+    const histLine = history ? `\n  history: rpcs ${hs(history.rpcs)}, views ${hs(history.views)}, creations ${hs(history.creations)}, problems ${hs(history.problems)} (held/received, payload)` : '';
+    console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${histLine}`);
   }
   await c.send('Browser.close').catch(() => null);
   c.close();

@@ -90,7 +90,7 @@ export class SocialModel {
     for (const r of client.rpcs) if (r.src === 'self') this.onRpc(r.bytes, r.at);
     this.off = client.on((e: ProxyEvent) => {
       if (e.t !== 'rpc' || e.src !== 'self') return;
-      const r = client.rpcs[client.rpcs.length - 1];
+      const r = client.rpcs.at(-1)!;
       if (this.onRpc(r.bytes, r.at)) this.changed();
     });
   }

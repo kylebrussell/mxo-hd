@@ -33,23 +33,127 @@ export type ProxyEvent =
 export type Source = 'self' | 'observer';
 
 export interface Rpc { src: Source; n: number; bytes: Uint8Array; at: number }
+export interface ViewList { src: Source; bytes: Uint8Array; at: number }
+export type Creation = Extract<ProxyEvent, { t: 'creation' }>;
 
 /**
- * The browser end of the proxy: a WebSocket with JSON messages. Keeps everything received so waits can look back
- * (the server sends world setup RPCs before the page has asked for them).
+ * What arrived, newest last, keeping at most `capacity` records (docs/PERF.md frame round 25). `length` counts every
+ * record ever pushed and indexes are positions in that whole sequence, so `mark = h.length; … h.slice(mark)` and
+ * `h.at(-1)` mean what they did on the unbounded array; records older than the last `capacity` read as gone
+ * (`at` → undefined, `slice` and iteration start at the oldest one kept).
+ */
+export class History<T> implements Iterable<T> {
+  private buf: T[] = [];
+  private total = 0;
+  readonly capacity: number;
+
+  constructor(capacity = Infinity) {
+    this.capacity = Number.isFinite(capacity) && capacity >= 1 ? Math.floor(capacity) : Infinity;
+  }
+
+  /** Every record pushed so far (the next record's index). */
+  get length() { return this.total; }
+  /** Records still held. */
+  get retained() { return Math.min(this.total, this.capacity); }
+  /** Index of the oldest record still held. */
+  get first() { return this.total - this.retained; }
+  /** Records let go so far. */
+  get dropped() { return this.first; }
+
+  push(...items: T[]): number {
+    for (const x of items) {
+      if (this.total < this.capacity) this.buf.push(x);
+      else this.buf[this.total % this.capacity] = x;
+      this.total++;
+    }
+    return this.total;
+  }
+
+  /** The record at `i` (negative: from the newest), undefined when it was let go or doesn't exist yet. */
+  at(i: number): T | undefined {
+    const v = Math.trunc(i < 0 ? this.total + i : i);
+    return v >= this.first && v < this.total ? this.buf[v % this.capacity] : undefined;
+  }
+
+  /** As Array.prototype.slice over the whole sequence, without the records already let go. */
+  slice(start = 0, end = this.total): T[] {
+    const n = this.total;
+    const s = Math.max(this.first, start < 0 ? Math.max(0, n + start) : Math.min(n, start));
+    const e = end < 0 ? Math.max(0, n + end) : Math.min(n, end);
+    const out: T[] = [];
+    for (let v = s; v < e; v++) out.push(this.buf[v % this.capacity]);
+    return out;
+  }
+
+  *[Symbol.iterator](): IterableIterator<T> {
+    // a push while iterating (a listener reacting to a replayed record) is seen, as on an array
+    for (let v = this.first; v < this.total; v++) yield this.buf[v % this.capacity];
+  }
+
+  find<S extends T>(pred: (x: T) => x is S): S | undefined;
+  find(pred: (x: T) => unknown): T | undefined;
+  find(pred: (x: T) => unknown): T | undefined {
+    for (const x of this) if (pred(x)) return x;
+    return undefined;
+  }
+  some(pred: (x: T) => unknown): boolean { return this.find(pred) !== undefined; }
+  filter<S extends T>(pred: (x: T) => x is S): S[];
+  filter(pred: (x: T) => unknown): T[];
+  filter(pred: (x: T) => unknown): T[] {
+    const out: T[] = [];
+    for (const x of this) if (pred(x)) out.push(x);
+    return out;
+  }
+  map<U>(f: (x: T) => U): U[] {
+    const out: U[] = [];
+    for (const x of this) out.push(f(x));
+    return out;
+  }
+  /** JSON.stringify sees the records held, as it saw the array. */
+  toJSON(): T[] { return this.slice(); }
+}
+
+/**
+ * How many of each the page keeps (docs/PERF.md frame round 25). Every reader takes the newest record from a listener
+ * (`at(-1)`), looks back over a short wait (`mark = length; slice(mark)`, `at >= since`), or replays the history once
+ * when it is built: missions at connect, the HUD state at select, items with the `.uia` view (after the first world
+ * load), social at the first world load (later loads carry its model on: play.ts startSocial). A world entry is a few
+ * hundred RPCs and creations, far inside these caps; views (the stream that grows fastest, ~5 lists/s at Mara) are only
+ * ever read as the newest, and by missions' replay at connect.
+ */
+export const HISTORY_CAPS = { rpcs: 5000, views: 500, creations: 2000, problems: 500 } as const;
+
+export type HistoryCaps = Partial<Record<keyof typeof HISTORY_CAPS, number>>;
+let historyCaps: HistoryCaps = HISTORY_CAPS;
+/**
+ * docs/PERF.md frame round 25, for clients connected after the call: false keeps everything, as before (`&clientcap=0`,
+ * the A/B); caps override some of {@link HISTORY_CAPS} (`&clientcaps=views:100,rpcs:150`, ?e2e=history).
+ */
+export function setClientHistoryCaps(on: boolean | HistoryCaps): void {
+  historyCaps = on === true ? HISTORY_CAPS : on === false ? {} : { ...HISTORY_CAPS, ...on };
+}
+
+/**
+ * The browser end of the proxy: a WebSocket with JSON messages. Keeps what was received (bounded: {@link HISTORY_CAPS})
+ * so waits can look back (the server sends world setup RPCs before the page has asked for them).
  */
 export class ProxyClient {
-  readonly rpcs: Rpc[] = [];
-  readonly views: { src: Source; bytes: Uint8Array; at: number }[] = [];
-  readonly creations: Extract<ProxyEvent, { t: 'creation' }>[] = [];
-  readonly problems: string[] = [];
+  readonly rpcs: History<Rpc>;
+  readonly views: History<ViewList>;
+  readonly creations: History<Creation>;
+  readonly problems: History<string>;
   hello?: Extract<ProxyEvent, { t: 'hello' }>;
   sent = { rpcs: 0, views: 0 };
   /** Frames that weren't a proxy message (e.g. Node 20 delivering a WebSocket pong as a null message). */
   dropped = 0;
   private listeners = new Set<(e: ProxyEvent) => void>();
 
-  private constructor(private ws: WebSocket) {
+  /** `caps`: tests; otherwise {@link setClientHistoryCaps}'s (by default {@link HISTORY_CAPS}). */
+  constructor(private ws: WebSocket, caps: HistoryCaps = historyCaps) {
+    this.rpcs = new History(caps.rpcs);
+    this.views = new History(caps.views);
+    this.creations = new History(caps.creations);
+    this.problems = new History(caps.problems);
     ws.addEventListener('message', (m) => {
       const e = parseProxyMessage(m.data);
       if (!e) { this.dropped++; return; }

@@ -120,8 +120,8 @@ export class HudState {
   private onEvent(e: ProxyEvent) {
     if (e.t === 'margin') this.onMargin(e as any);
     else if (e.t === 'creation') this.onCreation(e);
-    else if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs[this.client.rpcs.length - 1]; this.onRpc(r.bytes, r.at); }
-    else if (e.t === 'view' && e.src === 'self') this.onView(this.client.views[this.client.views.length - 1].bytes);
+    else if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs.at(-1)!; this.onRpc(r.bytes, r.at); }
+    else if (e.t === 'view' && e.src === 'self') this.onView(this.client.views.at(-1)!.bytes);
     else return;
     this.changed();
   }

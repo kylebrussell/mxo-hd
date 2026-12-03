@@ -14,7 +14,7 @@
 import { AssetStore } from './assets';
 import { setCompactRezMapEnabled } from './formats/rezmap';
 import { WORLDS, type SectorInfo } from './formats/metr';
-import { ProxyClient, selectRetryable } from './net/client';
+import { ProxyClient, selectRetryable, setClientHistoryCaps } from './net/client';
 import { proxyHttpBase, resolveProxyUrl } from './net/proxy-url';
 import { RPC, parseChat, parseLoadWorld, parsePosition, selfMoveViewList, yawToByte, byteToYaw, unhex } from './net/protocol';
 import { hintFrom } from './net/views';
@@ -119,6 +119,9 @@ const mode = webMode(new URLSearchParams(location.search));
 const params = effectiveParams(new URLSearchParams(location.search), mode);
 if (params.get('stacache') === '0') setStaOptEnabled(false);
 if (params.get('compactrez') === '0') setCompactRezMapEnabled(false);
+// docs/PERF.md frame round 25: the proxy client's history caps; &clientcap=0 unbounded (A/B), &clientcaps=views:100,… (?e2e=history)
+if (params.get('clientcap') === '0') setClientHistoryCaps(false);
+else if (params.get('clientcaps')) setClientHistoryCaps(Object.fromEntries((params.get('clientcaps') ?? '').split(',').map((kv) => kv.split(':')).filter(([k, v]) => k && Number(v) > 0).map(([k, v]) => [k, Number(v)])));
 /**
  * The host's mxo-config.json ({} without one): asset locations, account API, contact (src/frontdoor/config.ts). Read only
  * with the front door: the dev page probes its install at once, as before.
@@ -501,7 +504,7 @@ async function login() {
     }
     if (e.t === 'creation' && !stale) (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
     if (e.t === 'view' && !stale) {
-      const v = c.views[c.views.length - 1];
+      const v = c.views.at(-1)!;
       const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
       if (e.src === 'self') {
         objects?.noteCreations(r.events);
@@ -520,7 +523,7 @@ async function login() {
       }
     }
     if (e.t === 'rpc' && e.src === 'self') {
-      const r = c.rpcs[c.rpcs.length - 1];
+      const r = c.rpcs.at(-1)!;
       const chat = r && parseChat(r.bytes);
       if (chat) {
         net.serverSays = { text: chat.text, at: performance.now() };
@@ -1105,10 +1108,16 @@ async function nearestHardlineSpot(): Promise<[number, number, number] | null> {
   const h = f && d ? nearestHardline(await hardlinesOf(d.logical), f[0], f[2]) : null;
   return h ? [h.spot[0], h.spot[1], h.spot[2]] : null;
 }
+let socialHud: Hud | undefined;
 function startSocial() {
-  social?.destroy(); social = undefined;
+  // The same character's social model carries on across world loads: it would replay the client's history, which keeps
+  // only recent records (src/net/client.ts HISTORY_CAPS, docs/PERF.md frame round 25). A new HUD (select) starts afresh.
+  const keep = social && socialHud === gameHud && client && gameHud ? social.model : undefined;
+  social?.destroy(!!keep); social = undefined; socialHud = undefined;
   if (!client || !gameHud) return;
+  socialHud = gameHud;
   social = mountSocial({
+    model: keep,
     openMail: () => parity?.openMail(), // [parity]
     playerInfo: (c, a) => parity?.playerInfo(c, a), // [parity]
     support: (bug) => parity?.openSupport(bug), // [parity]
@@ -2204,7 +2213,7 @@ async function e2e() {
       // A fresh socket carries the observer's stream again (the old one is closed): reconnect at once, select later.
       const watcher = await ProxyClient.connect(proxyUrl());
       watcher.on((e) => {
-        if (e.t === 'view' && e.src === 'observer') { const v = watcher.views[watcher.views.length - 1]; watch.ingest(v.bytes, v.at); }
+        if (e.t === 'view' && e.src === 'observer') { const v = watcher.views.at(-1)!; watch.ingest(v.bytes, v.at); }
         if (e.t === 'creation' && e.src === 'observer') watch.hints.push(hintFrom(e));
       });
       log('relog: waiting 35 s for the server to release the character…');
@@ -2604,7 +2613,7 @@ function hudText() {
   const count = (k: string) => ents.filter((e) => e.kind === k).length;
   const near = f ? ents.filter((e) => e.pos && e.kind !== 'object').sort((a, b) => dist(a.pos!, f) - dist(b.pos!, f)).slice(0, 5) : [];
   return [
-    client ? `proxy ${client.open ? 'open' : 'closed'}  session ${client.hello?.session ?? '?'}  rpcs in ${client.rpcs.length}  views in ${client.views.length}` : 'not connected',
+    client ? `proxy ${client.open ? 'open' : 'closed'}  session ${client.hello?.session ?? '?'}  rpcs in ${client.rpcs.length} (${client.rpcs.retained} kept)  views in ${client.views.length} (${client.views.retained} kept)` : 'not connected',
     net.handle ? `character ${net.handle} (${net.charId})` : '',
     `session        ${session.phase}${session.jackoutLeft() != null ? ` (jack-out in ${session.jackoutLeft()!.toFixed(0)} s)` : ''}${net.release?.tries ? `; last select waited ${(net.release.ms / 1000).toFixed(1)} s for the release` : ''}`,
     net.metr ? `world (RPC 06) ${net.metr.split('/').pop()}` : '',
