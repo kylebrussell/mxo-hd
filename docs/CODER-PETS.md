@@ -22,6 +22,7 @@ Code: `hds/world/Structures/CoderPets.cs`. Tests: `tests/hds.Tests/CoderPetTests
 
 Detonate Proxy's GOB modifier attaches its callbacks to placeholder 710 with a zero-valued payload. `DetonateProxyProc` reads the pet's HP, subtracts the existing Viral Damage and the child's stored one from the temporary adjustment, then reapplies 1109 on the pet. The stored selector centers the radius on that pet. Stock casts 34, and the server refuses an ordinary request for 1109. The disposable mode `ability-parity-coder-detonate-proxy` checks the ordinary cast and bounded NPC area with neutral, viral-resistant, outside and lethal recipients. The starter pet mode also checks an eligible hostile player in the pet-centered radius and excludes allied and out-of-range players. Player damage uses the pet level for viral resistance, as for NPCs. Exact retail resistance scaling and hit-contest behavior for the reapplication remain open.
 
+- Every successful summon (all 12 `LogicDaemon`/`PatchDaemon`/`RemoteProxy` `_Subject` callbacks) sends its owner `81 67` `0xc600011e` `ID_CLIENT_ABILITY_CREATE_SIMULACRA_CASTER` "You create a simulacra.", naming the summon ability (type 08) with `[0]`. No retail capture holds a summon cast, so the layout is the shared `SendAbilityOutputToCasterMsg` one.
 - One simulacrum per owner. A new summon replaces the old one. Unloading the ability that summoned the current pet removes that pet and its Simulacra window. Reloading the ability permits a new cast.
 - The simulacrum leaves on:
   - a Deactivate order

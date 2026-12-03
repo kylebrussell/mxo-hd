@@ -101,7 +101,14 @@ public static partial class Scenarios
         await casualty.WaitForRpcAsync("2e 67 00 00 00 00 00 00 00 00 00 00 00 92 00 00 60");
         var deadView = await member.WaitForViewNamedAsync(casualty.Handle);
         Cast(member, 382, deadView.ViewId);
-        await member.WaitForTextAsync($"{casualty.Handle} is dead and cannot be recalled.");
+        // RecallTeamMember_DirectObject: 81 67 ID_CLIENT_TELEPORTING_DEAD "%3s is dead and cannot be teleported." (ability 382)
+        var dead = await member.WaitForRpcAsync(AbilityLine(0xc6001aa5));
+        Check.Equal(382u, BitConverter.ToUInt32(dead.Bytes, 11), "The dead-recipient line names Recall Team Member");
+        Check.That(System.Text.Encoding.ASCII.GetString(dead.Bytes).Contains(casualty.Handle + "\0", StringComparison.Ordinal),
+            "The dead recipient is %3s");
+        Check.That(!member.World.RpcSnapshot().Any(r => r.Bytes.Length > 2 && r.Bytes[0] == 0x2e &&
+            System.Text.Encoding.ASCII.GetString(r.Bytes).Contains("cannot be recalled", StringComparison.Ordinal)),
+            "No synthetic BROADCAST recall refusal");
         Cast(caster, 486);
         await caster.WaitForRpcAsync(AbilityLine(0x7a000164)); // "You begin to teleport your team to your location."
         await member.WaitUntilAsync(() => context.Server.DebugLog().Split("Recalled Recalled to Recaller").Length >= 3,
@@ -110,6 +117,73 @@ public static partial class Scenarios
         Check.That(!context.Server.DebugLog().Contains("Recalled RecallCasualty"), "Dead teammates stay where they died");
         Check.Equal(0, caster.World.Problems.Count, "Recall protocol (caster)");
         Check.Equal(0, member.World.Problems.Count, "Recall protocol (member)");
+    }
+
+    /// <summary>
+    /// The native ability-recall-summon-lines flow: a teammate fighting a PvP enemy (close combat 40) refuses Recall Team
+    /// Member with 81 67 0xc6001aa2; Recall Mission Team then refuses the fighter with 0xc6001aa2 and a dead teammate with
+    /// 0xc6001aa5 (all name 382); a Remote Proxy 1.0 summon sends 0xc600011e. No synthetic BROADCAST.
+    /// </summary>
+    private static async Task RecallSummonLines(ScenarioContext context)
+    {
+        int memory = RecallSummonLinesFixture.Abilities.Sum(hds.AbilityMemory.Cost);
+        Check.That(memory <= hds.AbilityMemory.ForLevel(50), $"The recall/summon profile fits L50 memory ({memory}/{hds.AbilityMemory.ForLevel(50)})");
+        var caster = await context.AddPlayerAsync(RecallSummonLinesFixture.Seed("RecallCsr", 1, PvpOpponentsFixture.X) with
+        {
+            InnerStrength = 2000, MaxInnerStrength = 2000,
+            OwnedLoadedAbilities = RecallSummonLinesFixture.Abilities.Select(a => (a, (ushort)50)).ToArray()
+        });
+        var mate = await context.AddPlayerAsync(RecallSummonLinesFixture.Seed("RecallMate", 1, PvpOpponentsFixture.FriendX));
+        var casualty = await context.AddPlayerAsync(RecallSummonLinesFixture.Seed("RecallCasualty", 1, PvpOpponentsFixture.X + 300));
+        var foe = await context.AddPlayerAsync(RecallSummonLinesFixture.Seed("RecallFoe", 2, PvpOpponentsFixture.FriendX - 150));
+        foreach (var p in new[] { caster, mate, casualty, foe }) await PvpOpponentsFixture.EnterAsync(p);
+        Cast(caster, hds.CombatStyles.HackerStyle);
+        await caster.WaitForViewUpdateAsync(2, "02 80 80 80 80 80 10 ee 03 00 00");
+
+        // RecallMate leads: it invites the caster (accepted in the stock client natively) and RecallCasualty.
+        mate.SendRpc(GroupInvite(Team, caster.Handle, ""));
+        await caster.WaitForRpcAsync("80 8f 0c 00");
+        caster.SendRpc(InviteAnswer(Team, 0, mate.Handle));
+        await mate.WaitForRpcAsync($"70 03 {Le(caster.CharId)} 09 00");
+        mate.SendRpc(GroupInvite(Team, casualty.Handle, ""));
+        await casualty.WaitForRpcAsync("80 8f 0c 00");
+        casualty.SendRpc(InviteAnswer(Team, 0, mate.Handle));
+        await caster.WaitForRpcAsync($"70 03 {Le(casualty.CharId)} 09 00");
+
+        casualty.SendChat("?die");
+        await casualty.WaitForRpcAsync("2e 67 00 00 00 00 00 00 00 00 00 00 00 92 00 00 60");
+        var foeView = await mate.WaitForViewNamedAsync(foe.Handle);
+        mate.SendRpc($"40 {Le(foeView.ViewId)} {foeView.SpawnId:x2} 00 01 6b");
+        await mate.WaitUntilAsync(() => context.Server.DebugLog().Contains("pulls RecallFoe into close combat"),
+            "RecallMate opens close combat on RecallFoe", TimeSpan.FromSeconds(10));
+
+        var mateView = await caster.WaitForViewNamedAsync(mate.Handle);
+        caster.SkipReceived();
+        Cast(caster, RecallSummonLinesFixture.RecallTeamMember, mateView.ViewId);
+        var busy = await caster.WaitForRpcAsync(AbilityLine(0xc6001aa2), TimeSpan.FromSeconds(10));
+        Check.Equal(382u, BitConverter.ToUInt32(busy.Bytes, 11), "The in-combat line names Recall Team Member");
+        Check.That(System.Text.Encoding.ASCII.GetString(busy.Bytes).Contains("RecallMate\0", StringComparison.Ordinal), "The fighting teammate is %3s");
+
+        caster.SkipReceived();
+        Cast(caster, RecallSummonLinesFixture.RecallMissionTeam);
+        var dead = await caster.WaitForRpcAsync(AbilityLine(0xc6001aa5), TimeSpan.FromSeconds(15));
+        Check.Equal(382u, BitConverter.ToUInt32(dead.Bytes, 11), "Recall Mission Team's dead line names 382");
+        Check.That(System.Text.Encoding.ASCII.GetString(dead.Bytes).Contains("RecallCasualty\0", StringComparison.Ordinal), "The dead teammate is %3s");
+        Check.That(caster.World.RpcSnapshot().Count(r => r.Bytes.Length > 10 && r.Bytes[0] == 0x81 && r.Bytes[1] == 0x67 &&
+            BitConverter.ToUInt32(r.Bytes, 6) == 0xc6001aa2) >= 2, "Recall Mission Team also refuses the fighting teammate (0xc6001aa2)");
+        Check.That(!caster.World.RpcSnapshot().Any(r => r.Bytes.Length > 2 && r.Bytes[0] == 0x2e && r.Bytes[1] == 0xc7 &&
+            System.Text.Encoding.ASCII.GetString(r.Bytes).Contains("recalled", StringComparison.Ordinal)), "No synthetic BROADCAST recall refusal");
+
+        caster.SendRpc(AdvancedSimulacraNoticeFixture.CoderStyle);
+        await caster.WaitForViewUpdateAsync(2, "02 80 80 80 80 80 10 f0 03 00 00");
+        caster.SkipReceived();
+        caster.SendRpc(AdvancedSimulacraNoticeFixture.Proxy1);
+        await caster.WaitForRpcAsync("81 76", TimeSpan.FromSeconds(14));
+        await caster.WaitUntilAsync(() => caster.World.RpcSnapshot().Any(r => AdvancedSimulacraNoticeFixture.IsNoticeFor(r, 27)),
+            "Remote Proxy 1.0 sends 81 67 0xc600011e", HeadlessPlayer.DefaultTimeout);
+        Check.That(!caster.World.RpcSnapshot().Any(AdvancedSimulacraNoticeFixture.IsLegacyNotice), "No synthetic BROADCAST summon notice");
+        Check.Equal(0, caster.World.Problems.Count + mate.World.Problems.Count, "Recall and summon line protocol");
+        Console.WriteLine("RECALL/SUMMON LINES PASS: 0xc6001aa2 in combat, 0xc6001aa5 dead, 0xc600011e summon; no BROADCAST.");
     }
 
     /// <summary>

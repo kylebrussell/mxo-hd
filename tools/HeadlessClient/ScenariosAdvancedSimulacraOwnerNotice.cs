@@ -73,11 +73,12 @@ public static partial class Scenarios
         observer.SkipReceived();
         observer.SendRpc("81 48");
         await observer.WaitForRpcAsync("81 49");
-        Check.Equal(3, owner.World.RpcSnapshot().Count(IsNotice), "Exactly the three successful advanced casts notify the owner");
+        Check.Equal(6, owner.World.RpcSnapshot().Count(IsNotice), "Each of the six successful summons sends 0xc600011e once");
+        Check.That(!owner.World.RpcSnapshot().Any(IsLegacyNotice), "No synthetic BROADCAST summon notice");
         Check.That(!observer.World.RpcSnapshot().Any(frame => IsNotice(frame) || frame.Opcode == 0x176),
             "An observer sees pet views but receives neither a private notice nor a Simulacra window");
         Check.Equal(0, owner.World.Problems.Count + observer.World.Problems.Count, "Summon and notice packets decode cleanly");
-        Console.WriteLine("ADVANCED SUMMON OWNER NOTICE SERVER PASS: three lower roles, three private notices, failed replacement and the Healer lifetime.");
+        Console.WriteLine("ADVANCED SUMMON OWNER NOTICE SERVER PASS: six 0xc600011e summon lines, failed replacement and the Healer lifetime.");
 
         async Task<byte> SummonAsync(ushort ability, string? exactRequest, ushort expectedLevel, string? expectedName, byte previous)
         {
@@ -104,14 +105,9 @@ public static partial class Scenarios
                 Check.Equal((ushort)1725, BitConverter.ToUInt16(pet.Attributes["MaxHealth"]), "Modeled level-44 Healer maximum health");
             Check.That(expectedName == null ? CoderPets.ProxySheets.Any(sheet => pet.Name == $"{sheet} Simulacrum")
                 : pet.Name == expectedName, "The shipped summon sheet is reflected in the view");
-            if (ability is Proxy or Nuker or Healer)
-            {
-                string text = $"You summoned a level {expectedLevel} {pet.Name}.";
-                await owner.WaitForTextAsync(text);
-                Check.Equal(1, owner.World.RpcSnapshot().Skip(initial).Count(IsNotice), "Exactly one owner notice per advanced summon");
-            }
-            else
-                Check.That(!owner.World.RpcSnapshot().Skip(initial).Any(IsNotice), "The three lower-role controls keep their existing output");
+            await owner.WaitUntilAsync(() => owner.World.RpcSnapshot().Skip(initial).Any(frame => IsNoticeFor(frame, ability)),
+                $"81 67 0xc600011e 'You create a simulacra.' names {ability}", HeadlessPlayer.DefaultTimeout);
+            Check.Equal(1, owner.World.RpcSnapshot().Skip(initial).Count(IsNotice), "Exactly one owner summon line per summon");
             return key;
         }
     }

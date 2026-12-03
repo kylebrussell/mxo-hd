@@ -16,8 +16,16 @@ public static class AdvancedSimulacraNoticeFixture
     public static readonly ushort[] Abilities = new ushort[] { 2, 17, 1008, 27, 22, 602, Proxy, Nuker, Healer }
         .SelectMany(id => AbilityPrerequisites.Current.Closure(id).Keys.Append(id)).Distinct().Order().ToArray();
 
-    public static bool IsNotice(RpcRecord rpc) => rpc.Bytes.Length > 2 &&
-        rpc.Bytes[0] == 0x2e && rpc.Bytes[1] == 0xc7 &&
+    /// <summary>simulacra.py *_Subject: 81 67 ID_CLIENT_ABILITY_CREATE_SIMULACRA_CASTER (0xc600011e "You create a simulacra.").</summary>
+    public static bool IsNotice(RpcRecord rpc) => rpc.Bytes.Length > 10 &&
+        rpc.Bytes[0] == 0x81 && rpc.Bytes[1] == 0x67 && BitConverter.ToUInt32(rpc.Bytes, 6) == CoderPets.CreateSimulacraCaster;
+
+    /// <summary>The summon line names the summon ability (type 08) and carries [0].</summary>
+    public static bool IsNoticeFor(RpcRecord rpc, ushort ability) => IsNotice(rpc) && rpc.Bytes[10] == 1 &&
+        BitConverter.ToUInt32(rpc.Bytes, 11) == ability && rpc.Bytes[22] == AbilityMessages.TypeAbility;
+
+    /// <summary>Any synthetic system-chat summon notice (the pre-81 67 owner BROADCAST).</summary>
+    public static bool IsLegacyNotice(RpcRecord rpc) => rpc.Bytes.Length > 2 && rpc.Bytes[0] == 0x2e && rpc.Bytes[1] == 0xc7 &&
         System.Text.Encoding.ASCII.GetString(rpc.Bytes).Contains("You summoned a level ", StringComparison.Ordinal);
 
     public static async Task<ViewCreation> PetViewAsync(HeadlessPlayer observer, uint owner, byte id)
