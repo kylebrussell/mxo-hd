@@ -44,6 +44,10 @@ export interface HudGame {
   forceCombatAct?(): void;
   /** ToolBar.uia Button_Free_Fire (client.dll 0x62103570): initiate free fire against the current target. */
   freeFireAct?(): void;
+  /** CombatPicker.uia close-combat selection (client.dll 0x6219f460 -> 3e): fighting style ability or bag weapon slot. */
+  selectForceCombat?(sel: { ability?: number; slot?: number }): void;
+  /** CombatPicker.uia free-fire selection (client.dll 0x6219f340 -> 3f): bag weapon slot (or 0x6b for fists). */
+  selectFreeFire?(slot: number): void;
   /** The graphics settings (render scale, HUD scale …), hosted in the HUD's options window when given. */
   settings?: SettingsStore;
   /** The post chain, for the graphics panel's frame-time readout. */

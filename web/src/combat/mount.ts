@@ -30,8 +30,8 @@ import type { AvatarsApi } from '../game/avatars';
 import type { EntityStore } from '../game/entities';
 import type { ProxyClient } from '../net/client';
 import {
-  GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatStance,
-  encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
+  GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatSelection,
+  encodeCombatStance, encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
 import { combatPanelMounted, forwardCombatLogToSystem, type CombatPanelId } from '../ui/uia/combat-panels';
@@ -222,6 +222,10 @@ export interface CombatMount {
   readonly freeFireSlot: number;
   /** Force Combat selection (combat component +0x100: starts at 17 = Self Defense; high bit = bag slot). */
   readonly forceCombat: number;
+  /** Selects a Close Combat style ability or bag weapon slot (client.dll 0x6219f460 -> 3e). */
+  selectForceCombat(sel: { ability?: number; slot?: number }): void;
+  /** Selects a Free Fire bag weapon slot (or 0x6b for fists; client.dll 0x6219f340 -> 3f). */
+  selectFreeFire(slot: number): void;
   checks(): CombatChecks;
   dispose(): void;
 }
@@ -553,6 +557,19 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     get inOpener() { return openers.some((r) => r.endedAt === undefined && r.fighters.includes(o.selfId)); },
     get freeFireSlot() { return freeFireSlot; },
     get forceCombat() { return forceCombat; },
+    selectForceCombat(sel) {
+      if (sel.slot !== undefined) {
+        forceCombat = nextForceCombat(forceCombat, (0x80000000 | (sel.slot & 0xff)) >>> 0);
+        send(encodeCombatSelection({ slot: sel.slot }));
+      } else if (sel.ability !== undefined) {
+        forceCombat = nextForceCombat(forceCombat, sel.ability);
+        send(encodeCombatSelection({ ability: sel.ability }));
+      }
+    },
+    selectFreeFire(slot) {
+      freeFireSlot = slot & 0xff;
+      send(encodeFreeAttackSelection(freeFireSlot === 0x6b ? { slot: 0x6b, ability: 0 } : { slot: freeFireSlot }));
+    },
     placement: (id, now, own) => placements.current(id, now, own),
     frame(now, dt, eye, forward) {
       fx.update(dt);

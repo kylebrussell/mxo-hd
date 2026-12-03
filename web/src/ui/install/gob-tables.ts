@@ -11,8 +11,8 @@ import { decodeValue, encodeValue } from '../../cache/value-pack';
 
 export interface GobTables { info: InfoFields[]; model: Int32Array[] }
 
-/** v2: bump when parseInfoFields or parseModelFields change what they extract (+Tool/Range). */
-export const GOB_TABLES_KEY = 'gob-tables-v2';
+/** v3: bump when parseInfoFields or parseModelFields change what they extract (+InvItem/GOCategoryID). */
+export const GOB_TABLES_KEY = 'gob-tables-v3';
 
 export const packGobTables = (t: GobTables): Uint8Array => encodeValue(t);
 export const unpackGobTables = (b: Uint8Array): GobTables => decodeValue<GobTables>(b);
