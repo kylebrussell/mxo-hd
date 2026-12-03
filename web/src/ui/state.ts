@@ -53,7 +53,8 @@ export class HudState {
   /** [s8social] Your ignore list (80 e1 / 80 e3, kept by the social model): lower-case handle → handle. */
   ignored = new Map<string, string>();
   chat: ChatEntry[] = [];
-  casting: { id: number; seconds: number; at: number } | null = null;
+  casting: { id: number; seconds: number; at: number; interruptedAt?: number; reason?: number } | null = null;
+  castInterrupts: { at: number; id: number; reason: number }[] = [];
   cooldowns = new Map<number, { until: number; seconds: number }>();
   refusals: { at: number; ability: number; error: number; isDeficit: number }[] = [];
   abilityMessages: { at: number; msg: AbilityMessage }[] = [];
@@ -250,6 +251,14 @@ export class HudState {
       }
       case 0x80b3: { for (const id of G.parseAbilityUnload(b) ?? []) for (const [slot, a] of this.loaded) if (a.id === id) this.loaded.delete(slot); break; }
       case 0x80ac: { const c = G.parseCastBar(b); if (c) this.casting = { ...c, at }; break; }
+      case 0x80ad: {
+        const x = G.parseCastInterrupt(b);
+        if (x) {
+          this.castInterrupts.push({ at, id: x.id, reason: x.reason });
+          this.casting = this.casting ? { ...this.casting, interruptedAt: at, reason: x.reason } : { id: x.id, seconds: 0, at, interruptedAt: at, reason: x.reason };
+        }
+        break;
+      }
       case 0x80bd: { const c = G.parseCooldown(b); if (c) { if (c.start) this.cooldowns.set(c.id, { until: at + c.seconds * 1000, seconds: c.seconds }); else this.cooldowns.delete(c.id); } break; }
       case 0x80ba: { const r = G.parseRefusal(b); if (r) this.refusals.push({ at, ability: r.ability, error: r.error, isDeficit: r.isDeficit }); break; }
       case 0x8167: { const m = parseAbilityMessage(b); if (m) this.abilityMessages.push({ at, msg: m }); else ok = false; break; }
