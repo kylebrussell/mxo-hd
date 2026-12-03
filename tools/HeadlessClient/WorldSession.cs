@@ -128,13 +128,30 @@ public sealed class WorldSession : IDisposable
                     { SingleReader = true, SingleWriter = false });
         }
         keepAliveInterval = keepAlive ?? TimeSpan.FromSeconds(5);
-        server = new IPEndPoint(IPAddress.Parse(host), port);
-        udp = new UdpClient(new IPEndPoint(IPAddress.Parse(host), 0));
+        IPAddress address = ResolveServer(host);
+        server = new IPEndPoint(address, port);
+        udp = new UdpClient(LocalEndPointFor(address));
         receiveLoop = new Thread(ReceiveLoop) { IsBackground = true, Name = "WorldSession receive" };
         keepAliveLoop = new Thread(KeepAliveLoop) { IsBackground = true, Name = "WorldSession keep-alive" };
         receiveLoop.Start();
         keepAliveLoop.Start();
     }
+
+    /// <summary>The world server's address: an IP literal as before, or a host name (e.g. a compose service, "hds").</summary>
+    public static IPAddress ResolveServer(string host)
+    {
+        if (IPAddress.TryParse(host, out IPAddress? literal)) return literal;
+        IPAddress[] addresses = Dns.GetHostAddresses(host);
+        return addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.First();
+    }
+
+    /// <summary>
+    /// The local UDP endpoint. A loopback server keeps the socket on that loopback address (local runs, unchanged); any
+    /// other server (the proxy in its own container) gets the wildcard address of the same family.
+    /// </summary>
+    public static IPEndPoint LocalEndPointFor(IPAddress server) =>
+        IPAddress.IsLoopback(server) ? new IPEndPoint(server, 0)
+        : new IPEndPoint(server.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
 
     /// <summary>Things a real client would have trouble with: corrupt packets, RPC counter gaps, unreadable records.</summary>
     public IReadOnlyList<string> Problems

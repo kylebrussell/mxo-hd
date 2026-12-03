@@ -1,0 +1,13 @@
+# Build context for deploy/Dockerfile: only what the images build from.
+*
+!global.json
+!Config.xml.dist
+!WorldConfig.xml.dist
+!hds/
+!data/
+!tools/PacketResearch/
+!tools/HeadlessClient/
+!web/proxy/
+!deploy/docker/
+**/bin/
+**/obj/

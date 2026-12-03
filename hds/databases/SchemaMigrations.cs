@@ -46,6 +46,7 @@ namespace hds.databases
         {
             new SchemaMigration(1, "baseline: the schema the startup Ensure* calls produce", _ => { }),
             new SchemaMigration(2, "InnoDB for every remaining MyISAM table", ConvertToInnoDb),
+            new SchemaMigration(3, "tables that used to appear on first use (mail, ignorelist, char_recipes, char_death_penalty, world_luggables, local_support_*)", CreateFirstUseTables),
         };
 
         public static int LatestVersion => Numbered[Numbered.Count - 1].Version;
@@ -169,6 +170,22 @@ namespace hds.databases
             {
                 command.Parameters["@mode"].Value = mode;
                 command.CommandText = "SET SESSION sql_mode=@mode";
+                command.ExecuteNonQuery();
+            }
+        }
+
+        /// <summary>
+        /// Migration 3. Mail, the ignore list, learned recipes, death penalties, ground items and CS Assist tickets used to
+        /// get their tables only when a player first used the feature, so a fresh database didn't have its whole schema
+        /// (and a backup taken before then didn't either). Creates every one that's missing; existing tables and rows are
+        /// left alone. The statements are the features' own (FirstUseTables), so the two can't disagree.
+        /// </summary>
+        internal static void CreateFirstUseTables(MySqlConnection connection)
+        {
+            using MySqlCommand command = connection.CreateCommand();
+            foreach (string statement in FirstUseTables.All)
+            {
+                command.CommandText = statement;
                 command.ExecuteNonQuery();
             }
         }

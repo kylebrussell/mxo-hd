@@ -14,8 +14,7 @@ namespace hds.databases
             lock (deathPenaltiesTableLock)
             {
                 if (deathPenaltiesTableEnsured) return;
-                NonQuery("CREATE TABLE IF NOT EXISTS char_death_penalty " +
-                    "(charId INT UNSIGNED PRIMARY KEY, factor FLOAT NOT NULL, updatedAt DOUBLE NOT NULL) ENGINE=InnoDB");
+                NonQuery(FirstUseTables.CharDeathPenalty);
                 deathPenaltiesTableEnsured = true;
             }
         }

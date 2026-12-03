@@ -1,0 +1,40 @@
+# systemd unit for the mxo-hd game server, for hosts that don't use Docker (docs/HOSTING.md, "systemd").
+# Install: publish hds to /opt/mxo-hd/hds, create the mxo user, put the settings in /etc/mxo-hd/hds.env (start from
+# hds.env.example), then:  systemctl daemon-reload && systemctl enable --now mxo-hds
+[Unit]
+Description=mxo-hd game server
+Wants=network-online.target
+After=network-online.target mysql.service mariadb.service docker.service
+
+[Service]
+Type=simple
+User=mxo
+Group=mxo
+# The server writes ServerLog.txt and its other logs to its working directory.
+LogsDirectory=mxo-hd
+WorkingDirectory=/var/log/mxo-hd
+Environment=MXO_ENV=production
+EnvironmentFile=/etc/mxo-hd/hds.env
+# Secrets as systemd credentials: readable by this service only, whatever the files' owner and mode.
+LoadCredential=db_password:/etc/mxo-hd/secrets/mysql_password
+LoadCredential=auth_server_key:/etc/mxo-hd/keys/auth-server.key.xml
+LoadCredential=root_key:/etc/mxo-hd/keys/root.key.xml
+Environment=MXO_DB_PASSWORD_FILE=%d/db_password
+Environment=MXO_AUTH_RSA_KEY_FILE=%d/auth_server_key
+Environment=MXO_ROOT_RSA_KEY_FILE=%d/root_key
+ExecStart=/usr/bin/dotnet /opt/mxo-hd/hds/hds.dll
+# No console: stop it with systemctl (SIGTERM, the graceful shutdown); moderate in game or with a console-enabled run.
+StandardInput=null
+KillSignal=SIGTERM
+# Longer than MXO_SHUTDOWN_GRACE_SECONDS plus the final save, or systemd kills it mid-save.
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/log/mxo-hd
+
+[Install]
+WantedBy=multi-user.target

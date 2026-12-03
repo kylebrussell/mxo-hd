@@ -159,19 +159,7 @@ namespace hds.databases
         private static readonly object EnsureLock = new object();
         private static bool ensured;
 
-        public const string CreateTable =
-            "CREATE TABLE IF NOT EXISTS mail (" +
-            "id INT UNSIGNED NOT NULL AUTO_INCREMENT, " +
-            "ownerCharId INT UNSIGNED NOT NULL, " +
-            "sender VARCHAR(128) NOT NULL DEFAULT '', " +
-            "folder VARCHAR(64) NOT NULL DEFAULT '', " +
-            "category VARCHAR(32) NOT NULL DEFAULT 'PLAYER', " +
-            "sentTime INT UNSIGNED NOT NULL DEFAULT 0, " +
-            "status INT UNSIGNED NOT NULL DEFAULT 1, " +
-            "subject VARCHAR(255) NOT NULL DEFAULT '', " +
-            "body TEXT NOT NULL, " +
-            "items VARCHAR(1024) NOT NULL DEFAULT '', " +
-            "PRIMARY KEY (id), KEY owner (ownerCharId)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+        public const string CreateTable = FirstUseTables.Mail;
 
         private static MySqlConnection Open()
         {

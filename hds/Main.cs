@@ -117,8 +117,12 @@ namespace hds{
 			}
 			else{
 				Output.WriteLine("\nHealth checks not passed. Aborting launch.");
-				Output.WriteLine("Please check the errors above or press Enter to close the window.");
-				Console.ReadLine();
+				Environment.ExitCode = 1; // a supervisor (Docker, systemd) restarts it once the database is reachable
+				if (!Console.IsInputRedirected)
+				{
+					Output.WriteLine("Please check the errors above or press Enter to close the window.");
+					Console.ReadLine();
+				}
 			}
 		}
 	}

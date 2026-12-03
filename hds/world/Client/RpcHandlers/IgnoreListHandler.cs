@@ -65,9 +65,7 @@ namespace hds
         private static readonly object EnsureLock = new object();
         private static bool ensured;
 
-        public const string CreateTable =
-            "CREATE TABLE IF NOT EXISTS ignorelist (charId INT UNSIGNED NOT NULL, handle VARCHAR(64) NOT NULL, " +
-            "PRIMARY KEY (charId, handle)) ENGINE=InnoDB DEFAULT CHARSET=latin1";
+        public const string CreateTable = hds.databases.FirstUseTables.IgnoreList;
 
         private static MySqlConnection Open()
         {

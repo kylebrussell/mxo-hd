@@ -449,15 +449,16 @@ and row; nothing is wiped.
 |---|---|
 | 1 | Baseline: marks the schema the startup checks produce |
 | 2 | Converts every remaining MyISAM table (`users`, `data_hardlines`, `districts`, `locations`, `worlds` in a database made from `SQL/reality_hd.sql`) to InnoDB, so transactions roll back and backups are consistent |
+| 3 | Creates the tables that used to appear only when a player first used the feature: `mail`, `ignorelist`, `char_recipes`, `char_death_penalty`, `world_luggables`, `local_support_tickets`, `local_bug_reports`, `local_support_comments`. A fresh database (and a backup of it) then has the whole schema from the first start. Existing tables are left alone |
 
 The log shows the result:
 
 ```
 [SCHEMA] Applying migration 2: InnoDB for every remaining MyISAM table
-[SCHEMA] Database schema version 2 (applied 1, 2)
+[SCHEMA] Database schema version 3 (applied 1, 2, 3)
 ```
 
-On later starts it shows `[SCHEMA] Database schema version 2 (up to date)`.
+On later starts it shows `[SCHEMA] Database schema version 3 (up to date)`.
 
 **Upgrade procedure:**
 
@@ -494,6 +495,8 @@ For production, use the files in `deploy/`:
 | `deploy/docker-compose.prod.yml` | MySQL 8 with Docker secrets instead of passwords, and no published port. |
 | `deploy/docker-compose.host-db.yml` | An optional override that publishes MySQL on `127.0.0.1` only, for when hds runs on the host. |
 | `deploy/make-secrets.sh` | Writes random root and app passwords to `deploy/secrets/` (gitignored, owner-only). |
+| `deploy/Dockerfile`, `deploy/docker/` | Images for hds and the web proxy, used by the compose file (see "Docker"). |
+| `deploy/systemd/` | Unit files for hds and the proxy, for hosts without Docker (see "systemd"). |
 
 **Steps:**
 
@@ -520,6 +523,108 @@ For production, use the files in `deploy/`:
 
 The development `docker-compose.yml` is unchanged: same container name, port, passwords and seed. It's for local
 development only.
+
+## Docker (MySQL, hds and the web proxy)
+
+`deploy/docker-compose.prod.yml` runs the whole server: MySQL, hds and the web proxy, each with a healthcheck, a restart
+policy and a graceful stop. `deploy/Dockerfile` builds the two images (targets `hds` and `proxy`) from the repository;
+neither holds a key or a password.
+
+```
+                         host                                            compose network mxo (172.30.77.0/24)
+browser ─https/wss─▶ Caddy/nginx ─┬─ /proxy/ws ─▶ 127.0.0.1:5175 ─▶ proxy (172.30.77.10) ─tcp/udp─▶ hds:12000/12001
+                                  └─ /api/*    ─▶ 127.0.0.1:11080 ─▶ hds (account API)              hds ─▶ mysql:3306
+```
+
+**First start:**
+
+```sh
+deploy/make-secrets.sh                                           # deploy/secrets/: MySQL root and app passwords
+docker compose -p mxo-prod -f deploy/docker-compose.prod.yml build
+docker run --rm -v "$PWD/deploy/keys:/keys" --entrypoint dotnet mxo-hd/hds /app/hds.dll --generate-keys /keys
+                                                                 # deploy/keys/: this deployment's RSA keys (see "Keys")
+MXO_SITE_ORIGIN=https://play.example.org \
+  docker compose -p mxo-prod -f deploy/docker-compose.prod.yml up -d
+```
+
+Keep `MXO_SITE_ORIGIN` (and any other setting below) in a `.env` file next to the compose file, or export it in the
+shell that runs compose. Then point the host's reverse proxy at the two published ports, as in the Caddy and nginx
+examples above: `/proxy/ws` to `127.0.0.1:5175/ws` and `/api/*` to `127.0.0.1:11080`, both with `X-Forwarded-For`.
+
+**What the compose file sets up:**
+
+| Service | Image | Published | Healthcheck | Stop |
+|---|---|---|---|---|
+| `mysql` | `mysql:8.0` | nothing | `mysqladmin ping` over TCP | 60 s |
+| `hds` | `deploy/Dockerfile` target `hds` | `127.0.0.1:11080` (account API) | `GET /api/health` on the account API answers 200 | SIGTERM, `stop_grace_period` 90 s |
+| `proxy` | `deploy/Dockerfile` target `proxy` | `127.0.0.1:5175` (WebSocket) | `GET /health` answers 200 | SIGTERM, 20 s |
+
+- **Start order.** hds waits for MySQL to be healthy, and the proxy for hds. hds applies the migrations on its first
+  start; a database it can't reach makes it exit with status 1, and Docker restarts it.
+- **Secrets.** The MySQL passwords come from `deploy/secrets/`, the RSA keys from `deploy/keys/` (or `MXO_KEY_DIR`), all
+  as Docker secrets. hds's entrypoint copies them for the unprivileged `app` user it runs as, since a bind-mounted file
+  keeps its host owner and mode.
+- **Ports.** hds's native ports (auth 12000, margin 12001, world 12001/udp in the container) aren't published: players
+  use the web client. The proxy refuses the stock client's default ports, which is why the container uses others.
+  Offering the stock client as well means running hds on the host (see "Keys", step 5).
+- **Client addresses.** The host's reverse proxy reaches both containers from the network's gateway (`172.30.77.1`).
+  The proxy believes its `X-Forwarded-For` (`MXO_PROXY_TRUSTED_PROXIES`), and so does the account API
+  (`MXO_SIGNUP_TRUSTED_PROXIES`, below), so sign-up and login limits count per player, not per gateway. hds's auth
+  believes the forwarded login address (`F0`) only from the proxy's fixed address (`MXO_AUTH_TRUSTED_PROXIES`). If that
+  subnet is taken on your host, set `MXO_DOCKER_SUBNET`, `MXO_DOCKER_GATEWAY` and `MXO_DOCKER_PROXY_IP` together.
+- **Logs.** hds writes `ServerLog.txt` and its other logs to the `hds_logs` volume (`/var/log/mxo-hd`), rotated as in
+  "Server logs and rotation". Console output goes to Docker's log, capped by the `json-file` options (5 × 50 MB for
+  hds, 5 × 20 MB for the proxy): `docker compose -p mxo-prod -f deploy/docker-compose.prod.yml logs -f hds`.
+- **Console.** hds keeps its standard input open, so console commands work:
+  `docker attach mxo-prod-hds-1`, type for example `announce Back in 5 minutes` or `ban Griefer 7d botting`, and detach
+  with Ctrl-P Ctrl-Q (Ctrl-C would stop the server, gracefully).
+- **Stopping.** `docker compose ... stop` (or `down`) sends SIGTERM: hds runs the graceful shutdown ("Stopping and
+  restarting the server") and exits once everyone is saved. Raise `MXO_STOP_GRACE_PERIOD` above
+  `MXO_SHUTDOWN_GRACE_SECONDS` plus the save if you set a grace period.
+- **Upgrading.** Back up, `git pull`, then `docker compose ... up -d --build`. Compose stops the old hds gracefully,
+  and the new one migrates the database on start.
+- **Backups.** `MXO_DB_CONTAINER=mxo-prod-mysql-1 scripts/backup-db.sh` (see "Backups and restore").
+
+| Setting (compose environment) | Default | |
+|---|---|---|
+| `MXO_SITE_ORIGIN` | none (the proxy refuses to start) | the site's origin, e.g. `https://play.example.org` |
+| `MXO_KEY_DIR` | `./keys` (next to the compose file) | holds `auth-server.key.xml` and `root.key.xml` |
+| `MXO_DB_NAME`, `MXO_DB_USER` | `reality_hd`, `mxo` | |
+| `MXO_SHUTDOWN_GRACE_SECONDS` | `0` | warning time before the save on a stop |
+| `MXO_STOP_GRACE_PERIOD` | `90s` | how long Docker waits before it kills hds |
+| `MXO_SIGNUP_TRUST_CF`, `MXO_TURNSTILE_SECRET` | off, none | as in "Account API" |
+| `MXO_PROXY_HOST_PORT`, `MXO_API_HOST_PORT` | `5175`, `11080` | the host ports (on `127.0.0.1`) |
+| `MXO_DOCKER_SUBNET`, `MXO_DOCKER_GATEWAY`, `MXO_DOCKER_PROXY_IP` | `172.30.77.0/24`, `.1`, `.10` | the compose network |
+| `MXO_IMAGE_PREFIX`, `MXO_IMAGE_TAG` | `mxo-hd`, `latest` | image names |
+
+hds's account API also takes `MXO_SIGNUP_TRUSTED_PROXIES` outside Docker: a comma list of reverse-proxy addresses (besides
+loopback) whose `X-Forwarded-For` names the caller (its last entry), and whose `CF-Connecting-IP` is believed with
+`MXO_SIGNUP_TRUST_CF=1`. Without it the API counts every request against the peer address, as before.
+
+## systemd (without Docker)
+
+`deploy/systemd/` has a unit for each process, `mxo-hds.service` and `mxo-proxy.service`, plus example settings files.
+
+```sh
+sudo useradd --system --home /opt/mxo-hd --shell /usr/sbin/nologin mxo
+dotnet publish "hds/Hardline Dreams MxO server.csproj" -c Release -o /opt/mxo-hd/hds
+dotnet build tools/HeadlessClient -c Release -o /opt/mxo-hd/vendor
+dotnet publish web/proxy -c Release -o /opt/mxo-hd/proxy -p:VendorDir=/opt/mxo-hd/vendor/
+sudo install -d -m 700 /etc/mxo-hd/secrets /etc/mxo-hd/keys      # the DB password file and the RSA keys, root-owned
+sudo cp deploy/systemd/hds.env.example /etc/mxo-hd/hds.env          # then edit both
+sudo cp deploy/systemd/proxy.env.example /etc/mxo-hd/proxy.env
+sudo cp deploy/systemd/*.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mxo-hds mxo-proxy
+```
+
+- The secrets are `LoadCredential=` files: `/etc/mxo-hd/secrets/mysql_password`, `/etc/mxo-hd/keys/auth-server.key.xml`
+  and `root.key.xml`. They can stay root-only; systemd hands the service its own copies (systemd 250 or later).
+- `systemctl stop mxo-hds` sends SIGTERM, the graceful shutdown. `TimeoutStopSec=90` must stay above
+  `MXO_SHUTDOWN_GRACE_SECONDS` plus the save.
+- Logs go to `/var/log/mxo-hd` (`LogsDirectory=`) and the console output to the journal (`journalctl -u mxo-hds`).
+- The units are hardened (`ProtectSystem=strict`, `NoNewPrivileges`, a private `/tmp`); hds can write only its log
+  directory.
+- The example settings keep every port on loopback and give hds non-default native ports, which the proxy requires.
 
 ## Backups and restore
 

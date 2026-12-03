@@ -1,14 +1,24 @@
-# Production MySQL for mxo-hd. The repository's docker-compose.yml stays the development database.
+# Production stack for mxo-hd: MySQL, the game server (hds) and the browser client's WebSocket proxy. The repository's
+# docker-compose.yml stays the development database. docs/HOSTING.md ("Docker") is the full guide.
 #
 #   deploy/make-secrets.sh                       # once: random passwords in deploy/secrets/ (gitignored)
 #                                                # (run it first: a missing secret file becomes an empty directory)
-#   docker compose -p mxo-prod -f deploy/docker-compose.prod.yml up -d
+#   docker compose -p mxo-prod -f deploy/docker-compose.prod.yml run --rm --entrypoint dotnet \
+#     -v "$PWD/deploy/keys:/keys" hds /app/hds.dll --generate-keys /keys     # once: this deployment's RSA keys
+#   MXO_SITE_ORIGIN=https://play.example.org docker compose -p mxo-prod -f deploy/docker-compose.prod.yml up -d --build
 #
-# - No passwords in this file: the root and app passwords are Docker secrets read from deploy/secrets/.
-# - No published port: MySQL is reachable only on this compose network. When hds runs on the host instead, add
-#   -f deploy/docker-compose.host-db.yml, which publishes it on 127.0.0.1 only.
-# - A new volume starts from deploy/mysql-init/01-schema.sql: schema and reference data, no accounts or
-#   characters. The server finishes the schema at startup (docs/HOSTING.md, "Upgrading the server").
+# - No passwords or keys in this file or the images: Docker secrets read from deploy/secrets/ and deploy/keys/.
+# - MySQL has no published port. hds's native ports (auth, margin, world) aren't published either: players come in
+#   through the web proxy. Only two ports are published, on 127.0.0.1, for the host's reverse proxy (TLS):
+#     127.0.0.1:5175   the WebSocket proxy  (route /proxy/ws -> /ws)
+#     127.0.0.1:11080  hds's account API    (route /api/*)
+# - The host's reverse proxy reaches both containers from this network's gateway address (MXO_DOCKER_GATEWAY), so
+#   that address is the one trusted for X-Forwarded-For; the proxy container has a fixed address hds trusts for the
+#   forwarded login address (F0). Change MXO_DOCKER_SUBNET/_GATEWAY/_PROXY_IP together if the subnet is taken.
+# - When hds runs on the host instead, start only mysql and add -f deploy/docker-compose.host-db.yml, which publishes
+#   MySQL on 127.0.0.1 only.
+# - A new database volume starts from deploy/mysql-init/01-schema.sql: schema and reference data, no accounts or
+#   characters. hds finishes the schema at startup (docs/HOSTING.md, "Upgrading the server").
 services:
   mysql:
     image: mysql:8.0
@@ -37,12 +47,104 @@ services:
       timeout: 5s
       retries: 10
     stop_grace_period: 60s
+    networks:
+      - mxo
+
+  hds:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: hds
+    image: ${MXO_IMAGE_PREFIX:-mxo-hd}/hds:${MXO_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MXO_ENV: production
+      MXO_DB_HOST: mysql
+      MXO_DB_PORT: "3306"
+      MXO_DB_NAME: ${MXO_DB_NAME:-reality_hd}
+      MXO_DB_USER: ${MXO_DB_USER:-mxo}
+      MXO_DB_PASSWORD_FILE: /run/secrets/mysql_password
+      MXO_AUTH_RSA_KEY_FILE: /run/secrets/hds_auth_server_key
+      MXO_ROOT_RSA_KEY_FILE: /run/secrets/hds_root_key
+      # The web proxy container's address: the only peer whose forwarded client address (F0) auth believes.
+      MXO_AUTH_TRUSTED_PROXIES: ${MXO_DOCKER_PROXY_IP:-172.30.77.10}
+      # Account API (sign-up, password change/reset) for the host's reverse proxy.
+      MXO_SIGNUP_HTTP: "1"
+      MXO_SIGNUP_URL: http://0.0.0.0:11080
+      MXO_SIGNUP_TRUSTED_PROXIES: ${MXO_DOCKER_GATEWAY:-172.30.77.1}
+      MXO_SIGNUP_TRUST_CF: ${MXO_SIGNUP_TRUST_CF:-0}
+      MXO_TURNSTILE_SECRET: ${MXO_TURNSTILE_SECRET:-}
+      MXO_SHUTDOWN_GRACE_SECONDS: ${MXO_SHUTDOWN_GRACE_SECONDS:-0}
+    secrets:
+      - mysql_password
+      - hds_auth_server_key
+      - hds_root_key
+    ports:
+      - "127.0.0.1:${MXO_API_HOST_PORT:-11080}:11080"
+    volumes:
+      - hds_logs:/var/log/mxo-hd
+    # Console commands (ban, kick, announce, shutdown ...): docker attach <container>, type, detach with Ctrl-P Ctrl-Q.
+    stdin_open: true
+    # SIGTERM starts the graceful shutdown: announce, wait MXO_SHUTDOWN_GRACE_SECONDS, save everyone, exit. Keep this
+    # above that wait plus the save (a few seconds for hundreds of players), or Docker kills it mid-save.
+    stop_grace_period: ${MXO_STOP_GRACE_PERIOD:-90s}
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "5"
+    networks:
+      mxo:
+        aliases: [hds]
+
+  proxy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: proxy
+    image: ${MXO_IMAGE_PREFIX:-mxo-hd}/proxy:${MXO_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      hds:
+        condition: service_healthy
+    environment:
+      MXO_ENV: production
+      MXO_PROXY_SERVER: hds:12000:12001:12001
+      # The site's origin, e.g. https://play.example.org. Without it the proxy refuses to start (and says so in its log).
+      MXO_PROXY_ALLOWED_ORIGINS: ${MXO_SITE_ORIGIN:-}
+      MXO_PROXY_TRUSTED_PROXIES: ${MXO_DOCKER_GATEWAY:-172.30.77.1}
+    ports:
+      - "127.0.0.1:${MXO_PROXY_HOST_PORT:-5175}:5175"
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
+    networks:
+      mxo:
+        ipv4_address: ${MXO_DOCKER_PROXY_IP:-172.30.77.10}
+
+networks:
+  mxo:
+    ipam:
+      config:
+        - subnet: ${MXO_DOCKER_SUBNET:-172.30.77.0/24}
+          gateway: ${MXO_DOCKER_GATEWAY:-172.30.77.1}
 
 secrets:
   mysql_root_password:
     file: ./secrets/mysql_root_password
   mysql_password:
     file: ./secrets/mysql_password
+  hds_auth_server_key:
+    file: ${MXO_KEY_DIR:-./keys}/auth-server.key.xml
+  hds_root_key:
+    file: ${MXO_KEY_DIR:-./keys}/root.key.xml
 
 volumes:
   mysql_data:
+  hds_logs:
