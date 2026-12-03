@@ -268,7 +268,8 @@ Because no retail capture records the server's push schedule for `80 a5`, the ca
 | Welcome to the Matrix | Capture, complete | Start to finish |
 | Exile Extermination | Capture, complete | Start to finish |
 | The Internuncio | Capture, complete | Start to finish |
-| Paging, Off White, Unhealthy Competition | Capture, first phase only (text and goals) | Not yet |
+| Unhealthy Competition | Capture, first phase only (text and goals) | Start to finish: PR1665 used The Newsie, listed, accepted, read the briefing with the player's name, killed Avarice, rode down and completed with 31,500 info, 0 CRC (`neighbourhood-story-newsie`) |
+| Paging, Off White | Capture, first phase only (text and goals) | Not yet |
 
 Text, NPCs, positions, goals and rewards are as retail sent them. **Which event sets off each line is our fit** to the order and the player's position in the captures, since only the lines themselves were sent.
 
