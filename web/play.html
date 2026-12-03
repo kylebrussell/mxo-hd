@@ -19,34 +19,65 @@
     .hint { color: #8a8; margin-top: 6px; }
     /* [render] HUD scale (graphics settings, F10): the DOM HUD scales on its own, crisp at any DPR and render scale */
     .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
+    /* docs/HOSTING.md "Front door": body.mxo-door (production builds, or ?frontdoor=1) turns the dev panel into a login card */
+    .door-only { display: none; }
+    body.mxo-door .door-only { display: block; }
+    body.mxo-door .dev-only, body.mxo-door #hud, body.mxo-door #log { display: none !important; }
+    body.mxo-door #panel { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 0;
+      background: rgba(4,14,8,.94); border-color: #2f6b3c; border-radius: 4px; box-shadow: 0 0 24px rgba(0,255,80,.08); font: 14px/1.5 Tahoma, Verdana, ui-sans-serif, sans-serif; }
+    body.mxo-door #panel > * { margin-left: 14px; margin-right: 14px; }
+    body.mxo-door #panel > .door-head { margin: 0 0 10px; padding: 10px 14px; background: linear-gradient(#123a1c, #0a2411); border-bottom: 1px solid #2f6b3c; }
+    body.mxo-door .door-title { font: 600 20px/1.1 "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; letter-spacing: .16em; color: #b8ffc4; }
+    body.mxo-door .door-status { min-height: 1.3em; margin-top: 4px; font-size: 13px; color: #9fc9a5; }
+    body.mxo-door .door-status.err { color: #ffb4a8; } body.mxo-door .door-status.ok { color: #9dff9d; }
+    body.mxo-door #panel label { display: grid; gap: 3px; margin: 0 0 8px; color: #9fc9a5; font-size: 12px; }
+    body.mxo-door #panel input { width: 100%; box-sizing: border-box; padding: 7px 8px; background: #06120a; border-color: #2f6b3c; color: #e6ffe9; }
+    body.mxo-door #panel button { padding: 7px 14px; margin: 0 6px 6px 0; background: linear-gradient(#1d5a2b, #123a1c); border-color: #3f8f52; color: #e6ffe9; cursor: pointer; }
+    body.mxo-door #panel button:disabled { display: none; }
+    body.mxo-door .door-links { margin-top: 6px; margin-bottom: 12px; font-size: 13px; }
+    body.mxo-door .door-links a { color: #8fe39b; }
+    body.mxo-door #panel .hint { margin-bottom: 12px; }
+    body.mxo-door.mxo-inworld #panel { display: none; }
+    .door-overlay { position: fixed; inset: 0; z-index: 950; display: grid; place-items: center; align-content: center; gap: 10px; padding: 16px; box-sizing: border-box;
+      background: rgba(2,6,4,.88); overflow: auto; }
+    .door-overlay .account-forms { width: min(460px, 100%); }
   </style>
 </head>
 <body>
   <canvas id="c"></canvas>
   <div id="plates"></div>
   <div id="panel">
-    <h1>mxo-web · play: proxy → mxo-hd → world</h1>
-    <div>
+    <h1 class="dev-only">mxo-web · play: proxy → mxo-hd → world</h1>
+    <div class="door-only door-head">
+      <div class="door-title" id="door-title">THE MATRIX ONLINE</div>
+      <div class="door-status" id="door-status" role="status" aria-live="polite"></div>
+    </div>
+    <div class="dev-only">
       <button id="pick">Choose MxO folder…</button>
       <span id="install">install: none</span>
     </div>
-    <div>
+    <div class="dev-only">
       <label>Proxy <input id="url" size="26" /></label>
     </div>
     <div>
-      <label>User <input id="user" size="10" value="webrunner" /></label>
-      <label>Pass <input id="pass" type="password" size="8" value="x" /></label>
+      <label>User <input id="user" size="10" value="webrunner" autocomplete="username" spellcheck="false" autocapitalize="off" /></label>
+      <label>Pass <input id="pass" type="password" size="8" value="x" autocomplete="current-password" /></label>
       <button id="login">Log in</button>
+    </div>
+    <div class="door-only door-links">
+      <a href="welcome.html#signup" id="door-signup">Create an account</a> · <a href="welcome.html#reset" id="door-reset">Forgot password?</a> ·
+      <a href="welcome.html#change" id="door-change">Change password</a> · <a href="welcome.html" target="_blank" rel="noopener">About, rules &amp; privacy</a>
     </div>
     <div id="chars"></div>
     <div>
-      <label>Sectors <input id="count" type="number" min="1" max="600" value="49" style="width:4em" /></label>
-      <button id="ask" disabled>Ask server (?sector)</button>
-      <button id="save" disabled>?save + DB</button>
+      <label class="dev-only">Sectors <input id="count" type="number" min="1" max="600" value="49" style="width:4em" /></label>
+      <button id="ask" class="dev-only" disabled>Ask server (?sector)</button>
+      <button id="save" class="dev-only" disabled>?save + DB</button>
       <button id="jackout" disabled>Jack out</button>
       <button id="logout" disabled>Log out</button>
     </div>
-    <div class="hint">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person, E use (doors, hardline booths, elevator panels). Esc releases.</div>
+    <div class="hint dev-only">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person, E use (doors, hardline booths, elevator panels). Esc releases.</div>
+    <div class="hint door-only">In the world: click the view for mouse look, WASD to move, Shift to run, V for third person, E to use doors and hardlines, O for options, F9 for key bindings. Esc releases the mouse.</div>
     <div id="log"></div>
   </div>
   <div id="hud">not connected</div>

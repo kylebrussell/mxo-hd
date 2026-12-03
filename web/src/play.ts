@@ -94,6 +94,9 @@ import { decodeSectorNavPack, unpackSectorNav, type DecodedSectorNavPack, type S
 import { setGobTablesProvider, unpackGobTables } from './ui/install/gob-tables';
 import { setUiArtDecoder } from './ui/uia/art';
 import { CancelledError } from './workers/pool';
+import { effectiveParams, webMode } from './frontdoor/mode'; // docs/HOSTING.md "Front door"
+import { assetSources, loadWebConfig, type AssetSources, type WebConfig } from './frontdoor/config';
+import { loginErrorText, mountPlayDoor } from './frontdoor/play-door';
 
 // Count GPU buffers and textures from the start (docs/SESSION.md: world changes must not leak).
 trackGpuMemory();
@@ -109,8 +112,17 @@ const cssSize = { w: canvas.clientWidth, h: canvas.clientHeight };
 new ResizeObserver((e) => { const r = e[e.length - 1].contentRect; cssSize.w = r.width; cssSize.h = r.height; }).observe(canvas);
 const hud = $('hud');
 const logEl = $('log');
-const params = new URLSearchParams(location.search);
+/** docs/HOSTING.md "Front door": production builds (and ?frontdoor=1) show the login card and ignore dev URL parameters. */
+const mode = webMode(new URLSearchParams(location.search));
+const params = effectiveParams(new URLSearchParams(location.search), mode);
 if (params.get('stacache') === '0') setStaOptEnabled(false);
+/**
+ * The host's mxo-config.json ({} without one): asset locations, account API, contact (src/frontdoor/config.ts). Read only
+ * with the front door: the dev page probes its install at once, as before.
+ */
+const webConfig: Promise<WebConfig> = mode.frontdoor ? loadWebConfig() : Promise.resolve({});
+/** Where the game data comes from; set (from ?assets/&hosted/&derived, then mxo-config.json) before the install opens. */
+let sources: AssetSources = assetSources(params, {}, mode.devParams);
 const lines: string[] = [];
 const log = (s: string) => {
   const line = `${new Date().toISOString().slice(11, 23)} ${s}`;
@@ -270,6 +282,8 @@ const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] 
 $<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
 $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
 const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').replace(/\/ws$/, '');
+// docs/HOSTING.md "Front door": the login card (no prefilled credentials, account forms); nothing changes without it
+const door = mountPlayDoor({ mode, config: webConfig });
 
 // ---------------------------------------------------------------- entities → avatars (markers as the fallback)
 world.on((what, e) => {
@@ -374,12 +388,12 @@ async function useInstall(fs: InstallFS) {
   // docs/PERF.md: the workers read the install's indexes while the player logs in (combat data: at character select).
   if (pool) { const old = pool; pool = undefined; old.then((p) => p.dispose(), () => {}); }
   // docs/PERF.md "Hosted load": &derived=<url> reads prebuilt sector bundles and textures (tools/prebuild.ts) from a host
-  pool = openExecutor(fs, gfx.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : backend instanceof WorkerBackend ? { workers: 2 } : {}), derived: params.get('derived') ?? undefined });
+  pool = openExecutor(fs, gfx.supportsBC, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : backend instanceof WorkerBackend ? { workers: 2 } : {}), derived: sources.derived ?? undefined });
   // docs/RENDER-WORKER.md: the render worker reads the same install with its own reader and asset workers
   if (backend instanceof WorkerBackend) {
     const src = installSource(fs);
     if (!src) throw new Error('this install source can not be opened in the render worker');
-    backend.setInstall(src, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: params.get('derived') ?? undefined, urgentBelow: Number(params.get('urgent') ?? 1600) });
+    backend.setInstall(src, { ...(params.has('workers') ? { workers: Number(params.get('workers')) } : {}), derived: sources.derived ?? undefined, urgentBelow: Number(params.get('urgent') ?? 1600) });
   }
   // the spawn's sectors (priority = distance, < 1500) and their textures (d / 4 + 100) first, alone (src/workers/pool.ts)
   { const urgent = Number(params.get('urgent') ?? 1600); pool.then((p) => { p.urgentBelow = urgent > 0 ? urgent : Infinity; }, () => {}); }
@@ -516,6 +530,7 @@ async function login() {
   // docs/PERF.md: the dev server's character-select looks (a harness-only lookup) load during the auth round trip
   devRsi = client.hello?.dev ? fetchDevRsi(devBase(), net.user).finally(() => perfMark('devRsi')) : undefined;
   const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
+  if (door.active) $<HTMLInputElement>('pass').value = ''; // the password doesn't stay in the page once used
   perfMark('auth');
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
   net.characters = [...auth.characters];
@@ -587,18 +602,19 @@ async function showSelect() {
   // and the HUD's layouts, art and tints (src/ui/uia/hud.ts loadHudLayouts), so its first mount in the world is cheap
   if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).catch(() => {}); }
   if (!net.inWorld) {
+    door.status(entries.length ? 'Choose a character.' : 'Create your first character.', 'ok');
     select?.show(entries);
     log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
   }
   entries.forEach((ch, i) => {
     const b = document.createElement('button');
-    b.textContent = `${ch.handle} (${ch.charId})`;
+    b.textContent = door.active ? ch.handle : `${ch.handle} (${ch.charId})`;
     b.onmouseenter = () => select?.select(i);
     b.onclick = () => enterWorld(ch.charId, ch.handle).catch((e) => log('error: ' + (e as Error).message));
     box.append(b);
   });
   const c = document.createElement('button');
-  c.textContent = 'Create…';
+  c.textContent = door.active ? 'Create a character' : 'Create…';
   c.onclick = () => createForm(box);
   box.append(c);
 }
@@ -701,6 +717,7 @@ async function enterLoaded(mark: number) {
   if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
   $<HTMLButtonElement>('jackout').disabled = false;
   $<HTMLButtonElement>('logout').disabled = false;
+  door.setInWorld(true);
 }
 
 /**
@@ -1462,6 +1479,7 @@ async function leaveToSelect(why: string) {
   $<HTMLButtonElement>('ask').disabled = true;
   $<HTMLButtonElement>('save').disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
+  door.setInWorld(false);
   await showSelect();
   session.reset(); // idle once the select screen is up
 }
@@ -1486,6 +1504,8 @@ async function logout() {
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined;
   $('chars').innerHTML = '';
   $<HTMLButtonElement>('logout').disabled = true;
+  door.setInWorld(false);
+  door.status('Logged out.');
   log('logged out');
 }
 
@@ -2026,6 +2046,15 @@ async function e2e() {
   const out: Record<string, unknown> = { started: new Date().toISOString() };
   state.e2e = out;
   try {
+    if (params.get('e2e') === 'frontdoor') {
+      // docs/HOSTING.md "Front door": sign up, change the password, log in through the card, create, reach the world
+      const { frontdoorE2e } = await import('./frontdoor/e2e');
+      out.frontdoor = await frontdoorE2e({ mode, door, log, login, spawn: () => net.spawn, askSector,
+        createCharacter: (c) => createCharacter(c),
+        flyAfterToggle: () => { input.trigger('fly.toggle'); const f = fly; fly = false; return f; } });
+      out.pass = (out.frontdoor as any).pass;
+      throw Object.assign(new Error('done'), { done: true });
+    }
     const auth = await login();
     const ch = auth.characters.find((c) => c.handle === (params.get('char') ?? 'WebRunner')) ?? auth.characters[0];
     out.characters = auth.characters.map((c) => c.handle);
@@ -2201,7 +2230,8 @@ async function e2e() {
 /** Bindings (saved per browser) and the action layer: every key, button, pad and touch input below is an action. */
 const bindings = new BindingStore();
 const input = new InputManager(bindings, { canvas, pointerLock: true });
-input.register('fly.toggle', () => { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
+// fly mode is a dev tool: the front door doesn't offer it (docs/HOSTING.md "Front door")
+input.register('fly.toggle', () => { if (!mode.devControls) return; fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
 input.register('camera.mode', () => { thirdPerson = !thirdPerson; });
 input.register('use', () => { useDoor(); });
 // [session] Stage 7 actions (src/game/session.ts): E ('use') also uses hardline booths and elevator panels.
@@ -2591,7 +2621,10 @@ $('pick').addEventListener('click', async () => {
     if (fs) await useInstall(fs);
   } catch (e) { log('error: ' + (e as Error).message); }
 });
-$('login').addEventListener('click', () => login().catch((e) => log('error: ' + (e as Error).message)));
+$('login').addEventListener('click', () => {
+  door.status('Logging in…');
+  login().catch((e) => { log('error: ' + (e as Error).message); door.status(loginErrorText((e as Error).message), 'err'); });
+});
 $('ask').addEventListener('click', () => askServer());
 $('jackout').addEventListener('click', () => jackOut());
 $('logout').addEventListener('click', () => logout().catch((e) => log('logout: ' + (e as Error).message)));
@@ -2604,8 +2637,8 @@ gpuCheck.then((g) => {
   else if (splashEnabled(params)) void showSplash({ install: () => store?.fs });
 });
 // docs/PERF.md "Hosted load": ?assets=<url> reads the install from a hosted copy (a CDN; tools/cdn-serve.mjs locally)
-// instead of the dev server's /install/ route.
-const installBase = params.get('assets') ?? '/install/';
+// instead of the dev server's /install/ route. docs/HOSTING.md "Front door": mxo-config.json's "assets" sets the same three
+// locations for a hosted site (URL parameters win in dev builds; production builds ignore them).
 // a hosted file that had to come from the raw install, or a file nobody had: logged, and the second shown to the player
 onAssetEvent((e) => {
   log(e.kind === 'fallback' ? `assets: hosted ${e.file} unavailable (${e.error}); read from the raw install` : `assets: could not load ${e.file} (${e.error})`);
@@ -2614,12 +2647,21 @@ onAssetEvent((e) => {
 // &hosted=<url>: the install's browser layout on that host (tools/host-install.ts): records and loose files whole and
 // compressed, sizes from its manifest; byte ranges of the raw install at ?assets= for the rest (and as the fallback for
 // a hosted file that's missing). The layout's manifest is the probe then: the raw install is optional.
-const hostedBase = params.get('hosted');
-(hostedBase ? HostedFS.open(installBase, hostedBase).then((fs) => ({ ok: true, fs }), (e) => { log('error: ' + (e as Error).message); return { ok: false, fs: null }; })
-  : fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then((r) => ({ ok: r.ok, fs: null as HostedFS | null }))).then(async (r) => {
-  if (!r.ok) return;
+if (door.active) { door.status('Checking your browser…'); $<HTMLButtonElement>('login').disabled = true; }
+webConfig.then(async (config) => {
+  sources = assetSources(params, config, mode.devParams);
+  const installBase = sources.raw, hostedBase = sources.hosted;
+  // the front door checks the browser before fetching any game data (the dev page probes at once, as before)
+  if (door.active) {
+    if (!(await gpuCheck).ok) { door.status('This browser can\'t run the client.', 'err'); return; }
+    door.status('Loading game data…');
+  }
+  return (hostedBase ? HostedFS.open(installBase, hostedBase).then((fs) => ({ ok: true, fs }), (e) => { log('error: ' + (e as Error).message); return { ok: false, fs: null }; })
+    : fetch(installBase + 'rezmap.ltb', { method: 'HEAD' }).then((r) => ({ ok: r.ok, fs: null as HostedFS | null }))).then(async (r) => {
+  if (!r.ok) { door.status('Couldn\'t load the game data. Try again later.', 'err'); return; }
   if (!(await gpuCheck).ok) return;
   await useInstall(r.fs ?? new HttpRangeFS(installBase));
+  if (door.active) { $<HTMLButtonElement>('login').disabled = false; door.status('Log in to play.'); }
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
@@ -2628,4 +2670,5 @@ const hostedBase = params.get('hosted');
     const ch = auth.characters.find((c) => c.handle === params.get('char')) ?? auth.characters[0];
     await enterWorld(ch.charId, ch.handle);
   }
+  });
 }).catch((e) => log('error: ' + (e as Error).message));

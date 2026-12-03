@@ -44,11 +44,15 @@ For NPCs and fights, start the proxy with `MXO_MOBS=world MXO_AGGRO=0 MXO_DEV_CO
 - O for options (graphics presets Classic to Remastered, HUD scale).
 
 **Pages:**
+- `welcome.html`: the player-facing landing page (browser check, sign-up, password change and reset, rules, privacy);
+  `play.html?frontdoor=1` previews the production login card. `MXO_WEB_ENV=production npm run build` makes the public
+  site (see `../docs/HOSTING.md` "Front door").
 - `index.html`: free-camera world viewer.
 - `chars.html`: character viewer.
 - `hud.html`: offline HUD preview.
 
-**End-to-end checks in `play.html`:** `?e2e=relog`, `fight`, `travel`, `jackout`, `create` and `pad`.
+**End-to-end checks in `play.html`:** `?e2e=relog`, `fight`, `travel`, `jackout`, `create`, `pad` and `frontdoor` (needs the
+account API: `MXO_SIGNUP_HTTP=1` and `MXO_SIGNUP_URL` for the proxy, `MXO_SIGNUP_PORT` for vite).
 
 **Docs:** progress is in `docs/PROGRESS.md`, per-stage details in `docs/STAGE*.md` and the topic docs, and server
 change requests in `docs/SERVER-PROPOSALS.md`.
