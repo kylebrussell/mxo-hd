@@ -61,6 +61,7 @@ import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPicker
 import * as CM from './chat-menu';
 import * as CMP from './compass-menu';
 import * as CI from '../parity/chat-input'; // [parity] PARITY-GAPS #22
+import { TabCompleter, commandWords } from '../parity/chat-complete'; // [parity] PARITY-GAPS #29
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -1387,8 +1388,18 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     live = { channel: null, tellTo: null };
     renderChatTitle();
   }
-  input.addEventListener('input', applyLive);
+  // [parity] #29 Tab completes a command word (client.dll 0x62067b00, ../parity/chat-complete.ts); typing starts over
+  let words: string[] | null = null;
+  const chatTabs = new TabCompleter(() => (words ??= commandWords((id) => data.str(id))));
+  input.addEventListener('input', () => { chatTabs.reset(); applyLive(); });
   input.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const t = chatTabs.tab(input.value, e.shiftKey);
+      if (t != null) { input.value = t; input.setSelectionRange(t.length, t.length); }
+      return;
+    }
+    if (e.key === 'Enter') chatTabs.reset();
     if (e.key === 'Enter') {
       e.preventDefault();
       const v = input.value;
