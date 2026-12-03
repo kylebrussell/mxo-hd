@@ -21,6 +21,7 @@
  *            and 1..50 search (80 92 → 80 93), Invite SocialBot from the list (./team-find-e2e.ts).
  *   hardline — the booth menu, InGame_HardlineSelection.uia (Teleport to another city), the booth's Loading Area
  *            prompt and LoadingArea_HardlineSelection.uia back to the first hardline (./hardline-e2e.ts).
+ *   upload — the booth's Upload answered in the stock "Upload Status" box: nothing left, then a Code Bit (./upload-e2e.ts).
  *   split  — the bag's right-click "Split Quantity...", "Choose Amount" (DepositWithdraw.uia) and the drop (68): a free
  *            slot, onto the new stack, Cancel / Escape, the page's empty space; merged back after (./split-e2e.ts).
  *   chatoptions — Chat_Options.uia from the chat's options button: Colors (ColorPick.uia: Area red, a red line),
@@ -45,6 +46,8 @@ import { isStation } from './subway-model';
 import { nearestUsable } from '../../world/interact';
 import { recycleRecord } from '../../net/items';
 import { hardlineE2e, type HardlineE2eHooks } from './hardline-e2e';
+import { uploadE2e } from './upload-e2e';
+import type { UploadStatusBox } from './upload-status';
 import { teamFindE2e, type TeamFindE2eHooks } from './team-find-e2e';
 import { splitE2e } from './split-e2e';
 import { chatOptionsE2e } from './chat-options-e2e';
@@ -171,6 +174,12 @@ export async function parityE2e(o: ParityE2eOptions) {
   await step('hardline', async () => {
     if (!o.hardline) throw new Error('no hardline hooks');
     return hardlineE2e(o.hardline, hud, client, log);
+  });
+
+  // ---------------------------------------------------------------- the booth's Upload Status box (#23, ./upload-e2e.ts)
+  await step('upload', async () => {
+    if (!o.hardline) throw new Error('no hardline hooks');
+    return uploadE2e(o.hardline, () => (o.parity() as { upload?: UploadStatusBox } | undefined)?.upload, hud, client, chat);
   });
 
   // ---------------------------------------------------------------- the team window's Seek and Find (./team-find-e2e.ts)
