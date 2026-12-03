@@ -57,6 +57,10 @@ export interface HudGame {
   openSupport?(bug?: boolean): void;
   /** [parity] #18 Options popup -> Jackout (0x620feee4 -> 0x6214d180(1), 80 fc 02). */
   jackOut?(): void;
+  /** Chat_Text_Button_Community (ChcX, 0x620707b0) -> Crew (`TCrw`). */
+  toggleCrew?(): void;
+  /** Chat_Text_Button_Community (ChcX, 0x620707b0) -> Faction (`TFac`). */
+  toggleFaction?(): void;
   /** [parity] Intercept client-side abilities before sending 80 b9 (e.g. Hyper-Jump 11 / 566 click-aim mode). */
   onAbilityCast?(id: number): boolean;
 }
