@@ -11,7 +11,7 @@ import { parseSta, STA } from './install/sta';
 import { parseAtlas, ATLAS_ROOT, pageContains, type AtlasPage } from './install/atlas';
 import { txaToRgba } from './install/pixels';
 
-export interface Named { name: string; icon?: string; description?: string; internal?: string; /** [s8social] GOB InvItem/VendorPrice and Complexity (items) */ price?: number; complexity?: number; /** GOB Tool/Range in metres (weapons, client.dll 0x621d0450). */ range?: number }
+export interface Named { name: string; icon?: string; description?: string; internal?: string; /** [s8social] GOB InvItem/VendorPrice and Complexity (items) */ price?: number; complexity?: number; /** GOB Tool/Range in metres (weapons, client.dll 0x621d0450). */ range?: number; /** GOB InvItem/GOCategoryID FourCC (weapons: 'IW*', client.dll 0x621d0640). */ category?: number }
 
 export class GameData {
   strings: Map<number, string> | null = null;
@@ -59,7 +59,7 @@ export class GameData {
 
   private async named(rec: GobRecordInfo | null, fallback: string): Promise<Named> {
     if (!rec) return { name: fallback };
-    return { name: this.str(rec.infoId) ?? rec.name, internal: rec.name, description: this.str(rec.moreInfoId), icon: rec.iconId ? await this.icon(rec.iconId) : undefined, price: rec.price, complexity: rec.complexity, range: rec.range };
+    return { name: this.str(rec.infoId) ?? rec.name, internal: rec.name, description: this.str(rec.moreInfoId), icon: rec.iconId ? await this.icon(rec.iconId) : undefined, price: rec.price, complexity: rec.complexity, range: rec.range, category: rec.category };
   }
 
   async ability(id: number): Promise<Named> {

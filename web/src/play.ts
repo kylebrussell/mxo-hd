@@ -547,6 +547,7 @@ function remountHud() {
     conditions: (view) => attrUint(world.entities.get(view)?.attrs.ConditionStateFlags),
     entityPos: (view) => world.entities.get(view)?.pos, freeFireSlot: () => combat?.freeFireSlot, forceCombat: () => combat?.forceCombat,
     forceCombatAct: () => { combat?.act.engage(); }, freeFireAct: () => { combat?.act.fire(); },
+    selectForceCombat: (sel) => { combat?.selectForceCombat(sel); }, selectFreeFire: (slot) => { combat?.selectFreeFire(slot); },
     openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); },
     onAbilityCast: (id) => (id === HYPER_JUMP_ABILITY || id === HYPER_JUMP_BETA ? (hyperJumpAim.toggle(), true) : false) }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)

@@ -54,6 +54,7 @@ import { CASTING_INTERRUPTED_STR, castingBarState } from './casting-bar';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './toolbar-tooltips';
+import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -88,6 +89,8 @@ export const HUD_LAYOUTS = {
   lag: { rid: 0x28001238, file: 'LagMeter', root: 'CUIWindow-0', required: false },
   // [parity] PARITY-GAPS #18: Options tab popup menu (client.dll 0x620fec00); preloaded here so PopupMenu.uia art is always ready
   optionsMenu: { rid: 0x020000a1, file: 'PopupMenu', root: 'Popup_Frame', required: false },
+  // Stock ToolBar Close Combat / Free Fire style picker (client.dll 0x6207726a, view 0x4e, CombatPicker.uia 0x7a000034).
+  combatPicker: { rid: COMBAT_PICKER_RID, file: 'CombatPicker', root: 'CombatPicker_Background', required: false },
 } as const;
 export type HudLayoutKey = keyof typeof HUD_LAYOUTS;
 
@@ -333,7 +336,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     for (const q of placed.values()) if (q.follow?.id === p.key) placeOne(q);
   }
   let placeOptMenu: (() => void) | undefined;
-  const placeAll = () => { for (const p of placed.values()) if (!p.follow) placeOne(p); placeOptMenu?.(); };
+  let placeCombatPicker: (() => void) | undefined;
+  const placeAll = () => { for (const p of placed.values()) if (!p.follow) placeOne(p); placeOptMenu?.(); placeCombatPicker?.(); };
   cleanups.push(onUiScaleChange(() => { placeAll(); redrawAllText(); }));
 
   function present(p: Placed) {
@@ -747,6 +751,136 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   // ToolBar.uia tactic slots: Button_Force_Combat (0x62103680) and Button_Free_Fire (0x62103570).
   toolbar.onClick('Button_Force_Combat', () => game.forceCombatAct?.());
   toolbar.onClick('Button_Free_Fire', () => game.freeFireAct?.());
+  // Stock CombatPicker.uia (0x7a000034, view 0x4e): ToolBar_StylePickerButton (TbFP 0x62103050) and
+  // ToolBar_FreeFirePickerButton (TbFF 0x62103100) toggle the Close Combat / Free Fire style & weapon picker.
+  const combatPicker = mount('combatPicker', ['CombatPicker_Background'], false, 'combatPicker', false);
+  let pickerMode: CombatPickerMode | null = null;
+  let pickerAdvancedOpen = false;
+  let pickerKey = '';
+  let pickerBasicGrid: HTMLElement | null = null;
+  let pickerAdvGrid: HTMLElement | null = null;
+  if (combatPicker) {
+    frames.delete('combatPicker'); // transient popup picker, not a persistent HUD layout frame
+    combatPicker.show('CombatPicker_AdvanceDropDownButton', false);
+    combatPicker.show('CombatPicker_Advanced_Background', false);
+    const basicEl = combatPicker.node('CombatPicker_Basic_Picker')?.el;
+    if (basicEl) {
+      pickerBasicGrid = h('div', { class: 'uia-cp-grid uia-cp-basic' });
+      basicEl.prepend(pickerBasicGrid);
+    }
+    const advEl = combatPicker.node('CombatPicker_Advanced_Picker')?.el;
+    if (advEl) {
+      pickerAdvGrid = h('div', { class: 'uia-cp-grid uia-cp-adv' });
+      advEl.prepend(pickerAdvGrid);
+    }
+    combatPicker.onClick('CombatPicker_AdvanceDropDownButton', () => {
+      pickerAdvancedOpen = !pickerAdvancedOpen;
+      combatPicker.show('CombatPicker_Advanced_Background', pickerAdvancedOpen);
+    });
+  }
+  placeCombatPicker = () => {
+    if (!combatPicker || !pickerMode || !isVisible('combatPicker')) return;
+    const p = placed.get('combatPicker'), tp = placed.get('toolbar');
+    const btn = toolbar.node(pickerMode === 'closeCombat' ? 'ToolBar_StylePickerButton' : 'ToolBar_FreeFirePickerButton');
+    if (!p || !tp || !btn) return;
+    const tk = scaleOf(tp);
+    const btnRect = { x: tp.at.x + (btn.cur.x - tp.view.box.x) * tk, y: tp.at.y + (btn.cur.y - tp.view.box.y) * tk, w: btn.cur.w * tk, h: btn.cur.h * tk };
+    const pos = pickerAnchor(btnRect, { w: combatPicker.box.w, h: combatPicker.box.h }, scr());
+    p.at = pos;
+    combatPicker.el.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+  };
+  function closeCombatPicker() {
+    if (!combatPicker || !pickerMode) return;
+    pickerMode = null;
+    pickerAdvancedOpen = false;
+    pickerKey = '';
+    combatPicker.show('CombatPicker_Advanced_Background', false);
+    combatPicker.el.dataset.mode = '';
+    setVisible('combatPicker', false);
+  }
+  function makePickerCell(mode: CombatPickerMode, entry: PickerEntry | null, index: number): HTMLElement {
+    const cell = h('div', { class: 'uia-cp-cell', 'data-index': String(index) });
+    if (!entry) { cell.classList.add('uia-cp-empty'); return cell; }
+    const sel = isPickerEntrySelected(mode, entry, game.forceCombat?.(), game.freeFireSlot?.());
+    cell.dataset.selected = sel ? '1' : '0';
+    if (entry.kind === 'ability') {
+      const n = named('ability', entry.id);
+      const f = abFields(entry.id);
+      const lvl = [...state.loaded.values()].find((a) => a.id === entry.id)?.level;
+      cell.dataset.kind = 'ability';
+      cell.dataset.ability = String(entry.id);
+      if (n?.icon) cell.style.backgroundImage = `url("${n.icon}")`;
+      cell.title = n ? formatAbilityTooltip({ name: n.name, level: lvl, fields: f, str: strRaw }) : `ability ${entry.id}`;
+      cell.addEventListener('click', () => {
+        closeCombatPicker();
+        game.selectForceCombat?.({ ability: entry.id });
+        renderBar();
+      });
+    } else {
+      const n = named('item', entry.goid);
+      cell.dataset.kind = 'weapon';
+      cell.dataset.slot = String(entry.slot);
+      cell.dataset.goid = String(entry.goid);
+      if (n?.icon) cell.style.backgroundImage = `url("${n.icon}")`;
+      cell.title = n ? formatWeaponTooltip({ name: n.name, range: n.range, str: strRaw }) : `item ${entry.goid}`;
+      cell.addEventListener('click', () => {
+        closeCombatPicker();
+        if (mode === 'closeCombat') game.selectForceCombat?.({ slot: entry.slot });
+        else game.selectFreeFire?.(entry.slot);
+        renderBar();
+      });
+    }
+    return cell;
+  }
+  function renderCombatPicker() {
+    if (!combatPicker || !pickerMode || !pickerBasicGrid) return;
+    const loadedIds = new Set([...state.loaded.values()].map((a) => a.id));
+    const styles = availableFightingStyles(loadedIds);
+    const weapons = bagWeaponSlots(state.inventory, (goid) => named('item', goid)?.category);
+    const fc = game.forceCombat?.() ?? 0;
+    const ff = game.freeFireSlot?.() ?? 0x6b;
+    const key = [
+      pickerMode, fc, ff,
+      styles.map((id) => `${id}:${named('ability', id)?.icon ? 1 : 0}:${abFields(id) ? 1 : 0}`).join(','),
+      weapons.map((w) => `${w.slot}:${w.goid}:${named('item', w.goid)?.icon ? 1 : 0}`).join(','),
+    ].join('|');
+    if (key === pickerKey) return;
+    pickerKey = key;
+    const grid = buildPickerCells(pickerMode, styles, weapons);
+    combatPicker.el.dataset.mode = pickerMode;
+    pickerBasicGrid.replaceChildren(...grid.basic.map((e, i) => makePickerCell(pickerMode!, e, i)));
+    combatPicker.show('CombatPicker_AdvanceDropDownButton', grid.showAdvancedButton);
+    if (!grid.showAdvancedButton) {
+      pickerAdvancedOpen = false;
+      combatPicker.show('CombatPicker_Advanced_Background', false);
+    }
+    if (pickerAdvGrid) pickerAdvGrid.replaceChildren(...grid.advanced.map((e, i) => makePickerCell(pickerMode!, e, i)));
+  }
+  function toggleCombatPicker(mode: CombatPickerMode) {
+    if (!combatPicker) return;
+    if (pickerMode === mode && isVisible('combatPicker')) { closeCombatPicker(); return; }
+    pickerMode = mode;
+    pickerAdvancedOpen = false;
+    combatPicker.show('CombatPicker_Advanced_Background', false);
+    renderCombatPicker();
+    setVisible('combatPicker', true);
+    placeCombatPicker?.();
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  toolbar.onClick('ToolBar_StylePickerButton', () => toggleCombatPicker('closeCombat'));
+  toolbar.onClick('ToolBar_FreeFirePickerButton', () => toggleCombatPicker('freeFire'));
+  const onPickerEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && pickerMode) closeCombatPicker(); };
+  const onPickerOutside = (e: PointerEvent) => {
+    if (!combatPicker || !pickerMode) return;
+    const t = e.target as Node | null;
+    if (t && (combatPicker.el.contains(t)
+      || toolbar.node('ToolBar_StylePickerButton')?.el.contains(t)
+      || toolbar.node('ToolBar_FreeFirePickerButton')?.el.contains(t))) return;
+    closeCombatPicker();
+  };
+  addEventListener('keydown', onPickerEsc, true);
+  addEventListener('pointerdown', onPickerOutside, true);
+  cleanups.push(() => { removeEventListener('keydown', onPickerEsc, true); removeEventListener('pointerdown', onPickerOutside, true); });
   const casting = mount('casting', ['Casting_BG'], false);
   // Stock CUIWipe cooldown radial sweep (client.dll 0x621064c7..0x62106504, ./toolbar-cooldown.ts): one overlay child
   // inside each Image_Icon (covering the 32x32 icon, underneath Image_Number), driven by rAF only while active.
@@ -869,6 +1003,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (second) renderRow(1, loaded);
     renderCooldowns(now, loaded);
     renderCasting(now);
+    if (pickerMode) renderCombatPicker();
   }
 
   await yieldNow();
@@ -1819,7 +1954,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     focusChat() { if (!isVisible('chat')) minimize(false); input.focus(); },
     barAbility: (i) => barAt(0, i)?.[1].id,
     hotbar: { get pane() { return pane; }, setPane: (n) => { pane = ((Math.floor(n) % PANES) + PANES) % PANES; renderBar(); }, step, cast: castAt },
-    openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag', 'optionsMenu'].includes(p.key)).map((p) => p.key),
+    openWindows: () => [...placed.values()].filter((p) => p.visible && !['player', 'target', 'toolbar', 'chat', 'compass', 'tabs', 'lag', 'optionsMenu', 'combatPicker'].includes(p.key)).map((p) => p.key),
     restoreWindows(ids) {
       for (const id of ids) {
         if (id === 'panel-hud-options') { toggleOptions(true); continue; }
@@ -1871,6 +2006,12 @@ const HUD_UIA_CSS = `
 .uia-invite { position: relative !important; display: block; height: 16px !important; margin-top: 3px; background: rgba(0, 0, 0, .4) !important; border: 1px solid rgba(64, 255, 64, .3) !important; }
 .uia-cd-wipe { position: absolute; inset: 0; pointer-events: none; }
 .uia-tactic-grey { filter: grayscale(1) brightness(.65); }
+.uia-cp-grid { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(2, 32px); grid-auto-rows: 32px; pointer-events: auto; }
+.uia-cp-adv { grid-template-columns: repeat(8, 32px); gap: 2px; padding: 4px; overflow: auto; }
+.uia-cp-cell { width: 32px; height: 32px; background: center / 32px 32px no-repeat; cursor: pointer; box-sizing: border-box; }
+.uia-cp-cell:hover:not(.uia-cp-empty) { outline: 1px solid rgba(110, 255, 140, .85); outline-offset: -1px; }
+.uia-cp-cell[data-selected="1"] { outline: 1px solid #ffe070; outline-offset: -1px; }
+.uia-cp-cell.uia-cp-empty { cursor: default; }
 .uia-conds { display: flex; gap: 2px; overflow: hidden !important; pointer-events: auto; }
 .uia-cond { flex: none; width: 22px; height: 22px; background: center / 100% 100% no-repeat; }
 .uia-panel-body { position: absolute; overflow: auto; pointer-events: auto; color: #fff; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; text-shadow: 0 0 2px #000; }
