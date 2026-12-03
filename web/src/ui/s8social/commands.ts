@@ -31,6 +31,8 @@ export interface CommandHost {
   autoIgnore?: AutoIgnore;
   /** [parity] Ignore with client.dll's local refusals (HudSend.ignore); without it the command sends 80 e0 as is. */
   ignore?(name: string): void;
+  /** [parity] #35 a buddy add with client.dll's local refusals (HudSend.addBuddy); without it the command sends 80 d6 as is. */
+  friend?(name: string): void;
   position(): [number, number, number] | null;
   /** The last player who sent you a tell (for /r). */
   lastTeller(): string | null;
@@ -79,11 +81,46 @@ const need = (args: string, h: CommandHost, usage: string) => { if (!args.trim()
  */
 const blank = (args: string) => !args.trim();
 const first = (args: string) => { const m = /^(\S+)\s*(.*)$/s.exec(args.trim()); return m ? [m[1], m[2]] as const : ['', ''] as const; };
-const roomOp = (op: number, n: number, usage: string): Run => (args, h) => {
-  const parts = args.trim().split(/\s+/).filter(Boolean);
-  if (parts.length < n) { h.sys(`Usage: ${usage}`); return; }
-  // Two-party requests take the player first, then the room (ChatRoomHandler field order).
-  h.rpc(S.roomRecord(op, ...parts.slice(0, n), ...(n === 1 && op === S.ROOM_OP.create ? ['', ''] : n === 1 && op === S.ROOM_OP.enter ? [''] : [])));
+/**
+ * [parity] #35 The room commands. The 7.6005 client doesn't register them (0x62254020), so it printed "Unrecognized
+ * command."; the server handles them, so the web keeps them, with the syntax and lines of the dormant cases in client.dll's
+ * command switch (0x62256c58..0x622572d2). Each takes the room first (0x6224c890, the room through 0x6224ff40), then the
+ * player (through 0x6224f880), and prints its own wide literal ("usage: /roominvite room player", 0x6288f67c; on the system
+ * pane, 0x6215bf60 type 3) when one is missing. /roomcreate and /roomenter split "room:password" at the first ':'
+ * (0x62033a00); /roomcreate's rest is the topic. /room says nothing without text (0x6223eba0).
+ */
+export const ROOM_USAGE = {
+  create: 'usage: /roomcreate room[:password] [topic]', // 0x6288f530
+  enter: 'usage: /roomenter room[:password]', // 0x6288f5f0
+  leave: 'usage: /roomleave room', // 0x6288f5bc
+  destroy: 'usage: /roomdestroy room', // 0x6288f588
+  setOwner: 'usage: /roomsetowner room player', // 0x6288f638
+  invite: 'usage: /roominvite room player', // 0x6288f67c
+  uninvite: 'usage: /roomuninvite room player', // 0x6288f4e8
+  kick: 'usage: /roomkick room player', // 0x6288f4a8
+  allow: 'usage: /roomallowenter room player', // 0x6288f460
+  ban: 'usage: /roomban room player', // 0x6288f334
+  unban: 'usage: /roomunban room player', // 0x6288f2f8
+  giveVoice: 'usage: /roomvoice room player', // 0x6288f3e0
+  removeVoice: 'usage: /roomunvoice room player', // 0x6288f420
+} as const;
+/** "room:password" -> [room, password] (0x62033a00 finds the first ':'). */
+export function roomAndPassword(token: string): [string, string] {
+  const i = token.indexOf(':');
+  return i < 0 ? [token, ''] : [token.slice(0, i), token.slice(i + 1)];
+}
+/** A one-room request (leave, destroy). */
+const roomOnly = (op: number, usage: string): Run => (args, h) => {
+  const [room] = first(args);
+  if (!room) { h.sys(usage); return; }
+  h.rpc(S.roomRecord(op, room));
+};
+/** A room-then-player request; the record takes the player first, then the room (ChatRoomHandler field order). */
+const roomPlayer = (op: number, usage: string): Run => (args, h) => {
+  const [room, rest] = first(args);
+  const [player] = first(rest);
+  if (!room || !player) { h.sys(usage); return; }
+  h.rpc(S.roomRecord(op, player, room));
 };
 
 /** [parity] #26 the stance /danceN sends (client.dll 0x622235e0): 0x11 + N - 1 for N 1..5, else one of them at random. */
@@ -107,30 +144,42 @@ export const COMMANDS: Command[] = [
   { ids: [0x600000c8, 0x0200012a], words: ['cc', 'crew'], help: 'crew chat', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.crew); } },
   { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.faction); } },
   { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (28 type 0x20, relayed to the others like area chat)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(a.trim(), G.CHANNEL.emote); } },
-  // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
-  { ids: [0x0200016d], words: ['room'], help: '/room <room> <text>', run: (a, h) => { const [room, text] = first(a); if (!room || !text) { h.sys('Usage: /room <room> <text>'); return; } h.rpc(S.roomChatRecord(room, text)); } },
-  { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomcreate <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.create, p[0], '', p[1] ?? '')); h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } }, // creating doesn't enter (ChatRoomHandler)
-  { ids: [0x02000162], words: ['roomenter'], help: '/roomenter <room> [password]', run: (a, h) => { const p = a.trim().split(/\s+/).filter(Boolean); if (!p.length) { h.sys('Usage: /roomenter <room> [password]'); return; } h.rpc(S.roomRecord(S.ROOM_OP.enter, p[0], p[1] ?? '')); } },
-  { ids: [0x02000163], words: ['roomleave'], help: '/roomleave <room>', run: roomOp(S.ROOM_OP.leave, 1, '/roomleave <room>') },
-  { ids: [0x02000161], words: ['roomdestroy'], help: '/roomdestroy <room>', run: roomOp(S.ROOM_OP.destroy, 1, '/roomdestroy <room>') },
-  { ids: [0x02000165], words: ['roominvite'], help: '/roominvite <player> <room>', run: roomOp(S.ROOM_OP.invite, 2, '/roominvite <player> <room>') },
-  { ids: [0x02000166], words: ['roomuninvite'], help: '/roomuninvite <player> <room>', run: roomOp(S.ROOM_OP.uninvite, 2, '/roomuninvite <player> <room>') },
-  { ids: [0x0200016f], words: ['roomkick'], help: '/roomkick <player> <room>', run: roomOp(S.ROOM_OP.kick, 2, '/roomkick <player> <room>') },
-  { ids: [0x02000167], words: ['roomban'], help: '/roomban <player> <room>', run: roomOp(S.ROOM_OP.ban, 2, '/roomban <player> <room>') },
-  { ids: [0x02000168], words: ['roomunban'], help: '/roomunban <player> <room>', run: roomOp(S.ROOM_OP.unban, 2, '/roomunban <player> <room>') },
-  { ids: [0x02000164], words: ['roomsetowner'], help: '/roomsetowner <player> <room>', run: roomOp(S.ROOM_OP.setOwner, 2, '/roomsetowner <player> <room>') },
-  { ids: [0x0200016e], words: ['roomallow'], help: '/roomallow <player> <room>', run: roomOp(S.ROOM_OP.allow, 2, '/roomallow <player> <room>') },
-  { ids: [0x02000171], words: ['roomvoice'], help: '/roomvoice <player> <room>', run: roomOp(S.ROOM_OP.giveVoice, 2, '/roomvoice <player> <room>') },
-  { ids: [0x02000170], words: ['roomunvoice'], help: '/roomunvoice <player> <room>', run: roomOp(S.ROOM_OP.removeVoice, 2, '/roomunvoice <player> <room>') },
+  // ---- rooms (ChatRoomHandler): the dormant client.dll cases' syntax and usage lines (ROOM_USAGE above)
+  { ids: [0x0200016d], words: ['room'], help: '/room room text', run: (a, h) => { const [room, text] = first(a); if (!room || blank(text)) return; h.rpc(S.roomChatRecord(room, text)); } },
+  { ids: [0x02000160], words: ['roomcreate'], help: '/roomcreate room[:password] [topic]', run: (a, h) => {
+    const [tok, topic] = first(a); const [room, password] = roomAndPassword(tok);
+    if (!room) { h.sys(ROOM_USAGE.create); return; }
+    h.rpc(S.roomRecord(S.ROOM_OP.create, room, topic.trim(), password)); h.rpc(S.roomRecord(S.ROOM_OP.enter, room, password)); // creating doesn't enter (ChatRoomHandler)
+  } },
+  { ids: [0x02000162], words: ['roomenter'], help: '/roomenter room[:password]', run: (a, h) => {
+    const [room, password] = roomAndPassword(first(a)[0]);
+    if (!room) { h.sys(ROOM_USAGE.enter); return; }
+    h.rpc(S.roomRecord(S.ROOM_OP.enter, room, password));
+  } },
+  { ids: [0x02000163], words: ['roomleave'], help: '/roomleave room', run: roomOnly(S.ROOM_OP.leave, ROOM_USAGE.leave) },
+  { ids: [0x02000161], words: ['roomdestroy'], help: '/roomdestroy room', run: roomOnly(S.ROOM_OP.destroy, ROOM_USAGE.destroy) },
+  { ids: [0x02000165], words: ['roominvite'], help: '/roominvite room player', run: roomPlayer(S.ROOM_OP.invite, ROOM_USAGE.invite) },
+  { ids: [0x02000166], words: ['roomuninvite'], help: '/roomuninvite room player', run: roomPlayer(S.ROOM_OP.uninvite, ROOM_USAGE.uninvite) },
+  { ids: [0x0200016f], words: ['roomkick'], help: '/roomkick room player', run: roomPlayer(S.ROOM_OP.kick, ROOM_USAGE.kick) },
+  { ids: [0x02000167], words: ['roomban'], help: '/roomban room player', run: roomPlayer(S.ROOM_OP.ban, ROOM_USAGE.ban) },
+  { ids: [0x02000168], words: ['roomunban'], help: '/roomunban room player', run: roomPlayer(S.ROOM_OP.unban, ROOM_USAGE.unban) },
+  { ids: [0x02000164], words: ['roomsetowner'], help: '/roomsetowner room player', run: roomPlayer(S.ROOM_OP.setOwner, ROOM_USAGE.setOwner) },
+  { ids: [0x0200016e], words: ['roomallow'], help: '/roomallow room player', run: roomPlayer(S.ROOM_OP.allow, ROOM_USAGE.allow) },
+  { ids: [0x02000171], words: ['roomvoice'], help: '/roomvoice room player', run: roomPlayer(S.ROOM_OP.giveVoice, ROOM_USAGE.giveVoice) },
+  { ids: [0x02000170], words: ['roomunvoice'], help: '/roomunvoice room player', run: roomPlayer(S.ROOM_OP.removeVoice, ROOM_USAGE.removeVoice) },
   { ids: [0x02000169, 0x0200016a], words: ['rooms', 'roomfind'], help: 'list chat rooms', run: (a, h) => h.rpc(S.roomRecord(S.ROOM_OP.find, '', a.trim())) },
   // ---- social
-  { ids: [0x52000105], words: ['invite'], help: '/invite <handle>: invite to your team', run: (a, h) => { const [who] = first(a); const t = who || h.target()?.name; if (!t) { h.sys('Usage: /invite <handle>'); return; } if (h.invite) h.invite(t); else h.rpc(G.teamInviteRecord(t)); } },
+  { ids: [0x52000105], words: ['invite'], help: '/invite <handle>: invite to your team', run: (a, h) => { const [who] = first(a); const t = who || h.target()?.name; if (!t) return; /* [parity] #35 no name and no target: 0x62215a90 returns on an empty name, no line */ if (h.invite) h.invite(t); else h.rpc(G.teamInviteRecord(t)); } },
   { ids: [0x600000b4], words: ['disband'], help: 'disband your team (leader)', run: (_a, h) => h.rpc(S.groupDisbandRecord(S.GROUP.team)) },
   { ids: [0x80000008], words: ['lootbykill'], help: 'team loot: by kill', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.kill)) },
   { ids: [0x80000009], words: ['lootalpha'], help: 'team loot: alphabetical', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.alpha)) },
   { ids: [0x8000000a], words: ['lootrandom'], help: 'team loot: random', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.random)) },
   { ids: [0x8000000b], words: ['lootfreeforall'], help: 'team loot: free for all', run: (_a, h) => h.rpc(S.lootModeRecord(S.LOOT_MODE.free)) },
-  { ids: [0x02000073], words: ['friend'], help: '/friend <handle>: add to your buddy list', run: (a, h) => { const [who] = first(a); if (!who) { h.sys('Usage: /friend <handle>'); return; } h.rpc(buddyAddRecord(who)); } },
+  { ids: [0x02000073], words: ['friend'], help: '/friend <handle>: add to your buddy list', run: (a, h) => {
+    // [parity] #35 /friend (0x622568c3 -> 0x62252710 -> 0x622513d0): an empty name, yourself and a handle already listed are
+    // refused with client.dll's own lines (friendRefusal, ../parity/buddy-list.ts) before 80 d6 goes
+    const [who] = first(a); if (h.friend) { h.friend(who); return; } if (who) h.rpc(buddyAddRecord(who));
+  } },
   // Ignore (80 e0): a name or the targeted player. The stock client has no un-ignore command: Buddy List > Ignore >
   // Un-Ignore sends 80 e2 (src/ui/uia/hud.ts renderBuddy, HudSend.unignore). Its "/ignorex" string is never registered.
   { ids: [0x0200013b], words: ['ignore'], help: '/ignore <handle> (or your target); un-ignore from the Buddy List', run: (a, h) => {

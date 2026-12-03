@@ -98,6 +98,12 @@ export const BUDDY_LITERAL = {
   ignoreFailed: 'Failed to ignore %s.',
   /** Ignoring your own handle (0x6288ecd8). */
   ignoreSelf: "You can't ignore yourself!",
+  /** /friend with no name (0x6288eaa8, 0x622513d0). */
+  friendEmpty: 'You must specify a name to add to your contact list.',
+  /** /friend with your own handle (0x6288ea48). */
+  friendSelf: "You can't add yourself to your contacts list!",
+  /** /friend with a handle already listed (0x6288ea00). */
+  friendAlready: '%s is already in your contact list.',
 } as const;
 
 /** Friend / ignore status codes (u32) the client compares against. */
@@ -226,6 +232,18 @@ export function applyIgnoreRecord(ignored: IgnoreMap, buddies: BuddyMap, r: { ad
 export function ignoreRefusal(handle: string, self: string, ignored: IgnoreMap, str?: Str): string | null {
   if (self && handle.toLowerCase() === self.toLowerCase()) return BUDDY_LITERAL.ignoreSelf;
   if (ignored.has(handle.toLowerCase())) return buddyText(BUDDY_STR.alreadyIgnored, str, handle);
+  return null;
+}
+
+/**
+ * 0x622513d0's local refusal of a buddy add, or null to send 80 d6: an empty name, your own handle (compared without case,
+ * 0x62420920) and a handle already in the buddy map (0x6223f2c0) each print a wide literal from "System" and send nothing.
+ */
+export function friendRefusal(handle: string, self: string, buddies: BuddyMap): string | null {
+  const h = handle.trim();
+  if (!h) return BUDDY_LITERAL.friendEmpty;
+  if (self && h.toLowerCase() === self.toLowerCase()) return BUDDY_LITERAL.friendSelf;
+  for (const k of buddies.keys()) if (k.toLowerCase() === h.toLowerCase()) return BUDDY_LITERAL.friendAlready.replace('%s', h);
   return null;
 }
 

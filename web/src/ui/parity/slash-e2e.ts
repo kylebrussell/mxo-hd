@@ -18,6 +18,10 @@
  *   target       /target alone prints nothing, /target NoSuchHandle "Not a valid target.", /target webwatcher targets it
  *   blank        /say /shout /t /t WebWatcher /tc /cc /fc with no text print nothing and send no 28 / 29 (the web said
  *                "Usage: …")
+ *   usage        the room commands print client.dll's own "usage: /roominvite room player" (and the others) with nothing
+ *                sent; /room without text, and /invite with no name and no target, print nothing; /friend alone "You
+ *                must specify a name to add to your contact list.", /friend <yourself> "You can't add yourself to your
+ *                contacts list!", no 80 d6; /roomcreate room:password topic sends 81 c0 room, topic, password
  */
 import type { Hud } from '../index';
 import { extraWaypoints } from '../uia/missions';
@@ -182,12 +186,36 @@ export async function slashE2e(o: SlashE2eOptions) {
       const chatRecs = sent.slice(n).filter((b) => b[0] === 0x28 || b[0] === 0x29); // chatTo / tellTo
       return { pass: lines.length === 0 && chatRecs.length === 0, lines, sent: sent.slice(n).map((b) => b.slice(0, 2).map((x) => x.toString(16).padStart(2, '0')).join(' ')) };
     });
+    await step('usage', async () => {
+      await targetOf(null);
+      const n = sent.length;
+      const tag = Math.floor(Math.random() * 1e5).toString(36);
+      const got: Record<string, string[]> = {};
+      for (const l of ['/roominvite lobby', '/roomcreate', '/roomenter', '/roomleave', '/roomkick', '/room', '/room lobby', '/invite', '/friend', '/friend ' + st.self.name])
+        got[l] = await own(l, 250);
+      const quiet = sent.slice(n).filter((b) => (b[0] === 0x81 && b[1] >= 0xc0 && b[1] <= 0xe3) || (b[0] === 0x80 && b[1] === 0xd6) || b[0] === 0x28);
+      const want: Record<string, string[]> = {
+        '/roominvite lobby': ['usage: /roominvite room player'], '/roomcreate': ['usage: /roomcreate room[:password] [topic]'],
+        '/roomenter': ['usage: /roomenter room[:password]'], '/roomleave': ['usage: /roomleave room'], '/roomkick': ['usage: /roomkick room player'],
+        '/room': [], '/room lobby': [], '/invite': [], '/friend': ['You must specify a name to add to your contact list.'],
+        ['/friend ' + st.self.name]: ["You can't add yourself to your contacts list!"],
+      };
+      const linesOk = Object.entries(want).every(([k, v]) => JSON.stringify(got[k]) === JSON.stringify(v));
+      // a room the server creates: 81 c0 <room> <topic> <password> from "room:password topic"
+      const m = sent.length;
+      await own(`/roomcreate u${tag}:pw a quiet room`, 600);
+      const create = sent.slice(m).find((b) => b[0] === 0x81 && b[1] === 0xc0);
+      const text = create ? new TextDecoder().decode(new Uint8Array(create)) : '';
+      const createOk = !!create && text.includes(`u${tag}`) && text.includes('a quiet room') && text.includes('pw');
+      await own(`/roomleave u${tag}`, 300); await own(`/roomdestroy u${tag}`, 300);
+      return { pass: linesOk && quiet.length === 0 && createOk, got, quietSends: quiet.length, createOk };
+    });
   } catch (e) {
     out.error = (e as Error).message;
   } finally {
     client.rpc = orig;
   }
-  out.pass = !out.error && Object.keys(steps).length === 12 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 13 && Object.values(steps).every((s) => s.pass);
   log(`slash e2e: ${JSON.stringify(out)}`);
   return out;
 }
