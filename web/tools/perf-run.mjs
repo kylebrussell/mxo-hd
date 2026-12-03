@@ -220,19 +220,23 @@ try {
   })()` }).then((r) => r?.result?.value ?? null, () => null) : null;
   let heap = null;
   if (result) {
+    // V8 heap (usedSize) and ArrayBuffer backing stores (backingStorageSize: typed arrays, fetched blocks, WASM memory)
+    const mb = (x) => +(x / 1048576).toFixed(2);
     const used = async (sid) => {
       await c.send('HeapProfiler.collectGarbage', {}, sid).catch(() => null);
       const h = await c.send('Runtime.getHeapUsage', {}, sid).catch(() => null);
-      return h ? +(h.usedSize / 1048576).toFixed(2) : null;
+      return h ? { mib: mb(h.usedSize), buffersMiB: h.backingStorageSize != null ? mb(h.backingStorageSize) : null } : null;
     };
-    const mainMiB = await used();
+    const main = await used();
+    const mainMiB = main?.mib ?? null, mainBuffersMiB = main?.buffersMiB ?? null;
     const byWorker = [];
-    for (const [sid, name] of workerSessions) { const mib = await used(sid); if (mib != null) byWorker.push({ name, mib }); }
+    for (const [sid, name] of workerSessions) { const u = await used(sid); if (u) byWorker.push({ name, ...u }); }
     const workersMiB = +byWorker.reduce((a, w) => a + w.mib, 0).toFixed(2);
+    const workerBuffersMiB = +byWorker.reduce((a, w) => a + (w.buffersMiB ?? 0), 0).toFixed(2);
     // grouped by script (hashed bundle names: asset-worker-<hash>.js and the render worker)
     const kinds = {};
-    for (const w of byWorker) { const k = w.name.replace(/-[\w-]{8}(?=\.js$)/, ''); (kinds[k] ??= { n: 0, mib: 0 }); kinds[k].n++; kinds[k].mib = +(kinds[k].mib + w.mib).toFixed(2); }
-    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), workers: byWorker, kinds };
+    for (const w of byWorker) { const k = w.name.replace(/-[\w-]{8}(?=\.js$)/, ''); (kinds[k] ??= { n: 0, mib: 0, buffersMiB: 0 }); kinds[k].n++; kinds[k].mib = +(kinds[k].mib + w.mib).toFixed(2); kinds[k].buffersMiB = +(kinds[k].buffersMiB + (w.buffersMiB ?? 0)).toFixed(2); }
+    heap = mainMiB == null ? null : { mainMiB, workersMiB, totalMiB: +(mainMiB + workersMiB).toFixed(2), mainBuffersMiB, workerBuffersMiB, workers: byWorker, kinds };
   }
   const cdnStats = cdn ? await fetch(cdn + '/__stats?log=1').then((r) => r.json()).catch(() => null) : null;
   const unthrottled = throttled.filter((t) => !t.network);
@@ -248,8 +252,8 @@ try {
     const gm = p.run?.memory?.gpu, rw = p.run?.world, jh = p.run?.memory?.jsHeapMiB;
     const mib = (b) => b != null ? (b / 1048576).toFixed(1) : '?';
     const gpuLine = gm || rw ? `\n  gpu:   total ${gm?.totalMiB ?? '?'} MiB (buf ${gm?.bufferMiB ?? '?'}, tex ${gm?.textureMiB ?? '?'}; world ${mib(rw?.gpuBytes)} MiB [buf ${mib(rw?.bufferBytes)}, tex ${mib(rw?.textureBytes)}], extCache ${mib(rw?.extReuse?.cacheBytes)}/${mib(rw?.extReuse?.capBytes)}, intCache ${mib(rw?.intParts?.cacheBytes)}/${mib(rw?.intParts?.capBytes)}, tier ${rw?.cacheBudget?.tier ?? '?'}; jsHeap ${jh ?? '?'} MiB)` : '';
-    const kinds = heap ? Object.entries(heap.kinds).map(([k, v]) => `${v.n}x ${k} ${v.mib}`).join(', ') : '';
-    const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC` : '';
+    const kinds = heap ? Object.entries(heap.kinds).map(([k, v]) => `${v.n}x ${k} ${v.mib} + ${v.buffersMiB}`).join(', ') : '';
+    const heapLine = heap ? `\n  heap:  main ${heap.mainMiB} MiB + workers ${heap.workersMiB} MiB (${kinds || 'none'}) = ${heap.totalMiB} MiB V8 after GC; buffers main ${heap.mainBuffersMiB ?? '?'} + workers ${heap.workerBuffersMiB} MiB` : '';
     const hs = (x) => x ? `${x.held}/${x.total} ${(x.bytes / 1048576).toFixed(2)} MiB` : '?';
     const histLine = history ? `\n  history: rpcs ${hs(history.rpcs)}, views ${hs(history.views)}, creations ${hs(history.creations)}, problems ${hs(history.problems)} (held/received, payload)` : '';
     console.log(`${label}: pass ${result.pass} ${result.error ?? ''} (machine CPU ${machineCpu()?.mean}% mean, ${machineCpu()?.max}% max)\n  load: controllable ${L.toControllableMs} ms (from navigation ${L.fromNavigationMs}), settled ${L.toSettledMs} ms${cdn ? `\n  cdn at control: ${kb(L.cdn?.atControl)}; total: ${kb(cdnStats)}` : ''}\n  stand: ${f(p.stand)}\n  run:   ${f(p.run)}${gpuLine}${heapLine}${histLine}`);

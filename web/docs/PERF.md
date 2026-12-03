@@ -3393,7 +3393,44 @@ a view list (89-byte payload) **346 B**, an RPC (51 B) **336 B**, a creation (24
   The dev panel shows `rpcs in N (M kept)`.
 - `tools/perf-run.mjs` now attaches to every worker the page starts (held at start only when throttling, as before)
   and ends each run with two lines, saved in the JSON as `heap` and `history`:
-  - `heap:` the V8 heap after a forced GC (`HeapProfiler.collectGarbage`, `Runtime.getHeapUsage`) on the page and on
-    each worker, grouped by script, so A/B runs show worker memory next to the main thread's;
+  - `heap:` the V8 heap after a forced GC (`HeapProfiler.collectGarbage`, `Runtime.getHeapUsage` `usedSize`) on the
+    page and on each worker, grouped by script, so A/B runs show worker memory next to the main thread's, and their
+    ArrayBuffer backing stores (`backingStorageSize`: typed arrays, fetched install blocks, WASM memory), which the V8
+    heap does not count;
   - `history:` the records the proxy client holds of those it received, per stream, with their payload. It reads
     master's plain arrays the same way, so master and head compare directly.
+
+**Measured** (master `6af569c2` vs this branch, the same proxy and disposable server, `?e2e=perf&stand=600` (10 min at
+Mara, then the route; about 11.5 minutes in the world), cold profile each run, alternating master / head with
+`--delay 35`, 2 runs each; the machine was loaded, 62–90 % mean CPU):
+
+| run | held / received: views | rpcs | creations | main V8 heap after GC | workers V8 heap after GC | stand CPU p95 | run CPU p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| long-master1 | 2,638 / 2,638 | 307 / 307 | 100 / 100 | 60.57 MiB | 161.14 MiB | 4.7 ms | 5.3 ms |
+| long-head1 | **500** / 2,607 | 304 / 304 | 95 / 95 | 59.81 MiB | 165.87 MiB | 4.3 ms | 4.9 ms |
+| long-master2 | 2,620 / 2,620 | 303 / 303 | 96 / 96 | 60.10 MiB | 163.87 MiB | 4.7 ms | 5.6 ms |
+| long-head2 | **500** / 2,658 | 308 / 308 | 95 / 95 | 60.14 MiB | 168.76 MiB | 3.9 ms | 4.2 ms |
+
+- **Growth.** Master holds every record: about 3.8 view lists a second, ~14,000 an hour at a quiet spot, which is
+  ~4.8 MiB an hour of views at 346 B each, plus ~1,600 RPCs (~0.5 MiB) and creations as the player moves. With this
+  change, views stop at 500 (~0.17 MiB) at once. RPCs stop at 5,000 (~1.7 MiB) and creations at 2,000 (~3 MiB), so
+  the client's history can never exceed ~5 MiB, however long the session or busy the area.
+- **Heap after 11 minutes.** The main thread is within noise: 60.57 / 60.10 MiB on master against 59.81 / 60.14 MiB
+  here. The expected saving at this point is ~0.7 MiB (2,100 fewer view lists), which is below the run-to-run spread.
+  The win is that memory stays bounded over hours of play, not a smaller heap in a short run. Frame and CPU times
+  are vsync-capped and the machine was loaded, so they show no change, as expected for this change.
+- **Workers.** The new `heap:` line shows where the page's memory now is: six asset workers hold **161–169 MiB of V8 heap
+  and ~325–331 MiB of ArrayBuffer backing stores** after this run (main thread: 60 MiB heap, ~109 MiB buffers). A heap
+  snapshot of one worker shows the shares: its `HttpRangeFS` block cache holds 25 MiB (53 blocks of 512 KiB; up to
+  64 = 32 MiB per worker), WASM memory 16 MiB, and the parsed prefabs, props and nav polygons kept for reuse make up
+  the rest. That is the next round.
+- **Behaviour.** `?e2e=history&clientcaps=views:100,rpcs:200,creations:60` passes: views 100 / 908, RPCs 200 / 224 and
+  creations 60 / 89 are held. A `?sector` round trip through `slice(mark)` works after the wrap, the HUD state keeps
+  WebRunner, level 10 and the 8 inventory entries it had before, and the chat log gets the replies. On master the
+  name is unknown and the page runs `base` instead, so the master check is the history line above. `base`,
+  `chatlines`, `social` and `travel` pass on head (`travel` makes the second world load, which hands the social model
+  on). `social` failed once on head with "timed out waiting for a vendor NPC near the spawn" while the long A/B was
+  loading the machine. A rerun passed, and master passed on the same server.
+- Tests: `tests/client-history.test.ts` covers `History` against `Array` semantics, wrap, unbounded mode, a push during
+  iteration, the `ProxyClient` caps with the listener idiom, `waitFor(slice(mark))` across wraps, replay on a later
+  build, and `&clientcap=0` / `&clientcaps`.
