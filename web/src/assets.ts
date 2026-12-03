@@ -16,7 +16,7 @@ export class AssetStore {
     return new AssetStore(fs, rez);
   }
 
-  has(rid: number): boolean { return this.rez.get(rid) !== undefined; }
+  has(rid: number): boolean { return typeof this.rez.has === 'function' ? this.rez.has(rid) : this.rez.get(rid) !== undefined; }
 
   record(rid: number): RezRecord {
     const r = this.rez.get(rid);

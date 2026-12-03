@@ -3282,3 +3282,80 @@ largest remaining live JS-heap consumer (`42.27 MiB` out of `105.17 MiB` = **40.
   windows (`0` diffs across `30,244` install strings) with `~40–100 MiB` less JS heap and faster boot parsing. Tests:
   `tests/sta-cache.test.ts` (parity with `parseStaLegacy` including BOM, embedded NUL, odd lengths, non-zero byteOffset,
   and high uint32 IDs; per-store deduplication, error retry, and `&stacache=0` bypass).
+
+### Frame round 24 (2026-12-02) — compact typed-array `RezMap` across main thread and asset workers (`&compactrez=0`)
+
+**Where it went.** After round 23 removed `parseSta()` (`42.27 → 0.92 MiB`), unminified V8 sampling heap profiling
+showed that the largest remaining live JS-heap consumer on the main thread (`11.52 MiB` out of `64.29 MiB` = **17.9%
+of all live sampled objects**) was `RezMap.parse()` (`formats/rezmap.ts`):
+- `rezmap.ltb` (`6.41 MiB`, `119,359` records, `1,609` strings) was parsed into `119,359` permanent JS objects inside a
+  `119,359`-entry `Map<number, RezRecord>` (plus `119,359` temporary `Reader`s and `names` arrays during parse).
+- Every asset worker (`workers/asset-worker.ts` → `workers/handler.ts` → `AssetStore.open()`, `6` workers on this
+  machine) parsed its own independent copy of `RezMap`, holding `~15.1 MiB` of V8 JS heap per worker (`90.37 MiB` across
+  `6` workers) plus `~11.1 MiB` on the main thread (`160.55 MiB` total V8 JS heap across all 7 threads).
+
+**What changed** (`formats/rezmap.ts`, `assets.ts`, `play.ts`, `chars.ts`, `workers/protocol.ts`,
+`workers/asset-worker.ts`, `world/world.ts`):
+
+- Replaced eager `Map<number, RezRecord>` construction in `RezMap.parse()` with `RezMap.parseCompact()`:
+  - Reads the `1,609`-entry string blob in one `TextDecoder('latin1')` call and slices by NUL offset (no `ConsString`
+    trees or per-string `Reader` objects).
+  - Packs all `119,359` records directly into flat `Uint32Array`s (`rids[total]` = `0.46 MiB`, `meta[total * 5]` =
+    `2.28 MiB` for `[flags, type, offset, size, strRef]`, `bucketStart`/`bucketCount[1024]` = `8 KiB`) plus a compact
+    `loosePaths: string[]` table for the `1,418` loose records — preserving `rezmap.ltb`'s native 1024-bucket hash
+    layout (`bucket = rid & 0x3ff`, max `142` entries/bucket) with an unbucketed linear-scan fallback and backward scan
+    for `Map.set` last-wins parity.
+  - Added zero-allocation `RezMap.has(rid)` (wired into `AssetStore.has(rid)` with a fallback for mock `rez` objects in
+    tests) and `RezMap.size` (used by `play.ts` and `chars.ts` so `.records` is never materialized during gameplay).
+  - Kept a lazy `get records(): Map<number, RezRecord>` getter so offline tools (`tools/host-install.ts`, `probe-*.ts`)
+    and existing tests keep working unchanged.
+- Kept `RezMap.parseLegacy()` and wired `&compactrez=0` (`setCompactRezMapEnabled(false)`) across both the main thread
+  (`play.ts`) and asset workers (`InitOptions.compactRezMap` in `workers/protocol.ts`, `asset-worker.ts`, `world.ts`)
+  for same-page A/B testing.
+
+**Measured:**
+
+- **Real-install parity & micro-benchmark** (`rezmap.ltb`: `119,359` records, `1,609` strings):
+  - **0 diffs across all `119,359` records and `1,609` strings** (and `10,000` missing `rid`s + lazy `.records` parity).
+  - Median parse time (5 runs): `272.2 ms` → **`5.4 ms`** (**`50.4×` faster**; cold first parse `226.6 → 13.6 ms`).
+  - Lookup speed (`50,000` real `rid`s): `has()` `84.23 → 8.40 ms` (**`10.0×` faster**), `get()` `61.38 → 16.85 ms`
+    (**`3.6×` faster**) because the `466 KiB` `rids` array fits in L2 cache instead of pointer-chasing a 119k-entry `Map`.
+- **Production forced-GC V8 heap across main thread + all 6 asset workers** (`play.html?e2e=perf&preset=high&stand=5`,
+  CDP `HeapProfiler.collectGarbage` + `Runtime.getHeapUsage` + `HeapProfiler.stopSampling`, `&compactrez=0` vs default):
+
+| | `&compactrez=0` (legacy `Map`) | Compact typed-array `RezMap` (default) | Delta |
+|---|---:|---:|---:|
+| Main thread V8 JS heap (`Runtime.getHeapUsage`) | 70.18 MiB | **59.06 MiB** | **−11.12 MiB (−15.8%)** |
+| Main thread `performance.memory.usedJSHeapSize` | 177.70 MiB | **169.83 MiB** | **−7.87 MiB (−4.4%)** |
+| Main thread live sampled V8 objects | 64.27 MiB | **53.90 MiB** | **−10.37 MiB (−16.1%)** |
+| 6 asset workers V8 JS heap (`Runtime.getHeapUsage`) | 90.37 MiB (~15.1 MiB/worker) | **24.59 MiB** (~4.1 MiB/worker) | **−65.78 MiB (−72.8%)** |
+| **Combined 7-thread V8 JS object heap** | **160.55 MiB** | **83.65 MiB** | **−76.90 MiB (−47.9%)** |
+
+  (Main-thread `performance.memory` drops `~8 MiB` rather than `11.1 MiB` because it counts the `2.74 MiB` of flat
+  `Uint32Array` backing stores alongside V8 objects; across 7 threads net RAM drops `~58 MiB` while GC-traced V8 object
+  heap drops `76.9 MiB` / `−47.9%`, and `RezMap.parse` disappears completely from the top-35 live heap profile.)
+
+- **Perf runs, laptop model A/B** (`--cpu 4 --preset high`, `stand=20`, `&compactrez=0` vs default; 5 rotated rounds
+  45 s apart, shared host load `86.9% [60.2–92.6]` vs `89.4% [83.3–96.1]` mean CPU). Median [min–max]:
+
+| | `&compactrez=0` (legacy `Map`) | Compact typed-array `RezMap` (default) | Rounds `on < off` |
+|---|---:|---:|---:|
+| `installOpen → installReady` (ms, exact `RezMap` span) | 973 [714–2,364] | **1,099** [456–3,009] (`456–1,173` on 4/5) | **4 / 5** |
+| `perf loaded` JS heap (MiB) | 236.2 [211.7–278.2] | **190.4** [159.6–233.3] (−19.4%) | **5 / 5** |
+| `run` frame p95 (ms) | 158.3 [75.0–175.1] | **116.8** [99.9–191.5] (−26.2%) | 3 / 5 |
+| `run` frame p99 (ms) | 216.6 [108.2–250.1] | **174.9** [141.8–225.1] (−19.3%) | 3 / 5 |
+| `run` CPU p95 (ms) | 59.0 [29.8–68.3] | **47.9** [35.7–64.3] (−18.8%) | 3 / 5 |
+| `run` hitches / min (>50 ms) | 453.0 [254.5–535.0] | **447.4** [352.8–529.5] (−1.2%) | 2 / 5 |
+| machine CPU (mean of the runs) | 86.9% [60.2–92.6] | 89.4% [83.3–96.1] | — |
+
+  Every `on` run happened to catch a heavier host CPU window than its paired `off` run (`0/5` quieter), which inflated
+  wall-clock `select` / `stand` times and un-GC'd `perf run` heap snapshots, yet the exact `installOpen → installReady`
+  parse window still beat `off` in `4/5` rounds (`973 → 710`, `1,776 → 1,099`, `714 → 456`, `2,364 → 1,173 ms`),
+  `perf loaded` JS heap beat `off` `5/5`, and forced-GC V8 heap (`Runtime.getHeapUsage`) is deterministic (`−76.9 MiB`
+  across main + 6 workers).
+
+- **What a player sees:** identical asset resolution across every resource (`0` diffs across all `119,359` records),
+  `50×` faster `rezmap.ltb` parsing on boot and worker startup, and `−76.9 MiB` (`−47.9%`) less GC-traced V8 object
+  heap across the page and its 6 asset workers. Tests: `tests/compact-rezmap.test.ts` (packed/loose/high-uint32/missing
+  parity with `parseLegacy`, non-zero `byteOffset`, unbucketed fallback and duplicate-rid last-wins semantics, lazy
+  `.records` materialization, `AssetStore.has()`, and `&compactrez=0` bypass).

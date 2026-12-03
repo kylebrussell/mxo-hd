@@ -66,7 +66,7 @@ async function useInstall(fs: InstallFS): Promise<void> {
   const t0 = performance.now();
   store = await AssetStore.open(fs);
   lib = new CharacterLibrary(store);
-  log(`install: ${fs.label}, ${store.rez.records.size} resources (${Math.round(performance.now() - t0)} ms)`);
+  log(`install: ${fs.label}, ${store.rez.size} resources (${Math.round(performance.now() - t0)} ms)`);
   if (!device) await initGpu();
   const which = params.get('moa') ? { moa: parseInt(params.get('moa')!, 16) } : params.get('rsi') ? { hex: params.get('rsi')! } : params.has('lineup') ? 'lineup' : { preset: Number(params.get('preset') ?? 0) };
   if (which === 'lineup') await lineup();
