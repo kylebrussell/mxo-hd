@@ -56,7 +56,9 @@ export class SocialModel {
   ignored = new Map<string, string>();
   rooms = new Map<string, { joined: boolean; topic?: string; occupants?: number }>();
   roomFinds: { name: string; topic: string; occupants: number }[] = [];
-  who: { handle: string; level: number }[] = [];
+  who: S.WhoPlayer[] = [];
+  /** [parity] Each /who answer (81 53), for the mount to print as client.dll does (../parity/who-lines.ts). */
+  whoResults: { at: number; players: S.WhoPlayer[]; tooMany: boolean }[] = [];
   emoteRequests: { emoteId: number; from: number; at: number }[] = [];
   emoteAnswers: { result: number; emoteId: number; at: number }[] = [];
   /** Duel records (51 … 57, and the 81 9d result and kill notices), in order: the mount prints and answers them. */
@@ -410,7 +412,7 @@ export class SocialModel {
         // The lines ("Ignoring %s.", "Un-ignoring %s." …) are the HUD state's, with the buddy list's (../parity/buddy-list.ts).
         return true;
       }
-      case 0x8153: { const w = S.parseWho(b); if (!w) return false; this.who = w.players; this.note(`${w.players.length} player(s) online: ${w.players.map((p) => `${p.handle} (${p.level})`).join(', ')}`, at); return true; }
+      case 0x8153: { const w = S.parseWho(b); if (!w) return false; this.who = w.players; this.whoResults.push({ at, ...w }); return true; }
       case 0x81e3: { const f = S.parseRoomFound(b); if (!f) return false; this.roomFinds.push(f); this.note(`Room ${f.name}${f.topic ? ' — ' + f.topic : ''}: ${f.occupants} occupant(s)${f.isPrivate ? ', private' : ''}.`, at); return true; }
       case 0x81e2: return true; // the count of 81 e3 rows that follow
       case 0x81bf: { const r = S.parseRoomLineRefused(b); if (!r) return false; this.note('You are not in that room.', at); return true; }

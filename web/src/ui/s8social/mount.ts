@@ -7,6 +7,7 @@
  * Vendors, money, secure trade, crafting, crew / faction / team windows, the chat's slash commands, the ignore list,
  * chat rooms and emotes, all against the server (src/net/economy.ts, src/net/social.ts) in the client's own layouts.
  */
+import { whoLines, whoTitleAbility } from '../parity/who-lines'; // [parity] the stock /who lines
 import type { AssetStore } from '../../assets';
 import type { ProxyClient } from '../../net/client';
 import * as S from '../../net/social';
@@ -213,6 +214,8 @@ export function mountSocial(o: SocialOptions) {
   let notices = model.notices.length;
   let seenDialogs = model.dialogs.length;
   let seenCrewStatuses = model.crewStatuses.length;
+  let seenWho = model.whoResults.length;
+  let whoQueue = Promise.resolve();
   let seenRequests = model.emoteRequests.length;
   /** Open/shown stock OK refusal dialogs (6f, 80 85, 80 81, 74, 7b), for inspection and e2e checks. */
   const refusalDialogs: { at: number; kind: 'crew' | 'faction' | 'team'; title: string; text: string; status: number; win?: Win; dismissed?: boolean }[] = [];
@@ -233,6 +236,17 @@ export function mountSocial(o: SocialOptions) {
     // The ignore list for the HUD (Buddy List > Ignore, and core.send.tell's local block).
     if (state.ignored.size !== model.ignored.size || [...model.ignored.keys()].some((k) => !state.ignored.has(k))) state.ignored = new Map(model.ignored);
     for (; notices < model.notices.length; notices++) state.sys(model.notices[notices].text, model.notices[notices].at);
+    // [parity] /who (81 53): client.dll's lines, each player's title the name of its discipline ability (0x621763d8)
+    for (; seenWho < model.whoResults.length; seenWho++) {
+      const r = model.whoResults[seenWho];
+      whoQueue = whoQueue.then(async () => {
+        const ids = [...new Set(r.players.map((p) => whoTitleAbility(p.discipline)))];
+        const names = new Map<number, string>();
+        await Promise.all(ids.map((id) => data.ability(id).then((n) => { names.set(id, n.name); }, () => {})));
+        for (const text of whoLines(r, (id) => names.get(id) ?? '', (id) => data.str(id))) state.sys(text, r.at);
+        state.changed();
+      }).catch(() => {});
+    }
     for (; seenDialogs < model.dialogs.length; seenDialogs++) {
       const d = model.dialogs[seenDialogs];
       const rec: (typeof refusalDialogs)[number] = { ...d };
