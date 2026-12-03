@@ -23,6 +23,8 @@ namespace hds.accounts
         public string CorsOrigin { get; set; }
         public int PerIpLimit { get; set; } = 10;
         public int GlobalLimit { get; set; } = 100;
+        /// <summary>Per-address limit on the password endpoints (/api/account/*), in the same window.</summary>
+        public int AccountPerIpLimit { get; set; } = 20;
         public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(10);
 
         public const string DefaultUrl = "http://127.0.0.1:11080";
@@ -40,6 +42,7 @@ namespace hds.accounts
                 CorsOrigin = string.IsNullOrWhiteSpace(Env("MXO_SIGNUP_CORS_ORIGIN")) ? null : Env("MXO_SIGNUP_CORS_ORIGIN").Trim(),
                 PerIpLimit = Int("MXO_SIGNUP_PER_IP_LIMIT", 10),
                 GlobalLimit = Int("MXO_SIGNUP_GLOBAL_LIMIT", 100),
+                AccountPerIpLimit = Int("MXO_ACCOUNT_PER_IP_LIMIT", 20),
                 Window = TimeSpan.FromSeconds(Int("MXO_SIGNUP_WINDOW_SECONDS", 600)),
             };
         }
@@ -49,6 +52,8 @@ namespace hds.accounts
     /// The sign-up HTTP API, hosted inside hds when MXO_SIGNUP_HTTP=1. It listens on MXO_SIGNUP_URL (default
     /// http://127.0.0.1:11080, loopback only) so it can sit behind a Cloudflare Tunnel.
     ///   POST /api/signup  {"username","password","email"?,"turnstileToken"?}
+    ///   POST /api/account/password  {"username","currentPassword","newPassword"}
+    ///   POST /api/account/reset     {"username","token","newPassword"}   (token from --issue-reset-token)
     ///   GET  /api/health
     /// Errors are generic: the only thing a caller can learn about existing accounts is "username_taken".
     /// </summary>
@@ -61,7 +66,7 @@ namespace hds.accounts
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         };
 
-        public static async Task<WebApplication> StartAsync(SignupSettings settings, SignupService service)
+        public static async Task<WebApplication> StartAsync(SignupSettings settings, SignupService service, AccountSelfService accounts = null)
         {
             WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(Array.Empty<string>());
             builder.Logging.ClearProviders();
@@ -79,13 +84,15 @@ namespace hds.accounts
                 options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
                     PartitionedRateLimiter.Create<HttpContext, string>(context => IsSignup(context)
                         ? RateLimitPartition.GetFixedWindowLimiter("ip:" + ClientIp(context, settings), _ => Window(settings.PerIpLimit, settings.Window))
-                        : RateLimitPartition.GetNoLimiter("other")),
+                        : IsAccount(context)
+                            ? RateLimitPartition.GetFixedWindowLimiter("account-ip:" + ClientIp(context, settings), _ => Window(settings.AccountPerIpLimit, settings.Window))
+                            : RateLimitPartition.GetNoLimiter("other")),
                     PartitionedRateLimiter.Create<HttpContext, string>(context => IsSignup(context)
                         ? RateLimitPartition.GetFixedWindowLimiter("global", _ => Window(settings.GlobalLimit, settings.Window))
                         : RateLimitPartition.GetNoLimiter("other")));
                 options.OnRejected = (rejected, cancel) =>
                     new ValueTask(WriteAsync(rejected.HttpContext, StatusCodes.Status429TooManyRequests, "rate_limited",
-                        "Too many sign-up attempts. Try again later."));
+                        IsAccount(rejected.HttpContext) ? "Too many attempts. Try again later." : "Too many sign-up attempts. Try again later."));
             });
 
             WebApplication app = builder.Build();
@@ -112,6 +119,11 @@ namespace hds.accounts
             app.MapGet("/api/health", (RequestDelegate)(context =>
                 WriteAsync(context, StatusCodes.Status200OK, null, null)));
             app.MapPost("/api/signup", (RequestDelegate)(context => HandleSignupAsync(context, settings, service)));
+            if (accounts != null)
+            {
+                app.MapPost("/api/account/password", (RequestDelegate)(context => HandleChangePasswordAsync(context, settings, accounts)));
+                app.MapPost("/api/account/reset", (RequestDelegate)(context => HandleResetPasswordAsync(context, accounts)));
+            }
 
             await app.StartAsync();
             Output.WriteLine("Sign-up API listening on " + string.Join(", ", app.Urls) +
@@ -131,6 +143,9 @@ namespace hds.accounts
 
         private static bool IsSignup(HttpContext context) =>
             context.Request.Path.StartsWithSegments("/api/signup") && HttpMethods.IsPost(context.Request.Method);
+
+        private static bool IsAccount(HttpContext context) =>
+            context.Request.Path.StartsWithSegments("/api/account") && HttpMethods.IsPost(context.Request.Method);
 
         /// <summary>
         /// The caller's address. CF-Connecting-IP is believed only with MXO_SIGNUP_TRUST_CF=1 and only from a loopback
@@ -200,6 +215,73 @@ namespace hds.accounts
                 default:
                     await WriteAsync(context, StatusCodes.Status503ServiceUnavailable, "unavailable", "Sign-up is unavailable right now.");
                     break;
+            }
+        }
+
+        /// <summary>The JSON body as <typeparamref name="T"/>, or null after writing the 415/400 reply.</summary>
+        private static async Task<T> ReadJsonAsync<T>(HttpContext context) where T : class
+        {
+            if (!context.Request.HasJsonContentType())
+            {
+                await WriteAsync(context, StatusCodes.Status415UnsupportedMediaType, "bad_request", "Send JSON.");
+                return null;
+            }
+            T request = null;
+            try
+            {
+                request = await JsonSerializer.DeserializeAsync<T>(context.Request.Body, Json, context.RequestAborted);
+            }
+            catch (Exception)
+            {
+                // malformed: answered below
+            }
+            if (request == null) await WriteAsync(context, StatusCodes.Status400BadRequest, "bad_request", "Malformed request.");
+            return request;
+        }
+
+        private static async Task HandleChangePasswordAsync(HttpContext context, SignupSettings settings, AccountSelfService accounts)
+        {
+            ChangePasswordRequest request = await ReadJsonAsync<ChangePasswordRequest>(context);
+            if (request == null) return;
+            IPAddress address = IPAddress.TryParse(ClientIp(context, settings), out IPAddress parsed) ? parsed : IPAddress.None;
+            PasswordChangeResult result = await accounts.ChangePasswordAsync(request, address, context.RequestAborted);
+            request.CurrentPassword = null;
+            request.NewPassword = null;
+            await WritePasswordResultAsync(context, result);
+        }
+
+        private static async Task HandleResetPasswordAsync(HttpContext context, AccountSelfService accounts)
+        {
+            ResetPasswordRequest request = await ReadJsonAsync<ResetPasswordRequest>(context);
+            if (request == null) return;
+            PasswordChangeResult result = await accounts.ResetPasswordAsync(request, context.RequestAborted);
+            request.NewPassword = null;
+            request.Token = null;
+            await WritePasswordResultAsync(context, result);
+        }
+
+        private static Task WritePasswordResultAsync(HttpContext context, PasswordChangeResult result)
+        {
+            switch (result.Outcome)
+            {
+                case PasswordChangeOutcome.Changed:
+                    return WriteAsync(context, StatusCodes.Status200OK, null, null);
+                case PasswordChangeOutcome.InvalidPassword:
+                    return WriteAsync(context, StatusCodes.Status400BadRequest, "invalid_password",
+                        "Passwords are " + AccountRules.PasswordMin + "-" + AccountRules.PasswordMax +
+                        " printable ASCII characters and must not match the username.");
+                case PasswordChangeOutcome.BadCredentials:
+                    return WriteAsync(context, StatusCodes.Status401Unauthorized, "bad_credentials", "Your username or password is incorrect.");
+                case PasswordChangeOutcome.InvalidToken:
+                    return WriteAsync(context, StatusCodes.Status401Unauthorized, "invalid_token",
+                        "That reset token isn't valid for this account, or it has expired or been used. Ask the host for a new one.");
+                case PasswordChangeOutcome.Locked:
+                    context.Response.Headers["Retry-After"] = Math.Max(1, (int)Math.Ceiling(result.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return WriteAsync(context, StatusCodes.Status429TooManyRequests, "locked", "Too many wrong passwords. Try again later.");
+                case PasswordChangeOutcome.AccountUnavailable:
+                    return WriteAsync(context, StatusCodes.Status403Forbidden, "account_unavailable", "This account is suspended.");
+                default:
+                    return WriteAsync(context, StatusCodes.Status503ServiceUnavailable, "unavailable", "Accounts are unavailable right now.");
             }
         }
 

@@ -47,10 +47,12 @@ namespace hds.accounts
     }
 
     /// <summary>Account rows in users, through MySqlConnector with parameters only.</summary>
-    public sealed class AccountStore : ILoginStore, ISignupStore
+    public sealed class AccountStore : ILoginStore, ISignupStore, IAccountSelfServiceStore
     {
         /// <summary>Column added by <see cref="EnsureSchema"/> (and present in SQL/reality_hd.sql).</summary>
         public const string DigestColumn = "password_digest";
+        /// <summary>Host-issued password reset tokens (docs/ACCOUNTS.md "Password change and reset"), one per account.</summary>
+        public const string ResetTable = "account_password_resets";
 
         private static readonly object SchemaGate = new object();
         private static readonly object CreateGate = new object();
@@ -139,6 +141,10 @@ namespace hds.accounts
                     command.ExecuteNonQuery();
                     Output.WriteLine("Accounts: added users." + DigestColumn);
                 }
+                command.CommandText = "CREATE TABLE IF NOT EXISTS " + ResetTable + " (" +
+                                      "userId INT UNSIGNED NOT NULL PRIMARY KEY, token_sha256 BINARY(32) NOT NULL, " +
+                                      "expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL) ENGINE=InnoDB";
+                command.ExecuteNonQuery();
                 command.CommandText = "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='username' AND NON_UNIQUE=0";
                 if (Convert.ToInt32(command.ExecuteScalar()) == 0)
                 {
@@ -188,6 +194,39 @@ namespace hds.accounts
             command.Parameters.AddWithValue("@digest", digest);
             command.Parameters.AddWithValue("@id", userId);
             command.ExecuteNonQuery();
+        }
+
+        public void SetPassword(uint userId, string digest)
+        {
+            UpgradeDigest(userId, digest);
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM " + ResetTable + " WHERE userId=@id";
+            command.Parameters.AddWithValue("@id", userId);
+            command.ExecuteNonQuery();
+        }
+
+        public void StoreResetToken(uint userId, byte[] tokenHash, DateTime expiresUtc)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "REPLACE INTO " + ResetTable + " (userId, token_sha256, expires_at, created_at) VALUES (@id, @hash, @expires, UTC_TIMESTAMP())";
+            command.Parameters.AddWithValue("@id", userId);
+            command.Parameters.AddWithValue("@hash", tokenHash);
+            command.Parameters.AddWithValue("@expires", DateTime.SpecifyKind(expiresUtc, DateTimeKind.Unspecified));
+            command.ExecuteNonQuery();
+        }
+
+        public bool ConsumeResetToken(uint userId, byte[] tokenHash, DateTime nowUtc)
+        {
+            // One statement: two requests racing with the same token can't both delete the row.
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM " + ResetTable + " WHERE userId=@id AND token_sha256=@hash AND expires_at>@now";
+            command.Parameters.AddWithValue("@id", userId);
+            command.Parameters.AddWithValue("@hash", tokenHash);
+            command.Parameters.AddWithValue("@now", DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified));
+            return command.ExecuteNonQuery() == 1;
         }
 
         public bool UsernameTaken(string username)
