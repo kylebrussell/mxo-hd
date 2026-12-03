@@ -47,26 +47,18 @@ export async function worldMenuE2e(o: {
     await wm.tick(3);
 
     // ------------------------------------------------------------ 1. Living hostile NPC 3D right-click + Target_Window right-click
+    // Stay at the safe post-base position (never walk through Agent patrols); both 3D picking and ?killtarget work up to 2400u.
     const f0 = wm.feet()!;
     const pickLivingNpc = () => [...state.entities.values()]
       .filter((e) => e.kind === 'npc' && !e.isDead && (e.health ?? 1) > 0 && e.pos && e.goid !== 6520)
-      .filter((e) => Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]) <= 2200)
+      .filter((e) => Math.hypot(e.pos![0] - f0[0], e.pos![2] - f0[2]) <= 2400)
       .sort((a, b) => {
-        // Prefer non-Agent NPCs so we never pull level-50 Agents onto the spawn spot across back-to-back runs
         const aAgent = /^Agent\b/i.test(a.name) ? 1 : 0;
         const bAgent = /^Agent\b/i.test(b.name) ? 1 : 0;
         if (aAgent !== bAgent) return aAgent - bAgent;
         return Math.hypot(a.pos![0] - f0[0], a.pos![2] - f0[2]) - Math.hypot(b.pos![0] - f0[0], b.pos![2] - f0[2]);
       })[0];
-    let npc = await until(pickLivingNpc, 'a living NPC near WebRunner', 8000);
-    // Stay outside melee aggro range while keeping the NPC clearly framed in 3D (<= 1600u) and within ?killtarget reach (2500u)
-    const distNpc = Math.hypot(npc.pos![0] - f0[0], npc.pos![2] - f0[2]);
-    if (distNpc > 1600) {
-      const ratio = (distNpc - 1200) / distNpc;
-      await wm.walkTo(f0[0] + (npc.pos![0] - f0[0]) * ratio, f0[2] + (npc.pos![2] - f0[2]) * ratio);
-      await sleep(300);
-    }
-    npc = state.entities.get(npc.view) ?? npc;
+    const npc = await until(pickLivingNpc, 'a living NPC within 2400u of WebRunner', 8000);
     wm.lookAt(npc.pos!);
     await wm.tick(3);
 
@@ -166,11 +158,13 @@ export async function worldMenuE2e(o: {
       const fNow = wm.feet()!;
       const nearV = soc.vendors.near(fNow, 8000, 1500)[0] ?? soc.vendors.all()[0];
       if (nearV) {
+        // Step directly beside the vendor (without walking across nearby Agent patrols) so CanOpenVendor range passes.
         const dv = Math.hypot(nearV.pos[0] - fNow[0], nearV.pos[2] - fNow[2]);
-        if (dv > 350) {
-          const ratio = Math.max(0, (dv - 200) / dv);
-          await wm.walkTo(fNow[0] + (nearV.pos[0] - fNow[0]) * ratio, fNow[2] + (nearV.pos[2] - fNow[2]) * ratio);
-          await sleep(300);
+        if (dv > 300) {
+          const dx = (fNow[0] - nearV.pos[0]) / (dv || 1);
+          const dz = (fNow[2] - nearV.pos[2]) / (dv || 1);
+          wm.moveTo([nearV.pos[0] + dx * 180, nearV.pos[1] + 95, nearV.pos[2] + dz * 180]);
+          await sleep(350);
         }
         wm.lookAt([nearV.pos[0], nearV.pos[1] + 95, nearV.pos[2]]);
         await wm.tick(3);
@@ -249,6 +243,6 @@ export async function worldMenuE2e(o: {
   } finally {
     menu.close();
     wm.withdraw();
-    if (startFeet) await wm.walkTo(startFeet[0], startFeet[2]).catch(() => {});
+    if (startFeet) wm.moveTo(startFeet);
   }
 }

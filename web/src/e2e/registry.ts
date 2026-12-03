@@ -40,7 +40,7 @@ export interface PlayHooks {
     menu: WorldMenuController | undefined;
     canvas: HTMLCanvasElement;
     feet(): [number, number, number] | null;
-    walkTo(x: number, z: number): Promise<[number, number, number] | null>;
+    moveTo(pos: [number, number, number]): void;
     lookAt(pos: readonly number[]): void;
     tick(n?: number): Promise<unknown>;
     withdraw(): void;

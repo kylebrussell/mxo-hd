@@ -1111,7 +1111,13 @@ function playHooks(): PlayHooks {
       menu: worldMenu,
       canvas,
       feet: () => (net.feet ? [...net.feet] as V3 : null),
-      walkTo: (x, z) => walkTo(x, z, RUN, 15000),
+      moveTo: (pos) => {
+        net.feet = [...pos];
+        nav.current = null;
+        nav.vy = 0;
+        sendPosition(true);
+        drawFrame(performance.now(), 0);
+      },
       lookAt: (pos) => {
         if (!net.feet) return;
         const dx = pos[0] - net.feet[0], dz = pos[2] - net.feet[2];
