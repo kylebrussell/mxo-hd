@@ -29,6 +29,12 @@ public static partial class Scenarios
 
         player.SendRpc($"80 c7 {Le(newsie.ViewId)} {newsie.SpawnId:x2} 00 02 00");
         RpcRecord header = await player.WaitForRpcAsync("80 95");
+        // Retail introduced a neighbourhood contact (80 a9 <ContactID u16>) just before their first list; client.dll's 80 95
+        // handler resolves a preview-1 header's contact only from contacts introduced that way ("Contact: Error" otherwise).
+        var beforeHeader = player.World.RpcSnapshot().TakeWhile(r => !ReferenceEquals(r, header)).ToList();
+        Check.That(beforeHeader.Count > 0 && WireFormat.ToHex(beforeHeader[^1].Bytes) == "80a92f00",
+            "The Newsie introduced (80 a9 2f 00) right before her list header; before it: " +
+            string.Join(" | ", beforeHeader.TakeLast(3).Select(r => WireFormat.ToHex(r.Bytes).Substring(0, Math.Min(16, r.Bytes.Length * 2)))));
         Check.Equal("8095" + "00000000" + "0000", WireFormat.ToHex(header.Bytes).Substring(0, 16), "List answer to the contact's use: status 0, request 0");
         Check.Equal("01" + "00" + "2f000000", WireFormat.ToHex(header.Bytes).Substring(20, 12), "Preview 1, org 0, The Newsie");
         await player.WaitForRpcAsync("80 97 00 00");
@@ -87,6 +93,8 @@ public static partial class Scenarios
             "the second list", TimeSpan.FromSeconds(15));
         Check.That(player.World.RpcSnapshot().Skip(listAt).Count(r => r.Bytes.Length > 1 && r.Bytes[0] == 0x80 && r.Bytes[1] == 0x96) >= 3,
             "The contact's list still answers after the completion");
+        Check.Equal(1, player.World.RpcSnapshot().Count(r => WireFormat.ToHex(r.Bytes) == "80a92f00"),
+            "The Newsie is introduced once per login");
         Check.Equal(0, player.World.Problems.Count, "Valid records throughout");
     }
 }

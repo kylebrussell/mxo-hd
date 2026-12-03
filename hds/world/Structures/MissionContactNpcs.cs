@@ -375,16 +375,37 @@ namespace hds
             SocialHandler.EnsureTeam(client);
             data.currentMissionList = list;
             data.selectedMissionIndex = -1;
+            // Retail's order: the team (80 8d), the introduction (80 a9), then the list (80 95).
+            Introduce(client, contact);
             new ServerPackets().sendMissionList(txn, contact, list, client);
             client.FlushQueue();
             MissionPreviews.Prefetch(client, list);
             Output.WriteDebugLog("[MISSION] " + contact.name + " listed " + list.Count + " missions");
         }
 
+        /// <summary>
+        /// 80 a9 &lt;ContactID u16&gt; before a neighbourhood contact's first list this login, as retail sent it (proxy_026: 04 80 a9
+        /// 30 00, then 80 95 for contact 0x30 in the same packet). client.dll's handler (0x6220caa0) adds the contact to
+        /// MissionManager's contact map (+0x13c) from the client's own sponsors table and shows POI_NEW for it once. The 80 95
+        /// handler (0x62211e30) looks a preview-1 header's contact up in that map; without it the Mission window's header read
+        /// "Contact: Error" until a mission's info named the contact. The map lives as long as the client process.
+        /// </summary>
+        internal static void Introduce(WorldClient client, MissionContact contact)
+        {
+            if (contact == null || !contact.IsNeighbourhood || contact.id > UInt16.MaxValue) return;
+            lock (client.playerData.introducedContacts)
+                if (!client.playerData.introducedContacts.Add(contact.id)) return;
+            client.messageQueue.addRpcMessage(BuildContactIntroduced((UInt16)contact.id));
+        }
+
+        internal static byte[] BuildContactIntroduced(UInt16 contactId) =>
+            new byte[] { 0x80, 0xa9, (byte)contactId, (byte)(contactId >> 8) };
+
         private static void SendRefusal(WorldClient client, MissionContact contact, UInt16 txn, UInt32 status)
         {
             client.playerData.currentMissionList = null;
             client.playerData.selectedMissionIndex = -1;
+            Introduce(client, contact);
             client.messageQueue.addRpcMessage(MissionListRefusals.BuildListRefusal(status, txn, contact));
             client.FlushQueue();
             Output.WriteDebugLog("[MISSION] " + contact.name + " refused list (0x" + status.ToString("x8") + "): " +
