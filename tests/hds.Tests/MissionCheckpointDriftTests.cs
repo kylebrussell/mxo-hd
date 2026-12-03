@@ -287,6 +287,8 @@ public class MissionCheckpointDriftSaveTests
             var (client, progress, _, _, db) = Setup(() => simSec);
             client.playerInstance.CharacterName.setValue(System.Text.Encoding.ASCII.GetBytes("TimerCount\0"));
             Store.currentClient = client;
+            // ?save is a GM command outside dev/test servers (CommandGate); this account is a game master.
+            GmAccess.PinForTesting(client, GmLevel.GameMaster);
 
             // Open the 20s Survive goal and commit initial baseline at t=0.
             MissionPersistence.Save(client);

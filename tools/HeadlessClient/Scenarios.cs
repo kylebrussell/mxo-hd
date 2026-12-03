@@ -126,6 +126,7 @@ public static partial class Scenarios
         new Scenario("item-singletons", ItemSingletons, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("item-stacks-client-rule", ItemStacksClientRule, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-info-source", LootInfoSource, StillNpcs),
+        new Scenario("command-gate-levels", CommandGateLevels, new Dictionary<string,string>(CommandGateStrict)),
         new Scenario("dev-killtarget-mission-loot", DevKillTargetMissionLoot, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-gear-roll", LootGearRoll, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1"}),
         new Scenario("loot-announcements", LootAnnouncements, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1",

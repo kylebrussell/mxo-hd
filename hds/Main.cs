@@ -24,6 +24,12 @@ namespace hds{
 			var customCulture = (System.Globalization.CultureInfo)System.Threading.Thread.CurrentThread.CurrentCulture.Clone();
 			customCulture.NumberFormat.NumberDecimalSeparator = ".";
 			System.Threading.Thread.CurrentThread.CurrentCulture = customCulture;
+			// MXO_ENV=production refuses dev/QA switches (MXO_DEV_COMMANDS, MXO_DEV_ANY_PASSWORD, MXO_*_QA ...).
+			if (!DevFlagGuard.AllowStartup())
+			{
+				Environment.ExitCode = 1;
+				return;
+			}
             HealthCheck hc = new HealthCheck();
             
 			if (hc.doTests()){

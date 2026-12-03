@@ -150,14 +150,14 @@ See [docs/CLIENT-SETUP-PLAN.md](docs/CLIENT-SETUP-PLAN.md) for Windows/VM notes,
 
 ## In-Game Commands
 
-Admin and developer chat commands use the `?` prefix. Most developer/QA shortcuts are **disabled by default** and require starting the server with `MXO_DEV_COMMANDS=1` (and restricted GM inspection RPCs require `MXO_GM_CHARACTER_IDS=<charIds>`).
+Admin and developer chat commands use the `?` prefix. They are **GM-only by default**: a command runs when the account's `users.gm_level` covers it, or on a dev/test server (`MXO_DEV_COMMANDS=1`, or a disposable `mxotest_*` database, and never with `MXO_ENV=production`). Plain players can't run any of them. See [docs/GM-COMMANDS.md](docs/GM-COMMANDS.md) for the levels and the full table. Many developer/QA shortcuts additionally require `MXO_DEV_COMMANDS=1` (and restricted GM inspection RPCs require GM level 2 or `MXO_GM_CHARACTER_IDS=<charIds>`).
 
 | Command | Description | Example |
 |---|---|---|
 | `?org <OrgId>` | Change organization/alignment (0–3) | `?org 1` |
 | `?rep <OrgName> <Amount>` | Set faction reputation | `?rep zion 120` |
 | `?gotopos X Y Z` | Teleport to coordinates | `?gotopos 100 50 200` |
-| `?spawngameobject <GoId>` | Spawn a game object at your location | `?spawngameobject 1234` |
+| `?spawnobject <GoId>` | Spawn a game object at your location | `?spawnobject 1234` |
 | `?rsi <part> <value>` | Change RSI appearance parts | Use with caution |
 | `?moa <hexMoa>` | Change MOA (animation state) | Only visible to you |
 | `?playanim <animId>` | Play an animation | `?playanim 42` |

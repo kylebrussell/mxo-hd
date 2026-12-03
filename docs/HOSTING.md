@@ -184,3 +184,23 @@ works once, expires after 24 hours (or `--ttl-hours`, at most 7 days), and a new
   `MXO_SIGNUP_URL=http://127.0.0.1:<port>` in the proxy's environment, and `MXO_SIGNUP_PORT=<port>` for `vite preview` so
   `/api` reaches it): it checks the dev controls are hidden, signs up through the form, changes the password through the
   form, logs in through the card, creates a character and reaches the world.
+
+## GM accounts and chat commands
+
+- **Production mode.** Set `MXO_ENV=production`. The server then refuses to start while any dev or QA switch is on:
+  `MXO_DEV_COMMANDS`, `MXO_DEV_ANY_PASSWORD`, `MXO_DROP_*`, or any `MXO_*_QA*`, `*FIXTURE*` or `*PROBE*` variable. It names
+  each one it finds.
+- **Chat commands.** Every `?` command is refused for plain players.
+- **Moderators and GMs.** Give them a level in the database:
+
+  ```sql
+  UPDATE users SET gm_level = 2 WHERE username = 'SomeGM';
+  ```
+
+  The levels are 1 moderator, 2 game master and 3 admin. A level takes effect within 30 seconds; no relog is needed.
+- **Character-id GMs.** `MXO_GM_CHARACTER_IDS=<charId,...>` still works and makes those characters game masters (level 2).
+- **Audit log.** Every command a GM runs is logged with their name, character id and level.
+- **Database name.** Don't name a production database `mxotest_*`. Outside production that prefix means a disposable test
+  database, where every command is open.
+
+The full command table and the gate's rules are in [GM-COMMANDS.md](GM-COMMANDS.md).

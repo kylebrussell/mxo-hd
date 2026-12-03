@@ -53,6 +53,8 @@ namespace hds.accounts
         public const string DigestColumn = "password_digest";
         /// <summary>Host-issued password reset tokens (docs/ACCOUNTS.md "Password change and reset"), one per account.</summary>
         public const string ResetTable = "account_password_resets";
+        /// <summary>Account GM level (<see cref="hds.GmLevel"/>): 0 player, 1 moderator, 2 game master, 3 admin.</summary>
+        public const string GmLevelColumn = "gm_level";
 
         private static readonly object SchemaGate = new object();
         private static readonly object CreateGate = new object();
@@ -145,6 +147,13 @@ namespace hds.accounts
                                       "userId INT UNSIGNED NOT NULL PRIMARY KEY, token_sha256 BINARY(32) NOT NULL, " +
                                       "expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL) ENGINE=InnoDB";
                 command.ExecuteNonQuery();
+                command.CommandText = "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='" + GmLevelColumn + "'";
+                if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+                {
+                    command.CommandText = "ALTER TABLE users ADD COLUMN " + GmLevelColumn + " TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER account_status";
+                    command.ExecuteNonQuery();
+                    Output.WriteLine("Accounts: added users." + GmLevelColumn);
+                }
                 command.CommandText = "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='username' AND NON_UNIQUE=0";
                 if (Convert.ToInt32(command.ExecuteScalar()) == 0)
                 {
@@ -277,6 +286,17 @@ namespace hds.accounts
             command.Parameters.AddWithValue("@id", userId);
             object value = command.ExecuteScalar();
             return value == null || value == DBNull.Value ? (int?)null : Convert.ToInt32(value);
+        }
+
+        /// <summary>users.gm_level of the account that owns the character; 0 when there's no such character.</summary>
+        public int GetGmLevelForCharacter(uint charId)
+        {
+            using MySqlConnection connection = Open();
+            using MySqlCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT u." + GmLevelColumn + " FROM users u JOIN characters c ON c.userId=u.userId WHERE c.charId=@char";
+            command.Parameters.AddWithValue("@char", charId);
+            object value = command.ExecuteScalar();
+            return value == null || value == DBNull.Value ? 0 : Convert.ToInt32(value);
         }
 
         /// <summary>True when the character exists, isn't deleted, and belongs to the account.</summary>
