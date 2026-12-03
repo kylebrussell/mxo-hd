@@ -19,6 +19,8 @@ export interface MovementHost {
   forward(): [number, number];
   flyMode(): boolean;
   inFight(): boolean;
+  /** [parity] #37: false while our character is dead (src/game/dead-gate.ts); a jump is refused, nothing sent. */
+  canMove?(): boolean;
   /** The walking direction the input asks for now (x, z; zero when standing) and whether run is held. */
   moveInput(): { dx: number; dz: number; run: boolean };
   /** Our current Inner Strength, when the HUD knows it. */
@@ -51,6 +53,7 @@ export function mountMovement(h: MovementHost) {
     const f = h.feet();
     if (!f || !h.inWorld() || h.flyMode()) return 'not walking in the world';
     if (h.inFight()) return 'interlocked';
+    if (h.canMove && !h.canMove()) return 'dead';
     const mv = h.moveInput();
     let { dx, dz } = mv;
     if (kind === 'hyper' && Math.hypot(dx, dz) < 1e-3) [dx, dz] = h.forward(); // the stock CTRL+Space: a forward jump
@@ -73,6 +76,7 @@ export function mountMovement(h: MovementHost) {
     const f = h.feet();
     if (!f || !h.inWorld() || h.flyMode()) return 'not walking in the world';
     if (h.inFight()) return 'interlocked';
+    if (h.canMove && !h.canMove()) return 'dead';
     const r = m.jumpTo('hyper', f, dest, navPt, peak);
     if (typeof r === 'string') h.log(`hyper jump (aimed): ${r}`);
     return r;
