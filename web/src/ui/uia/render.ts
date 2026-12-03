@@ -69,6 +69,11 @@ export function richText(s: string): Node[] {
 }
 const hasMarkup = (s: string) => /\{(c:[0-9a-fA-F]{6}|b|i)\}/.test(s);
 
+/** Strips client inline rich-text tags ({c:RRGGBB}, {/c}, {b}, {/b}, {i}, {/i}) and normalizes CRLF for plain tooltips. */
+export function stripUiMarkup(s: string): string {
+  return s.replace(/\{(?:c:[0-9a-fA-F]{6}|\/c|\/?[bi])\}/g, '').replace(/\r\n?/g, '\n').trim();
+}
+
 /**
  * Fills printf-style parameters (%s, %d, %U, %1 …) in a client string, in order. A positional one with its type
  * (%1s, %2s: the faction members' "%1s (%2s) - L") is one parameter, taken by its number.
@@ -336,6 +341,14 @@ export class UiaView {
     const list = this.byName.get(key);
     if (list) list.push(node); else this.byName.set(key, [node]);
     if (w.action === 'Move') el.classList.add('uia-move');
+    // Stock .uia Tooltip_ID (+0x70, client.dll 0x628b93f0 -> CUIWidget::SetToolTip 0x62434560).
+    if (w.helpId) {
+      const tip = this.ctx.str(w.helpId);
+      if (tip) {
+        const clean = stripUiMarkup(tip);
+        if (clean) el.title = clean;
+      }
+    }
     this.skin(node);
     if (w.className === 'EditText') {
       const input = document.createElement('input');

@@ -53,6 +53,7 @@ import { cooldownSweep } from './toolbar-cooldown';
 import { CASTING_INTERRUPTED_STR, castingBarState } from './casting-bar';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
+import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './toolbar-tooltips';
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -651,32 +652,62 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       target: en ? { kind: en.kind, pos: game.entityPos?.(en.view) ?? en.pos, isDead: en.isDead, health: en.health, self: en.view === state.self.view } : null,
     };
   }
-  /** Force Combat's icon (client.dll 0x621037a0): player +0x100 starts at 17 (Self Defense, two fighters; 0x625fac28). */
+  // Lazy cache of GOB AbilityFields for stock ToolBar tooltips (client.dll 0x621e9260 -> ./toolbar-tooltips.ts).
+  let barDestroyed = false;
+  cleanups.push(() => { barDestroyed = true; });
+  const abilityFieldsCache = new Map<number, Record<string, number>>();
+  const abilityFieldsPending = new Set<number>();
+  function abFields(id: number): Record<string, number> | undefined {
+    const hit = abilityFieldsCache.get(id);
+    if (hit) return hit;
+    if (!abilityFieldsPending.has(id)) {
+      abilityFieldsPending.add(id);
+      data.abilityFields(id).then((f) => {
+        abilityFieldsCache.set(id, f);
+        abilityFieldsPending.delete(id);
+        if (!barDestroyed) renderBar();
+      }, () => { abilityFieldsPending.delete(id); });
+    }
+    return undefined;
+  }
+  const strRaw = (id: number) => data.str(id) ?? ctx.str(id);
+  /** Force Combat's icon (client.dll 0x621037a0) & tooltip (0x62103a8a..0x62103ab6 / 0x6210633b). */
   function renderForceCombat() {
     const fc = forceCombatIcon(game.forceCombat?.(), (slot) => state.inventory.get(slot)?.goid);
     const n = fc.kind === 'item' ? named('item', fc.goid) : named('ability', fc.id);
+    const f = fc.kind === 'ability' ? abFields(fc.id) : undefined;
     const usable = canForceCombat(tacticContext());
-    if (!inputs.changed('toolbar:forcecombat', fc.kind, fc.kind === 'item' ? fc.goid : fc.id, n?.icon, usable)) return;
+    if (!inputs.changed('toolbar:forcecombat', fc.kind, fc.kind === 'item' ? fc.goid : fc.id, n?.name, n?.icon, n?.range, f, usable)) return;
     const icon = toolbar.node('Image_Icon_ForceCombat');
     if (!icon) return;
     icon.el.dataset.forcecombat = fc.kind === 'item' ? `item:${fc.goid}` : `ability:${fc.id}`;
     icon.el.dataset.usable = usable ? '1' : '0';
     icon.el.classList.toggle('uia-tactic-grey', !usable);
     toolbar.icon('Image_Icon_ForceCombat', n?.icon);
+    const fcTip = fc.kind === 'item'
+      ? (n ? formatWeaponTooltip({ name: n.name, range: n.range, str: strRaw }) : strRaw(TOOLBAR_TIP_STR.forceCombatInit) ?? 'Initiate Close-Quarters Interlock Combat')
+      : (n ? formatAbilityTooltip({ name: n.name, fields: f, str: strRaw }) : strRaw(TOOLBAR_TIP_STR.forceCombatInit) ?? 'Initiate Close-Quarters Interlock Combat');
+    const fcBtn = toolbar.node('Button_Force_Combat');
+    if (fcBtn) fcBtn.el.title = fcTip;
+    icon.el.title = fcTip;
   }
-  /** Free Fire's icon: the weapon's, or with none Toolbar_EmptySlot_REF's image (the fist), as the client does. */
+  /** Free Fire's icon (0x62103be0) & tooltip (0x62103cc1 empty fists, 0x62103e36..0x62103e62 weapon). */
   function renderFreeFire() {
     const ff = freeFireIcon(game.freeFireSlot?.(), (slot) => state.inventory.get(slot)?.goid);
     const n = ff.kind === 'item' ? named('item', ff.goid) : undefined;
     const ref = toolbar.node('Toolbar_EmptySlot_REF')?.w.images[0];
     const tex = ref ? L.art.get(ref.rid) : undefined;
     const usable = canFreeFire({ ...tacticContext(), armed: ff.kind === 'item', rangeMetres: n?.range });
-    if (!inputs.changed('toolbar:freefire', ff.kind, ff.kind === 'item' ? ff.goid : 0, n?.icon, tex, usable)) return;
+    if (!inputs.changed('toolbar:freefire', ff.kind, ff.kind === 'item' ? ff.goid : 0, n?.name, n?.icon, n?.range, tex, usable)) return;
     const icon = toolbar.node('Image_Icon_FreeFire');
     if (!icon) return;
     icon.el.dataset.freefire = ff.kind;
     icon.el.dataset.usable = usable ? '1' : '0';
     icon.el.classList.toggle('uia-tactic-grey', !usable);
+    const ffTip = ff.kind === 'item' && n ? formatWeaponTooltip({ name: n.name, range: n.range, str: strRaw }) : '';
+    const ffBtn = toolbar.node('Button_Free_Fire');
+    if (ffBtn) ffBtn.el.title = ffTip;
+    icon.el.title = ffTip;
     if (ff.kind === 'item') { toolbar.icon('Image_Icon_FreeFire', n?.icon); return; }
     toolbar.icon('Image_Icon_FreeFire', undefined);
     if (!tex || !ref) return;
@@ -716,10 +747,6 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   // ToolBar.uia tactic slots: Button_Force_Combat (0x62103680) and Button_Free_Fire (0x62103570).
   toolbar.onClick('Button_Force_Combat', () => game.forceCombatAct?.());
   toolbar.onClick('Button_Free_Fire', () => game.freeFireAct?.());
-  const fcBtn = toolbar.node('Button_Force_Combat');
-  if (fcBtn && !fcBtn.el.title) fcBtn.el.title = 'Close Combat (G)';
-  const ffBtn = toolbar.node('Button_Free_Fire');
-  if (ffBtn && !ffBtn.el.title) ffBtn.el.title = 'Free Fire (R)';
   const casting = mount('casting', ['Casting_BG'], false);
   // Stock CUIWipe cooldown radial sweep (client.dll 0x621064c7..0x62106504, ./toolbar-cooldown.ts): one overlay child
   // inside each Image_Icon (covering the 32x32 icon, underneath Image_Number), driven by rAF only while active.
@@ -787,15 +814,19 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     for (let i = 1; i <= 10; i++) {
       const a = loaded[((pane + row) % PANES) * 10 + i - 1];
       const n = a ? named('ability', a[1].id) : undefined;
-      // the slot's inputs: ability, its name and icon (cooldown sweeps update independently via renderCooldowns)
-      if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, n?.description)) continue;
+      const f = a ? abFields(a[1].id) : undefined;
+      // the slot's inputs: ability, its name, icon and GOB fields (cooldown sweeps update independently via renderCooldowns)
+      if (!inputs.changed(`slot${row}:${i}`, a?.[1].id, a?.[1].level, n, n?.name, n?.icon, f)) continue;
       toolbar.icon('Image_Icon' + i + sfx, n?.icon);
       // an empty slot shows only the strip and its number; the static animation is hidden (./toolbar-slots.ts)
       const parts = toolbarSlot(!!a);
       toolbar.show(row ? `Image_IconStatic_${i}_alt` : 'Image_IconStatic_' + i, parts.iconStatic);
       toolbar.show('Button_Item' + i + sfx, parts.button);
+      const slotTip = n ? formatAbilityTooltip({ name: n.name, level: a![1].level, fields: f, str: strRaw }) : '';
       const btn = toolbar.node('Button_Item' + i + sfx);
-      if (btn) btn.el.title = n ? `${n.name} (level ${a![1].level})${n.description ? '\n' + n.description : ''}` : '';
+      if (btn) btn.el.title = slotTip;
+      const ic = toolbar.node('Image_Icon' + i + sfx);
+      if (ic) ic.el.title = slotTip;
     }
   }
   let castRaf = 0;
@@ -1321,6 +1352,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     compass.onClick('Compass_Button_Character', () => toggle('character'));
     compass.onClick('Compass_Button_Mission', () => toggle('missions'));
     compass.onClick('Compass_ButtonHide', () => {});
+    compass.node('Compass_PVP_Indicator')?.el.classList.add('uia-tip');
     for (const n of ['Compass_PVP_Indicator', 'Compass_Mission_Indicator', 'AccessNode_Meter']) compass.show(n, false);
   }
   /**
@@ -1422,7 +1454,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   addEventListener('pointerdown', onOptMenuOutside, true);
   cleanups.push(() => { removeEventListener('keydown', onOptMenuEsc, true); removeEventListener('pointerdown', onOptMenuOutside, true); });
   tabs?.onClick('Tab_Button_Options', () => toggleOptionsMenu());
-  if (tabs) tabs.node('Tab_Button_Options')!.el.title = 'Options Menu';
+  // Tabs.uia Tab_Button_Options carries stock Tooltip_ID 0xce00000b ("Options Panel"); keep fallback only without strings.
+  const optTabBtn = tabs?.node('Tab_Button_Options');
+  if (optTabBtn && !optTabBtn.el.title) optTabBtn.el.title = 'Options Panel';
   const optionsMenu = {
     get open() { return isVisible('optionsMenu'); },
     view: optMenu,
