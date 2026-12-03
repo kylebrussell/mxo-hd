@@ -14,6 +14,10 @@
  *   attackfire   /attack runs Close Combat, /fire runs Fire! (the combat layer's engage / fire)
  *   use          /use 1 casts the shown page's first slot; /use 11 and /use 1 21 do nothing
  *   loc          /loc prints "X: %I  Y: %I  Z: %I" in metres (not the web's old "Location: x, y, z")
+ *   [#35: stock lines]
+ *   target       /target alone prints nothing, /target NoSuchHandle "Not a valid target.", /target webwatcher targets it
+ *   blank        /say /shout /t /t WebWatcher /tc /cc /fc with no text print nothing and send no 28 / 29 (the web said
+ *                "Usage: …")
  */
 import type { Hud } from '../index';
 import { extraWaypoints } from '../uia/missions';
@@ -153,12 +157,37 @@ export async function slashE2e(o: SlashE2eOptions) {
       const want = feet ? `X: ${c(feet[0])}  Y: ${c(feet[1])}  Z: ${c(feet[2])}` : null;
       return { pass: lines.length === 1 && lines[0] === want, lines, want };
     });
+    // ---- #35: stock lines (client.dll 0x62259ac8 /target, 0x62249b30 blank chat text)
+    // the client's own lines only (HudState.sys): the dev server's periodic "WebRunner" notice may land meanwhile
+    const own = async (line: string, ms = 400) => {
+      const lines: string[] = [];
+      const sys0 = st.sys;
+      st.sys = function (this: typeof st, text: string, ...rest: unknown[]) { lines.push(text); return (sys0 as any).call(this, text, ...rest); } as typeof st.sys;
+      try { chat(line); await sleep(ms); } finally { st.sys = sys0; }
+      return lines;
+    };
+    await step('target', async () => {
+      await targetOf(null);
+      const none = await own('/target');
+      const miss = await own('/target NoSuchHandle');
+      const hit = await own('/target webwatcher');
+      const got = await until(() => st.target === watcher.view, 'the observer targeted', 4000).catch(() => false);
+      await targetOf(null);
+      return { pass: none.length === 0 && miss.length === 1 && miss[0] === 'Not a valid target.' && hit.length === 0 && !!got, none, miss, hit, targeted: !!got };
+    });
+    await step('blank', async () => {
+      const n = sent.length;
+      const lines: string[] = [];
+      for (const l of ['/say', '/shout  ', '/t', '/t WebWatcher', '/tc', '/cc', '/fc']) lines.push(...await own(l, 250));
+      const chatRecs = sent.slice(n).filter((b) => b[0] === 0x28 || b[0] === 0x29); // chatTo / tellTo
+      return { pass: lines.length === 0 && chatRecs.length === 0, lines, sent: sent.slice(n).map((b) => b.slice(0, 2).map((x) => x.toString(16).padStart(2, '0')).join(' ')) };
+    });
   } catch (e) {
     out.error = (e as Error).message;
   } finally {
     client.rpc = orig;
   }
-  out.pass = !out.error && Object.keys(steps).length === 10 && Object.values(steps).every((s) => s.pass);
+  out.pass = !out.error && Object.keys(steps).length === 12 && Object.values(steps).every((s) => s.pass);
   log(`slash e2e: ${JSON.stringify(out)}`);
   return out;
 }

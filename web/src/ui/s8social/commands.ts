@@ -65,11 +65,19 @@ const withCombat = (f: (c: CC.CombatCommandHost, args: string) => void): Run => 
 
 /** "Unrecognized command.  Please try again." and the /afk lines "You are now marked AFK." / "You are no longer marked AFK.". */
 export const UNRECOGNIZED = 0x2e000002, AFK_ON = 0xc60027c7, AFK_OFF = 0xc60027c8;
+/** "Not a valid target." (client.dll's /target, /assist and /range miss). */
+export const NOT_VALID_TARGET = 0x600000d8;
 
 type Run = (args: string, h: CommandHost, word: string) => void;
 interface Command { ids: number[]; words: string[]; help: string; run: Run }
 
 const need = (args: string, h: CommandHost, usage: string) => { if (!args.trim()) { h.sys(`Usage: ${usage}`); return false; } return true; };
+/**
+ * [parity] #35 the stock chat commands say nothing for a blank line: /say /shout (0x6224b420), /t <handle> (0x6224b4a0)
+ * and /tc /cc /fc (0x6216ae00) return before sending when the text is empty or only whitespace (0x62249b30; the first
+ * two run the same find_first_not_of test inline). The web's "Usage: …" lines for them were its own.
+ */
+const blank = (args: string) => !args.trim();
 const first = (args: string) => { const m = /^(\S+)\s*(.*)$/s.exec(args.trim()); return m ? [m[1], m[2]] as const : ['', ''] as const; };
 const roomOp = (op: number, n: number, usage: string): Run => (args, h) => {
   const parts = args.trim().split(/\s+/).filter(Boolean);
@@ -86,18 +94,18 @@ export function danceStance(word: string, rand = Math.random): number {
 
 export const COMMANDS: Command[] = [
   // ---- chat channels
-  { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || !text) { h.sys('Usage: /t <handle> <text>'); return; } h.tell(who, text); } },
+  { ids: [0x2e000003, 0x2e000004, 0xaa0000eb], words: ['t', 'tell', 'w'], help: 'tell a player', run: (a, h) => { const [who, text] = first(a); if (!who || blank(text)) return; h.tell(who, text); } },
   // [parity] #36 /follow [handle] (0x6000005e, client.dll 0x62258c4b): CanFollow's refusals are the controller's
   { ids: [0x6000005e], words: ['follow'], help: 'follow your target, or the character named', run: (a, h) => { h.follow?.(a.trim().split(/\s+/)[0] ?? ''); } },
   // [parity] #26 /hardline (0x02000147, client.dll 0x6223ebd0 -> 0x621c6930): the Operator's box naming the nearest hardline, and a waypoint
   { ids: [0x02000147], words: ['hardline'], help: 'the Operator points you to the nearest hardline', run: (_a, h) => { if (h.hardline) h.hardline(); else h.sys('Unrecognized command.  Please try again.'); } },
   { ids: [0x02000056], words: ['r', 'reply'], help: 'reply to the last tell', run: (a, h) => { const who = h.lastTeller(); if (!who) { h.sys('Nobody has sent you a tell yet.'); return; } if (need(a, h, '/r <text>')) h.tell(who, a.trim()); } },
-  { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (need(a, h, '/say <text>')) h.chat(a.trim(), G.CHANNEL.area); } },
+  { ids: [0x2e000005, 0x600000ca, 0x600000cb], words: ['s', 'say', 'area'], help: 'area chat (the server sends it to players within 50 m)', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.area); } },
   // [parity] a shout is an area line with the bShout byte (28 10 01): the district hears it, drawn "Name shouts>: text"
-  { ids: [0x2e000006, 0xaa0000ed], words: ['shout'], help: 'shout to the district (28 10 01)', run: (a, h) => { if (need(a, h, '/shout <text>')) h.chat(a.trim(), G.CHANNEL.area, true); } },
-  { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (need(a, h, '/tc <text>')) h.chat(a.trim(), G.CHANNEL.team); } },
-  { ids: [0x600000c8, 0x0200012a], words: ['cc', 'crew'], help: 'crew chat', run: (a, h) => { if (need(a, h, '/cc <text>')) h.chat(a.trim(), G.CHANNEL.crew); } },
-  { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (need(a, h, '/fc <text>')) h.chat(a.trim(), G.CHANNEL.faction); } },
+  { ids: [0x2e000006, 0xaa0000ed], words: ['shout'], help: 'shout to the district (28 10 01)', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.area, true); } },
+  { ids: [0x600000b8, 0xaa0000ea], words: ['tc', 'team'], help: 'team chat', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.team); } },
+  { ids: [0x600000c8, 0x0200012a], words: ['cc', 'crew'], help: 'crew chat', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.crew); } },
+  { ids: [0x600000b9, 0xaa0000e9], words: ['fc', 'faction'], help: 'faction chat', run: (a, h) => { if (!blank(a)) h.chat(a.trim(), G.CHANNEL.faction); } },
   { ids: [0x2e00000c, 0x2e00000d, 0x2e00000e], words: ['e', 'em', 'emote'], help: 'a free-text emote (28 type 0x20, relayed to the others like area chat)', run: (a, h) => { if (need(a, h, '/em <text>')) h.chat(a.trim(), G.CHANNEL.emote); } },
   // ---- rooms (ChatRoomHandler; the 7.6005 client printed "Unrecognized command." for these, the server handles them)
   { ids: [0x0200016d], words: ['room'], help: '/room <room> <text>', run: (a, h) => { const [room, text] = first(a); if (!room || !text) { h.sys('Usage: /room <room> <text>'); return; } h.rpc(S.roomChatRecord(room, text)); } },
@@ -167,7 +175,9 @@ export const COMMANDS: Command[] = [
   { ids: [0x60000062], words: ['assist'], help: '/assist [handle]: target what they target (81 50)', run: withCombat((c, a) => CC.assist(c, a)) },
   { ids: [0x600000c7], words: ['range'], help: 'how far your target is', run: withCombat((c) => CC.range(c)) },
   { ids: [0x6000005f], words: ['face'], help: 'turn to face your target', run: withCombat((c) => CC.face(c)) },
-  { ids: [0x600000d7], words: ['target'], help: '/target <name>', run: (a, h) => { if (need(a, h, '/target <name>') && !h.targetByName(a.trim())) h.sys(`No one called ${a.trim()} is near.`); } },
+  // [parity] #35 /target <name> (0x600000d7, client.dll 0x62259ac8): nothing at all without a name; the name is looked
+  // up (0x62234b10, case-insensitive) and a miss prints "Not a valid target." (0x600000d8), not the web's own lines
+  { ids: [0x600000d7], words: ['target'], help: '/target <name>', run: (a, h) => { if (!blank(a) && !h.targetByName(a.trim())) h.sys(h.str(NOT_VALID_TARGET) ?? 'Not a valid target.'); } },
   // ---- stances (EmoteHandler 296-340: 34 <stance>, 33 stand)
   { ids: [0x2e00000f], words: ['sit'], help: 'sit down', run: (_a, h) => h.rpc(S.stanceRecord(S.STANCE.sit)) },
   { ids: [0x26000019], words: ['stand'], help: 'stand up', run: (_a, h) => h.rpc(S.standRecord()) },
