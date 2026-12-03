@@ -185,8 +185,10 @@ const run: PlayE2e = async ({ hud, play }) => {
     social.recordActivity(true);
     const clearedAfkOnMove = social.afk.on === false;
 
-    social.setIdleAfkMs(50);
+    // Auto AFK off first: with the 50 ms threshold set before it, the page's own idle check can fire during the UI
+    // steps (it did at 95% CPU) and set AFK while the option is still on.
     await setOptionViaUi('autoAfk', false);
+    social.setIdleAfkMs(50);
     social.checkIdle(performance.now() + 200);
     const idleBlockedWhenDisabled = social.afk.on === false;
     await setOptionViaUi('autoAfk', true);
