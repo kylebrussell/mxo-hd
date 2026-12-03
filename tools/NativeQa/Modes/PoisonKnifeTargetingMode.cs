@@ -41,9 +41,9 @@ public sealed class PoisonKnifeTargetingMode : NativeQaMode
             "At PICK select Spy. Try with no target and with /target QAFriend. Expect local refusal or reason 24 with no debit, bar or reuse. " +
                 "For geometry use the printed BLOCK and FAR ?tp commands and /target QAEnemy before each try. Expect local suppression or reason 9/34. Return using PICK.",
             "At PICK select /target QAEnemy and use slot 2 from rest. The disclosed pair-scoped draws produce the normal ranged hit path. Expect 15 IS (500 to 485), " +
-                "2 s cast, 20 s own and 3 s family 1216. Look for [POISON KNIFE CONTEST] inputs(524/1010) hit=True, recipient 81 67 0x7a0002d6, one private caster hit notice and no direct damage. " +
+                "2 s cast, 20 s own and 3 s family 1216. Look for [POISON KNIFE CONTEST] inputs(524/1010) hit=True, recipient 81 67 0x7a0002d6, caster 81 67 0x7a0002d5 \"Your Poison Knife affects QAEnemy.\" and no direct damage. " +
                 "Only QAEnemy gets 146/1157 total 18 for 25 s, with two damage every 2.5 s, matching removal and no further ticks after expiry.",
-            "After expiry select /target QAFar and use slot 2. The same scoped fixture yields hit=False, recipient 81 67 0x7a000218, one private caster deflection notice and the same cost/bar/reuse. " +
+            "After expiry select /target QAFar and use slot 2. The same scoped fixture yields hit=False, recipient 81 67 0x7a000218, caster 81 67 0x7a000217 \"Your Poison Knife misses QAFar.\" and the same cost/bar/reuse. " +
                 "QAFar receives no DOT, tick or direct damage. Close Combat on QAEnemy after this, reselect Spy, then try Poison Knife during ordinary interlock. " +
                 "Expect the client to block it or reason 21 before any charge, cast or reuse."
         });
@@ -105,7 +105,7 @@ public sealed class PoisonKnifeTargetingMode : NativeQaMode
         caster.SendRpc(Request(enemyHandle));
         await EvidenceRetestWire.CastBarAsync(caster, Knife, 2);
         await ObserveAsync(enemy, targetAt, rpc => Contest(rpc, enemy.Handle, true), "Selected recipient receives stock ranged success");
-        await caster.WaitForTextAsync($"Poison Knife hit {enemy.Handle}.");
+        await caster.WaitForRpcAsync(rpc => RangedContestLines.IsCaster(rpc, true, Knife, enemy.Handle), "Caster gets 81 67 0x7a0002d5 'Your Poison Knife affects QAEnemy.'");
         await VerifyReuseAsync(sourceAt);
         var dot = await ObserveAsync(enemy, targetAt, rpc => Bonus(rpc, Knife, 1157, 18, 25, false), "The selected target receives its 25 s, total 18 ThrownDOT");
         ManageBonusRecord.TryDecode(dot.Bytes, out var application);
@@ -125,7 +125,7 @@ public sealed class PoisonKnifeTargetingMode : NativeQaMode
         caster.SendRpc(Request(await HandleAsync(resistant)));
         await EvidenceRetestWire.CastBarAsync(caster, Knife, 2);
         await ObserveAsync(resistant, deflectAt, rpc => Contest(rpc, resistant.Handle, false), "Selected recipient receives the stock ranged deflection");
-        await caster.WaitForTextAsync($"{resistant.Handle} deflected Poison Knife.");
+        await caster.WaitForRpcAsync(rpc => RangedContestLines.IsCaster(rpc, false, Knife, resistant.Handle), "Caster gets 81 67 0x7a000217 'Your Poison Knife misses ...'");
         await VerifyReuseAsync(sourceAt);
         Check.That(!resistant.World.RpcSnapshot().Skip(deflectAt).Any(rpc => Bonus(rpc, Knife, 1157, 18, 25, false)),
             "Deflection installs no ThrownDOT");
