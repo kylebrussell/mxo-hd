@@ -41,6 +41,8 @@ const FALLBACK: Record<number, string> = {
 };
 type Str = (id: number) => string | undefined;
 const s = (id: number, str?: Str) => str?.(id) ?? FALLBACK[id];
+/** Fills each %s in turn with a replacer function, so '$&' or '%s' in a handle or the text stays as typed. */
+const fill = (tpl: string, args: string[]) => { let i = 0; return tpl.replace(/%s/g, () => args[i++] ?? ''); };
 
 /** The input's state beyond its text: the channel for this line (null = the active one) and a tell's handle. */
 export interface LiveState { channel: LiveChannel | null; tellTo: string | null }
@@ -82,12 +84,12 @@ export function liveChatInput(text: string, active: string, usable: (c: LiveChan
 
 /** The prompt before the input: "Tell %s>" for a tell, else the channel's name and ">" (0x62066c30). */
 export function chatPrompt(channelName: string, tellTo: string | null, str?: Str): string {
-  if (tellTo) return s(CHAT_INPUT_STR.tellPrompt, str)!.replace('%s', tellTo);
+  if (tellTo) return fill(s(CHAT_INPUT_STR.tellPrompt, str)!, [tellTo]);
   return channelName + s(CHAT_INPUT_STR.prefix, str);
 }
 
 /** What Enter sends in tell mode: "/t %s %s" 0xaa000110, or null for an empty line (which only resets the prompt). */
 export function tellLine(tellTo: string, text: string, str?: Str): string | null {
   if (!text) return null;
-  return s(CHAT_INPUT_STR.tellSend, str)!.replace('%s', tellTo).replace('%s', text);
+  return fill(s(CHAT_INPUT_STR.tellSend, str)!, [tellTo, text]);
 }

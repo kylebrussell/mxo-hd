@@ -50,5 +50,8 @@ describe('prompt and tell line', () => {
   it('sends "/t %s %s" and nothing for an empty line', () => {
     expect(tellLine('Neo', 'hi there')).toBe('/t Neo hi there');
     expect(tellLine('Neo', '')).toBeNull();
+    // a replacer function: '$&' and '%s' in what was typed are sent as typed
+    expect(tellLine('Neo', 'costs $& or %s')).toBe('/t Neo costs $& or %s');
+    expect(chatPrompt('Tell', 'A$&B')).toBe('Tell A$&B>');
   });
 });
