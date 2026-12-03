@@ -572,6 +572,11 @@ function remountHud() {
     selectForceCombat: (sel) => { combat?.selectForceCombat(sel); }, selectFreeFire: (slot) => { combat?.selectFreeFire(slot); },
     openSupport: (bug = false) => parity?.openSupport(bug), jackOut: () => { jackOut(); },
     toggleCrew: () => { void social?.crew.toggle(); }, toggleFaction: () => { void social?.faction.toggle(); },
+    openBackground: () => { parity?.playerInfo('set', ''); },
+    hasSimulacra: () => !!parity?.sim.sim,
+    toggleSimulacra: () => { parity?.simWin.toggle(); },
+    openMail: () => { parity?.openMail(); },
+    toggleTeam: () => { void social?.team.toggle(); },
     onAbilityCast: (id) => (id === HYPER_JUMP_ABILITY || id === HYPER_JUMP_BETA ? (hyperJumpAim.toggle(), true) : false) }, { viewAfter: hudGate?.promise });
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();

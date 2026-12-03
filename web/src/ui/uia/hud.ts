@@ -56,6 +56,7 @@ import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './to
 import { TOOLBAR_TIP_STR, formatAbilityTooltip, formatWeaponTooltip } from './toolbar-tooltips';
 import { COMBAT_PICKER_RID, availableFightingStyles, bagWeaponSlots, buildPickerCells, isPickerEntrySelected, pickerAnchor, type CombatPickerMode, type PickerEntry } from './combat-picker';
 import * as CM from './chat-menu';
+import * as CMP from './compass-menu';
 import { openLauncher } from './corner-buttons';
 import { UIA_CSS, renderUia, layoutTextures, layoutTints, richText, fillParams, UiaView, setFlipBooksInCanvas, type UiaCtx } from './render';
 import { SettingsPanel } from '../../render/settings-panel';
@@ -1793,13 +1794,165 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
 
   await yieldNow();
   // ================================================================ decorative HUD with buttons: compass, tabs, lag meter
-  const compass = mount('compass', ['Compass_ButtonHide'], true, 'compass', false);
+  // Stock Compass.uia (0x02000071): Compass_ButtonHide (`CmpH` 0x6207f162) & Compass_ButtonShow (`CmpS` 0x6207f1ea),
+  // plus Character (`CmpC` 0x6207ed00) and Operations (`CmpM` 0x6207eae0) PopupMenu.uia menus.
+  const compass = mount('compass', ['Compass_ButtonHide'], !prefs.prefs.compassMinimized, 'compass', false);
+  const compassMin = L.layouts.compass?.roots.some((r) => r.name === 'Compass_ButtonShow')
+    ? mountLayout(L.layouts.compass, ['Compass_ButtonShow'], prefs.prefs.compassMinimized, 'compassMin', false)
+    : undefined;
+  if (compassMin) frames.delete('compassMin'); // shares the compass's visibility toggle, not a separate layout frame
+
+  const compassMenuView = L.layouts.optionsMenu ? mountLayout(L.layouts.optionsMenu, ['Popup_Frame'], false, 'compassMenu', false) : undefined;
+  if (compassMenuView) {
+    frames.delete('compassMenu');
+    compassMenuView.show('Popup_Icon_More', false);
+    compassMenuView.el.dataset.compassMenu = '1';
+  }
+  let compassMenuOpen: { kind: CMP.CompassMenuKind; trigger: HTMLElement } | null = null;
+  function closeCompassMenu() {
+    compassMenuOpen = null;
+    if (compassMenuView && isVisible('compassMenu')) setVisible('compassMenu', false);
+  }
+  function setCompassMinimized(min: boolean) {
+    closeCompassMenu();
+    const want = !!compassMin && min;
+    if (prefs.prefs.compassMinimized !== want) prefs.set({ compassMinimized: want });
+    if (compass) setVisible('compass', !want);
+    if (compassMin) setVisible('compassMin', want);
+  }
+  function executeCompassMenuAction(action: CMP.CompassMenuAction) {
+    closeCompassMenu();
+    switch (action) {
+      case 'inventory': toggle('inventory'); break;
+      case 'upgrade': toggle('upgrade'); break;
+      case 'abilities': toggle('abilities'); break;
+      case 'character': toggle('character'); break;
+      case 'background': game.openBackground?.(); break;
+      case 'simulacra': game.toggleSimulacra?.(); break;
+      case 'missions': toggle('missions'); break;
+      case 'map': toggle('map'); break;
+      case 'mail': game.openMail?.(); break;
+      case 'team':
+        if (game.toggleTeam) game.toggleTeam();
+        else toggle('team');
+        break;
+    }
+  }
+  function openCompassMenu(kind: CMP.CompassMenuKind, trigger: HTMLElement | undefined, frameEl: HTMLElement | undefined) {
+    if (!trigger) return;
+    if (compassMenuOpen && compassMenuOpen.kind === kind && compassMenuOpen.trigger === trigger) {
+      closeCompassMenu();
+      return;
+    }
+    if (!compassMenuView) {
+      toggle(kind === 'character' ? 'character' : 'missions');
+      return;
+    }
+    const items = kind === 'character'
+      ? CMP.characterMenuItems({
+          hasSimulacra: !!game.hasSimulacra?.(),
+          canBackground: !!game.openBackground,
+          canSimulacra: !!game.toggleSimulacra,
+        }, (id) => data.str(id))
+      : CMP.operationsMenuItems({
+          canMail: !!game.openMail,
+          canAtlas: false,
+        }, (id) => data.str(id));
+    const wFrame = CMP.compassMenuFrameWidth(items);
+    const hFrame = CMP.compassMenuFrameHeight(items.length);
+    if (compassMenuView.box.h !== hFrame || compassMenuView.box.w !== wFrame) {
+      compassMenuView.resize('Popup_Frame', wFrame, hFrame);
+      compassMenuView.box.w = wFrame; compassMenuView.box.h = hFrame;
+      compassMenuView.el.style.width = wFrame + 'px'; compassMenuView.el.style.height = hFrame + 'px';
+    }
+    const list = compassMenuView.content('Popup_List', 'uia-list uia-optmenu-list')!;
+    list.replaceChildren(...items.map((item) => {
+      const col = color(item.enabled ? 'Text_Normal' : 'Text_Disabled');
+      const r = h('div', {
+        class: 'uia-row uia-optmenu-row uia-compassmenu-row' + (item.enabled ? '' : ' uia-optmenu-disabled'),
+      }, txt(item.label, col));
+      r.dataset.action = item.action;
+      r.dataset.fourcc = item.fourcc;
+      r.dataset.label = item.label;
+      r.setAttribute('aria-label', item.label);
+      if (item.tip) r.title = item.tip;
+      if (!item.enabled) r.setAttribute('aria-disabled', 'true');
+      else r.addEventListener('click', (e) => { e.stopPropagation(); executeCompassMenuAction(item.action); });
+      return r;
+    }));
+    compassMenuView.el.dataset.compassMenuKind = kind;
+    compassMenuOpen = { kind, trigger };
+    setVisible('compassMenu', true);
+    const p = placed.get('compassMenu');
+    if (p) {
+      const anchor = anchorRectOf(frameEl ?? trigger);
+      const { w: sw, h: sh } = scr();
+      const pos = CMP.placeCompassMenu(kind, anchor, { w: wFrame, h: hFrame }, { w: sw, h: sh });
+      p.at = pos;
+      compassMenuView.el.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  const onCompassMenuEsc = (e: KeyboardEvent) => { if (e.key === 'Escape' && compassMenuOpen) closeCompassMenu(); };
+  const onCompassMenuOutside = (e: PointerEvent) => {
+    if (!compassMenuOpen || !compassMenuView) return;
+    const t = e.target as Node | null;
+    if (t && (compassMenuView.el.contains(t) || compassMenuOpen.trigger.contains(t))) return;
+    closeCompassMenu();
+  };
+  addEventListener('keydown', onCompassMenuEsc, true);
+  addEventListener('pointerdown', onCompassMenuOutside, true);
+  addEventListener('resize', closeCompassMenu);
+  let compassMinLast = prefs.prefs.compassMinimized;
+  cleanups.push(prefs.subscribe((p) => {
+    if (p.compassMinimized !== compassMinLast) {
+      compassMinLast = p.compassMinimized;
+      setCompassMinimized(p.compassMinimized);
+    }
+  }));
+  cleanups.push(() => {
+    removeEventListener('keydown', onCompassMenuEsc, true);
+    removeEventListener('pointerdown', onCompassMenuOutside, true);
+    removeEventListener('resize', closeCompassMenu);
+  });
+
   if (compass) {
-    compass.onClick('Compass_Button_Character', () => toggle('character'));
-    compass.onClick('Compass_Button_Mission', () => toggle('missions'));
-    compass.onClick('Compass_ButtonHide', () => {});
+    const hideEl = compass.node('Compass_ButtonHide')?.el;
+    const charBtn = compass.node('Compass_Button_Character')?.el;
+    const msnBtn = compass.node('Compass_Button_Mission')?.el;
+    charBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCompassMenu('character', charBtn, compass.node('Compass_Frame_Character')?.el);
+    });
+    msnBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCompassMenu('operations', msnBtn, compass.node('Compass_Frame_Mission')?.el);
+    });
+    hideEl?.addEventListener('click', (e) => {
+      // Compass_Frame_Character, Compass_Frame_Mission, Compass_Base, and Compass_BG are DOM children of
+      // Compass_ButtonHide: only collapse when the click lands directly on Compass_ButtonHide itself.
+      if ((e.target as HTMLElement | null)?.closest('.uia-w') !== hideEl) return;
+      setCompassMinimized(true);
+    });
     compass.node('Compass_PVP_Indicator')?.el.classList.add('uia-tip');
     for (const n of ['Compass_PVP_Indicator', 'Compass_Mission_Indicator', 'AccessNode_Meter']) compass.show(n, false);
+  }
+  if (compassMin) {
+    const showEl = compassMin.node('Compass_ButtonShow')?.el;
+    const charSm = compassMin.node('Compass_Button_Character_Small')?.el;
+    const msnSm = compassMin.node('Compass_Button_Mission_Small')?.el;
+    charSm?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCompassMenu('character', charSm, compassMin.node('CUIStaticImage-5')?.el);
+    });
+    msnSm?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCompassMenu('operations', msnSm, compassMin.node('CUIStaticImage-4')?.el);
+    });
+    showEl?.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement | null)?.closest('.uia-w') !== showEl) return;
+      setCompassMinimized(false);
+    });
   }
   /**
    * The compass ring (Compass_BG's _v2_compass_ring) turns by -yaw under the base's fixed pointer, as the client's does:

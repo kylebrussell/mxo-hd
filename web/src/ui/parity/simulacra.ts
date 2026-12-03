@@ -106,6 +106,12 @@ export class SimulacraWindow {
   constructor(private host: WinHost, readonly m: SimulacraModel, private layout: () => Promise<UiaLayout | null>) {}
   get isOpen() { return !!this.win?.isOpen; }
 
+  /** Toggles Simulacra.uia when the player has an active simulacrum (Compass Character -> Simulacra, TSim). */
+  toggle() {
+    if (this.isOpen) { this.closedFor = this.m.current; this.win?.show(false); return; }
+    if (this.m.sim) { this.closedFor = null; void this.sync(); }
+  }
+
   /** Call on every model change: opens on a registration, closes when the last simulacrum goes. */
   async sync() {
     const s = this.m.sim;

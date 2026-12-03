@@ -61,6 +61,16 @@ export interface HudGame {
   toggleCrew?(): void;
   /** Chat_Text_Button_Community (ChcX, 0x620707b0) -> Faction (`TFac`). */
   toggleFaction?(): void;
+  /** Compass Character menu (`CmpC`, 0x6207ed00) -> Background (`TBac`, EditBackground.uia). */
+  openBackground?(): void;
+  /** Compass Character menu (`CmpC`, 0x6207ee7b) -> whether the player currently has an active simulacrum. */
+  hasSimulacra?(): boolean;
+  /** Compass Character menu (`CmpC`, 0x6207eecd) -> Simulacra (`TSim`, Simulacra.uia). */
+  toggleSimulacra?(): void;
+  /** Compass Operations menu (`CmpM`, 0x6207ec1b) -> Email (`TEml`, MAIL_Your_Mail.uia). */
+  openMail?(): void;
+  /** Compass Operations menu (`CmpM`, 0x6207ec51) -> Team (`Team`, Mission Team window). */
+  toggleTeam?(): void;
   /** [parity] Intercept client-side abilities before sending 80 b9 (e.g. Hyper-Jump 11 / 566 click-aim mode). */
   onAbilityCast?(id: number): boolean;
 }
