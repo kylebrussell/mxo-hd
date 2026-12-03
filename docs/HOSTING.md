@@ -391,6 +391,65 @@ Measured 2026-12-02 (two sessions, 15 minutes, both proxies on the same loaded m
 observer's history (a HeadlessPlayer for the harness): dev-only growth that a `--server` or `--public` proxy doesn't
 have. Each session's own memory is flat.
 
+## Soak test (capacity)
+
+How the whole production stack behaves with many web players for a long time: the Docker compose stack (MySQL, hds,
+the web proxy, all with `MXO_ENV=production`), reached over **wss** through a TLS front, as players reach it.
+
+**Method.**
+
+- **Stack:** `deploy/docker-compose.prod.yml` in a throwaway project, with one override raising the sign-up limits so
+  the run can create its accounts (`MXO_SIGNUP_GLOBAL_LIMIT`, `MXO_SIGNUP_PER_IP_LIMIT`). Everything else is the
+  production default: rate limits, movement checks, the proxy's caps.
+- **TLS:** `web/tools/tls-front.mjs` terminates wss with a self-signed certificate and forwards to the proxy, setting
+  `X-Forwarded-For` as Caddy does. Each simulated player reports its own address (`X-Soak-Client`, test only), so the
+  proxy's per-address caps (8 sessions, 30 connects a minute) see one player per address.
+- **Players:** `web/tools/proxy-scale-soak.mjs`. Each session signs up through the account API, logs in, creates a
+  character, enters the world (Richland), walks from the spawn to its group's spot (groups of 10, 30 to 200 m out) at
+  15 m/s and circles it, sending 10 position updates a second. It says a line every 30 to 40 s and times a
+  `/whereami` round trip (`81 54`, browser to proxy to hds and back) every 10 s.
+- **Sampling:** every 60 s, `web/tools/soak-sample-docker.sh` reads each dotnet process's resident memory, open file
+  descriptors and threads from `/proc`, CPU from `docker stats`, and MySQL's `Threads_connected`.
+
+```sh
+deploy/make-secrets.sh; MXO_IMAGE_PREFIX=mxotest-soak docker compose -p mxotest-soak -f deploy/docker-compose.prod.yml build
+# keys as in "Docker", then (soak.override.yml: the two sign-up limits above):
+MXO_SITE_ORIGIN=https://play.example.org MXO_PROXY_HOST_PORT=5591 MXO_API_HOST_PORT=5592   docker compose -p mxotest-soak -f deploy/docker-compose.prod.yml -f soak.override.yml up -d
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 7 -subj /CN=127.0.0.1   -addext subjectAltName=IP:127.0.0.1
+node web/tools/tls-front.mjs --listen 5593 --to 127.0.0.1:5591 --key key.pem --cert cert.pem &
+node --experimental-websocket web/tools/proxy-scale-soak.mjs --ws wss://127.0.0.1:5593/ws --api http://127.0.0.1:5592   --insecure --sessions 200 --minutes 45 --prefix s200 --sample "bash web/tools/soak-sample-docker.sh mxotest-soak"
+```
+
+**Results** (2026-12-03, master 88fb206d; one Windows 11 machine with 16 logical CPUs and 64 GB, Docker Desktop, shared
+with other work; CPU is percent of one core):
+
+| Sessions | Length | In world at the end | Disconnects / errors | RTT p50 / p95 / p99 | hds memory | proxy memory | hds / proxy fds | hds / proxy threads | MySQL connections | hds / proxy CPU |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 (idle, fresh) | | | | | 1178 MB | 62 MB | 221 / 176 | 50 / 32 | 4 | |
+| 50 | 12.7 min | 50 | 0 / 0 | 35 / 55 / 63 ms | 1343 → 1354 MB | 396 → 599 MB (peak 1268) | 280 / 364 | 106 / 160 | 10 | 4 % / 2 % |
+| 100 | 15.7 min | 100 | 0 / 0 | 32 / 57 / 62 ms | 1392 → 1191 MB | 677 → 676 MB | 342 / 514 | 160 / 261 | 23 | 6 % / 4 % |
+| 200 | 45.9 min | 200 | 0 / 0 | 46 / 74 / 95 ms | 1254 → 1261 MB | 767 → 638 MB | 447 / 814 | 263 / 464 | 26 | 8 % / 6 % |
+
+Each run's growth after the first five minutes, as a least-squares slope: hds memory −0.1 to +0.7 MB/min, proxy memory
+−73 to −2 MB/min (the garbage collector giving memory back), file descriptors and threads flat. The 200-player run
+forwarded about 256,000 messages a minute to the browsers. Between runs, with everyone logged out, the descriptors
+went back to 244 (hds) and 214 (proxy). Nothing leaked, nothing was capped, and no session was dropped.
+
+**What the numbers say.**
+
+- **hds** holds about 1.2 GB on its own: the static objects and mission data, loaded at start. Players add little:
+  under 100 MB for 200. It uses about one thread per player.
+- **The proxy** uses about 2.3 threads per player: each world session has its own receive and keep-alive threads. At
+  its default cap of 500 sessions that's about 1,200 threads, which is fine on Linux, but it's the first thing to
+  look at for much larger servers.
+- **Proxy memory** follows the server garbage collector, which on this 16-CPU machine keeps a heap per CPU and gives
+  memory back only slowly (the 50-player peak of 1.27 GB fell to 600 MB). On a small VPS with 2 to 4 CPUs it uses far
+  less.
+- **MySQL** needs few connections: at most 26 at 200 players, from hds's connection pool.
+- **Round trips** stay under 100 ms at the 99th percentile with 200 players, including the TLS front, the proxy and
+  hds's world tick. The first round trip after a session enters the world can take 2 to 3 s while the server sends
+  the world.
+
 ## Chat and RPC rate limits
 
 hds limits, per connection, how fast a player can chat and use the requests that cost the server a database round
