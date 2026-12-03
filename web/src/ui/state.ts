@@ -85,6 +85,8 @@ export class HudState {
   chatFilters: ((l: G.ChatLine) => boolean)[] = [];
   /** [parity] The stock ReleaseTimer.uia is up on death (src/ui/parity/release-timer.ts): no plain Respawn button. */
   stockRelease = false;
+  /** [parity] /autoignore, set by the social layer: whether a request of this kind is declined without asking. */
+  autoDecline?: (kind: 'joinmission') => boolean;
   /** [s8social] True once SocialModel is mounted and owns group refusal notices/dialogs (6f). */
   socialHandlesGroupReplies = false;
   private listeners = new Set<() => void>();
@@ -330,7 +332,14 @@ export class HudState {
         else if (t) this.sys('Team invite failed (no such player online).', at);
         break;
       }
-      case 0x808f: { const i = G.parseTeamInvite(b); if (i) { this.invites.push({ ...i, at }); this.sys(`${i.inviter} invites you to join a team.`, at); } break; }
+      case 0x808f: {
+        const i = G.parseTeamInvite(b);
+        if (!i) break;
+        // [parity] /autoignore joinmission (client.dll 0x621c2fe2): declined at once, nothing shown
+        if (this.autoDecline?.('joinmission')) { this.client.rpc(G.inviteAnswerRecord(i.inviter, false)); break; }
+        this.invites.push({ ...i, at }); this.sys(`${i.inviter} invites you to join a team.`, at);
+        break;
+      }
       case 0x808e: { const j = G.parseTeamJoined(b); if (j) this.team = { teamId: j.teamId, name: j.name, leader: j.leader, members: new Map(j.members.map((m) => [m.charId, m.handle])) }; break; }
       case 0x70: { const j = G.parseGroupJoin(b); if (j && j.type === 3) { this.team ??= { teamId: this.self.teamId, name: '', leader: this.self.charId, members: new Map([[this.self.charId, this.self.name]]) }; this.team.members.set(j.charId, j.handle); this.sys(`${j.handle} joined your team.`, at); } break; }
       case 0x72: {

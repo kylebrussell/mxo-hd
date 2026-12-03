@@ -10,6 +10,7 @@ import * as S from '../../net/social';
 import { parseDuel, type DuelEvent } from '../../net/duel';
 import * as C from '../../net/compile';
 import { parseStorageAdd, parseItemRemoved } from '../../net/items';
+import { AutoIgnore } from '../parity/autoignore';
 
 export interface MoneyChange { at: number; delta: number; reason: number; total?: number }
 export interface TradeSide { info: number; items: { slot: number; goid: number; descriptor: number; quantity: number }[]; accepted: boolean }
@@ -49,6 +50,10 @@ export class SocialModel {
   /** Faction id → name cache populated from 7c mode 1 and 80 f5 replies (live nameplate tags). */
   factionNames = new Map<number, string>();
   invites: Invite[] = [];
+  /** [parity] /autoignore (../parity/autoignore.ts): requests of an ignored kind are answered "no" without asking. */
+  autoIgnore = new AutoIgnore();
+  /** [parity] Requests /autoignore answered, for tests. */
+  autoDeclined: { kind: string; from: string | number; at: number }[] = [];
   /** The team leader (75 03 moves it; the Stage 5 state keeps the members). */
   teamLeader: number | null = null;
   lootMode: number | null = null;
@@ -170,6 +175,8 @@ export class SocialModel {
       }
       case 0x8184: {
         const o = E.parseTradeOffered(b); if (!o) return false;
+        // [parity] /autoignore trade (client.dll 0x62176229): cancelled at once, no window
+        if (this.autoIgnore.ignores('trade')) { this.client.rpc(E.tradeActionRecord(E.TRADE_ACTION.cancel)); this.autoDeclined.push({ kind: 'trade', from: o.partner, at }); return true; }
         this.trade = { partner: o.partner, mine: { info: 0, items: [], accepted: false }, theirs: { info: o.info, items: [], accepted: false }, status: 'open', log: [`offered by ${o.partner}`] };
         if (o.goid) this.trade.theirs.items.push({ slot: E.NO_SLOT, goid: o.goid, descriptor: o.descriptor, quantity: o.quantity });
         this.note(`${o.partner} wants to trade with you.`, at);
@@ -231,8 +238,8 @@ export class SocialModel {
       case 0x8130: { const l = E.parseRecipeLearned(b); if (!l) return false; this.learned.push(l); return true; }
       // ---- crews and factions
       case 0x8086: { const c = S.parseCrewInfo(b); if (!c) return false; this.crew = c.crewId ? c : null; return true; }
-      case 0x8088: { const i = S.parseCrewInvite(b); if (!i) return false; this.invites.push({ kind: 'crew', inviter: i.inviter, group: i.crew, org: i.org, at }); this.note(`${i.inviter} invites you to join the crew ${i.crew}.`, at); return true; }
-      case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); this.note(`${i.inviter} invites your crew to join the faction ${i.faction}.`, at); return true; }
+      case 0x8088: { const i = S.parseCrewInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joincrew')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.crew, i.inviter, false)); this.autoDeclined.push({ kind: 'joincrew', from: i.inviter, at }); return true; } this.invites.push({ kind: 'crew', inviter: i.inviter, group: i.crew, org: i.org, at }); this.note(`${i.inviter} invites you to join the crew ${i.crew}.`, at); return true; }
+      case 0x6e: { const i = S.parseFactionInvite(b); if (!i) return false; if (this.autoIgnore.ignores('joinfaction')) { this.client.rpc(S.groupAnswerRecord(S.GROUP.faction, i.inviter, false)); this.autoDeclined.push({ kind: 'joinfaction', from: i.inviter, at }); return true; } this.invites.push({ kind: 'faction', inviter: i.inviter, group: i.faction, at }); this.note(`${i.inviter} invites your crew to join the faction ${i.faction}.`, at); return true; }
       case 0x8085: {
         const c = S.parseCrewCreated(b); if (!c) return false;
         if (c.status === 0 && c.crewId) {
@@ -417,7 +424,7 @@ export class SocialModel {
       case 0x81e2: return true; // the count of 81 e3 rows that follow
       case 0x81bf: { const r = S.parseRoomLineRefused(b); if (!r) return false; this.note('You are not in that room.', at); return true; }
       // ---- emotes
-      case 0x31: { const r = S.parseEmoteRequest(b); if (!r) return false; this.emoteRequests.push({ ...r, at }); return true; }
+      case 0x31: { const r = S.parseEmoteRequest(b); if (!r) return false; if (this.autoIgnore.ignores('emote')) { this.client.rpc(S.emoteAnswerRecord(r.emoteId, r.from, false)); this.autoDeclined.push({ kind: 'emote', from: r.from, at }); return true; } this.emoteRequests.push({ ...r, at }); return true; }
       case 0x32: { const a = S.parseEmoteAnswer(b); if (!a) return false; this.emoteAnswers.push({ ...a, at }); if (a.result !== 1) this.note(`Emote: ${S.EMOTE_ANSWER[a.result] ?? 'refused'}.`, at); return true; }
     }
     if (b[0] === 0x81 && b[1] >= 0xc0 && b[1] <= 0xe2) {
