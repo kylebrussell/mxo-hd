@@ -11,8 +11,8 @@
  *                  cheapest item we can afford and wear bought, then worn (the Inventory's double-click path);
  *   5. travel    — a hardline trip to another district (play.ts hardlineTrip, as ?e2e=travel);
  *   6. relog     — log out (the 30 s jack-out, back to the login card), log in again, enter the world: the position,
- *                  district, bag and worn items, money and experience are what they were; the open mission shows again
- *                  once back in its district (hds announces it only there: MissionRuntime.Reannounce).
+ *                  district, bag and worn items, money, experience and the open mission (announced in any district,
+ *                  hds MissionRuntime.Reannounce) are what they were.
  * Sends no `?` dev commands.
  */
 import type { Hud } from '../ui/index';
@@ -232,26 +232,12 @@ export async function firstHourE2e(h: FirstHourHooks): Promise<Result> {
     const listed = auth.characters.find((c) => c.handle === me.handle);
     if (!listed) throw new Error(`${me.handle} not on the character list (${auth.characters.map((c) => c.handle)})`);
     await h.enter(listed.charId, listed.handle);
-    // The bag and the money come in after the world: wait for them, with a ceiling.
-    const same = (x: Persisted) => persistedDiff({ ...before, mission: null }, { ...x, mission: null });
-    await until(() => same(snapshot()).length === 0, 'the character as it was', 15000).catch(() => null);
+    // The bag, the money and the open mission (hds announces it in any district) come in after the world: wait for
+    // them, with a ceiling.
+    await until(() => persistedDiff(before, snapshot()).length === 0, 'the character as it was', 15000).catch(() => null);
     const after = snapshot();
-    const diff = same(after);
-    // The open mission: hds announces it only in the mission's own district (MissionRuntime.Reannounce), so a player who
-    // logs in elsewhere sees no mission until they go back there. Go back by hardline, as they would, and see it again.
-    const ms = h.missions()?.state;
-    let mission: Record<string, unknown> = { before: before.mission, atLogin: ms?.active?.title ?? null };
-    if (before.mission && !ms?.active) {
-      await sleep(3000);
-      mission.atLogin = ms?.active?.title ?? null;
-      if (!ms?.active) {
-        const back = await h.travel(otherDistrict(h.district()));
-        const seen = await until(() => h.missions()?.state.active?.title, 'the mission announced back in its district', 15000).catch(() => null);
-        mission = { ...mission, wentBackTo: back.to, afterReturn: seen ?? null };
-      }
-    }
-    const missionOk = (mission.afterReturn ?? mission.atLogin) === before.mission;
-    return { loggedOutMs, before, after, diff, mission, pass: diff.length === 0 && missionOk };
+    const diff = persistedDiff(before, after);
+    return { loggedOutMs, before, after, diff, pass: diff.length === 0 };
   });
 
   out.pass = Object.values(steps).every((s) => s.pass);

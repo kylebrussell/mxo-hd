@@ -35,6 +35,15 @@ public class MissionObjectiveUiReplayTests
         Assert.True(p.IsDone(1));Assert.False(p.IsDone(2));Assert.Equal(0,p.phaseIndex);
         Assert.Null(MissionObjectiveReplay.Begin(c,new byte[]{1}));Assert.Empty(Drain(c));
     }
+    [Fact]
+    public void RowsReplayOutsideTheMissionsDistrict()
+    {
+        // A player who logs in elsewhere still gets the goal rows (MissionRuntime.Reannounce announces the mission anywhere).
+        var(c,p)=Fixture();c.playerData.setDistrictId((uint)p.mission.district+1);
+        var complete=MissionObjectiveReplay.Begin(c,new byte[]{1});Assert.NotNull(complete);
+        Assert.Equal(new[]{((byte)1,(byte)0),((byte)2,(byte)0)},Drain(c));
+        Assert.True(complete!());Assert.Equal(new[]{((byte)1,(byte)1)},Drain(c));
+    }
     [Theory]
     [InlineData(0)] [InlineData(2)] [InlineData(255)]
     public void WrongStatusDoesNotConsumePendingReplay(byte status)
@@ -52,7 +61,7 @@ public class MissionObjectiveUiReplayTests
     }
     [Theory]
     [InlineData("abort")] [InlineData("phase")] [InlineData("world")] [InlineData("death")]
-    [InlineData("pending")] [InlineData("district")] [InlineData("offworld")]
+    [InlineData("pending")] [InlineData("offworld")]
     public void LateCompletionCannotWriteIntoAChangedMissionOrWorld(string change)
     {
         var(c,p)=Fixture();var complete=MissionObjectiveReplay.Begin(c,new byte[]{1});Assert.NotNull(complete);Drain(c);
@@ -63,7 +72,6 @@ public class MissionObjectiveUiReplayTests
             case "world":c.playerData.worldGeneration++;break;
             case "death":c.playerData.lifeGeneration++;c.playerData.isDead=true;break;
             case "pending":c.playerData.worldChangePending=true;break;
-            case "district":c.playerData.setDistrictId((uint)p.mission.district+1);break;
             case "offworld":c.playerData.setOnWorld(false);break;
         }
         Assert.False(complete!());Assert.Empty(Drain(c));
