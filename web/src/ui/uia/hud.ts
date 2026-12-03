@@ -49,6 +49,7 @@ import { missionsOf } from '../../game/missions';
 import { toolbarSlot } from './toolbar-slots';
 import { toolbarNumberRect } from './toolbar-numbers';
 import { cooldownSweep } from './toolbar-cooldown';
+import { CASTING_INTERRUPTED_STR, castingBarState } from './casting-bar';
 import { targetWindowShown } from './target-clear';
 import { canForceCombat, canFreeFire, forceCombatIcon, freeFireIcon } from './toolbar-tactics';
 import { openLauncher } from './corner-buttons';
@@ -796,6 +797,36 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       if (btn) btn.el.title = n ? `${n.name} (level ${a![1].level})${n.description ? '\n' + n.description : ''}` : '';
     }
   }
+  let castRaf = 0;
+  let castLastOpacity = '';
+  let castLastPhase = '';
+  function renderCasting(now: number) {
+    if (!casting) return;
+    const c = state.casting;
+    const snap = castingBarState(c, now);
+    // shown or hidden on a change only (showing also brings the window to the front)
+    if (!inputs.enabled || isVisible('casting') !== snap.visible) setVisible('casting', snap.visible);
+    const bg = casting.node('Casting_BG');
+    if (bg && castLastPhase !== snap.phase) { castLastPhase = snap.phase; bg.el.dataset.phase = snap.phase; }
+    if (snap.visible && c) {
+      casting.progress('Casting_Bar', snap.progress);
+      casting.progressColor('Casting_Bar', snap.color);
+      const label = snap.interrupted ? (data.str(CASTING_INTERRUPTED_STR) ?? 'Interrupted') : named('ability', c.id).name;
+      casting.text('Casting_Text', label);
+      const op = snap.opacity >= 1 ? '1' : snap.opacity.toFixed(3);
+      if (castLastOpacity !== op) { castLastOpacity = op; casting.el.style.opacity = op; }
+      if (!castRaf) castRaf = requestAnimationFrame(stepCasting);
+    } else {
+      if (castLastOpacity !== '1') { castLastOpacity = '1'; casting.el.style.opacity = '1'; }
+      if (castRaf) { cancelAnimationFrame(castRaf); castRaf = 0; }
+    }
+  }
+  function stepCasting() {
+    castRaf = 0;
+    renderCasting(performance.now());
+  }
+  cleanups.push(() => { if (castRaf) { cancelAnimationFrame(castRaf); castRaf = 0; } });
+
   function renderBar() {
     renderForceCombat();
     renderFreeFire();
@@ -805,16 +836,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     renderRow(0, loaded);
     if (second) renderRow(1, loaded);
     renderCooldowns(now, loaded);
-    if (casting) {
-      const c = state.casting;
-      const on = !!c && now - c.at < c.seconds * 1000;
-      // shown or hidden on a change only (showing also brings the window to the front: a DOM move every 250 ms)
-      if (!inputs.enabled || isVisible('casting') !== on) setVisible('casting', on);
-      if (c && on) {
-        casting.progress('Casting_Bar', (now - c.at) / (c.seconds * 1000));
-        casting.text('Casting_Text', `${named('ability', c.id).name} ${((c.seconds * 1000 - (now - c.at)) / 1000).toFixed(1)} s`);
-      }
-    }
+    renderCasting(now);
   }
 
   await yieldNow();

@@ -240,6 +240,13 @@ export function parseCastBar(rec: Uint8Array): { id: number; seconds: number } |
   return { id: v.getUint16(2, true), seconds: v.getFloat32(14, true) };
 }
 
+/** Server 80 ad cast interrupt (AbilityCastInterrupts.cs:142, client.dll 0x6213ad10 / 0x62175b1c): `80 ad <ability u32> <reason u8>`. */
+export function parseCastInterrupt(rec: Uint8Array): { id: number; reason: number } | null {
+  if (rec[0] !== 0x80 || rec[1] !== 0xad || rec.length < 7) return null;
+  const v = dv(rec);
+  return { id: v.getUint32(2, true), reason: rec[6] };
+}
+
 /** Server 80 bd 01 cooldown (AbilityCooldowns.cs 131-141): `80 bd 01 <id u16> <type u8> <seconds f32> <01 start|00 end>`. */
 export function parseCooldown(rec: Uint8Array): { id: number; type: number; seconds: number; start: boolean } | null {
   if (rec[0] !== 0x80 || rec[1] !== 0xbd || rec[2] !== 0x01 || rec.length < 11) return null;

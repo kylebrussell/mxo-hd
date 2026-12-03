@@ -295,7 +295,7 @@ export function mountCssHud(root: HTMLElement, core: HudCore): HudView {
     if (!state.loaded.size) abar.append(h('span', { class: 'muted', style: { padding: '8px' } }, 'no abilities loaded (margin data type 06)'));
     castbar.innerHTML = '';
     const c = state.casting;
-    if (c && now - c.at < c.seconds * 1000) castbar.append(bar('cast', now - c.at, c.seconds * 1000, `${named('ability', c.id).name} ${((c.seconds * 1000 - (now - c.at)) / 1000).toFixed(1)} s`));
+    if (c && c.interruptedAt === undefined && now - c.at < c.seconds * 1000) castbar.append(bar('cast', now - c.at, c.seconds * 1000, `${named('ability', c.id).name} ${((c.seconds * 1000 - (now - c.at)) / 1000).toFixed(1)} s`));
   }
 
   function renderAbilities() {

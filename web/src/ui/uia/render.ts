@@ -41,6 +41,7 @@ export interface UiaNode {
   input?: HTMLInputElement;
   /** docs/PERF.md "HUD round 2": the last progress width and icon written (no CSSOM read or write when they hold). */
   fillWidth?: string;
+  fillRgb?: number;
   iconUrl?: string;
 }
 
@@ -176,6 +177,26 @@ export class UiaView {
     if (!n?.fill) return;
     const w = `${Math.max(0, Math.min(1, frac)) * 100}%`;
     if (n.fillWidth !== w) { n.fill.style.width = w; n.fillWidth = w; }
+  }
+  /** Multiplies a Progress widget's fill texture (state 9) by an RGB tint (client.dll CUIProgressBar::SetColor 0x13). */
+  progressColor(name: string, rgb: number) {
+    const n = this.node(name);
+    if (!n?.fill) return;
+    rgb &= 0xffffff;
+    const hex = '#' + rgb.toString(16).padStart(6, '0');
+    const im = this.img(n.w, 9);
+    const tex = im ? this.ctx.art.get(im.rid) : undefined;
+    if (n.fillRgb === rgb && (!tex || n.fill.dataset.tinted === hex)) return;
+    n.fillRgb = rgb;
+    n.fill.dataset.color = hex;
+    const inner = n.fill.firstElementChild as HTMLElement | null;
+    if (!inner) return;
+    if (tex) {
+      inner.style.backgroundImage = `url("${this.ctx.art.tinted(tex, rgb)}")`;
+      n.fill.dataset.tinted = hex;
+    } else if (!im) {
+      inner.style.background = hex;
+    }
   }
   checked(name: string, v: boolean) { this.node(name)?.el.classList.toggle('on', v); }
   disabled(name: string, v: boolean) { this.node(name)?.el.classList.toggle('off', v); }

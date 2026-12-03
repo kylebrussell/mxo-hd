@@ -7,6 +7,7 @@ import type { ProxyClient } from '../net/client';
 import * as G from '../net/game';
 import { abilityIdFromGoid, abilityIdOf, formatAbilityMessage, type AbilityMessage } from '../net/ability-message';
 import { formatAbilityRefusal, formatExpGain, formatInfoDelta } from '../net/combat-feedback';
+import { castInterruptMessage } from './uia/casting-bar';
 import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
@@ -207,6 +208,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   let abilityMessagesShown = 0;
   let infoDeltasShown = 0;
   let expGainsShown = 0;
+  let castInterruptsShown = 0;
   const pushFeedback = (at: number, channel: string, text: string) => {
     if (destroyed) return;
     state.sys(text, at, channel);
@@ -278,6 +280,14 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
       const emit = () => {
         const text = formatExpGain(g.gain, g.type, (id) => data.str(id));
         if (text) pushFeedback(g.at, 'system', text);
+      };
+      if (data.strings || !data.store) emit(); else void data.ready.then(emit);
+    }
+    for (; castInterruptsShown < state.castInterrupts.length; castInterruptsShown++) {
+      const ci = state.castInterrupts[castInterruptsShown];
+      const emit = () => {
+        const text = castInterruptMessage(ci.reason, (id) => data.str(id));
+        if (text) pushFeedback(ci.at, 'ability', text);
       };
       if (data.strings || !data.store) emit(); else void data.ready.then(emit);
     }
