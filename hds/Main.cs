@@ -80,8 +80,8 @@ namespace hds{
                 AccountStore.FromConfig().EnsureSchema();
                 if (!ServerKeyCommands.CheckAccountKeysForStartup(AccountStore.FromConfig(), DeploymentEnvironment.IsProduction, Console.Error))
                 {
-                    Environment.ExitCode = 2;
-                    return;
+                    // WorldThreads already started foreground threads, so returning from Main would not end the process.
+                    Environment.Exit(2);
                 }
 
                 /* Initialize the scripting server */
