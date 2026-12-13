@@ -1,0 +1,5 @@
+The Matrix Online went live in 2005. Its servers shut down in 2009. Now you can jack in from your browser.
+
+Fans started the Hardline Dreams server emulator. To reconstruct how the original server worked, they had to reverse engineer the game client and trace its exchanges with the server through captured network packets. That was painstaking work before coding agents were available.
+
+Kyle Russell and coding agents did most of the work on the emulator and built the entire web port. The agents included Codex, GPT-6.1-Sol, Opus 5.5, and Gemini 4 Neon.
