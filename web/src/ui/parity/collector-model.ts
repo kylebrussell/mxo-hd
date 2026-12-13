@@ -9,6 +9,9 @@
  */
 import * as C from '../../net/collector';
 
+/** Same wait as ProxyClient.next before an unanswered exchange is dropped. */
+const PENDING_MS = 20000;
+
 type V3 = [number, number, number];
 export interface CollectorSet { index: number; required: Map<number, number>; prizes: number[]; texts: C.CollectorTexts | null }
 export interface CollectorView { session: string; pos: V3; distance: number; texts: C.CollectorTexts | null; sets: CollectorSet[] }
@@ -18,6 +21,7 @@ export interface CollectorDeps {
   /** How many of an item the bag holds (slots 1..96). */
   count(goid: number): number;
   changed?(): void;
+  sys?(text: string): void;
 }
 
 export class CollectorModel {
@@ -27,6 +31,7 @@ export class CollectorModel {
   selected = 0;
   /** Accept was sent; the server's 81 17 answers it. */
   exchanging = false;
+  private exchangeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The closing text to show after an exchange (81 17 … 01), until dismissed. */
   closing: number | null = null;
   log: { at: number; what: string }[] = [];
@@ -36,6 +41,24 @@ export class CollectorModel {
   count(goid: number) { return this.deps.count(goid); }
   private note(what: string) { this.log.push({ at: performance.now(), what }); if (this.log.length > 100) this.log.shift(); }
   private changed() { this.deps.changed?.(); }
+  private armExchange() {
+    this.clearExchange();
+    this.exchangeTimer = setTimeout(() => {
+      this.exchangeTimer = null;
+      if (!this.exchanging) return;
+      this.exchanging = false;
+      this.deps.sys?.('The exchange did not finish.');
+      this.changed();
+    }, PENDING_MS);
+  }
+  private clearExchange() { if (this.exchangeTimer) { clearTimeout(this.exchangeTimer); this.exchangeTimer = null; } }
+  /** Drop the in-flight exchange (a disconnect). No system line and no 81 17. The dialog stays. */
+  releasePending() {
+    const was = this.exchanging;
+    this.clearExchange();
+    this.exchanging = false;
+    if (was) this.changed();
+  }
 
   /** Every server record; true when it was a collector record. */
   onRpc(b: Uint8Array): boolean {
@@ -49,6 +72,7 @@ export class CollectorModel {
     if (r.kind === 'close') {
       const v = this.view;
       this.note(`<- 81 17 ${r.stringId.toString(16)} ${r.showClosing ? 'closing text' : 'no text'}`);
+      this.clearExchange();
       this.pending = null; this.view = null; this.exchanging = false;
       const set = v?.sets.find((s) => s.index === this.selected);
       const id = r.stringId || set?.texts?.closing || v?.texts?.closing || 0;
@@ -65,6 +89,7 @@ export class CollectorModel {
     const row = r.row;
     if (row.session !== p.session) return true;
     if (row.final) {
+      this.clearExchange();
       this.view = p; this.pending = null;
       this.selected = p.sets[0]?.index ?? 0;
       this.exchanging = false; this.closing = null;
@@ -97,12 +122,14 @@ export class CollectorModel {
   accept(): boolean {
     if (!this.view || this.exchanging || !this.ready()) return false;
     this.exchanging = true;
+    this.armExchange();
     this.deps.send(C.collectorExchangeRecord(this.selected), `81 16 exchange set ${this.selected}`);
     this.changed();
     return true;
   }
   close(why = 'close') {
     if (!this.view) return;
+    this.clearExchange();
     this.deps.send(C.collectorCloseRecord(), `81 17 close (${why})`);
     this.view = null; this.pending = null; this.exchanging = false;
     this.note(`closed (${why})`);

@@ -115,6 +115,10 @@ export class FarAtlas {
   private heights = new Map<string, [number, number]>();
   private next = 0;
   private saveTimer: ReturnType<typeof setInterval>;
+  /** One readback at a time. A re-entrant save (the interval or dispose) sets `saveAgain` and waits on `saveGate`. */
+  private saving = false;
+  private saveAgain = false;
+  private saveGate: Promise<void> = Promise.resolve();
   /** `firstBakes`: tiles baked for the first time this load; `timeline`: [first bakes, ms since load] every 100. */
   readonly stats = { atlases: 0, bakes: 0, loaded: 0, saved: 0, firstBakes: 0, timeline: [] as [number, number][], modes: [0, 0, 0, 0, 0] };
   private readonly born = performance.now();
@@ -435,26 +439,51 @@ export class FarAtlas {
     } catch { /* not cached */ }
   }
 
-  private async saveDirty() {
-    for (const [id, a] of this.atlases) {
-      if (!a.dirty) continue;
-      a.dirty = false;
-      const d = this.r.device;
-      const buf = d.createBuffer({ size: this.W * this.H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const enc = d.createCommandEncoder();
-      enc.copyTextureToBuffer({ texture: a.tex }, { buffer: buf, bytesPerRow: this.W * 4 }, [this.W, this.H]);
-      d.queue.submit([enc.finish()]);
-      try {
-        await buf.mapAsync(GPUMapMode.READ);
-        const out = new Uint8Array(4 + 16 + this.W * this.H * 4);
-        new DataView(out.buffer).setUint32(0, VERSION, true);
-        out.set(new Uint8Array(a.tiers.buffer), 4);
-        out.set(new Uint8Array(buf.getMappedRange()), 20);
-        buf.unmap();
-        await this.exec.submit('farsave:' + id, { type: 'cachePut', key: this.key(id), bytes: out }, 5e6);
-        this.stats.saved++;
-      } catch { a.dirty = true; } finally { buf.destroy(); }
+  private saveDirty(): Promise<void> {
+    if (this.saving) {
+      this.saveAgain = true;
+      return this.saveGate;
     }
+    let resolveGate: () => void = () => {};
+    this.saveGate = new Promise((r) => { resolveGate = r; });
+    this.saving = true;
+    const run = async () => {
+      try {
+        for (const [id, a] of this.atlases) {
+          if (!a.dirty) continue;
+          a.dirty = false;
+          const d = this.r.device;
+          const buf = d.createBuffer({ size: this.W * this.H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+          const enc = d.createCommandEncoder();
+          enc.copyTextureToBuffer({ texture: a.tex }, { buffer: buf, bytesPerRow: this.W * 4 }, [this.W, this.H]);
+          d.queue.submit([enc.finish()]);
+          // a stalled mapAsync must not pin the buffer; a rejection after the timeout or destroy is swallowed
+          const mapped = buf.mapAsync(GPUMapMode.READ);
+          mapped.catch(() => {});
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('far atlas readback timed out')), 8000); });
+          try {
+            await Promise.race([mapped, timeout]);
+            clearTimeout(timer);
+            const out = new Uint8Array(4 + 16 + this.W * this.H * 4);
+            new DataView(out.buffer).setUint32(0, VERSION, true);
+            out.set(new Uint8Array(a.tiers.buffer), 4);
+            out.set(new Uint8Array(buf.getMappedRange()), 20);
+            buf.unmap();
+            await this.exec.submit('farsave:' + id, { type: 'cachePut', key: this.key(id), bytes: out }, 5e6);
+            this.stats.saved++;
+          } catch { a.dirty = true; } finally { clearTimeout(timer); buf.destroy(); }
+        }
+      } finally {
+        this.saving = false;
+        if (this.saveAgain) {
+          this.saveAgain = false;
+          const next = this.saveDirty();
+          void next.then(() => resolveGate(), () => resolveGate());
+        } else resolveGate();
+      }
+    };
+    return run();
   }
 
   dispose() {

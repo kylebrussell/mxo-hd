@@ -122,7 +122,7 @@ export function mountParity(o: ParityOptions) {
 
   // ---- collectors: E on a collector NPC (a designer static whose GO is a Collector_* template) sends 80 c8 <id> 01 00
   const bagCount = (goid: number) => [...state.inventory.values()].filter((i) => i.goid === goid && i.slot >= 1 && i.slot <= 96).reduce((n, i) => n + i.count, 0);
-  const collector = new CollectorModel({ send: (b, note) => rpc(b, note), count: bagCount, changed: () => { void collectorWin.sync(); } });
+  const collector = new CollectorModel({ send: (b, note) => rpc(b, note), count: bagCount, sys, changed: () => { void collectorWin.sync(); } });
   const collectorWin = new CollectorWindow(host, collector, layoutByRid(store, COLLECTOR_LAYOUT), (goid) => hud.core.named('item', goid), (id) => data.str(id));
   const collectorGo = new Map<number, boolean>();
   const isCollectorGo = (goid: number) => {
@@ -170,6 +170,7 @@ export function mountParity(o: ParityOptions) {
     icon: async (rid) => (await host.ctx().art.load(rid).catch(() => undefined))?.url,
   });
   offs.push(hud.core.onChange(() => marketWin.render()));
+  offs.push(client.onClose(() => { market.releasePending(); mail.releasePending(); collector.releasePending(); }));
 
   // ---- player Info and backgrounds: /details, /setbackground, /getbackground (the social commands call playerInfo)
   const info = new PlayerInfoModel({ send: (b, note) => rpc(b, note), sys, str: (id) => data.str(id), changed: () => infoWin.render() });

@@ -155,7 +155,7 @@ export class HttpRangeFS implements InstallFS {
 
   async open(path: string): Promise<ByteSource> {
     const url = this.url(path);
-    const head = await fetch(url, { method: 'HEAD' });
+    const head = await fetchBytes(url, { method: 'HEAD' }, FETCH_MS);
     if (!head.ok) throw new Error(`not found: ${path} (${head.status})`);
     return this.ranged(url, path, Number(head.headers.get('content-length')));
   }
@@ -224,9 +224,9 @@ export class HostedFS extends HttpRangeFS {
 
   static async open(base: string, hosted: string): Promise<HostedFS> {
     const h = hosted.replace(/\/*$/, '/');
-    const r = await fetch(h + 'files.json');
+    const r = await fetchBytes(h + 'files.json', undefined, FETCH_MS);
     if (!r.ok) throw new Error(`hosted install: no ${h}files.json (${r.status})`);
-    return new HostedFS(base, h, await r.json());
+    return new HostedFS(base, h, JSON.parse(new TextDecoder().decode(r.bytes)));
   }
 
   /** One fetch per file while it is in use (the browser's HTTP cache shares it with the other workers). */
@@ -236,9 +236,14 @@ export class HostedFS extends HttpRangeFS {
     if (ok) ok.used = performance.now();
     if (p) { this.wholeCounts.hits++; return p; }
     this.wholeCounts.fetched++;
-    p = fetch(this.hosted + file.split('/').map(encodeURIComponent).join('/')).then(async (r) => {
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const b = new Uint8Array(await r.arrayBuffer());
+    const url = this.hosted + file.split('/').map(encodeURIComponent).join('/');
+    p = fetchBytes(url, undefined, WHOLE_MS).then((r) => {
+      if (!r.ok) {
+        const e = new Error(`HTTP ${r.status}`) as Error & { httpStatus: number };
+        e.httpStatus = r.status;
+        throw e;
+      }
+      const b = r.bytes;
       this.wholeOk.set(file, { used: performance.now(), bytes: b.byteLength });
       if (this.idleMs > 0) {
         if (!this.wholeSweeper) {
@@ -248,8 +253,12 @@ export class HostedFS extends HttpRangeFS {
       }
       return b;
     });
-    // a failure is kept too: later reads of the file go straight to the raw install
+    // a 404 stays cached so later reads use the raw install; a timeout, network error, or other status is dropped so the next read tries the host again
     this.wholes.set(file, p);
+    p.catch((e: unknown) => {
+      const status = (e as { httpStatus?: number } | null)?.httpStatus;
+      if (status !== 404 && this.wholes.get(file) === p) this.wholes.delete(file);
+    });
     return p;
   }
 
@@ -313,20 +322,39 @@ export class HostedFS extends HttpRangeFS {
     const file = 'rec/' + (rid >>> 0).toString(16).padStart(8, '0');
     this.recordCounts.fetched++;
     // not kept here: AssetStore callers keep what they parse, and the HTTP cache has the bytes
-    return fetch(this.hosted + file).then(async (r) => {
+    return fetchBytes(this.hosted + file, undefined, FETCH_MS).then((r) => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const b = new Uint8Array(await r.arrayBuffer());
-      this.recordCounts.bytes += b.byteLength;
-      return b;
+      this.recordCounts.bytes += r.bytes.byteLength;
+      return r.bytes;
     }).catch((e) => { reportAsset('fallback', file, e); return null; });
   }
 }
 
+/** HEAD, files.json, range blocks, and rec/ files. Whole files use WHOLE_MS (a GOB extent is tens of MB). */
+const FETCH_MS = 30_000;
+const WHOLE_MS = 120_000;
+
+/**
+ * Fetch and read the body under one abort timer. The timer stays armed through arrayBuffer() (a stall after the
+ * headers is the same hang) and is cleared when that settles, so a finished request is not aborted later.
+ * setTimeout, not AbortSignal.timeout: tests advance fake timers.
+ */
+async function fetchBytes(url: string, init: RequestInit | undefined, ms: number): Promise<{ status: number; ok: boolean; headers: Headers; bytes: Uint8Array }> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try {
+    const r = await fetch(url, { ...init, signal: ac.signal });
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    return { status: r.status, ok: r.ok, headers: r.headers, bytes };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function rangeRead(url: string, path: string, offset: number, length: number): Promise<Uint8Array> {
-  const r = await fetch(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
+  const r = await fetchBytes(url, { headers: { Range: `bytes=${offset}-${offset + length - 1}` } }, FETCH_MS);
   if (r.status !== 206 && r.status !== 200) throw new Error(`range read failed: ${path} ${r.status}`);
-  const buf = new Uint8Array(await r.arrayBuffer());
-  return r.status === 200 ? buf.subarray(offset, offset + length) : buf;
+  return r.status === 200 ? r.bytes.subarray(offset, offset + length) : r.bytes;
 }
 
 /** In-memory FS for tests: synthetic files only. */

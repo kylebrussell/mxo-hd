@@ -7,7 +7,7 @@ import type { FrameReport, FromWorker, ToWorker } from '../src/render/worker-pro
 /** docs/RENDER-WORKER.md step 2: the page's side of the render worker, against a stand-in worker. */
 function setup() {
   const sent: ToWorker[] = [];
-  const port = { postMessage: (m: ToWorker) => { sent.push(m); }, onmessage: null as ((e: MessageEvent<FromWorker>) => void) | null, onerror: null };
+  const port = { postMessage: (m: ToWorker) => { sent.push(m); }, onmessage: null as ((e: MessageEvent<FromWorker>) => void) | null, onerror: null as ((e: { message?: string }) => void) | null };
   let size: [number, number] = [1600, 900];
   const sizer = { maxPixels: 0, peek: () => size };
   const settings = new SettingsStore({ getItem: () => null, setItem: () => {} });
@@ -18,7 +18,7 @@ function setup() {
     chain: { renderWidth: 1600, renderHeight: 900, outputWidth: 1600, outputHeight: 900, scale: 1, gpuMs: 1.5, passes: null, aa: 'taa', sampleCount: 1 },
     sampleCount: 1, drawCalls: 10, triangles: 100, submittedAt: 1000, sentAt: 990, fresh: true, ...extra,
   });
-  return { b, sent, receive, report, setSize: (s: [number, number]) => { size = s; }, settings };
+  return { b, sent, receive, report, setSize: (s: [number, number]) => { size = s; }, settings, port };
 }
 const cam = (x: number) => ({ pos: [x, 0, 0] as [number, number, number], yaw: 0.5, pitch: -0.1 });
 const parts = () => ({ objects: 0, streaming: 0, combat: 0, render: 0, occlusion: 0 });
@@ -97,5 +97,52 @@ describe('render worker backend (page side)', () => {
     const wp = b.openWorld({ metr: 'bad.metr' });
     receive({ type: 'worldFailed', id: (sent.at(-1) as { id: number }).id, error: 'no such file' });
     await expect(wp).rejects.toThrow('no such file');
+  });
+
+  const deviceReady = (): FromWorker => ({ type: 'ready', supportsBC: true, adapter: { vendor: '', architecture: '', description: '', fallback: false }, pace: 'message', latch: 0 });
+
+  /** idle, a world's ready, and avatars settled — all waiting on the worker. */
+  async function waiting() {
+    const s = setup();
+    s.receive(deviceReady());
+    const wp = s.b.openWorld({ metr: 'x.metr' });
+    s.receive({ type: 'worldOpened', id: (s.sent.at(-1) as { id: number }).id });
+    const w = await wp;
+    return { ...s, idleP: s.b.idle(), readyP: w.ready([1, 2, 3]), settledP: s.b.avatars({} as never).settled() };
+  }
+
+  it('a worker crash rejects idle, ready and avatars still waiting, and a later idle', async () => {
+    const { port, b, idleP, readyP, settledP } = await waiting();
+    port.onerror!({ message: 'boom' });
+    await Promise.all([
+      expect(idleP).rejects.toThrow('render worker failed: boom'),
+      expect(readyP).rejects.toThrow('render worker failed: boom'),
+      expect(settledP).rejects.toThrow('render worker failed: boom'),
+    ]);
+    await expect(b.idle()).rejects.toThrow('render worker failed: boom');
+  });
+
+  it('a fatal error rejects idle, ready and avatars still waiting, and a later idle', async () => {
+    const { b, receive, idleP, readyP, settledP } = await waiting();
+    receive({ type: 'error', error: 'WebGPU device lost: gone', fatal: true });
+    await Promise.all([
+      expect(idleP).rejects.toThrow('WebGPU device lost: gone'),
+      expect(readyP).rejects.toThrow('WebGPU device lost: gone'),
+      expect(settledP).rejects.toThrow('WebGPU device lost: gone'),
+    ]);
+    await expect(b.idle()).rejects.toThrow('WebGPU device lost: gone');
+  });
+
+  it('a non-fatal error leaves a pending idle waiting', async () => {
+    const { b, sent, receive } = setup();
+    const idleP = b.idle();
+    let state = 'pending';
+    const done = idleP.then(() => { state = 'resolved'; }, () => { state = 'rejected'; });
+    receive({ type: 'error', error: 'frame: nope', fatal: false });
+    await Promise.resolve();
+    expect(state).toBe('pending');
+    receive({ type: 'idleDone', rid: (sent.find((m) => m.type === 'idle') as { rid: number }).rid });
+    await done;
+    expect(state).toBe('resolved');
   });
 });

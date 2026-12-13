@@ -28,12 +28,17 @@ const key = (t: EventTarget, type: 'keydown' | 'keyup', code: string, o: { shift
 
 function rig(storage = new MemStorage()) {
   const target = new EventTarget() as unknown as Window;
+  const doc = new EventTarget() as EventTarget & { hidden: boolean; pointerLockElement: EventTarget | null };
+  doc.hidden = false;
+  doc.pointerLockElement = null;
+  (target as unknown as { document: typeof doc }).document = doc;
+  const canvas = new EventTarget() as unknown as HTMLElement;
   const store = new BindingStore(storage);
   const pad = new VirtualGamepad();
-  const input = new InputManager(store, { target, gamepads: () => [pad.snapshot()] });
+  const input = new InputManager(store, { target, canvas, gamepads: () => [pad.snapshot()] });
   const fired: string[] = [];
   for (const a of ACTIONS) input.register(a.id, { down: () => fired.push(a.id), up: () => fired.push('-' + a.id) });
-  return { target, store, pad, input, fired, storage };
+  return { target, doc, canvas, store, pad, input, fired, storage };
 }
 
 describe('action catalogue and presets', () => {
@@ -214,6 +219,24 @@ describe('InputManager: keyboard', () => {
     expect(l.yaw).toBeCloseTo(DEFAULT_INPUT_SETTINGS.turnSpeed * 0.5);
     target.dispatchEvent(new Event('blur'));
     expect(input.held('turn.right')).toBe(false);
+  });
+
+  it('releases a held key when the document hides or pointer lock is lost, not when lock is acquired', () => {
+    const { target, doc, canvas, input } = rig();
+    key(target, 'keydown', 'KeyW');
+    expect(input.held('move.forward')).toBe(true);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(input.held('move.forward')).toBe(false);
+
+    key(target, 'keydown', 'KeyW');
+    doc.pointerLockElement = canvas;
+    doc.dispatchEvent(new Event('pointerlockchange'));
+    expect(input.held('move.forward')).toBe(true);
+
+    doc.pointerLockElement = null;
+    doc.dispatchEvent(new Event('pointerlockchange'));
+    expect(input.held('move.forward')).toBe(false);
   });
 
   it('captures the next control for the key-binding window instead of the game', () => {

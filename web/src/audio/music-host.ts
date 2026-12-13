@@ -31,6 +31,18 @@ export function mountMusic(h: MusicHost) {
   let groupMap: Map<number, string> | null = null;
   let groupFor: string | null = null;
 
+  const inject = (root: Element) => {
+    if (!engine || !root.childElementCount || root.querySelector('.mxo-music-settings')) return;
+    const box = buildMusicSettings(engine);
+    Object.assign(box.style, { margin: '4px 2px', color: '#d8f5da', pointerEvents: 'auto' });
+    root.prepend(box);
+  };
+  const onOptions = (e: Event) => {
+    const el = e.target as Element | null;
+    if (el?.classList.contains('uia-options')) inject(el);
+  };
+  h.uiRoot.addEventListener('mxo-options', onOptions);
+
   const ensure = () => {
     const store = h.store();
     if (!store || (engine && engineFor === store) || creating) return;
@@ -38,6 +50,8 @@ export function mountMusic(h: MusicHost) {
       engine?.dispose();
       engine = e; engineFor = store;
       h.log(`music: ${e.mfb.themes.size} themes, ${e.mfb.groups.size} music groups (context ${e.contextState})`);
+      const el = h.uiRoot.querySelector('.uia-options');
+      if (el) inject(el);
       return e;
     }, (err) => { h.log(`music unavailable: ${(err as Error).message}`); return null; }).finally(() => { creating = null; });
   };
@@ -62,23 +76,11 @@ export function mountMusic(h: MusicHost) {
     engine.set({ scene, group: scene === 'world' ? groupOf() : null, indoors: h.indoors(), night: h.night(), combat: h.combat() });
   }, 200);
 
-  // The options window (O): a Music row with volume and mute.
-  const offer = new MutationObserver(() => {
-    if (!engine) return;
-    for (const el of document.querySelectorAll('.uia-options')) {
-      if (!el.childElementCount || el.querySelector('.mxo-music-settings')) continue;
-      const box = buildMusicSettings(engine);
-      Object.assign(box.style, { margin: '4px 2px', color: '#d8f5da', pointerEvents: 'auto' });
-      el.prepend(box);
-    }
-  });
-  offer.observe(h.uiRoot, { childList: true, subtree: true });
-
   return {
     get engine() { return engine; },
     /** Wait for the engine (checks). */
     ready: async () => { ensure(); if (creating) await creating; return engine; },
     groupOf,
-    dispose() { clearInterval(timer); offer.disconnect(); engine?.dispose(); engine = null; },
+    dispose() { clearInterval(timer); h.uiRoot.removeEventListener('mxo-options', onOptions); engine?.dispose(); engine = null; },
   };
 }

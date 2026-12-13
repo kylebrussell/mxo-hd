@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ANY_DISCIPLINE, ANY_ORG, TF_FALLBACK, TF_STR, TeamFindModel, advancedSearch, defaultSearch, findRecord, parseSeekers, seekRecord } from '../src/ui/parity/team-find';
 
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
@@ -15,6 +15,7 @@ function results(rows: { id: number; handle: string; level: number; disc: number
 }
 
 describe('looking for team (80 91, 80 92, 80 93)', () => {
+  afterEach(() => { vi.useRealTimers(); });
   it('writes Seek and the search as the server reads them', () => {
     expect(hex(seekRecord(false))).toBe('80 91 00 07 00 09 00 00 00 00 00');
     expect(hex(seekRecord(true))).toBe('80 91 01 07 00 09 00 00 00 00 00');
@@ -64,5 +65,32 @@ describe('looking for team (80 91, 80 92, 80 93)', () => {
     expect(m.selectedSeeker()).toBeNull();
     m.select(9);
     expect(m.selectedSeeker()?.handle).toBe('SocialBot');
+  });
+
+  it('stops waiting when the server does not answer', () => {
+    vi.useFakeTimers();
+    try {
+      const lines: string[] = [];
+      const m = new TeamFindModel({ send: () => {}, sys: (t) => lines.push(t), str: (id) => TF_FALLBACK[id], level: () => 8, changed: () => {} });
+      m.find();
+      expect(m.onRpc(results([{ id: 9, handle: 'SocialBot', level: 8, disc: 0 }]))).toBe(true);
+      vi.advanceTimersByTime(20000);
+      expect(m.pending).toBe(false);
+      expect(lines).toEqual([]);
+      expect(m.results).toHaveLength(1);
+
+      m.find();
+      vi.advanceTimersByTime(10000);
+      m.find();
+      vi.advanceTimersByTime(10000);
+      expect(m.pending).toBe(true);
+      expect(m.results).toEqual([]);
+      vi.advanceTimersByTime(10000);
+      expect(m.pending).toBe(false);
+      expect(m.results).toEqual([]);
+      expect(lines).toEqual(['The search did not finish.']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

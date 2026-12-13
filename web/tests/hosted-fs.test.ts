@@ -4,7 +4,7 @@ import { AssetStore } from '../src/assets';
 import { assetHealth, resetAssetHealth } from '../src/platform/asset-health';
 
 /** docs/PERF.md "Hosted load": the install's browser layout (tools/host-install.ts) read through HostedFS. */
-afterEach(() => { vi.unstubAllGlobals(); resetAssetHealth(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); resetAssetHealth(); });
 
 function host(files: Record<string, Uint8Array>, manifest: Partial<HostedManifest>) {
   const asked: string[] = [];
@@ -92,5 +92,68 @@ describe('HostedFS', () => {
     await expect(a.read(0, 5)).rejects.toThrow();
     expect(assetHealth.fallbacks).toHaveLength(1);
     expect(assetHealth.failures.map((e) => e.file)).toEqual(['resource/a.metr']);
+  });
+
+  it('fetches a whole file again after a 500 and then returns the hosted bytes', async () => {
+    const hosted = new Uint8Array([9, 8, 7, 6]);
+    const raw = new Uint8Array([1, 2, 3, 4]);
+    const asked: string[] = [];
+    let tries = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}${(init?.headers as Record<string, string> | undefined)?.Range ? ' ' + (init!.headers as Record<string, string>).Range : ''}`);
+      const path = url.replace('https://cdn.test/', '');
+      if (path === 'hosted/files.json') return new Response(JSON.stringify({ version: 1, files: { 'resource/a.metr': 4 }, whole: ['resource/a.metr'], extents: [], records: false }));
+      if (path === 'hosted/files/resource/a.metr') {
+        tries++;
+        if (tries === 1) return new Response(null, { status: 500 });
+        return new Response(hosted);
+      }
+      const range = (init?.headers as Record<string, string> | undefined)?.Range;
+      if (path === 'install/resource/a.metr' && range) {
+        const [s, e] = range.slice(6).split('-').map(Number);
+        return new Response(raw.slice(s, e + 1), { status: 206 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    const fs = await HostedFS.open('https://cdn.test/install/', 'https://cdn.test/hosted/');
+    const a = await fs.open('resource/a.metr');
+    expect([...(await a.read(0, 4))]).toEqual([1, 2, 3, 4]);
+    expect([...(await a.read(0, 4))]).toEqual([9, 8, 7, 6]);
+    expect(asked.filter((x) => x === 'GET https://cdn.test/hosted/files/resource/a.metr')).toHaveLength(2);
+  });
+
+  it('does not reuse a whole-file fetch that timed out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      const path = url.replace('https://cdn.test/', '');
+      if (path === 'hosted/files.json') {
+        return Promise.resolve(new Response(JSON.stringify({ version: 1, files: { 'resource/a.metr': 4 }, whole: ['resource/a.metr'], extents: [], records: false })));
+      }
+      if (path === 'hosted/files/resource/a.metr') {
+        asked.push(`GET ${url}`);
+        const signal = init?.signal;
+        return new Promise((_resolve, reject) => {
+          if (!signal) { reject(new Error('missing abort signal')); return; }
+          const abort = () => reject(new Error('aborted'));
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        });
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+    const fs = await HostedFS.open('https://cdn.test/install/', 'https://cdn.test/hosted/');
+    const a = await fs.open('resource/a.metr');
+    // Attach before advancing: the abort rejects during the timer flush, and a later catch is an unhandled rejection.
+    const first = a.read(0, 4);
+    const firstFailed = expect(first).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await firstFailed;
+    expect(asked).toHaveLength(1);
+    const second = a.read(0, 4);
+    expect(asked).toHaveLength(2);
+    const secondFailed = expect(second).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await secondFailed;
   });
 });

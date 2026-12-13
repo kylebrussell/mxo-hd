@@ -1757,11 +1757,15 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     for (const [k, d] of Object.entries(CO.TABS)) { streams.checked(d.option, k === t); streams.show(d.list, k === t); }
     if (t === 'streams') renderStreams(); else if (t === 'colors') renderColors(); else renderOptions();
   }
+  const streamRows: UiaView[] = [];
+  const colorRows: UiaView[] = [];
+  const optionRows: UiaView[] = [];
   function renderStreams() {
     if (!streams || !isVisible('streams') || !L.layouts.streamItem) return;
     const list = streams.content('Chat_List_Streams', 'uia-list')!;
     if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-9', list);
-    list.innerHTML = '';
+    for (const row of streamRows) row.destroy();
+    streamRows.length = 0;
     const member: Record<string, boolean> = { team: !!state.team || !!state.self.teamId, crew: !!state.self.crewId || !!state.crew?.crewId, faction: !!state.self.factionId };
     for (const s of CHAT_STREAMS) {
       const row = renderUia(L.layouts.streamItem, ctx, 'stream-' + s.id);
@@ -1773,6 +1777,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       row.text('Label_Panel', d.panel === 'system' ? 'System' : 'Text');
       row.onClick('Check_Subscribe', () => { draft = { ...draft, [s.id]: { ...d, on: !d.on } }; renderStreams(); });
       row.onClick('Label_Panel', () => { draft = { ...draft, [s.id]: { ...d, panel: d.panel === 'system' ? 'text' : 'system' } }; renderStreams(); });
+      streamRows.push(row);
       list.append(row.el);
     }
     if (channelSelect) channelSelect.value = channelDraft;
@@ -1781,7 +1786,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (!streams || !isVisible('streams') || !L.layouts.colorItem) return;
     const list = streams.content('ChatOption_ColorList', 'uia-list')!;
     if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-8', list);
-    list.innerHTML = '';
+    for (const row of colorRows) row.destroy();
+    colorRows.length = 0;
     for (const c of CO.COLOR_ROWS) {
       const row = renderUia(L.layouts.colorItem, ctx, 'color-' + c.index);
       row.el.classList.add('uia-listitem');
@@ -1795,6 +1801,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
         sw.el.title = col;
       }
       row.onClick('Button_Color', () => openPick(c.style, data.str(c.str) ?? c.name));
+      colorRows.push(row);
       list.append(row.el);
     }
   }
@@ -1802,7 +1809,8 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (!streams || !isVisible('streams') || !L.layouts.optionItem) return;
     const list = streams.content('ChatOption_OptionList', 'uia-list')!;
     if (!list.classList.contains('uia-noscrollbar')) streams.bindScroll('CUISlider-7', list);
-    list.innerHTML = '';
+    for (const row of optionRows) row.destroy();
+    optionRows.length = 0;
     for (const o of CO.OPTION_ROWS) {
       const row = renderUia(L.layouts.optionItem, ctx, 'chatopt-' + o.id);
       row.el.classList.add('uia-listitem');
@@ -1811,6 +1819,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       row.checked('Check_Option', optDraft[o.id]);
       row.text('Label_Option', data.str(o.str) ?? o.name, color('Text_Normal'));
       row.onClick('Check_Option', () => { optDraft = { ...optDraft, [o.id]: !optDraft[o.id] }; renderOptions(); });
+      optionRows.push(row);
       list.append(row.el);
     }
     for (const f of CO.FONT_SIZES) streams.checked(f.option, fontDraft === f.font);
@@ -1909,6 +1918,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (prefs.prefs.compassMinimized !== want) prefs.set({ compassMinimized: want });
     if (compass) setVisible('compass', !want);
     if (compassMin) setVisible('compassMin', want);
+    syncCompassRing();
   }
   function executeCompassMenuAction(action: CMP.CompassMenuAction) {
     closeCompassMenu();
@@ -2054,11 +2064,19 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   let ringYaw = NaN;
   let ringRaf = 0;
   const ringTick = () => {
+    if (!isVisible('compass')) { ringRaf = 0; return; }
     const yaw = game.yaw();
     if (ring && !(Math.abs(yaw - ringYaw) <= 1e-3)) { ringYaw = yaw; ring.draw(-yaw); } // NaN at first: draw
     ringRaf = requestAnimationFrame(ringTick);
   };
-  if (ring) ringRaf = requestAnimationFrame(ringTick);
+  function syncCompassRing() {
+    if (!ring || !isVisible('compass')) {
+      if (ringRaf) { cancelAnimationFrame(ringRaf); ringRaf = 0; }
+      return;
+    }
+    if (!ringRaf) ringRaf = requestAnimationFrame(ringTick);
+  }
+  syncCompassRing();
   cleanups.push(() => cancelAnimationFrame(ringRaf));
   function renderCompass() {
     if (!compass) return;
@@ -2552,6 +2570,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       optionsEl.append(head('Graphics'), g);
       gfx = new SettingsPanel(game.settings, { embedded: true, parent: g, chain: game.chain });
     }
+    optionsEl.dispatchEvent(new Event('mxo-options', { bubbles: true }));
   }
   addPanel('hud-options', optionsEl, { rect: { x: 230, y: 60, w: 340, h: 470 }, title: 'Options' });
   setVisible('panel-hud-options', false);

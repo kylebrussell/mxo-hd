@@ -10,10 +10,11 @@ const load = (district: number, path: string) =>
 function harness() {
   const sent: string[] = [];
   const steps: string[] = [];
+  const logs: string[] = [];
   let t = 0;
   const host: SessionHost = {
     send: (b) => sent.push(hex(b)),
-    log: () => {},
+    log: (s) => logs.push(s),
     unloadWorld: async (why) => { steps.push('unload ' + why); await new Promise((r) => setTimeout(r, 5)); steps.push('unloaded'); },
     loadWorld: async (w: LoadWorld) => { steps.push(`load ${w.metr.split('/').pop()} ${w.district}${w.loadingArea ? ' LA' : ''}`); },
     leaveWorld: (why) => { steps.push('leave ' + why); },
@@ -22,7 +23,7 @@ function harness() {
     elevatorDing: (d) => steps.push(`ding ${d.region}`),
   };
   const s = new GameSession(host, { now: () => t });
-  return { s, sent, steps, advance: (ms: number) => { t += ms; } };
+  return { s, sent, steps, logs, host, advance: (ms: number) => { t += ms; } };
 }
 
 describe('session lifecycle', () => {
@@ -41,6 +42,20 @@ describe('session lifecycle', () => {
     expect(steps).toEqual(['unload travel', 'unloaded', 'load dt_world.metr 2']);
     expect(s.phase).toBe('world');
     expect(s.loads.map((l) => l.district)).toEqual([2]);
+  });
+
+  it('returns to the world when the 06 load throws, so jack-out is available', async () => {
+    const { s, host, logs } = harness();
+    host.loadWorld = async () => { throw new Error('metr missing'); };
+    s.entered();
+    s.travel({ logical: 1, hardline: 48 }, { logical: 2, hardline: 7 });
+    s.onRpc(unhex('8107'));
+    s.onRpc(load(2, 'resource/worlds/final_world/downtown/dt_world.metr'));
+    expect(s.phase).toBe('loading');
+    await s.settled();
+    expect(s.phase).toBe('world');
+    expect(logs).toContain('session: metr missing');
+    expect(logs.filter((l) => l === 'session: metr missing')).toHaveLength(1);
   });
 
   it('respawns through the Loading Area and leaves it at a hardline', async () => {
@@ -83,6 +98,19 @@ describe('session lifecycle', () => {
     expect(steps).toEqual(['leave jack-out']);
     expect(s.phase).toBe('leaving');
     expect(s.jackout).toEqual({ startedAt: 0, finishedAt: 30000 });
+  });
+
+  it('returns to idle when leaveWorld throws after the jack-out finish', async () => {
+    const { s, host, logs } = harness();
+    host.leaveWorld = () => { throw new Error('session already closed'); };
+    s.entered();
+    s.jackOut();
+    s.onRpc(unhex('80fd000000000000'));
+    expect(s.phase).toBe('leaving');
+    await s.settled();
+    expect(s.phase).toBe('idle');
+    expect(logs).toContain('session: session already closed');
+    expect(logs.filter((l) => l === 'session: session already closed')).toHaveLength(1);
   });
 
   it("answers a booth's prompts", async () => {

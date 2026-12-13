@@ -12,7 +12,7 @@ class FakeSocket extends EventTarget {
   deliver(m: object) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(m) })); }
 }
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('character select retry (docs/SESSION.md)', () => {
   it('classifies refusals', () => {
@@ -44,5 +44,41 @@ describe('character select retry (docs/SESSION.md)', () => {
     const p = c.select(4101);
     FakeSocket.last.deliver({ t: 'error', text: 'Character 4101 is already in use' });
     await expect(p).rejects.toThrow(/already in use/);
+  });
+});
+
+describe('proxy connection lifetime', () => {
+  it('connect times out when hello never arrives', async () => {
+    class SilentSocket extends EventTarget {
+      readyState = 0;
+      constructor(readonly url: string) { super(); }
+      send(_s: string) {}
+      close() {}
+    }
+    vi.stubGlobal('WebSocket', SilentSocket);
+    vi.useFakeTimers();
+    try {
+      const p = ProxyClient.connect('ws://test/ws');
+      const asserted = expect(p).rejects.toThrow(/timed out waiting for the proxy/);
+      await vi.advanceTimersByTimeAsync(15000);
+      await asserted;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a close after hello rejects an in-flight wait and fires onClose once', async () => {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    const c = await ProxyClient.connect('ws://test/ws');
+    const ws = FakeSocket.last;
+    const closed: Error[] = [];
+    c.onClose((err) => closed.push(err));
+    const p = c.waitFor(() => undefined, 'nothing', 60000);
+    ws.dispatchEvent(new Event('close'));
+    await expect(p).rejects.toThrow(/proxy closed/);
+    expect(closed).toHaveLength(1);
+    expect(closed[0]?.message).toMatch(/proxy closed/);
+    ws.dispatchEvent(new Event('close'));
+    expect(closed).toHaveLength(1);
   });
 });

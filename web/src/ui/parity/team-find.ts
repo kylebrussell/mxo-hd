@@ -87,6 +87,9 @@ export function advancedSearch(min: string, max: string, myFactionOnly: boolean,
 
 export interface TeamFindDeps { send(b: Uint8Array, note: string): void; sys(text: string): void; str(id: number): string; level(): number; changed(): void }
 
+/** Same wait as ProxyClient.next before an unanswered search is dropped. */
+const PENDING_MS = 20000;
+
 export class TeamFindModel {
   seeking = false;
   /** The last search, while its answer is awaited, and its rows (null before any answer). */
@@ -94,9 +97,28 @@ export class TeamFindModel {
   search: SeekerSearch | null = null;
   results: Seeker[] | null = null;
   selected: number | null = null;
+  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   readonly log: { at: number; what: string }[] = [];
   constructor(private d: TeamFindDeps) {}
   private note(what: string) { this.log.push({ at: performance.now(), what }); if (this.log.length > 100) this.log.splice(0, 50); }
+  private armPending() {
+    this.disarmPending();
+    this.pendingTimer = setTimeout(() => {
+      this.pendingTimer = null;
+      if (!this.pending) return;
+      this.pending = false;
+      this.d.sys('The search did not finish.');
+      this.d.changed();
+    }, PENDING_MS);
+  }
+  private disarmPending() { if (this.pendingTimer) { clearTimeout(this.pendingTimer); this.pendingTimer = null; } }
+  /** Drop the in-flight search (a disconnect). No system line and no record. Results stay. */
+  releasePending() {
+    const was = this.pending;
+    this.disarmPending();
+    this.pending = false;
+    if (was) this.d.changed();
+  }
 
   toggleSeek() {
     this.seeking = !this.seeking;
@@ -106,6 +128,7 @@ export class TeamFindModel {
   }
   find(s: SeekerSearch = defaultSearch(this.d.level())) {
     this.search = s; this.pending = true; this.results = []; this.selected = null;
+    this.armPending();
     this.note(`-> 80 92 ${s.min}..${s.max}${s.myFactionOnly ? ' faction' : ''} disc [${s.disciplines.join(',')}] orgs [${s.orgs.join(',')}]`);
     this.d.send(findRecord(s), `80 92 find ${s.min}..${s.max}`);
     this.d.changed();
@@ -115,6 +138,7 @@ export class TeamFindModel {
   onRpc(b: Uint8Array): boolean {
     const rows = parseSeekers(b);
     if (!rows) return false;
+    this.disarmPending();
     this.pending = false;
     this.results = rows;
     this.note(`<- 80 93 ${rows.length} seeker(s)`);

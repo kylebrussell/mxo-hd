@@ -96,6 +96,13 @@ export class InputManager {
     on(this.win, 'keydown', (e: KeyboardEvent) => this.onKey(e, true), true);
     on(this.win, 'keyup', (e: KeyboardEvent) => this.onKey(e, false), true);
     on(this.win, 'blur', () => this.releaseAll());
+    const doc = this.win.document;
+    if (doc) {
+      on(doc, 'visibilitychange', () => { if (doc.hidden) this.releaseAll(); });
+      on(doc, 'pointerlockchange', () => {
+        if (this.o.canvas && doc.pointerLockElement !== this.o.canvas) this.releaseAll();
+      });
+    }
     on(this.win, 'mousemove', (e: MouseEvent) => {
       if (o.canvas && document.pointerLockElement === o.canvas) { this.mouseDX += e.movementX; this.mouseDY += e.movementY; }
     });
@@ -232,7 +239,10 @@ export class InputManager {
   /** Gamepad state for the settings window and checks. */
   get padState(): PadSnapshot | null { return this.pad; }
 
-  releaseAll(): void { for (const b of [...this.started.keys()]) this.release(b, 'script'); }
+  releaseAll(): void {
+    this.mouseDX = 0; this.mouseDY = 0;
+    for (const b of [...this.started.keys()]) this.release(b, 'script');
+  }
 
   dispose(): void { this.releaseAll(); for (const f of this.offs) f(); this.offs = []; this.handlers.clear(); }
 
