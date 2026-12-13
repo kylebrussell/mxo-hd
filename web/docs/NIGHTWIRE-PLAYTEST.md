@@ -112,3 +112,18 @@ matched. The public page, main script, stylesheet and WebAssembly matched
 the build. The public login controls were enabled at 1280 × 720 and
 390 × 844. The intro played at the smaller size. Physical mobile devices
 and concurrent player capacity still need testing.
+
+### Hosted character creation
+
+From `web`, set `MXO_INSTALL` to the same install served to players and run
+`npx vite-node tools/prebuild-creation.ts`. The tool verifies the choices,
+labels, traits and preview bytes and writes a content-addressed JSON file
+under `.local/`. Keep generated game data out of Git. Serve that file on
+the game host and set `assets.creation` in `mxo-config.json` to its URL,
+such as `/assets/creation-<hash>.json`. Regenerate it when the install changes.
+
+The client checks the catalog version and the two resource locations in
+the existing install index. If the catalog fails to load or validate, the
+client reads the original install. The 3D preview loads independently.
+Check the `mxo:creatorStart`, `mxo:creatorForm` and `mxo:creatorPreview` performance
+marks to distinguish time to edit from time to see the first model.

@@ -80,7 +80,7 @@ export function creationBody(trait: number, first: string, last: string, backgro
 export interface CatalogLibrary {
   male: { bodies: { id: number; name: string }[]; bitWidths: number[]; items: { id: number; name: string }[][] };
   female: { bodies: { id: number; name: string }[]; bitWidths: number[]; items: { id: number; name: string }[][] };
-  categories: { index: number; name: string; components: { id: number; body: number; colors: unknown[] }[] }[];
+  categories: { index: number; name: string; components: { id: number; body: number; colors: { readonly length: number } }[] }[];
 }
 
 /** A clothing GOID's GOB record (src/game/creation-data.ts reads it): Clothing/RSI* and InvItem/GOCategoryID. */

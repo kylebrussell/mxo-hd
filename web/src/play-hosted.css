@@ -128,9 +128,23 @@ body.hosted:not([data-screen="game"]) #use-nearby { display: none; }
 #first-mission #dismiss-mission { float: right; margin: -12px -12px 0 0; background: transparent; color: #eaffef; font-size: 21px; }
 
 /* Give the preview its own space so the editor can't cover the avatar. */
-body.hosted:is([data-screen="create"], [data-screen="characters"]) #c {
+body.hosted:is([data-screen="create"], [data-screen="characters"]) :is(#c, #creator-preview) {
   width: calc(100% - var(--sidebar) - var(--side)); height: 100dvh;
 }
+#creator-preview { display: none; }
+body.hosted[data-screen="create"] #creator-preview:not(:empty) {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  position: fixed; top: 0; left: 0; z-index: 1; pointer-events: none;
+  font: 15px/1.4 system-ui, sans-serif; color: #bcd5c7; text-align: center;
+  background: radial-gradient(ellipse at center, #10291e, #060e0b 80%);
+}
+#creator-preview[aria-busy=true]::before {
+  content: ""; width: 24px; height: 24px; border: 2px solid #335243; border-top-color: #a5ecc0; border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #creator-preview[aria-busy=true]::before { animation: creator-spin 1s linear infinite; }
+}
+@keyframes creator-spin { to { transform: rotate(1turn); } }
 body.hosted[data-screen="create"] .mxo-create {
   display: flex; flex-direction: column; height: min(720px, var(--available)); padding: 18px;
 }
@@ -164,7 +178,7 @@ body.hosted .mxo-create .foot button { padding-inline: 8px; }
 #training button:disabled { opacity: .65; }
 @media (max-width: 760px) {
   body.hosted { --sidebar: calc(100% - 2 * var(--side)); }
-  body.hosted:is([data-screen="create"], [data-screen="characters"]) #c { width: 100%; height: 32dvh; }
+  body.hosted:is([data-screen="create"], [data-screen="characters"]) :is(#c, #creator-preview) { width: 100%; height: 32dvh; }
   body.hosted[data-screen="characters"] #panel, body.hosted[data-screen="create"] .mxo-create {
     top: auto; margin: 0; padding: 12px; max-height: calc(68dvh - var(--bottom));
   }

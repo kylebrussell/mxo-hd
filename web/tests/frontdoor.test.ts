@@ -32,6 +32,13 @@ describe('front door mode', () => {
 });
 
 describe('mxo-config.json', () => {
+  it('uses the starter file only for the configured install and preserves its file URL', () => {
+    const cfg = sanitizeConfig({ assets: { creation: '/assets/creator.json' } });
+    expect(assetSources(q(''), cfg, false).creation).toBe('/assets/creator.json');
+    expect(assetSources(q('assets=/other/'), cfg, true).creation).toBeUndefined();
+    expect(sanitizeConfig({ assets: { creation: 'javascript:bad()' } }).assets).toBeUndefined();
+  });
+
   it('keeps only well-formed values', () => {
     const c = sanitizeConfig({
       name: '  Example MxO ', assets: { raw: 'https://cdn.example.org/install', hosted: 'javascript:alert(1)', derived: '/derived' },

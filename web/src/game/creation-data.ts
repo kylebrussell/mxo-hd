@@ -1,5 +1,5 @@
 /**
- * What the creation screen reads from the user's install at runtime (nothing is stored): StartingCharacterData.xml,
+ * What the creation screen reads from the install, at runtime or once on the host: StartingCharacterData.xml,
  * library.rsia, stringtable_client (labels, item and trait names) and the clothing GOIDs' gameobjects.gob records.
  *
  * GOB clothing records (7.6005; tools/probe-starting.ts checks every starting GOID): the record's table has rows
@@ -13,10 +13,11 @@
 import type { AssetStore } from '../assets';
 import { parseRsiLibrary, RSI_LIBRARY_RID, type RsiLibrary } from '../formats/rsil';
 import { parseStartingData, STARTING_DATA_PATH, type StartingData } from '../formats/starting-data';
+import { reportAsset } from '../platform/asset-health';
 import { GOB_PACK, GOB_START, abilityKey, parseGobHeader, parseGobIndex, parseGobRecord, type InfoFields } from '../ui/install/gob';
 import { loadSta, STA } from '../ui/install/sta';
 import type { ByteSource } from '../vfs';
-import { CreationCatalog, type ClothingInfo } from './appearance';
+import { CreationCatalog, type CatalogLibrary, type ClothingInfo } from './appearance';
 
 /** Per GOB attribute table: storage offsets of the clothing fields (-1 when absent). */
 export interface ClothingFields { article: number; category: number; color: number; goCategory: number }
@@ -113,10 +114,63 @@ export type LabelKey = keyof typeof LABELS;
 
 export interface CreationData {
   catalog: CreationCatalog;
+  /** Prebuilt catalogs retain just the creation labels. Item and trait text is already resolved. */
   strings: Map<number, string>;
   traits: { id: number; name: string; label: string; description?: string }[];
   label(k: LabelKey): string;
   ms: number;
+}
+
+/** Menu metadata only. The avatar renderer still loads its own models, materials and animations. */
+export interface CreationSnapshot {
+  version: 1;
+  source: string;
+  library: CatalogLibrary;
+  starting: StartingData;
+  clothing: ClothingInfo[];
+  strings: [number, string][];
+  traits: CreationData['traits'];
+}
+
+/** Check the install's existing index without any extra network reads. Hosts rebuild on install changes. */
+export function creationSource(store: AssetStore): string {
+  return [RSI_LIBRARY_RID, STA.client].map((id) => {
+    const { pack, offset, size } = store.record(id);
+    return [pack, offset, size].join(':');
+  }).join('/');
+}
+
+function creationResult(catalog: CreationCatalog, strings: Map<number, string>, traits: CreationData['traits'], t0: number): CreationData {
+  return { catalog, strings, traits, label: (k) => strings.get(LABELS[k][0]) ?? LABELS[k][1], ms: Math.round(performance.now() - t0) };
+}
+
+export function readCreationSnapshot(snapshot: CreationSnapshot, source: string, t0 = performance.now()): CreationData {
+  if (snapshot.version !== 1 || snapshot.source !== source) throw new Error('Incompatible creation catalog');
+  const { library, starting, clothing, traits, strings } = snapshot;
+  if (traits.length !== TRAITS.length || traits.some((t, i) => t.id !== TRAITS[i] || !t.label)) throw new Error('Invalid starter traits');
+  const catalog = new CreationCatalog(library, starting, new Map(clothing.map((c) => [c.goid, c])));
+  for (const sex of ['male', 'female'] as const) {
+    const look = catalog.defaults(sex);
+    if (catalog[sex].unresolved.length || !look.clothes.shirt || !look.clothes.pants || !look.clothes.shoes ||
+        catalog.validate(look).length || catalog.rsi(look).length !== 13) throw new Error('Incomplete creation catalog');
+  }
+  return creationResult(catalog, new Map(strings), traits, t0);
+}
+
+/** Keep the large GOB, string table and model library off the path to the name form. */
+export async function loadCreator(store: AssetStore, url: string | undefined, library: () => Promise<RsiLibrary>): Promise<CreationData> {
+  if (url) {
+    const start = performance.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return readCreationSnapshot(await response.json(), creationSource(store), start);
+    } catch (e) { reportAsset('fallback', 'creation catalog', e); }
+    finally { clearTimeout(timer); }
+  }
+  return loadCreationData(store, library());
 }
 
 /** Everything the creation screen shows, from the install. `lib` may come from the avatars' CharacterLibrary. */
@@ -134,5 +188,5 @@ export async function loadCreationData(store: AssetStore, lib?: RsiLibrary | Pro
     const a = gob.abilities.get(id);
     return { id, name: a?.name ?? `trait ${id}`, label: a?.label ?? `${i + 1} (${id})`, description: a?.description };
   });
-  return { catalog, strings, traits, label: (k) => strings.get(LABELS[k][0]) ?? LABELS[k][1], ms: Math.round(performance.now() - t0) };
+  return creationResult(catalog, strings, traits, t0);
 }

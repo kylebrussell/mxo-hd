@@ -20,7 +20,7 @@ export interface WebConfig {
   /** The server's public name, shown on the landing page and the login card. */
   name?: string;
   /** Where the game data comes from (docs/PERF.md "Hosted load"): the raw install, its browser layout, prebuilt data. */
-  assets?: { raw?: string; hosted?: string; derived?: string };
+  assets?: { raw?: string; hosted?: string; derived?: string; creation?: string };
   /** Base URL of the account API (hds SignupHost: /signup, /account/password, /account/reset). Default `/api`. */
   api?: string;
   /** Cloudflare Turnstile site key; when set, the sign-up form shows the widget and sends its token. */
@@ -61,8 +61,8 @@ export function sanitizeConfig(raw: unknown): WebConfig {
   const out: WebConfig = {};
   const name = text(r.name, 120); if (name) out.name = name;
   if (r.assets && typeof r.assets === 'object') {
-    const a = { raw: dir(r.assets.raw), hosted: dir(r.assets.hosted), derived: dir(r.assets.derived) };
-    if (a.raw || a.hosted || a.derived) out.assets = Object.fromEntries(Object.entries(a).filter(([, v]) => v)) as WebConfig['assets'];
+    const a = { raw: dir(r.assets.raw), hosted: dir(r.assets.hosted), derived: dir(r.assets.derived), creation: safeUrl(r.assets.creation) };
+    if (a.raw || a.hosted || a.derived || a.creation) out.assets = Object.fromEntries(Object.entries(a).filter(([, v]) => v)) as WebConfig['assets'];
   }
   const api = safeUrl(r.api); if (api) out.api = api.replace(/\/+$/, '');
   const key = text(r.turnstileSiteKey, 200); if (key && /^[\w-]+$/.test(key)) out.turnstileSiteKey = key;
@@ -98,6 +98,8 @@ export interface AssetSources {
   hosted: string | null;
   /** Prebuilt derived data (tools/prebuild.ts), or null. */
   derived: string | null;
+  /** Optional starter catalog file built by tools/prebuild-creation.ts for this install. */
+  creation?: string;
 }
 
 /**
@@ -110,5 +112,6 @@ export function assetSources(params: URLSearchParams, config: WebConfig, devPara
     raw: p('assets') ?? config.assets?.raw ?? '/install/',
     hosted: p('hosted') ?? config.assets?.hosted ?? null,
     derived: p('derived') ?? config.assets?.derived ?? null,
+    ...(!p('assets') && !p('hosted') && config.assets?.creation ? { creation: config.assets.creation } : {}),
   };
 }

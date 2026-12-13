@@ -1,11 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AssetStore } from '../src/assets';
 import { parseStartingData, parseXml } from '../src/formats/starting-data';
 import { decodeRsi } from '../src/formats/rsil';
 import {
   CLOTHING_SLOTS, CreationCatalog, SLOT_INFO, creationBody, marginFields, rowDiff, rowFromValues, serverRsi, serverRsiRow, serverRowValues, startingClothes,
   type Appearance, type CatalogLibrary, type ClothingInfo, type ServerTables, type Sex,
 } from '../src/game/appearance';
-import { parseGobFields, readClothingRecord } from '../src/game/creation-data';
+import { creationSource, LABELS, loadCreator, parseGobFields, readClothingRecord, TRAITS, type CreationSnapshot } from '../src/game/creation-data';
 import { W } from './synth';
 
 // ---------------------------------------------------------------- SYNTHETIC fixtures (made up here, no game data)
@@ -116,6 +117,58 @@ describe('margin 0c appearance fields', () => {
     expect(v.getUint16(77, true)).toBe(4);
     expect(String.fromCharCode(...body.subarray(79, 82))).toBe('Web');
     expect(body.length).toBe(77 + 6 + 9 + 5 + 3);
+  });
+});
+
+describe('hosted creation catalog', () => {
+  const store = { record: (id: number) => ({ pack: 'test', offset: id, size: 42 }) } as AssetStore;
+  const snapshot = (): CreationSnapshot => ({
+    version: 1, source: creationSource(store), library: library(), starting: parseStartingData(XML),
+    strings: [[LABELS.name[0], 'Pick your name']], clothing: [...clothing().values()],
+    traits: TRAITS.map((id) => ({ id, name: String(id), label: 'Trait ' + id })),
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('opens with one request and no model or game-object reads, preserving labels, choices and preview bytes', async () => {
+    const get = vi.fn(async () => Response.json(snapshot()));
+    vi.stubGlobal('fetch', get);
+    const assets = vi.fn(() => { throw new Error('unexpected install read'); });
+    const data = await loadCreator(store, '/creator.json', assets);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(assets).not.toHaveBeenCalled();
+    expect(data.label('name')).toBe('Pick your name');
+    expect(data.label('handle')).toBe(LABELS.handle[1]);
+    expect(data.traits.map((t) => t.id)).toEqual(TRAITS);
+    const original = catalog();
+    for (const sex of ['male', 'female'] as const) {
+      expect(data.catalog[sex]).toEqual(original[sex]);
+      expect(data.catalog.rsi(data.catalog.defaults(sex))).toEqual(original.rsi(original.defaults(sex)));
+    }
+  });
+
+  it('falls back to the install if absent, invalid, stale, or missing a required choice', async () => {
+    const get = vi.fn().mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(new Response('<html>'))
+      .mockResolvedValueOnce(Response.json({ ...snapshot(), source: 'another install' }))
+      .mockResolvedValueOnce(Response.json({ ...snapshot(), clothing: [] }));
+    vi.stubGlobal('fetch', get);
+    const assets = vi.fn(() => { throw new Error('reading install'); });
+    for (const path of [undefined, '/missing', '/bad', '/stale', '/incomplete']) {
+      await expect(loadCreator(store, path, assets)).rejects.toThrow('reading install');
+    }
+    expect(assets).toHaveBeenCalledTimes(5);
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it('abandons a stalled catalog request so the install loader can proceed', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', (_: string, { signal }: RequestInit) => new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    const result = loadCreator(store, '/slow', () => { throw new Error('reading install'); });
+    const check = expect(result).rejects.toThrow('reading install');
+    await vi.advanceTimersByTimeAsync(4000);
+    await check;
   });
 });
 

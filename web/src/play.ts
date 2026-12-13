@@ -662,9 +662,17 @@ function remountHud() {
   });
 }
 
-/** Character select: the account's characters as avatars in a row, a button each, and the create form. */
 /** The dev looks for the next select screen, fetched with the login (fetchDevRsi). */
 let devRsi: Promise<Map<number, Uint8Array>> | undefined;
+
+// Loading combat and the HUD competes with the creator for bandwidth and main-thread time.
+// A new player needs their form and first 3D preview before either of these.
+function preloadWorldUi(st: AssetStore) {
+  preloadCombat(st).catch(() => {});
+  if (params.get('hud') !== 'css') void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).then(() => perfMark('hudLayouts')).catch(() => {});
+}
+
+/** Character select: the account's characters as avatars in a row, a button each, and the create form. */
 async function showSelect(firstLogin = false) {
   intro.open = false;
   introVideo.pause();
@@ -686,11 +694,7 @@ async function showSelect(firstLogin = false) {
   status.textContent = '';
   devRsi = undefined; // a later select (after a jack-out) asks again
   perfMark('selectLooks');
-  // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
-  // install time it froze the login reply.
-  if (store) preloadCombat(store).catch(() => {});
-  // and the HUD's layouts, art and tints (src/ui/uia/hud.ts loadHudLayouts), so its first mount in the world is cheap
-  if (store && params.get('hud') !== 'css') { const st = store; void import('./ui/uia/hud').then((m) => m.loadHudLayouts(st)).then(() => perfMark('hudLayouts')).catch(() => {}); }
+  if (store && (localPlay || entries.length)) preloadWorldUi(store);
   if (!net.inWorld) {
     door.status(entries.length ? 'Choose a character.' : 'Create your first character.', 'ok');
     select?.show(entries);
@@ -735,7 +739,7 @@ async function showSelect(firstLogin = false) {
   const c = document.createElement('button');
   c.textContent = localPlay ? 'Create…' : 'Create character';
   if (!entries.length) c.className = 'primary';
-  const openCreator = () => run('Logged in. Loading character creator…', createForm,
+  const openCreator = () => run('Opening character creator…', createForm,
     'Could not load the character creator. Select Create character to retry.');
   c.onclick = openCreator;
   box.append(c);
@@ -759,24 +763,46 @@ let creationData: { store: AssetStore; data: Promise<import('./game/creation-dat
 async function loadCreation() {
   if (!store || !avatars) throw new Error('open an install first');
   if (creationData?.store !== store) {
-    const lib = avatars.lib.rsiLibrary();
-    creationData = { store, data: import('./game/creation-data').then((m) => m.loadCreationData(store!, lib)) };
+    const st = store, lib = avatars.lib;
+    const url = st.fs instanceof HttpRangeFS ? sources.creation : undefined;
+    creationData = { store, data: import('./game/creation-data').then((m) => m.loadCreator(st, url, () => lib.rsiLibrary())) };
   }
-  const data = await creationData.data;
-  return { data, panel: await import('./game/create-panel'), appearance: await import('./game/appearance') };
+  const [data, panel] = await Promise.all([creationData.data, import('./game/create-panel')]);
+  return { data, panel };
 }
 let createPanel: import('./game/create-panel').CreatePanel | undefined;
 async function createForm() {
   if (createPanel?.el.isConnected) return;
   const connection = client;
-  log('creation: reading the install…');
+  perfMark('creatorStart');
   try {
     const { data, panel } = await loadCreation();
     if (connection !== client || net.inWorld) return;
     log(`creation: ready in ${data.ms} ms (${data.catalog.male.unresolved.length + data.catalog.female.unresolved.length} unresolved choices)`);
+    let firstPreview = true;
     createPanel = new panel.CreatePanel({
       data, hosted: !localPlay, training: !localPlay && !net.characters.length,
-      preview: (rsi) => { if (!net.inWorld) select?.show([{ charId: -1, handle: '', rsi, source: 'none' }]); },
+      preview: (rsi) => {
+        if (net.inWorld || !select || !avatars) return;
+        select.show([{ charId: -1, handle: '', rsi, source: 'none' }]);
+        if (localPlay) return;
+        // Show loading in the preview area so the form is usable and its buttons never shift.
+        const status = $('creator-preview');
+        status.textContent = 'Loading your preview…';
+        status.setAttribute('aria-busy', 'true');
+        const finish = (failed: boolean) => {
+          // Appearance edits can overtake the first model download.
+          if (client !== connection || select?.entries[0]?.rsi !== rsi || !createPanel?.el.isConnected) return;
+          status.textContent = failed ? 'Preview unavailable. Try another look.' : '';
+          status.removeAttribute('aria-busy');
+          if (firstPreview) {
+            firstPreview = false;
+            perfMark('creatorPreview');
+            if (store && !net.inWorld && !net.characters.length) preloadWorldUi(store);
+          }
+        };
+        void avatars.settled().then(() => finish(!!select?.info()[0]?.failed), () => finish(true));
+      },
       onCreate: async (r, training) => {
         if (training) await train(data.catalog.rsi(r.appearance), 'create');
         await entering(r.handle, () => createCharacter(r));
@@ -786,6 +812,7 @@ async function createForm() {
     });
     document.body.append(createPanel.el);
     if (!localPlay) document.body.dataset.screen = 'create';
+    perfMark('creatorForm');
   } catch (e) {
     if (connection === client) creationData = undefined;
     throw e;
