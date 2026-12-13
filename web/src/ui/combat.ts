@@ -27,7 +27,7 @@ export const COMBAT_CSS = `
 .mxo-cp.clog.framed { height: 100%; display: flex; flex-direction: column; }
 .mxo-cp.clog.framed .lines { flex: 1; min-height: 0; height: auto; }
 .mxo-cp .hit { color: #ff9a7a; } .mxo-cp .got { color: #ff5a5a; } .mxo-cp .miss { color: #8a9a8a; }
-.mxo-cp .round { color: #e0e090; } .mxo-cp .buffl { color: #8fd0ff; } .mxo-cp .sys { color: #b0c0b0; }
+.mxo-cp .round { color: #e0e090; } .mxo-cp .sys { color: #b0c0b0; }
 .mxo-combat > .cbar { left: 50%; bottom: 92px; transform: translateX(-50%); }
 .mxo-cp.cbar { display: flex; gap: 4px; padding: 3px 6px; align-items: center; justify-content: center; flex-wrap: nowrap; white-space: nowrap; }
 .mxo-cp.cbar.in-uia :is([data-act="engage"], [data-act="fire"]) { display: none; }
@@ -68,6 +68,8 @@ export interface CombatHudOptions {
   anchor(e: EntityId): Vec3 | undefined;
   /** The own player's entity (view 2). */
   self: EntityId;
+  hasTarget?(): boolean;
+  isTarget?(id: EntityId): boolean;
   actions?: {
     engage?(): void; tactic?(t: Tactic): void; withdraw?(): void; fire?(): void; standDown?(): void;
   };
@@ -87,6 +89,8 @@ export function stackCombatText(anchorY: number, scaledHeight: number, available
  * record's flags byte, its high byte the locator type. `until` is null when the record's seconds are 0.
  */
 export interface BuffRecord { record: number; ability: number; kind: number; stat: number; value: number; until: number | null; /** Total duration in seconds (`80 bc` f32); 0 / omitted when untimed. */ seconds?: number }
+
+const abilityLabel = (name?: string) => name && !/^ability \d+$/i.test(name) ? name : 'Ability';
 
 /** One icon of the buff bar: an ability and its records. */
 export interface BuffEntry {
@@ -174,6 +178,14 @@ const TACTIC_NAMES = ['Speed', 'Power', 'Grab', 'Block'];
 
 let cssInjected = false;
 
+/** A roll result can disagree with damage, especially on a double hit or a finishing move. */
+export function roundOutcome(dealt: number, taken: number, withdrew: boolean) {
+  if (dealt && taken) return 'Both hit';
+  if (dealt) return 'You hit';
+  if (taken) return 'You took a hit';
+  return withdrew ? 'Withdrawing' : 'No hits';
+}
+
 export class CombatHud {
   readonly root: HTMLElement;
   private lines: HTMLElement;
@@ -212,6 +224,7 @@ export class CombatHud {
     log: [] as string[], rounds: 0, passives: 0, buffsOn: 0, buffsOff: 0,
   };
   inCombat = false;
+  private opponent?: EntityId;
   tactic: Tactic | null = null;
 
   constructor(container: HTMLElement, private o: CombatHudOptions) {
@@ -224,15 +237,15 @@ export class CombatHud {
     this.buffsEl = h('div', { class: 'mxo-cp buffs' });
     const a = o.actions ?? {};
     const bar = this.barEl = h('div', { class: 'mxo-cp cbar' },
-      h('button', { 'data-act': 'engage', title: 'Close combat with the target (G, 40)', onclick: () => a.engage?.() }, 'Engage'),
+      h('button', { 'data-act': 'engage', title: 'Close combat with the target (G)', onclick: () => a.engage?.() }, 'Engage'),
       ...([Tactic.Speed, Tactic.Power, Tactic.Grab, Tactic.Block] as Tactic[]).map((t) => {
-        const b = h('button', { 'data-act': TACTIC_NAMES[t].toLowerCase(), title: `${TACTIC_NAMES[t]} tactic (T cycles, 42)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
+        const b = h('button', { 'data-act': TACTIC_NAMES[t].toLowerCase(), title: `${TACTIC_NAMES[t]} tactic (T cycles)`, onclick: () => a.tactic?.(t) }, TACTIC_NAMES[t]) as HTMLButtonElement;
         this.tacticButtons.set(t, b);
         return b;
       }),
-      h('button', { 'data-act': 'withdraw', title: 'Withdraw (Q, 44 01)', onclick: () => a.withdraw?.() }, 'Withdraw'),
-      h('button', { 'data-act': 'fire', title: 'Free fire at the target (R, 3d 01, 41)', onclick: () => a.fire?.() }, 'Fire'),
-      h('button', { 'data-act': 'stand-down', title: 'Stand down (X, 3d 00)', onclick: () => a.standDown?.() }, 'Stand down'));
+      h('button', { 'data-act': 'withdraw', title: 'Withdraw (Q)', onclick: () => a.withdraw?.() }, 'Withdraw'),
+      h('button', { 'data-act': 'fire', title: 'Free fire at the target (R)', onclick: () => a.fire?.() }, 'Fire'),
+      h('button', { 'data-act': 'stand-down', title: 'Stand down (X)', onclick: () => a.standDown?.() }, 'Stand down'));
     this.root.append(this.logEl, this.roundEl, this.buffsEl, bar);
   }
 
@@ -243,7 +256,7 @@ export class CombatHud {
   panels(): { id: string; el: HTMLElement; rect: { x: number; y: number; w: number; h: number }; title?: string }[] {
     return [
       { id: 'combat-log', el: this.logEl, rect: { x: 4, y: 330, w: 250, h: 110 }, title: 'Combat' },
-      { id: 'combat-round', el: this.roundEl, rect: { x: 260, y: 70, w: 280, h: 22 } },
+      { id: 'combat-round', el: this.roundEl, rect: { x: 260, y: 113, w: 280, h: 24 } },
       { id: 'combat-buffs', el: this.buffsEl, rect: { x: 210, y: 46, w: 190, h: 28 } },
       { id: 'combat-actions', el: this.barEl, rect: { ...COMBAT_ACTIONS_RECT } },
     ];
@@ -295,28 +308,27 @@ export class CombatHud {
     switch (e.type) {
       case 'combatStart':
         this.inCombat = true;
+        this.opponent = e.fighters.find(f => f.entity !== this.o.self)?.entity;
         this.log(`Combat: ${e.fighters.map((f) => n(f.entity)).join(' vs ')}`, 'round');
         this.roundEl.style.display = '';
         this.roundEl.textContent = 'Interlock';
         break;
       case 'combatEnd':
         this.inCombat = false;
-        this.log(`Combat over (${e.reason === 'final' ? 'final round' : 'view closed'})`, 'round');
+        this.log('Combat over.', 'round');
         setTimeout(() => { if (!this.inCombat) this.roundEl.style.display = 'none'; }, 3000);
         break;
       case 'round': {
         this.shown.rounds++;
         const pt = TACTIC_NAMES[e.playerTactic] ?? e.playerTactic, ot = TACTIC_NAMES[e.opponentTactic] ?? e.opponentTactic;
-        const what = e.resultNames.filter((x) => x !== 'oneHit').join(', ');
+        const outcome = roundOutcome(e.damageToTarget, e.damageToPlayer, !!(e.result & RoundResult.WITHDRAW));
         if (e.target !== undefined && (e.result & RoundResult.NO_HIT) && !(e.result & RoundResult.WITHDRAW)) {
           this.floater(e.target, 'miss', 'miss');
         }
         this.roundEl.style.display = '';
         this.roundEl.innerHTML = '';
-        this.roundEl.append(h('b', {}, `Round ${e.round + 1}`), ` · you ${pt} (${e.playerRoll}) vs ${ot} (${e.opponentRoll}) · `,
-          h('b', {}, e.won ? 'you win' : 'they win'), what ? ` · ${what}` : '');
-        this.log(`Round ${e.round + 1}: ${pt} ${e.playerRoll} vs ${ot} ${e.opponentRoll}, ${e.won ? 'won' : 'lost'}${what ? ' (' + what + ')' : ''}` +
-          `${e.damageToTarget ? `, ${n(e.target)} takes ${e.damageToTarget}` : ''}${e.damageToPlayer ? `, you take ${e.damageToPlayer}` : ''}`, 'round');
+        this.roundEl.append(h('b', {}, `Round ${e.round + 1}`), ` · ${pt} vs ${ot} · `, h('b', {}, outcome));
+        this.log(`Round ${e.round + 1} · ${pt} vs ${ot} · ${outcome}`, 'round');
         break;
       }
       case 'nextMove':
@@ -325,7 +337,14 @@ export class CombatHud {
         break;
       case 'damage': this.damage(e.entity, e.amount, e.absorbed); break;
       case 'health': this.updateHealth(e.entity, e.health); break;
-      case 'death': this.seedHealth(e.entity, 0); this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'have' : 'has'} been defeated.`, e.entity === this.o.self ? 'got' : 'hit'); break;
+      case 'death':
+        this.seedHealth(e.entity, 0);
+        // An already defeated NPC streaming into view isn't a new combat result.
+        if (e.entity === this.o.self || e.entity === this.opponent || this.o.isTarget?.(e.entity)) {
+          this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'have' : 'has'} been defeated.`, e.entity === this.o.self ? 'got' : 'hit');
+          if (e.entity === this.opponent) this.opponent = undefined;
+        }
+        break;
       case 'revive': this.log(`${n(e.entity)} ${e.entity === this.o.self ? 'are' : 'is'} back on their feet.`); break;
       case 'targetLock': if (e.locked) this.log(`Locked on ${n(e.target)}`); break;
       case 'refused': this.ability(e.ability).then((a) => {
@@ -347,7 +366,7 @@ export class CombatHud {
   }
 
   private ability(id: number): Promise<string> {
-    return this.o.ability ? this.o.ability(id).then((a) => a.name, () => `ability ${id}`) : Promise.resolve(`ability ${id}`);
+    return this.o.ability ? this.o.ability(id).then((a) => abilityLabel(a.name), () => 'Ability') : Promise.resolve('Ability');
   }
 
   private damage(entity: EntityId, amount: number, absorbed: number) {
@@ -402,7 +421,6 @@ export class CombatHud {
       seconds: e.seconds > 0 ? e.seconds : 0,
     });
     this.renderBuffs();
-    this.log(`Buff on: ability ${e.ability} (stat ${e.stat} ${signed(e.value)})`, 'buffl');
   }
 
   private ensureStatInfo(stat: number): { name: string; unit: string } | undefined {
@@ -489,6 +507,7 @@ export class CombatHud {
 
   /** Each frame: floating numbers rise and fade over 1.4 s above their entity; buff timers count down. */
   frame(viewProj: Float32Array | null | undefined, width: number, height: number) {
+    this.barEl.classList.toggle('has-target', this.inCombat || !!this.o.hasTarget?.());
     const now = performance.now();
     // The .uia HUD, built after control (docs/PERF.md "Laptop load, step 1"), empties the container this overlay was
     // put in (its panels had already moved into the HUD's frames): the floating numbers went with it and were never

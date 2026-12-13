@@ -6,7 +6,7 @@ import { parseAna } from '../src/formats/ana';
 import { clipNames, parseAnimTable, resolveClip } from '../src/formats/animtbl';
 import { RSI_BITS_FEMALE, RSI_BITS_MALE, RSI_FIELDS, RsiValues, conditionHolds, decodeRsi, encodeRsi, parseRsiLibrary } from '../src/formats/rsil';
 import { Rig } from '../src/character/rig';
-import { AnimationPlayer, Locomotion, bindClip, sampleClip } from '../src/character/animation';
+import { AnimationPlayer, Locomotion, bindClip, groundIdle, sampleClip } from '../src/character/animation';
 import { fromRotTrans, invertAffine, mul, quatFromMat, slerp, transformPoint, yawQuat } from '../src/character/math';
 import { materialTraits } from '../src/character/material';
 import { CharacterLibrary } from '../src/character/library';
@@ -218,6 +218,22 @@ describe('character math and rig', () => {
 });
 
 describe('animation', () => {
+  it('lifts a buried idle to the bind foot height without mutating shared animation data', () => {
+    const r = new Rig();
+    r.addSkeleton(parseSkeleton(C.skaFile([
+      { name: 'translation', parent: -1, pos: [0, 0, 0] },
+      { name: 'Left_foot', parent: 0, pos: [-5, -48, 0] },
+      { name: 'Right_foot', parent: 0, pos: [5, -48, 0] },
+    ])), SKEL);
+    const idle = bindClip('idle', parseAna(C.anaFile(1000, SKEL, [
+      { name: 'translation', keys: [{ t: 0, pos: [0, -43, 0] }, { t: 1000, pos: [0, -41, 0] }] },
+    ])), r);
+    const fixed = groundIdle(idle, r, 54);
+    expect(fixed.tracks[0].pos[1]).toBeCloseTo(0);
+    expect(fixed.tracks[0].pos[4]).toBeCloseTo(2);
+    expect(idle.tracks[0].pos[1]).toBeCloseTo(-43);
+    expect(groundIdle(fixed, r, 54)).toBe(fixed);
+  });
   const rig = () => { const r = new Rig(); r.addSkeleton(parseSkeleton(C.skaFile(bones)), SKEL); return r; };
   const half = [0, 0, Math.SQRT1_2, Math.SQRT1_2];
   it('retargets shared-skeleton translations, samples lerp/slerp and removes root motion', () => {

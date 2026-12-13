@@ -461,6 +461,7 @@ namespace hds
 
             if (outcome.Withdrew)
             {
+                MobAggro.DeferRetry(player, now);
                 Output.WriteDebugLog($"[COMBAT] Round {session.RoundRecord}: withdrawal succeeds ({playerAttack} against {npcAttack})");
                 player.FlushQueue();
                 withdrawing = false;
@@ -1170,7 +1171,7 @@ namespace hds
             Output.WriteDebugLog($"[COMBAT] Loot window scheduled with {lootMoney} info and {drops.Count + (missionItem == 0 ? 0 : 1)} items");
             // The client doesn't show a corpse window during a fight: leave time to loot before the next NPC attacks.
             // Our choice, using aggro's own retry delay; nothing in the logs says what retail did.
-            attacker.playerData.lastAggroAt = TimeUtils.GetSimTimeSeconds();
+            MobAggro.DeferRetry(attacker, TimeUtils.GetSimTimeSeconds());
             return inTutorial?0:expGained;
         }
 

@@ -9,7 +9,7 @@
      Talk/Get menus are offered on friendly NPCs. This is our glue for the printed find/take/kill order.
      "Kill Antares and the crew of the Prodito" is DefeatAll. The artifact is the Statue (1266). -->
 <mission id="2210" title="The Stolen Artifact" description="Intercept an artifact that was stolen from the Merovingian." plot="1" order="20"
-         org="2" contact="Agent Gray" exp="66000" info="63000">
+         org="2" contact="Agent Gray" exp="66000" info="63000" rewardLevel="8" capReward="1">
   <npc id="1" handle="Lindqvist" type="FRIENDLY" at="2" rsi="9a010040" weapon="0" />
   <npc id="2" handle="Antares" type="FRIENDLY" at="3" hostileAfter="2" rsi="000100b4" weapon="2568" attacksOnSight="0" />
   <npc id="3" handle="Agent Corwin" type="FRIENDLY" at="4" rsi="9b000090" weapon="2564" />

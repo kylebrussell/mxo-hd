@@ -6,7 +6,7 @@ One stored mission20001, Courier, plot0, org1/Tyndall2000. Standards append afte
 
 Retail WORLD->Client packet16773 in `research/packet-dumps/community-intake/20260607T022135Z-hdneo-public-two-person-actions-sanitized-selected/logs/mxopackets1_crashover2k_afterwhoruneo_proxy_020_afterwhoruneo_some_2_person_actions_with_mxoemu_and_mission_and_crew_things.log.txt` has Tyndall8095 org1/contact2000/preview0 and seven8096 entries; line16778 has Courier index1/chained0/plot0. Capture inventory records six listings and title-only coverage. No retail Courier objectives/dialogue/item/layout/rewards recovered.
 
-**OURS:** Leto/Neris, every line, two Normal sites, pacing, existing Data Disk6831 as delivery key,22000XP/31500Info reference50. Existing M3 scaling applies below50; no retail level claim. Talk09 then Get0d from Leto; exit, Talk09 then Give0e to Neris, exit. Existing ownedslot/item removal, nav/staging, reward transaction/receipt and persistence remain authoritative. No generator or resolver fork.
+The playtest supplies Leto, Neris, the dialogue, two Normal sites and Data Disk 6831. Talk to Leto and get the disk, leave, then talk to Neris, hand over the disk and leave again. [Opening reward tuning](MISSION-REWARDS.md#opening-progression) sets the ceiling at 22,000 XP and 31,500 Info from level 9 onward. The mission uses the standard delivery item, receipt and persistence code.
 
 ## Claude-only native one-pass
 

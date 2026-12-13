@@ -54,6 +54,10 @@ export function buildLoot(
     if (l && l.open && l.at !== shownAt) { shownAt = l.at; host.setVisible('loot', true); }
     if (l && !l.open && host.isVisible('loot')) host.setVisible('loot', false);
     if (!host.isVisible('loot') || !l) return;
+    if (l.open && !l.info && !l.items.length && (l.infoTaken || l.taken.length)) {
+      cx.send.lootClose();
+      return;
+    }
     // A mission container's own title (81 19's string id), else the client's "Loot".
     view!.text('Container_Title', (l.titleId ? host.str(l.titleId) : undefined) ?? host.str(0x0200006e) ?? 'Loot');
     list.innerHTML = '';

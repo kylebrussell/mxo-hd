@@ -44,7 +44,13 @@ export interface ActiveMission {
 }
 export interface MissionResult extends M.MissionEnd { title: string; at: number; expGain?: number; expTotal?: number; infoTotal?: number; levels: number[] }
 export interface Step { at: number; op: string; detail: string }
-export interface MissionWorldHooks { viewProj(): Float32Array | undefined; size(): { w: number; h: number } }
+export interface MissionWorldHooks {
+  guide?(): import('./mission-guide').MissionStep | null;
+  inFight?(): boolean;
+  viewProj(): Float32Array | undefined;
+  size(): { w: number; h: number };
+  canReach?(from: V3, to: V3): boolean;
+}
 
 export type MissionEvent =
   | { t: 'offers'; list: OfferList } | { t: 'info'; info: M.MissionInfo }
@@ -73,6 +79,8 @@ export class MissionState {
   lastList: OfferList | null = null;
   info: (M.MissionInfo & { index: number; at: number }) | null = null;
   active: ActiveMission | null = null;
+  /** Completion can arrive at the apartment exit, before the trip back down. */
+  exitBriefing: M.Briefing | null = null;
   results: MissionResult[] = [];
   dialogue: DialogueLine[] = [];
   modals: M.Modal[] = [];
@@ -277,6 +285,7 @@ export class MissionState {
       }
       case 0x809c: {
         const a = M.parseMissionAccept(b); if (!a) break;
+        this.exitBriefing = null;
         const same = this.active && this.active.instance === a.instance && this.active.title === a.title;
         this.active = same ? { ...this.active!, ...a } : {
           ...a, acceptedAt: at, briefings: [], waypoints: new Map(), objectives: new Map(), items: new Map(),
@@ -355,6 +364,9 @@ export class MissionState {
         if (e.contactMask !== null && e.status === M.END_STATUS.complete) { this.storyMask = e.contactMask; this.emit({ t: 'contacts' }); }
         this.note(e.status === M.END_STATUS.aborted ? 'abort' : 'end', e.status === M.END_STATUS.complete ? `Mission Completed! ${e.info} info, ${e.exp} XP.` : e.status === M.END_STATUS.aborted ? 'Mission aborted.' : 'Mission failed.', at);
         this.step('80a2', `status ${e.status} exp ${e.exp} info ${e.info} ${e.seconds} s`, at);
+        const last = this.active?.briefings.at(-1);
+        this.exitBriefing = last && e.status === M.END_STATUS.complete &&
+          [...this.active!.waypoints.values()].some(w => Math.abs(w.pos[1] - last.areaA[1]) >= 300) ? last : null;
         this.active = null; this.npcs.clear(); this.hostiles.clear();
         this.emit({ t: 'end', result });
         break;

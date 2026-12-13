@@ -101,9 +101,11 @@ const CSS = `
 
 export interface CreatePanelOptions {
   data: CreationData;
+  hosted?: boolean;
+  training?: boolean;
   /** Draw the look (13 RSI bytes) somewhere: play.ts shows it as the select screen's only avatar. */
   preview?: (rsi: Uint8Array, a: Appearance) => void;
-  onCreate: (r: CreateRequest) => Promise<unknown>;
+  onCreate: (r: CreateRequest, train: boolean) => Promise<unknown>;
   onCancel?: () => void;
 }
 
@@ -112,6 +114,7 @@ export class CreatePanel {
   appearance: Appearance;
   private names = { handle: '', first: 'Web', last: 'Client', background: 'Made in the browser client', trait: 0 };
   private busy = false;
+  private editingLook = false;
   private status = '';
   private statusErr = false;
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,6 +127,7 @@ export class CreatePanel {
     }
     this.el = document.createElement('div');
     this.el.className = 'mxo-create';
+    if (o.hosted) this.names.first = this.names.last = this.names.background = '';
     this.names.trait = o.data.traits[0]?.id ?? 308;
     this.appearance = o.data.catalog.defaults('male');
     this.render();
@@ -174,13 +178,23 @@ export class CreatePanel {
 
   request(): CreateRequest { return { ...this.names, appearance: structuredClone(this.appearance) }; }
 
-  private async submit() {
+  private async submit(train = false) {
     const bad = this.d.catalog.validate(this.appearance);
+    if (this.o.hosted && [this.names.first, this.names.last, this.names.background].some((s) => /[^ -~]/.test(s))) {
+      bad.unshift('Use English letters, numbers and standard punctuation, without line breaks.');
+    }
     if (!HANDLE_RULE.test(this.names.handle)) bad.unshift(`${this.L('handle')}: 3 to 31 letters or digits`);
-    if (bad.length) { this.say(bad.join('\n'), true); return; }
+    if (bad.length) {
+      if (this.o.hosted && !HANDLE_RULE.test(this.names.handle)) {
+        if (this.editingLook) { this.editingLook = false; this.render(); }
+        this.el.querySelector<HTMLInputElement>('[data-f="handle"]')?.focus();
+      }
+      this.say(bad.join('\n'), true);
+      return;
+    }
     this.busy = true; this.say('creating…'); this.render();
     try {
-      await this.o.onCreate(this.request());
+      await this.o.onCreate(this.request(), train);
       this.say('created');
     } catch (e) {
       this.say((e as Error).message, true);
@@ -197,14 +211,25 @@ export class CreatePanel {
   private render() {
     const a = this.appearance, o = this.opts, c = this.d.catalog, female = a.sex === 'female';
     const focused = (document.activeElement as HTMLElement | null)?.dataset?.f;
-    const el = this.el;
-    el.replaceChildren();
+    const hosted = this.o.hosted;
+    const scroll = this.el.querySelector('.fields')?.scrollTop ?? 0;
+    this.el.replaceChildren();
+    const el = hosted ? document.createElement('div') : this.el;
+    if (hosted) {
+      el.className = 'fields';
+      this.el.append(el);
+    }
     const h2 = (t: string) => el.appendChild(Object.assign(document.createElement('h2'), { textContent: t }));
     const row = (label: string, ...v: Node[]) => {
       const r = document.createElement('div'); r.className = 'row';
       const k = document.createElement('span'); k.className = 'k'; k.textContent = label;
       const vv = document.createElement('span'); vv.className = 'v'; vv.append(...v);
-      r.append(k, vv); el.append(r); return r;
+      if (label || !hosted) r.append(k);
+      if (label) {
+        vv.querySelector('input,select,textarea')?.setAttribute('aria-label', label);
+        for (const b of vv.querySelectorAll<HTMLButtonElement>('button.step')) b.setAttribute('aria-label', b.title + ' ' + label);
+      }
+      r.append(vv); el.append(r); return r;
     };
     const button = (text: string, on: () => void, cls = '', title = '') => {
       const b = document.createElement('button'); b.textContent = text; b.className = cls; b.title = title; b.disabled = this.busy;
@@ -227,65 +252,105 @@ export class CreatePanel {
     const input = (key: 'handle' | 'first' | 'last', max: number) => {
       const i = document.createElement('input'); i.value = this.names[key]; i.maxLength = max; i.dataset.f = key; i.disabled = this.busy;
       i.spellcheck = false; i.autocomplete = 'off';
-      i.oninput = () => { this.names[key] = i.value; };
+      if (hosted && key !== 'handle') i.placeholder = 'Optional';
+      i.oninput = () => {
+        this.names[key] = i.value;
+        if (this.statusErr) this.say('');
+      };
       return i;
     };
 
-    h2(this.L('name'));
-    row(this.L('handle'), input('handle', 31));
-    row(this.L('first'), input('first', 31));
-    row(this.L('last'), input('last', 31));
-    const sel = document.createElement('select'); sel.dataset.f = 'trait'; sel.disabled = this.busy;
-    for (const t of this.d.traits) sel.append(new Option(t.label, String(t.id), false, t.id === this.names.trait));
-    const desc = document.createElement('div'); desc.className = 'desc';
-    const showDesc = () => { desc.textContent = this.d.traits.find((t) => t.id === this.names.trait)?.description ?? ''; };
-    sel.onchange = () => { this.names.trait = Number(sel.value); showDesc(); };
-    row(this.L('trait').replace(/:$/, ''), sel);
-    showDesc(); el.append(desc);
-    const bg = document.createElement('textarea'); bg.value = this.names.background; bg.maxLength = 1023; bg.dataset.f = 'background'; bg.disabled = this.busy;
-    bg.oninput = () => { this.names.background = bg.value; };
-    row(this.L('background'), bg);
-
-    h2(this.L('gender'));
-    row('', seg([{ text: this.L('male'), on: !female, set: () => this.setSex('male'), key: 'sex-m' }, { text: this.L('female'), on: female, set: () => this.setSex('female'), key: 'sex-f' }]));
-    h2(this.L('body'));
-    row('', seg(o.bodies.map((b) => {
-      const word = (['small', 'muscular', 'big'] as const).find((w) => b.name.startsWith(w));
-      return { text: word ? this.L(word) : b.name, on: a.body === b.value, set: () => { a.body = b.value; this.changed(); }, key: 'body-' + b.value };
-    })));
-
-    h2(this.L('face'));
-    const pick = (key: string, label: string, list: { value: number }[], cur: number, name: (i: number) => string, set: (v: number) => void) => {
-      const i = Math.max(0, list.findIndex((x) => x.value === cur));
-      return row(label, ...stepper(key, i, list.length, name(i), (j) => { set(list[j].value); this.changed(); }));
+    if (hosted) {
+      const title = document.createElement('h2');
+      title.textContent = 'Create your character';
+      const tabs = document.createElement('div');
+      tabs.className = 'seg sections';
+      for (const look of [false, true]) {
+        const tab = button(look ? 'Appearance' : 'Identity', () => {
+          this.editingLook = look;
+          el.scrollTop = 0;
+          this.render();
+        }, this.editingLook === look ? 'on' : '');
+        tab.dataset.f = look ? 'look' : 'identity';
+        tab.setAttribute('aria-pressed', String(this.editingLook === look));
+        tabs.append(tab);
+      }
+      this.el.prepend(title, tabs);
+    } else h2(this.L('name'));
+    const identity = () => {
+      row(this.L('handle'), input('handle', 31));
+      if (hosted) el.append(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Use 3–31 letters or digits. Other players will see this name.' }));
+      row(this.L('first'), input('first', 31));
+      row(this.L('last'), input('last', 31));
+      const sel = document.createElement('select'); sel.dataset.f = 'trait'; sel.disabled = this.busy;
+      for (const t of this.d.traits) sel.append(new Option(t.label, String(t.id), false, t.id === this.names.trait));
+      const desc = document.createElement('div'); desc.className = 'desc';
+      const showDesc = () => { desc.textContent = this.d.traits.find((t) => t.id === this.names.trait)?.description ?? ''; };
+      sel.onchange = () => { this.names.trait = Number(sel.value); showDesc(); };
+      row(this.L('trait').replace(/:$/, ''), sel);
+      showDesc(); el.append(desc);
+      const bg = document.createElement('textarea'); bg.value = this.names.background; bg.maxLength = 1023; bg.dataset.f = 'background'; bg.disabled = this.busy;
+      if (hosted) bg.placeholder = 'Optional';
+      bg.oninput = () => {
+        this.names.background = bg.value;
+        if (this.statusErr) this.say('');
+      };
+      row(this.L('background'), bg);
     };
-    pick('head', this.L('head'), o.heads, a.head, (i) => `${this.L('head')} ${i + 1}`, (v) => { a.head = v; });
-    pick('hair', this.L('hair'), o.hairs, a.hair || o.hairs[0]?.value, (i) => `${this.L('hair')} ${i + 1}`, (v) => { a.hair = v; });
-    const count = (key: string, label: string, n: number, cur: number, set: (v: number) => void, note?: string) => {
-      row(label, ...stepper(key, Math.min(cur, n - 1), n, String(Math.min(cur, n - 1) + 1), (j) => { set(j); this.changed(); }));
-      if (note) el.append(Object.assign(document.createElement('div'), { className: 'note', textContent: note }));
+    const random = button(this.L('random'), () => this.randomize());
+    const reset = button(this.L('reset'), () => { this.appearance = c.defaults(a.sex); this.changed(); });
+    const appearance = () => {
+      if (hosted) row('', random, reset);
+      h2(this.L('gender'));
+      row('', seg([{ text: this.L('male'), on: !female, set: () => this.setSex('male'), key: 'sex-m' }, { text: this.L('female'), on: female, set: () => this.setSex('female'), key: 'sex-f' }]));
+      h2(this.L('body'));
+      row('', seg(o.bodies.map((b) => {
+        const word = (['small', 'muscular', 'big'] as const).find((w) => b.name.startsWith(w));
+        return { text: word ? this.L(word) : b.name, on: a.body === b.value, set: () => { a.body = b.value; this.changed(); }, key: 'body-' + b.value };
+      })));
+
+      h2(this.L('face'));
+      const pick = (key: string, label: string, list: { value: number }[], cur: number, name: (i: number) => string, set: (v: number) => void) => {
+        const i = Math.max(0, list.findIndex((x) => x.value === cur));
+        return row(label, ...stepper(key, i, list.length, name(i), (j) => { set(list[j].value); this.changed(); }));
+      };
+      pick('head', this.L('head'), o.heads, a.head, (i) => `${this.L('head')} ${i + 1}`, (v) => { a.head = v; });
+      pick('hair', this.L('hair'), o.hairs, a.hair || o.hairs[0]?.value, (i) => `${this.L('hair')} ${i + 1}`, (v) => { a.hair = v; });
+      const count = (key: string, label: string, n: number, cur: number, set: (v: number) => void, note?: string) => {
+        row(label, ...stepper(key, Math.min(cur, n - 1), n, String(Math.min(cur, n - 1) + 1), (j) => { set(j); this.changed(); }));
+        if (note) el.append(Object.assign(document.createElement('div'), { className: 'note', textContent: note }));
+      };
+      count('haircolor', this.L('hairColor'), c.hairColors(a), a.hairColor, (v) => { a.hairColor = v; });
+      count('skin', this.L('skin'), SKIN_TONES, a.skinTone, (v) => { a.skinTone = v; });
+      count('tattoo', this.L('tattoo'), TATTOOS, a.tattoo, (v) => { a.tattoo = v; }, 'skin tone and tattoos are not drawn in the preview yet');
+      pick('facial', this.L(female ? 'facialDetails' : 'facialHair'), o.facial, a.facialDetail, (i) => (i === 0 ? '—' : String(i)), (v) => { a.facialDetail = v; });
+      count('facialcolor', this.L(female ? 'facialDetailsColor' : 'facialHairColor'), c.facialColors(a), a.facialDetailColor, (v) => { a.facialDetailColor = v; });
+
+      h2(this.L('apparel'));
+      for (const slot of ['hat', 'glasses', 'shirt', 'coat', 'gloves', 'pants', 'tights', 'shoes'] as ClothingSlot[]) {
+        const so = o.clothing[slot];
+        if (!so.items.length && !so.required) continue;
+        const choices = [...(so.required ? [] : [{ value: 0, label: 'None' }]), ...so.items.map((i) => ({ value: i.goid, label: i.label }))];
+        const i = Math.max(0, choices.findIndex((x) => x.value === a.clothes[slot]));
+        row(this.L(slot), ...stepper(slot, i, choices.length, choices[i]?.label ?? '—', (j) => { a.clothes[slot] = choices[j].value; this.changed(); }));
+      }
     };
-    count('haircolor', this.L('hairColor'), c.hairColors(a), a.hairColor, (v) => { a.hairColor = v; });
-    count('skin', this.L('skin'), SKIN_TONES, a.skinTone, (v) => { a.skinTone = v; });
-    count('tattoo', this.L('tattoo'), TATTOOS, a.tattoo, (v) => { a.tattoo = v; }, 'skin tone and tattoos are not drawn in the preview yet');
-    pick('facial', this.L(female ? 'facialDetails' : 'facialHair'), o.facial, a.facialDetail, (i) => (i === 0 ? '—' : String(i)), (v) => { a.facialDetail = v; });
-    count('facialcolor', this.L(female ? 'facialDetailsColor' : 'facialHairColor'), c.facialColors(a), a.facialDetailColor, (v) => { a.facialDetailColor = v; });
-
-    h2(this.L('apparel'));
-    for (const slot of ['hat', 'glasses', 'shirt', 'coat', 'gloves', 'pants', 'tights', 'shoes'] as ClothingSlot[]) {
-      const so = o.clothing[slot];
-      if (!so.items.length && !so.required) continue;
-      const choices = [...(so.required ? [] : [{ value: 0, label: 'None' }]), ...so.items.map((i) => ({ value: i.goid, label: i.label }))];
-      const i = Math.max(0, choices.findIndex((x) => x.value === a.clothes[slot]));
-      row(this.L(slot), ...stepper(slot, i, choices.length, choices[i]?.label ?? '—', (j) => { a.clothes[slot] = choices[j].value; this.changed(); }));
-    }
-
+    if (!hosted || !this.editingLook) identity();
+    if (!hosted || this.editingLook) appearance();
     const foot = document.createElement('div'); foot.className = 'foot';
-    foot.append(button(this.L('random'), () => this.randomize()), button(this.L('reset'), () => { this.appearance = c.defaults(a.sex); this.changed(); }),
-      button(this.L('cancel'), () => { this.close(); this.o.onCancel?.(); }), button(this.L('accept'), () => void this.submit(), 'go'));
+    if (!hosted) foot.append(random, reset);
+    foot.append(button(this.L('cancel'), () => { this.close(); this.o.onCancel?.(); }));
+    if (this.o.training && !this.busy) foot.append(button('Skip training', () => void this.submit()));
+    foot.append(button(hosted ? (this.busy ? 'Connecting…' : this.o.training ? 'Start training' : 'Create & enter world') : this.L('accept'),
+      () => void this.submit(!!this.o.training), 'go'));
     foot.lastElementChild!.setAttribute('data-f', 'accept');
-    el.append(foot);
-    const st = document.createElement('div'); st.className = 'status' + (this.statusErr ? ' err' : ''); st.textContent = this.status; el.append(st);
+    this.el.append(foot);
+    const st = document.createElement('div'); st.className = 'status' + (this.statusErr ? ' err' : ''); st.textContent = this.status; st.setAttribute('role', 'status'); this.el.append(st);
+    if (hosted) {
+      el.scrollTop = scroll;
+      if (focused) this.el.querySelector<HTMLElement>(`[data-f="${focused}"]`)?.focus({ preventScroll: true });
+      return;
+    }
     const rsi = document.createElement('div'); rsi.className = 'rsi';
     rsi.textContent = `RSI ${hex(c.rsi(a))} · 0c [${marginFields(a).join(',')}]`;
     el.append(rsi);

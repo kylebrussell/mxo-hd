@@ -25,7 +25,7 @@ export function bindHudActions(input: InputManager, hud: () => Hud | undefined, 
   offs.push(input.register('target.prev', () => {
     const h = hud();
     if (!h) return;
-    const list = h.core.nearby().filter((x) => x.kind !== 'object');
+    const list = h.core.targets();
     if (!list.length) return;
     const i = list.findIndex((x) => x.view === h.state.target);
     h.send.target(list[(i <= 0 ? list.length : i) - 1].view);

@@ -257,7 +257,11 @@ export class ProxyClient {
     return this.rpcs.filter((r) => r.src === 'self' && r.at >= since).map((r) => ({ at: r.at, msg: parseChat(r.bytes) })).filter((c) => c.msg);
   }
 
-  close() { if (this.open) this.send({ t: 'logout' }); this.ws.close(); }
+  private closing = false;
+  onDisconnect(handler: () => void) {
+    this.ws.addEventListener('close', () => { if (!this.closing) handler(); }, { once: true });
+  }
+  close() { this.closing = true; if (this.open) this.send({ t: 'logout' }); this.ws.close(); }
 }
 
 /**

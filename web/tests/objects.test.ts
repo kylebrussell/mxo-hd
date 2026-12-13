@@ -83,6 +83,20 @@ describe('world objects', () => {
     expect(look).toMatchObject({ goid: 645, name, model: 0x28000704, anims: [0x28000196, 0x28000198, 0, 0], halfExtents: [80, 145, 15] });
   });
 
+  it('separates Crow from the room next door even when both share the same nav mesh', () => {
+    const idx = new ObjectIndex();
+    const door = sectorStatics(info, sidFile(), null).find(o => o.door)!;
+    idx.addStatics(405, [{ ...door, goid: 365, yaw: Math.PI, pos: [58500, 2400, 31800] }]);
+    expect(idx.doorClearance([58500, 2495, 31700], 0, 500)).toBeCloseTo(100);
+    expect(idx.doorClearance([58500, 2495, 31700], 0, 500, 45)).toBeCloseTo(55);
+    expect(idx.doorClearance([58500, 2495, 31780], 0, -50, 45)).toBe(50);
+    expect(idx.doorClearance([58500, 2495, 32000], 0, -500)).toBeCloseTo(200);
+    expect(idx.doorClearance([58500, 2095, 31700], 0, 500)).toBe(500);
+    expect(idx.doorClearance([58700, 2495, 31700], 0, 500)).toBe(500);
+    idx.resetIndex();
+    expect(idx.doorClearance([58500, 2495, 31700], 0, 500)).toBe(500);
+  });
+
   it('follows a door view through its states and gates the doorway by them', () => {
     const idx = new ObjectIndex();
     idx.addStatics(915, sectorStatics(info, sidFile(), null));
@@ -115,10 +129,12 @@ describe('world objects', () => {
     expect(r.errors).toEqual([]);
     expect(idx.viewOf(door)?.entity.view).toBe(40);
     expect(idx.doorState(door)).toBe(DOOR_STATE.open);
+    expect(idx.doorClearance([18700, 95, 900], 0, -400)).toBe(400);
     expect(idx.gate(18700, 0, 705, hit, hit)).toBe(false);
     expect(OBJECT_CLASSES[364].update[8][0]).toBe('CurrentState');
     store.ingest(new Uint8Array([...u16(40), 0x01, 0x80, 0x02, ...u32(DOOR_STATE.closing)]), 1);
     expect(idx.doorState(door)).toBe(DOOR_STATE.closing);
+    expect(idx.doorClearance([18700, 95, 900], 0, -400)).toBeCloseTo(200);
     expect(idx.gate(18700, 0, 705, hit, hit)).toBe(true);
     store.ingest(new Uint8Array([...u16(1), 0x01, ...u16(1), ...u16(40)]), 2);
     expect(idx.viewOf(door)).toBeUndefined();

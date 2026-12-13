@@ -5,7 +5,7 @@
      as printed. Exile 2 is never mentioned and has no NPC. "Merovingian Exile" in phase 2 is the plain word, not the
      role. -->
 <mission id="2102" title="Scheduled For Deletion" description="Protect a pair of Exiles from Machine programs." plot="1" order="12"
-         org="3" contact="Flood" exp="38500" info="52500">
+         org="3" contact="Flood" exp="38500" info="52500" rewardLevel="6" capReward="1">
   <npc id="1" handle="Ugolino" type="FRIENDLY" at="1" rsi="9b0000b4" weapon="2564" />
   <npc id="2" handle="Ginevra" type="FRIENDLY" at="2" rsi="a8060090" weapon="2564" />
   <npc id="3" handle="Mathilde" type="FRIENDLY" at="3" rsi="a5060090" weapon="2564" />

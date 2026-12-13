@@ -161,6 +161,7 @@ namespace hds
 
 		// Sim time (s) an NPC last attacked this player on its own (MobAggro)
 		public double lastAggroAt = -1000;
+		internal StreetEncounters.Watch streetWatch;
 		public bool respawnPending = false;
 
 		// Running mission: how far through it the player is, and the NPCs it spawned

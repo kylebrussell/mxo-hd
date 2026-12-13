@@ -30,7 +30,7 @@ import type { AvatarsApi } from '../game/avatars';
 import type { EntityStore } from '../game/entities';
 import type { ProxyClient } from '../net/client';
 import {
-  GOID_IL_COMBAT_HANDLER, Tactic, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatSelection,
+  GOID_IL_COMBAT_HANDLER, Tactic, RoundResult, combatEventsFromView, combatParts, encodeCloseCombat, encodeCombatSelection,
   encodeCombatStance, encodeFreeAttackSelection, encodeLeaveCombat, encodeRangedAttack, encodeTactic, handleOf,
 } from '../net/combat';
 import { DEFAULT_FORCE_COMBAT, nextForceCombat } from '../ui/uia/toolbar-tactics';
@@ -297,11 +297,14 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
   const openers: OpenerRecord[] = [];
   const motions: CombatChecks['motions'] = [];
   let inFight = false;
+  let withdrew = false;
   let currentTactic: Tactic = Tactic.Speed;
 
-  const name = (e: EntityId | undefined) => e === undefined ? 'someone' : e === o.selfId ? 'You' : world.entities.get(e)?.name ?? `#${e}`;
+  const name = (e: EntityId | undefined) => e === undefined ? 'someone' : e === o.selfId ? 'You' : world.entities.get(e)?.name ?? 'someone';
   const ui = new CombatHud(o.container, {
     name, self: o.selfId,
+    hasTarget: () => hud?.state.target != null && !hud.state.self.isDead && hud.state.self.health > 0,
+    isTarget: id => hud?.state.target === id,
     ability: hud ? (id) => hud.data.ability(id) : undefined,
     abilityFields: hud ? (id) => hud.data.abilityFields(id) : undefined,
     item: hud ? (goid) => hud.data.item(goid) : undefined,
@@ -342,6 +345,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
     emit(e: HudEvent) {
       switch (e.type) {
         case 'round':
+          withdrew = !!(e.result & RoundResult.WITHDRAW);
           rounds.push({ round: e.round, result: e.result, names: e.resultNames, damageToTarget: e.damageToTarget, damageToPlayer: e.damageToPlayer });
           if (e.damageToTarget > 0 && e.target !== undefined) truth.push({ entity: e.target, amount: e.damageToTarget, src: 'round' });
           if (e.damageToPlayer > 0) truth.push({ entity: o.selfId, amount: e.damageToPlayer, src: 'round' });
@@ -350,6 +354,7 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
           if (e.hit && e.damage > 0) truth.push({ entity: e.attackerIsYou ? lastTarget() ?? -1 : o.selfId, amount: e.damage, src: 'shot' });
           break;
         case 'combatStart': {
+          withdrew = false;
           fights.started++; fights.views.push(e.combatView);
           const mine = e.fighters.some((f) => f.entity === o.selfId);
           if (mine && !inFight) { inFight = true; o.onFight?.(true); }
@@ -359,12 +364,13 @@ export async function mountCombat(o: CombatHostOptions): Promise<CombatMount> {
         }
         case 'combatEnd':
           fights.ended++; fights.reasons.push(e.reason);
-          // Fighters stay on their spots until their last clips end, then blend back.
+          // A successful withdrawal needs its whole escape window. Other endings
+          // let the last clips finish before releasing the interlock positions.
           setTimeout(() => {
             if (controllerFights() > 0) return;
             for (const id of placements.ids()) if (!deadNow(id)) placements.release(id);
             if (inFight) { inFight = false; o.onFight?.(false); }
-          }, 2500);
+          }, withdrew ? 0 : 2500);
           break;
         case 'openerStart':
           // No fight: no third person, walking only held while the move plays (CombatMount.inOpener).

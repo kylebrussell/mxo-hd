@@ -111,7 +111,7 @@ export class HttpRangeFS implements InstallFS {
   private sweeper: ReturnType<typeof setInterval> | null = null;
   /** docs/PERF.md frame round 26: blocks fetched, reads served from a kept block, blocks let go for idleness. */
   readonly blockStats = { fetched: 0, hits: 0, released: 0 };
-  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64, readonly idleMs = blockIdleMs) {
+  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64, readonly idleMs = blockIdleMs, readonly indexBlob?: Blob) {
     if (typeof WeakRef === 'function') readers.push(new WeakRef(this));
   }
   /** Whole-file counters (HostedFS), null for a ranged-only reader. */
@@ -119,6 +119,15 @@ export class HttpRangeFS implements InstallFS {
   /** docs/PERF.md frame round 30: hosted single records this thread fetched (HostedFS) and their bytes, decompressed. */
   recordStats(): { fetched: number; bytes: number } | null { return null; }
   get label(): string { return `dev server ${this.base}`; }
+  // The index is always read in full. One normal GET allows HTTP compression.
+  // Workers can clone the immutable Blob and read slices without another trip to the server.
+  static async hosted(base = '/install/'): Promise<HttpRangeFS> {
+    const response = await fetch(base + 'rezmap.ltb');
+    if (response.status !== 200) throw new Error(`Asset index unavailable (${response.status})`);
+    const index = await response.blob();
+    if (!index.size) throw new Error('Empty asset index');
+    return new HttpRangeFS(base, undefined, undefined, undefined, index);
+  }
 
   private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
     const key = i + ' ' + url;
@@ -154,6 +163,15 @@ export class HttpRangeFS implements InstallFS {
   protected url(path: string): string { return this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/'); }
 
   async open(path: string): Promise<ByteSource> {
+    if (this.indexBlob && path.toLowerCase() === 'rezmap.ltb') {
+      const index = this.indexBlob;
+      return {
+        size: index.size,
+        async read(offset, length) {
+          return new Uint8Array(await index.slice(offset, offset + length).arrayBuffer());
+        },
+      };
+    }
     const url = this.url(path);
     const head = await fetch(url, { method: 'HEAD' });
     if (!head.ok) throw new Error(`not found: ${path} (${head.status})`);

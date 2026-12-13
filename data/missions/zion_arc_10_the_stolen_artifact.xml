@@ -9,7 +9,7 @@
      Castor placed in phase 5 for the kill; he waits for the player to start the fight (attacksOnSight="0"). The final handoff/kill ordering and
      arrival after that handoff are OURS pacing gates; they do not establish retail betrayal timing. -->
 <mission id="2310" title="The Stolen Artifact" description="Carry out assignment with first Redpill you extracted." plot="1" order="20"
-         org="1" contact="Tyndall" exp="110000" info="73500">
+         org="1" contact="Tyndall" exp="110000" info="73500" rewardLevel="8" capReward="1">
   <npc id="1" handle="Castor" type="FRIENDLY" at="1" rsi="d8040058" weapon="2568" />
   <npc id="2" handle="Ludovica" type="HOSTILE" at="4" rsi="a8060090" weapon="2564" />
   <npc id="3" handle="Lalande" type="FRIENDLY" at="5" rsi="000100b4" weapon="2564" />

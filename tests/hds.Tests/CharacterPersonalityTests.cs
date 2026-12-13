@@ -95,7 +95,7 @@ public class CharacterPersonalityTests
         Assert.Contains("INSERT INTO characters ("+fields+") SELECT "+fields+" FROM reality_hd.characters WHERE charId=110;",seed);
         Assert.DoesNotContain("INSERT INTO characters SELECT * FROM reality_hd.characters",seed);
     }
-    [Fact] public void ReservationSuppliesEveryRequiredColumnAndKeepsExistingEfAndClothingDefaults()
+    [Fact] public void ReservationSuppliesRequiredColumnsAndUsesUriahAndClothingDefaults()
     {
         string schema=File.ReadAllText(Path.Combine(Root,"SQL","reality_hd.sql"));
         string table=System.Text.RegularExpressions.Regex.Match(schema,@"CREATE TABLE `characters` \(([\s\S]+?)\) ENGINE=").Groups[1].Value;
@@ -106,7 +106,14 @@ public class CharacterPersonalityTests
         Assert.Equal(required.Where(c=>c!="charId").Order(),inserted.Order()); // charId is the existing AUTO_INCREMENT key.
         Assert.Equal(0,new hds.databases.Entities.Character().Status);
         Assert.Contains("VALUES(@handle,@account,@world,0,NOW())",sql);
-        Assert.Contains("`rotation` mediumint(11) NOT NULL DEFAULT '139'",table);
+        string migration=File.ReadAllText(Path.Combine(Root,"SQL","uriah-start.sql"));
+        foreach(var (column,type,value) in new[]{
+            ("x","float","12300"),("y","float","-704"),("z","float","59700"),("rotation","mediumint(11)","192")})
+        {
+            Assert.Contains($"`{column}` {type} NOT NULL DEFAULT '{value}'",table);
+            Assert.Contains($"ALTER COLUMN {column} SET DEFAULT {value}",migration);
+            Assert.DoesNotContain(column,inserted);
+        }
         Assert.DoesNotContain("rotation",sql);Assert.DoesNotContain("profession",sql);
         Assert.Equal("INSERT INTO inventory(charId,slot,goid,count,purity) VALUES(@character,@slot,@goid,0,0)",hds.databases.MyMarginDBAccess.InitialClothingInsert);
     }

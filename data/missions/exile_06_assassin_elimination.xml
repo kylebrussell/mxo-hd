@@ -5,7 +5,7 @@
      guards, a DefeatAll. Phase 2's "Speak to the Informant" becomes "Speak to Halloran". The Informant is a Machine
      program (printed as The Machines, Bluepill, Bum) and has a bum's look, unarmed, by the tags. -->
 <mission id="2106" title="Assassin Elimination" description="Eliminate a Zion assassin." plot="1" order="16"
-         org="3" contact="Flood" exp="44000" info="52500">
+         org="3" contact="Flood" exp="44000" info="52500" rewardLevel="7" capReward="1">
   <npc id="1" handle="Halloran" type="FRIENDLY" at="2" rsi="1a00005c" weapon="0" />
   <npc id="2" handle="Alhena" type="HOSTILE" at="3" rsi="60010058" weapon="2568" />
   <phase site="Normal" enemy="Zion" enemies="5">

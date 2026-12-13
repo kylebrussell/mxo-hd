@@ -8,7 +8,7 @@
      don't, so there's no DefeatAll. Phase 3's two escorts are separate goals, out of the building and then to a
      hardline. -->
 <mission id="2308" title="Recon and Retrieval" description="Resupply an internal base for Zion." plot="1" order="18"
-         org="1" contact="Tyndall" exp="49500" info="52500">
+         org="1" contact="Tyndall" exp="49500" info="52500" rewardLevel="7" capReward="1">
   <npc id="1" handle="Hadar" type="FRIENDLY" at="1" rsi="050100b4" weapon="2564" />
   <npc id="2" handle="Adhara" type="HOSTILE" at="2" rsi="58010058" weapon="2564" />
   <npc id="3" handle="Elnath" type="FRIENDLY" at="3" rsi="60010058" weapon="2564" />

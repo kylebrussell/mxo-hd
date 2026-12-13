@@ -327,7 +327,7 @@ namespace hds.databases.Entities
                 entity.Property(e => e.Rotation)
                     .HasColumnType("mediumint(11)")
                     .HasColumnName("rotation")
-                    .HasDefaultValueSql("'139'");
+                    .HasDefaultValueSql("'192'");
 
                 entity.Property(e => e.Status)
                     .HasColumnType("tinyint(3) unsigned")
@@ -344,15 +344,15 @@ namespace hds.databases.Entities
 
                 entity.Property(e => e.X)
                     .HasColumnName("x")
-                    .HasDefaultValueSql("'17020'");
+                    .HasDefaultValueSql("'12300'");
 
                 entity.Property(e => e.Y)
                     .HasColumnName("y")
-                    .HasDefaultValueSql("'495'");
+                    .HasDefaultValueSql("'-704'");
 
                 entity.Property(e => e.Z)
                     .HasColumnName("z")
-                    .HasDefaultValueSql("'2693'");
+                    .HasDefaultValueSql("'59700'");
             });
 
             modelBuilder.Entity<Crew>(entity =>

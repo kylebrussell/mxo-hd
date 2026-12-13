@@ -194,13 +194,13 @@ public static partial class Scenarios
     }
 
     private static Task<HeadlessPlayer> AddSweepPlayerAsync(ScenarioContext c, SweepMission m,
-        SweepMission[] catalog, MissionContactSpot? contactSpot)
+        SweepMission[] catalog, MissionContactSpot? contactSpot, int actorLevel)
     {
         var items=new List<(int,uint,int)>(); uint entry=(uint?)m.Xml.Attribute("entryItem")??0;
         if(entry!=0)items.Add((1,entry,0));
         var origin=(Environment.GetEnvironmentVariable("MXO_SWEEP_START")??"17000,495,2300").Split(',').Select(v=>double.Parse(v,CultureInfo.InvariantCulture)).ToArray();
         if(origin.Length!=3||origin.Any(v=>!double.IsFinite(v)))throw new ArgumentException("MXO_SWEEP_START must be x,y,z in world units");
-        return c.AddPlayerAsync(PrimaActorSeed("Sweep"+m.Id,m.Org==0?(byte)1:m.Org,origin[0],origin[2],50) with
+        return c.AddPlayerAsync(PrimaActorSeed("Sweep"+m.Id,m.Org==0?(byte)1:m.Org,origin[0],origin[2],actorLevel) with
         {CompletedMissions=catalog.Where(x=>x.Id!=m.Id).Select(x=>x.Id).ToArray(),Items=items,
          Y=origin[1],
          DistrictId=contactSpot?.metrId??((int?)m.Xml.Attribute("district")??1),District=contactSpot?.metrId==2?"dt":(string?)m.Xml.Attribute("districtName")??"slums",
@@ -210,11 +210,11 @@ public static partial class Scenarios
     }
 
     private static async Task SweepOne(ScenarioContext c, SweepMission m, SweepMission[] catalog, SweepStep step,
-        HeadlessPlayer? preparedPlayer = null, int? stopBeforePhase = null)
+        HeadlessPlayer? preparedPlayer = null, int? stopBeforePhase = null, int actorLevel = 50)
     {
         void Stage(string kind,string detail){step.Class=kind;step.Detail=detail;}
         var contactSpot=MissionContactNpcs.All.FirstOrDefault(x=>x.Contact?.name==m.Contact);
-        var p = preparedPlayer ?? await AddSweepPlayerAsync(c, m, catalog, contactSpot);
+        var p = preparedPlayer ?? await AddSweepPlayerAsync(c, m, catalog, contactSpot, actorLevel);
         uint entry=(uint?)m.Xml.Attribute("entryItem")??0;
         step.Player=p;
         await p.EnterWorldAsync();

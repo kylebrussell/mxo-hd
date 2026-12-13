@@ -17,7 +17,9 @@ namespace hds
             if(mission==null)throw new ArgumentNullException(nameof(mission));
             int reference=mission.rewardLevel;
             if(reference<1 || reference>PlayerProgression.MaxLevel)reference=DefaultArchiveReference;
-            level=Math.Clamp(level,1,PlayerProgression.MaxLevel);
+            // Early authored amounts reach full value during the opening arcs.
+            // Keep the same ceiling for returning high-level players and repeat runs.
+            level=Math.Clamp(level,1,mission.capReward ? reference : PlayerProgression.MaxLevel);
             // OURS, not a recovered retail formula: same-difficulty Welcome samples at levels2 and3 anchor these ratios.
             return new Payout(Scale(mission.exp,Math.Max(1,level-1),Math.Max(1,reference-1)),
                 Scale(mission.info,level,reference));

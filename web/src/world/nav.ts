@@ -19,6 +19,13 @@ import type { SectorInfo } from '../formats/metr';
 export const POSITION_ABOVE_FLOOR = 95;
 export const WALL = 0xffff;
 
+/** Load all adjoining floors before the walker reaches a sector boundary.
+ * Sectors vary in size, so a fixed number of nearest centres can miss a neighbour. */
+export function navNeighborhood(all: SectorInfo[], here: SectorInfo) {
+  return all.filter(s => s.min[0] <= here.max[0] + 1 && s.max[0] >= here.min[0] - 1
+    && s.min[2] <= here.max[2] + 1 && s.max[2] >= here.min[2] - 1);
+}
+
 export interface NavEdge {
   /** Neighbour region (0xffff: wall; 0x1000 and up: across a sector side) and polygon. */
   region: number; polygon: number;
@@ -268,8 +275,15 @@ export class NavWorld {
    * set by the world-objects layer to keep closed doors shut (src/world/objects.ts). World position, feet height.
    */
   gate: ((x: number, feet: number, z: number, from: NavHit, to: NavHit) => boolean) | null = null;
+  doorClearance?: (from: [number, number, number], dx: number, dz: number, radius?: number) => number;
 
   static indoors(h: NavHit) { return h.region >= h.sector.outdoorRegions; }
+
+  // An office wall often has a walkable polygon just beyond it one storey below.
+  // As in route(), require an adjacent interior floor, while keeping outdoor ledges walkable.
+  private floorSearch(h: NavHit, step: number) {
+    return NavWorld.indoors(h) ? step : Math.max(step, 400);
+  }
 
   /** The region number the server's ?sector reports for a hit (its interior numbering can be shifted). */
   static serverRegion(h: NavHit) { return NavWorld.indoors(h) ? h.region + h.sector.serverShift : h.region; }
@@ -400,6 +414,38 @@ export class NavWorld {
   /** As the server's ?sector: position y is floor + 95. */
   locate(x: number, y: number, z: number) { return this.locateFeet(x, y - POSITION_ABOVE_FLOOR, z); }
 
+  /** Straight horizontal clearance from the player, in centimetres. Follow the same edges as walking,
+   * stopping at the first obstruction without sliding or changing the walker's polygon or velocity. */
+  clearance(from: [number, number, number], dx: number, dz: number): number {
+    const total = Math.hypot(dx, dz);
+    if (!total) return 0;
+    const length = this.doorClearance?.(from, dx, dz) ?? total;
+    let [x, y, z] = from;
+    let hit = this.current;
+    if (!hit || Math.abs(hit.floorY + POSITION_ABOVE_FLOOR - y) > WALK_RULES.stepDown ||
+        outside(hit.poly, x - hit.sector.originX, z - hit.sector.originZ) > EDGE_SLACK) {
+      hit = this.locate(x, y, z);
+    }
+    if (!hit) return length;
+    const ux = dx / total, uz = dz / total;
+    let walked = 0;
+    for (let i = 0; i < 32 && walked < length; i++) {
+      const { sector, poly } = hit;
+      const left = length - walked;
+      const exit = exitEdge(poly, x - sector.originX, z - sector.originZ, ux * left, uz * left);
+      if (!exit) return length;
+      walked += left * exit.t;
+      x = from[0] + ux * walked;
+      z = from[2] + uz * walked;
+      const floor = floorAt(poly, x - sector.originX, z - sector.originZ);
+      const px = x + ux * .5 + exit.nx * .05, pz = z + uz * .5 + exit.nz * .05;
+      const next = this.locateFeet(px, floor, pz, WALK_RULES.stepUp, poly);
+      if (!next || !this.crossable(hit, poly.edges[exit.edge], next, px, floor, pz)) return walked;
+      hit = next;
+    }
+    return walked;
+  }
+
   /**
    * Walks from `from` towards (`to`.x, `to`.z) over the mesh: crossing an edge whose neighbour is a wall, or onto a
    * floor more than stepUp higher, slides along it instead; leaving the floor by more than stepDown starts a fall
@@ -420,6 +466,16 @@ export class NavWorld {
     if (!start) { this.vy = 0; this.current = null; return { pos: [to[0], from[1], to[2]], grounded: false, blocked: false, hit: null }; }
     let x = from[0], z = from[2], dx = to[0] - x, dz = to[2] - z;
     let cur = start, blocked = false;
+    // Some interior doorways share a single mesh. They never cross a region gate.
+    if (this.doorClearance && NavWorld.indoors(start) && (dx || dz)) {
+      const distance = Math.hypot(dx, dz);
+      const clear = this.doorClearance(from, dx, dz, 45);
+      if (clear < distance) {
+        const fraction = Math.max(0, clear - .5) / distance;
+        dx *= fraction; dz *= fraction;
+        blocked = true;
+      }
+    }
     // Edge walking: at most a few slides and crossings per step.
     for (let iter = 0; iter < 8 && (Math.abs(dx) > 1e-4 || Math.abs(dz) > 1e-4); iter++) {
       const s = cur.sector, p = cur.poly;
@@ -435,7 +491,7 @@ export class NavWorld {
       // Step a hair past the edge and find the floor there, near this one.
       const len = Math.hypot(rx, rz) || 1;
       const px = x + (rx / len) * 0.5 + exit.nx * 0.05, pz = z + (rz / len) * 0.5 + exit.nz * 0.05;
-      const cand = this.locateFeet(px, feetHere, pz, Math.max(rules.stepUp, 400), p);
+      const cand = this.locateFeet(px, feetHere, pz, this.floorSearch(cur, rules.stepUp), p);
       if (cand && cand.floorY - feetHere <= rules.stepUp && this.crossable(cur, e, cand, px, feetHere, pz)) next = cand;
       if (next) { cur = next; dx = rx; dz = rz; continue; }
       // A wall: back off the edge a little and slide along it.
@@ -449,7 +505,7 @@ export class NavWorld {
     // The polygon walked onto holds the end point (it is where the edge walk left us); else locate.
     const lcx = x - cur.sector.originX, lcz = z - cur.sector.originZ;
     let end: NavHit | null = outside(cur.poly, lcx, lcz) <= EDGE_SLACK ? { ...cur, floorY: floorAt(cur.poly, lcx, lcz) }
-      : this.locateFeet(x, feetGuess, z, Math.max(rules.stepUp, 400));
+      : this.locateFeet(x, feetGuess, z, this.floorSearch(cur, rules.stepUp));
     if (!end || end.floorY - feetGuess > rules.stepUp) { x = from[0]; z = from[2]; end = start; blocked = true; }
     this.current = end;
     const floor = end.floorY;

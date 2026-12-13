@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HISTORY_CAPS, History, ProxyClient, setClientHistoryCaps, type ProxyEvent } from '../src/net/client';
 
 // docs/PERF.md frame round 25: the proxy client's bounded history.
@@ -16,6 +16,25 @@ const client = (caps?: ConstructorParameters<typeof ProxyClient>[1]) => {
   const ws = new FakeSocket();
   return { ws, c: new ProxyClient(ws as unknown as WebSocket, caps) };
 };
+
+describe('session disconnects', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('reports a lost connection once, and stays quiet on logout', () => {
+    vi.stubGlobal('WebSocket', { OPEN: 1 });
+    let notices = 0;
+    const { ws, c } = client();
+    c.onDisconnect(() => notices++);
+    ws.dispatchEvent(new Event('close'));
+    ws.dispatchEvent(new Event('close'));
+    expect(notices).toBe(1);
+    const normal = client();
+    normal.c.onDisconnect(() => notices++);
+    normal.c.close();
+    expect(normal.ws.sent).toEqual([JSON.stringify({ t: 'logout' })]);
+    normal.ws.dispatchEvent(new Event('close'));
+    expect(notices).toBe(1);
+  });
+});
 
 describe('History', () => {
   it('reads like the unbounded array while under its capacity', () => {

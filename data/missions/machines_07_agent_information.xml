@@ -8,7 +8,7 @@
      This pacing is ours. Agent Harrow is met in phase 1 and again at phase 3's office, so he has a second NPC entry
      (id 6) placed there. -->
 <mission id="2207" title="Agent Information" description="Prevent two Zion Operatives from becoming a problem." plot="1" order="17"
-         org="2" contact="Agent Gray" exp="66000" info="52500">
+         org="2" contact="Agent Gray" exp="66000" info="52500" rewardLevel="7" capReward="1">
   <npc id="1" handle="Agent Harrow" type="FRIENDLY" at="1" rsi="3600004e" weapon="2564" />
   <npc id="2" handle="Gaspard" type="FRIENDLY" at="1" rsi="9b0000b4" weapon="2564" />
   <npc id="3" handle="Benedetto" type="FRIENDLY" at="1" rsi="9c0000b4" weapon="2564" />

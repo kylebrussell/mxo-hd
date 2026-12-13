@@ -19,7 +19,7 @@ async function init(o: InitOptions): Promise<Handler> {
   if (o.compactRezMap !== undefined) setCompactRezMapEnabled(o.compactRezMap);
   if (o.blockIdleMs !== undefined) setBlockIdleMs(o.blockIdleMs);
   if (o.buildCacheByCount !== undefined) setBuildCacheByCount(o.buildCacheByCount);
-  const fs: InstallFS = o.source.kind === 'http' ? (o.source.hosted ? await HostedFS.open(o.source.base, o.source.hosted) : new HttpRangeFS(o.source.base))
+  const fs: InstallFS = o.source.kind === 'http' ? (o.source.hosted ? await HostedFS.open(o.source.base, o.source.hosted) : new HttpRangeFS(o.source.base, undefined, undefined, undefined, o.source.indexBlob))
     : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([
     MxoWasm.load().catch(() => null),

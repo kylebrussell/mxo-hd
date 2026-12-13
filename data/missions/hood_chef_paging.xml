@@ -4,7 +4,7 @@
      Retail's site was two doors in Downtown; ours is generated. The rest (later phases, rewards, enemies' looks) wasn't
      captured, so the mission ends with this phase. -->
 <mission id="1430" title="Paging" description="Get a valuable recipe for the Chef." plot="1" order="1"
-         org="0" contact="The Chef" district="2" districtName="dt" exp="22000" info="31500">
+         org="0" contact="The Chef" district="2" districtName="dt" exp="22000" info="31500" rewardLevel="6" capReward="1">
   <phase site="Normal" enemy="Merovingian" enemies="4">
     <briefing>Every great dish starts with a great recipe. I require one that is currently in the possession of Hypatia. Unfortunately, she will not give it up without a corresponding favor from me. Go eliminate some Exiles who have been troublesome to her, and then she's bound to agree to my request.</briefing>
     <objective goal="1" text="Kill the Exiles" type="DefeatAll" />

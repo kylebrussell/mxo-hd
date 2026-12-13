@@ -3,6 +3,23 @@ using HeadlessClient;
 namespace hds.Tests;
 public class MervFollowupIsFrameTests
 {
+    [Fact]
+    public void CourierLevelUpLeavesTheNextViewFrameReadable()
+    {
+        var level = ServerPackets.BuildLevelUpUpdate(4, 300, 109, 109, 300, 1);
+        var bytes = Convert.FromHexString("020002804000000000").Concat(level)
+            .Concat(Convert.FromHexString("01000101000800")).ToArray();
+        Assert.True(MervFollowupViewFrames.TryRead(bytes, 9, 12, out var update));
+        Assert.Equal(MervFollowupViewFrames.Kind.Attribute, update.Type);
+        Assert.Equal(22, update.Length);
+        Assert.True(MervFollowupViewFrames.TryRead(bytes, 9 + update.Length, null, out var next));
+        Assert.Equal(MervFollowupViewFrames.Kind.Delete, next.Type);
+        Assert.False(MervFollowupViewFrames.TryRead(level[..^1], 0, 12, out _));
+        Assert.False(MervFollowupViewFrames.TryRead(level, 0, 599, out _));
+        level[16] = 0;
+        Assert.False(MervFollowupViewFrames.TryRead(level, 0, 12, out _));
+    }
+
     static readonly byte[] Is=Convert.FromHexString("02000280808010D807");
     [Fact] public void LiteralOwnIsUsesTheExactCurrentCursorAndHasNoPosition()
     {

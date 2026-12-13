@@ -21,6 +21,7 @@ export interface Usable {
   /** Higher wins over nearer (default 0). A targeted mission NPC uses 10. */
   priority?: number;
   label?: string;
+  verb?: string;
   use(): void;
 }
 export type UsableProvider = (feet: V3) => Usable[];

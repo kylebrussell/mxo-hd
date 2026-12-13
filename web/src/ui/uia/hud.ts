@@ -296,6 +296,20 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   /** RRGGBB of a CSS colour (for {c:…} markup). */
   const hex6 = (c: string) => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c); return m ? [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, '0')).join('') : c.replace('#', '').slice(0, 6); };
   const placed = new Map<string, Placed>();
+  // Moving a window in the DOM during pointerdown cancels the later click. This
+  // happened on every press of Status's × because the details always followed it.
+  let topLayer = 0;
+  function bringForward(p: Placed) {
+    p.view.el.style.zIndex = String(++topLayer);
+    for (const q of placed.values()) if (q.follow?.id === p.key) q.view.el.style.zIndex = String(++topLayer);
+  }
+  function wireStacking(p: Placed) {
+    bringForward(p);
+    p.view.el.addEventListener('pointerdown', () => {
+      const leader = p.follow && !p.detached ? placed.get(p.follow.id) : undefined;
+      bringForward(leader ?? p);
+    }, true);
+  }
   const frames = new Map<string, LayoutFrame>();
   const cleanups: (() => void)[] = [];
   const reading = readabilityPrefs();
@@ -331,9 +345,17 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
 
   // ================================================================ placement
   const scr = () => { const s = uiScale(); return { w: innerWidth / s, h: innerHeight / s, s }; };
+  const missionWindow = (id: string) => /^mission(Contact|Select|MoreInfo|Status|Box)$/.test(id);
   const scaleOf = (p: Placed): number => {
     const leader = p.follow && !p.detached ? placed.get(p.follow.id) : undefined;
-    return (prefs.prefs.frames[p.key]?.scale ?? 1) * (leader ? scaleOf(leader) : 1);
+    const k = (prefs.prefs.frames[p.key]?.scale ?? 1) * (leader ? scaleOf(leader) : 1);
+    const { w, h } = scr();
+    if (missionWindow(p.key) || p.key === 'panel-session') return Math.min(k, (w - 16) / p.view.box.w, (h - 16) / p.view.box.h);
+    if (p.key === 'toolbar' && w < 870) {
+      const available = w >= 620 ? w - 392 : w - 94;
+      return Math.min(k, available / p.view.box.w);
+    }
+    return k;
   };
   /** Keep the original edge or centre when a frame grows. */
   const growAdj = (p: Placed) => {
@@ -352,6 +374,18 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       const g = growAdj(p);
       x = Math.max(Math.min(x - g.x, sw - 24), 24 - p.view.box.w * k);
       y = Math.max(Math.min(y - g.y, sh - 16), 0);
+      if ((missionWindow(p.key) || p.key === 'panel-session') && (sw < 760 || sh < 550)) {
+        const width = p.view.box.w * k, height = p.view.box.h * k;
+        x = Math.min(sw - width - 8, Math.max(8, x));
+        y = Math.min(sh - height - 8, Math.max(8, y));
+        if (!prefs.prefs.windows[p.key]) { x = (sw - width) / 2; y = (sh - height) / 2; }
+      }
+      if (!prefs.prefs.windows[p.key]) {
+        if (p.key === 'toolbar' && sw < 620) { x = 4; y = 68; }
+        if (p.key === 'panel-combat-buffs' && sw < 620) { x = 6; y = 120; }
+        if (p.key === 'missionObjectives' && sw < 620) { x = 6; y = 153; }
+        if (p.key === 'panel-combat-round' && sw < 620) { x = (sw - 280) / 2; y = Math.min(316, sh * .47); }
+      }
     }
     const px = s * (devicePixelRatio || 1);
     p.at = { x: Math.round(x * px) / px, y: Math.round(y * px) / px };
@@ -435,6 +469,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   function mountLayout(l: UiaLayout, roots: (string | UiaWidget)[] | undefined, visible: boolean, id: string, movable: boolean, follow?: Placed['follow']): UiaView {
     const widgets = roots?.map((r) => (typeof r === 'string' ? l.roots.find((x) => x.name.toLowerCase() === r.toLowerCase()) : r)).filter((r): r is UiaWidget => !!r);
     const view = widgets ? new UiaView(l, ctx, widgets.length ? widgets : l.roots, id) : renderUia(l, ctx, id);
+    if (missionWindow(id)) view.el.dataset.missionWindow = id;
     screen.append(view.el);
     const first = widgets?.[0] ?? l.roots[0];
     // A sub-window keeps its own SnapTo only when it is a root.
@@ -445,8 +480,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     placed.set(id, p);
     registerFrame(p);
     if (movable) dragBy(p, (t) => !!t.closest('.uia-move') && !t.closest('input, .uia-st'));
-    // Bring a clicked window to the front.
-    view.el.addEventListener('pointerdown', () => { if (p.view.el.nextSibling) { screen.append(p.view.el); for (const q of placed.values()) if (q.follow?.id === p.key) screen.append(q.view.el); } }, true);
+    wireStacking(p);
     placeOne(p);
     return view;
   }
@@ -488,7 +522,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   }
 
   let statusFx: StatusFxController | undefined;
-  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; present(p); if (id === 'statusBase') statusFx?.setVisible(v); if (v) { screen.append(p.view.el); placeOne(p); } };
+  const setVisible = (id: string, v: boolean) => { const p = placed.get(id); if (!p) return; p.visible = v; present(p); if (id === 'statusBase') statusFx?.setVisible(v); if (v) { bringForward(p); placeOne(p); } };
   const isVisible = (id: string) => placed.get(id)?.visible ?? false;
 
   /** A button drawn with the client's 104×25 button art (_v2_buttons [2,2] normal, [2,29] hover, [2,56] pressed). */
@@ -629,7 +663,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const rank = en?.kind === 'npc' ? hexAttrUint(en.attrs.NPCRank) ?? 0 : 0;
     chevronsShown(rank).forEach((on, i) => target.show(CHEVRONS[i], on));
     const tw = target.node('Target_Window')!.el;
-    tw.title = en ? `${en.kind} · view ${en.view} · goid ${en.goid}${rank ? ` · rank ${rank}${RANK_NAMES[rank] ? ` (${RANK_NAMES[rank]})` : ''}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${metres ? ` · ${metres} m` : ''}` : 'Tab: next target';
+    tw.title = en ? `${en.name}${rank ? ` · rank ${rank}` : ''}${en.maxHealth ? ` · health ${en.health} / ${en.maxHealth}` : ''}${metres ? ` · ${metres} m` : ''}` : 'Tab for next target';
   }
   function renderNearby() {
     const list = core.nearby().slice(0, 12);
@@ -1098,6 +1132,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     .map(({ line, at }) => chatTimestamp(at, reading.prefs.chat.timestamps) + chatText(line)).join('\n'));
   // PARITY-GAPS #19: the chat tools live in the Options window (./corner-buttons.ts), not over the chat's buttons
   const minimize = (v: boolean) => { closeChatMenu(); setVisible('chat', !v); if (chatTb) setVisible('chatToolbar', v); if (!v) chatTb?.node('ChatToolbar_FXChat')?.el.classList.remove('uia-fx-pulse'); };
+  if (chatTb && (scr().w < 620 || scr().h < 480) && !prefs.prefs.windows.chat) minimize(true);
   chat.onClick('Chat_Button_Minimize', () => minimize(true));
   chatTb?.onClick('ChatTBar_Btn_Chat', () => { minimize(false); input.focus(); });
 
@@ -2162,7 +2197,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     if (!inputs.changed('lag', l)) return;
     // Fill: 0 at 0 ms, full at 500 ms; the client's art is a green-to-orange meter.
     lag.progress('Lag', l ? Math.min(1, l.ms / 500) : 0);
-    lag.node('CUIWindow-0')!.el.title = l ? `Latency ${l.ms.toFixed(0)} ms (81 4d echo through the proxy)` : 'Latency: measuring…';
+    lag.node('CUIWindow-0')!.el.title = l ? `Latency ${l.ms.toFixed(0)} ms` : 'Measuring latency…';
   }
   const pingTimer = setInterval(() => send.ping(), 3000);
   send.ping();
@@ -2235,7 +2270,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     map.onClick('Map_Check_Show_Coords', () => { showCoords = !showCoords; renderMap(); });
     map.node('Map_Image_BG')!.el.append(mapCanvas);
   }
-  let showCoords = true;
+  let showCoords = false;
   function renderMap() {
     if (!map || !isVisible('map')) return;
     const f = game.position() ?? state.self.pos;
@@ -2259,7 +2294,14 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
       g.fillStyle = e.kind === 'npc' ? '#ff7a5a' : e.kind === 'player' ? '#5ab4ff' : '#aaa';
       g.fillRect(x - 3, y - 3, 6, 6);
     }
-    for (const p of state.mission?.locations.values() ?? []) { const [x, y] = px(p[0], p[2]); g.strokeStyle = '#ffe070'; g.lineWidth = 2; g.strokeRect(x - 8, y - 8, 16, 16); }
+    const ms = missionsOf(core.client), active = ms.active, guide = ms.world?.guide?.();
+    const destinations = guide ? [guide.pos] : active ? [...active.waypoints.values()].map(w => w.pos) : state.mission?.locations.values() ?? [];
+    for (const p of destinations) {
+      const [mx, my] = px(p[0], p[2]);
+      g.save(); g.translate(mx, my); g.rotate(Math.PI / 4);
+      g.fillStyle = '#ffe070'; g.strokeStyle = '#261a00'; g.lineWidth = 3;
+      g.fillRect(-10, -10, 20, 20); g.strokeRect(-10, -10, 20, 20); g.restore();
+    }
     const [x, y] = px(f[0], f[2]);
     g.save(); g.translate(x, y); g.rotate(game.yaw());
     g.fillStyle = '#40ff40'; g.strokeStyle = '#000'; g.lineWidth = 2;
@@ -2269,9 +2311,6 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const hood = data.neighbourhoodAt(f[0], f[2], page).map((p) => data.str(p.header));
     map.text('Map_Label_Location', mapLocationLabel(data.str(page.header), hood) ?? 'district');
     map.text('Map_Label_Coords', showCoords ? mapCoordsLabel([f[0], f[1], f[2]], data.str(MAP_COORDS_STRING) ?? MAP_COORDS_FALLBACK) : '');
-    // the raw position (and the server's) stay in the label's tooltip for debugging
-    const coordsEl = map.node('Map_Label_Coords')?.el;
-    if (coordsEl) coordsEl.title = `${f[0].toFixed(0)}, ${f[1].toFixed(0)}, ${f[2].toFixed(0)}` + (state.serverPos ? ` (server ${state.serverPos.pos[0].toFixed(0)}, ${state.serverPos.pos[2].toFixed(0)})` : '');
     mapCanvas.dataset.marker = `${x.toFixed(0)},${y.toFixed(0)}`;
   }
   windows.map = { ids: ['map'], render: renderMap };
@@ -2287,6 +2326,20 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
   // Status_Passive is the same kind of page (StatusPassive_MainWnd 56,134 inside the frame)
   if (stCommon && stPassive) { const a = placed.get('statusCommon')!, b = placed.get('statusPassive')!; b.follow = { id: 'statusCommon', dx: b.view.box.x - a.view.box.x, dy: b.view.box.y - a.view.box.y }; placeOne(a); }
   closeOn(stCommon, ['CUIButton-close'], 'character');
+  const closeStatus = stCommon?.node('CUIButton-close')?.el;
+  if (closeStatus) {
+    closeStatus.title = 'Close Status';
+    closeStatus.dataset.mxoKeys = 'ui';
+    closeStatus.classList.add('uia-status-close');
+    closeStatus.setAttribute('role', 'button');
+    closeStatus.setAttribute('aria-label', closeStatus.title);
+    closeStatus.tabIndex = 0;
+    closeStatus.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      toggle('character', false);
+    });
+  }
   if (stCommon) {
     stCommon.checked('CUIOption-1', true);
     // Combat (StCo, view 0x1e) and Bonuses (StPa, view 0x1f) have no page here yet
@@ -2409,7 +2462,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     view: (id) => placed.get(id)?.view,
     setVisible, isVisible,
     place: (id) => { const p = placed.get(id); if (p) placeOne(p); },
-    front: (id) => { const p = placed.get(id); if (p && p.view.el.nextSibling) screen.append(p.view.el); },
+    front: (id) => { const p = placed.get(id); if (p) bringForward(p); },
     txt, line, button: artButton, color, toggle: (n, o) => toggle(n, o),
     str: (id, ...args) => { const t = L.strings.get(id >>> 0); return t === undefined ? undefined : args.length ? fillParams(t, ...args) : t; },
   };
@@ -2426,7 +2479,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const w = windows[name];
     if (w?.toggle) { w.toggle(open); return; }
     const ids = w ? w.ids.filter((id) => placed.has(id)) : [];
-    if (!ids.length) { state.sys(`The ${name} layout is not available in this install (use ?hud=css).`); state.changed(); return; }
+    if (!ids.length) { state.sys(`Unable to open ${name} right now.`); state.changed(); return; }
     const show = open ?? !ids.some(isVisible);
     if (w.onToggle?.(show) === false) return;
     for (const id of ids) setVisible(id, show);
@@ -2506,7 +2559,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     // Dragging by the title, like the layouts' own "Move" bars.
     if (opts.title) dragBy(p, (t) => !t.closest('.uia-panel-body'), node.el);
     else if (opts.grip) dragBy(p, (t) => !!t.closest(opts.grip!) && !t.closest('input, .uia-st'), node.el); // [s8social]
-    view.el.addEventListener('pointerdown', () => { if (view.el.nextSibling) screen.append(view.el); }, true);
+    wireStacking(p);
     placeOne(p);
   }
   function removePanel(id: string) {
@@ -2534,7 +2587,7 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
     const s = uiScale();
     optionsEl.replaceChildren(
       head('Interface'),
-      check('Client bitmap fonts (.ffa)', p.bitmapFonts, (v) => prefs.set({ bitmapFonts: v }), 'Draw text with the original FranklinGothic bitmap fonts; off: the system font'),
+      check('Classic fonts', p.bitmapFonts, (v) => prefs.set({ bitmapFonts: v }), 'Turn off to use system fonts'),
       check('Second hotbar row', p.secondHotbar, (v) => prefs.set({ secondHotbar: v }), 'The toolbar\'s second row (abilities 11-20 of the pane)'),
       line(`HUD scale ${s.toFixed(2)} (Graphics > Resolution > HUD scale; 0 = automatic). Windows keep to the screen edge or corner they belong to.`, '', { color: color('Text_Disabled') }),
       h('div', { class: 'uia-opt-row' },
@@ -2618,7 +2671,9 @@ async function buildUiaHud(root: HTMLElement, core: HudCore, L: HudLayouts): Pro
 
 const HUD_UIA_CSS = `
 .mxo-hud-uia { position: fixed; inset: 0; pointer-events: none; z-index: 10; font: 11px "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; color: #fff; zoom: var(--mxo-ui-scale, 1); }
-.uia-screen { position: absolute; inset: 0; overflow: hidden; }
+/* Only window contents scroll. Focusing a control must not pan the HUD itself. */
+.uia-screen { position: absolute; inset: 0; overflow: clip; }
+.uia-status-close::after { content: ''; position: absolute; inset: -8px; }
 .uia-line { padding: 0 3px; line-height: 13px; text-shadow: 0 0 2px #000; word-wrap: break-word; }
 .uia-line.uia-bblock { padding: 0; text-shadow: none; line-height: normal; }
 .uia-chatlines { padding: 1px 2px; font-size: 11px; overflow-y: auto !important; scrollbar-width: thin; scrollbar-color: #2b6 transparent; }

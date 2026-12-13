@@ -388,7 +388,8 @@ public static partial class Scenarios
         // Teleporting there bypassed the ride ("already on that floor"), left followers behind, and could
         // leave deadline clocks unstarted. Travel from the street, wait for the actual ride, then enter.
         Match site = Regex.Matches(server.DebugLog(),
-            @"\[MISSION\] Phase \d+ at a .* floor in .* \(([-\d.]+),([-\d.]+),([-\d.]+)\), elevator .*; (?:street door|lobby car [0-9a-f]+) at ([-\d.]+),([-\d.]+),([-\d.]+)").Last();
+            @"\[MISSION\] Phase \d+ at a .* floor in .* \(([-\d.]+),([-\d.]+),([-\d.]+)\), elevator .*; (?:street door|lobby car [\da-fA-F]+) at ([-\d.]+),([-\d.]+),([-\d.]+)")
+            .LastOrDefault() ?? throw new InvalidDataException("No mission floor and lobby coordinates in the staging log.");
         double Coordinate(int group) => double.Parse(site.Groups[group].Value, System.Globalization.CultureInfo.InvariantCulture);
         await MoveForMissionTest(player, Coordinate(4), Coordinate(5), Coordinate(6));
         if (Math.Abs(Coordinate(2) - Coordinate(5)) > 150)

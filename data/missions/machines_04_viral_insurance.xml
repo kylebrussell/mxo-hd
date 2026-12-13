@@ -4,7 +4,7 @@
      briefing calls it "a program"), so it is named and dressed as an Agent. The summary says "Network base"; the phases
      say Zion, as used here. -->
 <mission id="2204" title="Viral Insurance" description="Infiltrate a Network base and plant a virus on the mainframe." plot="1" order="14"
-         org="2" contact="Agent Gray" exp="22000" info="42000">
+         org="2" contact="Agent Gray" exp="22000" info="42000" rewardLevel="7" capReward="1">
   <npc id="1" handle="Agent Kessler" type="FRIENDLY" at="1" rsi="6e060040" weapon="2564" />
   <phase site="Normal" enemy="Zion" enemies="2">
     <briefing>We would like you to peerform a small task for us. Pick up a computer virus from a program named Agent Kessler and then place it at a Zion base as ... insurance ... should the Truce ever be lifted. We can trigger the computer virus remotely. In your Human terms: a remote detonator. We trust that you will follow through for us.</briefing>

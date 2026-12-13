@@ -17,7 +17,7 @@
  */
 import { h } from '../dom';
 import type { UiaLayout } from '../../formats/uia';
-import { UiaView } from './render';
+import { richText, UiaView } from './render';
 import { MarkerCanvas, systemLabel, type MarkerDraw } from './marker-canvas';
 import { uiScale } from '../prefs';
 import { registerUiaModule, type UiaModuleHost, type UiaModuleInstance } from './modules';
@@ -49,6 +49,12 @@ const LAYOUTS = [
 ];
 
 type Page = 'contacts' | 'select' | 'more';
+
+/** Map north is +Z, east is +X. Give a bearing even if the marker is behind the camera. */
+export function objectiveDirection(dx: number, dz: number) {
+  if (Math.hypot(dx, dz) < 200) return '';
+  return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][(Math.round(Math.atan2(dx, dz) * 4 / Math.PI) + 8) % 8];
+}
 type V3 = [number, number, number];
 
 /** How long a dialogue line stays up: 4 s plus 55 ms a character, at most 16 s (ours; retail's pacing is not captured). */
@@ -73,6 +79,8 @@ const CSS = `
 .msn-marker { position: fixed; transform: translate(-50%, -100%); pointer-events: none; z-index: 9; text-align: center; zoom: var(--mxo-ui-scale, 1); }
 .msn-marker i { display: block; width: 14px; height: 14px; margin: 0 auto 2px; border: 2px solid #ffe070; transform: rotate(45deg); box-shadow: 0 0 6px #ffb020; background: rgba(255, 224, 112, .25); }
 .msn-marker.off i { border-color: #8cf; box-shadow: 0 0 6px #48f; }
+.msn-marker span { background: #03100bce; border-radius: 3px; padding: 1px 5px; display: inline-block; }
+.msn-dialogue { font: 14px/1.28 system-ui, sans-serif; white-space: pre-wrap; color: #bbffcd; overflow-wrap: anywhere; scrollbar-width: thin; }
 .msn-blink { animation: msn-blink 1s ease-in-out infinite; } @keyframes msn-blink { 50% { opacity: .35; } }
 .msn-boxbtns { position: absolute; inset: auto 0 6px 0; display: flex; justify-content: center; gap: 6px; pointer-events: auto; }
 `;
@@ -99,7 +107,13 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   const miniV = mountIf('miniObjectives', ['MiniObj_Frame'], 'missionObjectives');
   const talkV = mountIf('compass', ['Transient_Frame'], 'missionDialogue');
   // Its 800×600 rect (y 447–617) runs off the bottom and over the compass; it stands on the compass instead.
-  if (talkV) talkV.el.style.marginTop = '-104px';
+  if (talkV) {
+    // Preserve the portrait and frame while allowing longer operator messages to wrap.
+    const width = Math.max(240, Math.min(460, window.innerWidth - 36));
+    talkV.resize('Transient_Frame', width, 170);
+    talkV.el.style.marginLeft = (240 - width) / 2 + 'px';
+    talkV.el.style.marginTop = '-122px';
+  }
   const popupV = mountIf('popupMenu', ['Popup_Frame'], 'missionPopup', { movable: false });
   const boxV = mountIf('messageBox', ['MB_BG'], 'missionBox');
   const lootV = mountIf('container', ['Container_BG'], 'missionLoot');
@@ -137,11 +151,14 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   };
 
   function show(which: Page | 'status' | null) {
-    for (const [p, id] of Object.entries(pages)) host.setVisible(id, which === p);
-    host.setVisible('missionStatus', which === 'status');
+    // Updating the tracker must not bring an already open mission window over the map.
+    for (const [p, id] of Object.entries({ ...pages, status: 'missionStatus' })) {
+      if (host.isVisible(id) !== (which === p)) host.setVisible(id, which === p);
+    }
   }
   function toggle(want?: boolean) {
     open = want ?? !open;
+    if (open) core.game.onMissionsOpen?.();
     if (open && !ms.active && page === 'contacts' && !ms.contacts.length && core.game.store) void ms.loadSponsors((p) => core.game.store!.readPath(p));
     render();
   }
@@ -227,6 +244,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     selectV.text('Msn_Label_Details', info ? info.description : selIndex !== null ? 'Mission download in progress...' : '');
     selectV.text('Msn_Text_Difficulty', info ? String(info.difficulty) : '');
     selectV.text('Msn_Text_Size', '');
+    selectV.text('Msn_Button_Download', 'Review');
     selectV.disabled('Msn_Button_Download', !info);
   }
 
@@ -272,15 +290,21 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       const done = o.state === M.OBJECTIVE.done;
       const r = h('div', { class: 'msn-obj' + (done ? ' msn-done' : '') });
       r.append(host.txt(done ? '✓' : '•', done ? col('Text_Equipped', '#7f7') : '#ffe070'));
-      const t = host.line(o.text, '', { color: done ? col('Text_Disabled', '#999') : col('Text_Normal', '#fff') }); t.style.flex = '1';
-      r.append(t);
       const npc = !done ? ms.npcFor(o) : undefined;
-      const d = npc?.pos ? metres(npc.pos, f) : waypointMetres(f);
-      if (!done && Number.isFinite(d)) r.append(host.txt(S(STR.meters, Math.round(d)) ?? `${Math.round(d)} meters`, col('Text_Disabled', '#aaa'), 1));
+      const objective = npc?.hostile && /^kill the simulacrum\.?$/i.test(o.text)
+        ? 'Defeat ' + npc.name + ' (simulacrum)' : o.text;
+      const t = host.line(objective, '', { color: done ? col('Text_Disabled', '#999') : col('Text_Normal', '#fff') }); t.style.flex = '1';
+      r.append(t);
+      const pos = npc?.pos ?? ms.active?.waypoints.get(0)?.pos;
+      if (!done && pos && f && !ms.world?.guide?.()) {
+        const direction = objectiveDirection(pos[0] - f[0], pos[2] - f[2]);
+        const vertical = pos[1] - f[1];
+        const floor = Math.abs(vertical) >= 300 && metres(pos, f) < 50 ? (vertical > 0 ? ' up' : ' down') : '';
+        r.append(host.txt(`${Math.round(metres(pos, f))} m ${direction}${floor}`.trim(), '#ffe070', 1));
+      }
       target.append(r);
     }
   }
-  const waypointMetres = (f: V3 | null) => { const w = ms.active?.waypoints.get(0); return w ? metres(w.pos, f) : NaN; };
   function renderStatus() {
     const a = ms.active;
     if (!statusV || !a) return;
@@ -293,6 +317,8 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     list.replaceChildren();
     if (tab === 'objectives') {
       const cur = [...a.objectives.values()].filter((o) => o.phase === ms.phase);
+      const guide = ms.world?.guide?.();
+      if (guide) list.append(host.line(routeText(guide), '', { color: '#ffe070' }));
       objectiveLines(list, cur, true);
       if (!cur.length) list.append(host.line(a.briefings.length ? '' : 'Mission download in progress...'));
     } else if (tab === 'status') {
@@ -307,18 +333,32 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   }
 
   // ---------------------------------------------------------------- MiniObjectives.uia (the tracker)
+  function routeText(guide: import('../../game/mission-guide').MissionStep) {
+    const f = core.game.position(), [x, , z] = guide.pos;
+    const label = guide.via ? guide.via + ' · ' + guide.label : guide.label;
+    if (!f) return label;
+    const factor = guide.via === 'Turn' ? 10 : 1;
+    const bearing = objectiveDirection((x - f[0]) * factor, (z - f[2]) * factor);
+    const range = Math.max(guide.via === 'Turn' ? 1 : 0, Math.round(Math.hypot(x - f[0], z - f[2]) / 100));
+    return range ? `${label} · ${range} m ${bearing}`.trim() : label;
+  }
   miniV?.onClick('MiniObj_Button_Close', () => { trackerWanted = false; render(); });
   function renderTracker() {
     if (!miniV) return;
-    const want = !!ms.active && trackerWanted;
+    const want = (!!ms.active || !!ms.world?.guide?.()) && trackerWanted;
     if (want !== trackerShown) { host.setVisible('missionObjectives', want); trackerShown = want; }
     if (!want) return;
-    miniV.text('MiniObj_Title', S(STR.objectives) ?? 'Objectives');
+    miniV.text('MiniObj_Title', ms.active ? S(STR.objectives) ?? 'Objectives' : 'Return to street');
     const list = rows(miniV, 'MiniObj_List', 'MiniObj_Slider');
     if (!list) return;
     list.replaceChildren();
     const open = ms.openObjectives().filter((o) => o.phase === ms.phase);
-    if (!open.length && ms.active?.briefings.length) {
+    const guide = ms.world?.guide?.(), f = core.game.position();
+    if (ms.world?.inFight?.()) {
+      list.append(host.line('Choose a tactic below. Combat continues each round.', '', { color: '#ffe070' }));
+    } else if (guide && f) {
+      list.append(host.line(routeText(guide), '', { color: '#ffe070' }));
+    } else if (!open.length && ms.active?.briefings.length) {
       const last = ms.dialogue.at(-1);
       list.append(host.line(last?.clientString ? S(last.textId) ?? '' : ms.active.objectives.size ? S(STR.leaveNow) ?? '' : '', '', { color: '#ffe070' }));
     }
@@ -336,7 +376,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     return ms.active ? contactName(ms.active.contact, ms.active.nameId) : '';
   }
   function enqueue(d: M.Dialogue) {
-    const text = d.clientString ? S(d.textId) ?? `[0x${d.textId.toString(16)}]` : d.text;
+    const text = d.clientString ? S(d.textId) : d.text;
     if (!text) return;
     queue.push({ portrait: d.portrait, speaker: speakerOf(d), text });
     if (!showing) nextLine();
@@ -349,7 +389,13 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     if (!l) { showing = false; host.setVisible('missionDialogue', false); return; }
     showing = true;
     talkV.text('Transient_Caption', l.speaker, col('Text_TitleBar', '#9cf'));
-    talkV.text('Transient_Text', l.text);
+    // The template's bitmap label clips after four lines, leaving the lower part of the frame empty.
+    const body = talkV.content('Transient_Frame', 'msn-dialogue');
+    if (body) {
+      body.style.inset = '40px 10px 10px';
+      body.replaceChildren(...richText(l.text));
+      body.scrollTop = 0;
+    }
     talkV.icon('Transient_Portrait', undefined);
     portrait(talkV, 'Transient_Portrait', l.portrait);
     talkV.show('Transient_Frame_Stack', queue.length > 0);
@@ -384,7 +430,9 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     const f = core.game.position();
     // The client checks reach itself ("Target is out of range."); ours: 6 m for NPCs, 3 m for objects.
     const d = metres(n.pos, f);
-    if (Number.isFinite(d) && d > (n.usable ? 3 : 6)) { core.state.sys(S(STR.outOfRange) ?? 'Target is out of range.'); core.state.changed(); return false; }
+    if ((Number.isFinite(d) && d > (n.usable ? 3 : 6)) || (n.pos && f && ms.world?.canReach?.(f, n.pos) === false)) {
+      core.state.sys(S(STR.outOfRange) ?? 'Target is out of range.'); core.state.changed(); return false;
+    }
     ms.use(n.view, n.spawn, M.USE[u]);
     return true;
   }
@@ -458,7 +506,14 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       if (m < EXTRA_WAYPOINT_REACHED_M) { extraWaypoints.delete(k); continue; }
       if (w) want.set('x' + k, { pos: wp.pos, label: S(STR.meters, Math.round(m)) ?? '', npc: false });
     }
-    if (a && w) {
+    const guide = w?.guide?.();
+    if (guide && f) {
+      const metresAway = Math.round(metres(guide.pos, f));
+      const npc = !!guide.npc && !guide.via;
+      if (!w?.inFight?.() && (!npc || metresAway > 3)) {
+        want.set(npc ? 'contact' : 'route', { pos: guide.pos, label: (guide.via ?? guide.label) + (metresAway ? ' · ' + metresAway + ' m' : ''), npc });
+      }
+    } else if (a && w && !w.guide) {
       for (const [i, wp] of a.waypoints) want.set('w' + i, { pos: wp.pos, label: S(STR.meters, Math.round(metres(wp.pos, f))) ?? '', npc: false });
       for (const o of ms.openObjectives()) { const n = ms.npcFor(o); if (n?.pos) want.set('n' + n.view, { pos: n.pos, label: `${n.name} ${Math.round(metres(n.pos, f))} m`, npc: true }); }
     }
@@ -563,7 +618,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     preview: () => { if (ms.info && ms.info.index === selIndex) { page = 'more'; render(); return true; } return false; },
     accept: () => { const ok = ms.accept(); if (ok) { page = 'contacts'; render(); } return ok; },
     interact, openMenu, defaultUse,
-    dialogue: () => ({ showing, queued: queue.length, caption: talkV?.node('Transient_Caption')?.el.textContent ?? '', text: talkV?.node('Transient_Text')?.el.textContent ?? '' }),
+    dialogue: () => ({ showing, queued: queue.length, caption: talkV?.node('Transient_Caption')?.el.textContent ?? '', text: talkV?.el.querySelector('.msn-dialogue')?.textContent ?? '' }),
     visible: (id: string) => host.isVisible(id),
     closeBox: () => host.setVisible('missionBox', false),
   };

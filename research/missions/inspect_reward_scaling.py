@@ -1,7 +1,7 @@
-"""Read-only Welcome payout/level evidence; does not infer retail scaling from correlation.
+"""Read-only payout and level evidence for the first Zion missions.
 
 Run from any directory with Python3. Uses the checked-in decoded mission index to
-locate four exact completion packets, then verifies raw80a2/80e6/80e5 values.
+locate completed runs, then verifies raw 80a2/80e6/80e5 values.
 """
 import argparse
 import json
@@ -39,12 +39,14 @@ def level_for_experience(experience):
     return result
 
 
-def inspect():
+def inspect(title="Welcome to the Matrix"):
     catalog = json.loads((ROOT/"research/missions/capture-missions.json").read_text())
-    mission = next(row for row in catalog["missions"] if row["title"] == "Welcome to the Matrix")
+    mission = next(row for row in catalog["missions"] if row["title"] == title)
     evidence = []
     for instance in mission["instances"]:
         source, result = instance["source"], instance["result"]
+        if not result or result["status"] != 0:
+            continue
         file = ROOT/"research/packet-dumps"/source["file"]
         all_packets = list(packets(file, result["line"]))
         packet = next(data for line, _, data in all_packets if line == result["line"])
@@ -69,8 +71,10 @@ def inspect():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--mission", choices=["Welcome to the Matrix", "Exile Extermination", "The Internuncio"],
+                        default="Welcome to the Matrix")
     args = parser.parse_args()
-    text = json.dumps(inspect(), indent=2) + "\n"
+    text = json.dumps(inspect(args.mission), indent=2) + "\n"
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:

@@ -18,7 +18,11 @@ export const TOUCH_BUTTONS: TouchButton[] = [
   { action: 'combat.withdraw', label: 'Withdraw' },
   { action: 'camera.mode', label: 'View' },
   { action: 'chat.open', label: 'Chat' },
-  { action: 'ui.options', label: 'Menu' },
+  { action: 'ui.options', label: 'Options' },
+  { action: 'move.jump', label: 'Jump' },
+  { action: 'move.hyperJump', label: 'Hyper Jump' },
+  { action: 'ui.character', label: 'Status' },
+  { action: 'ui.missions', label: 'Missions' },
 ];
 
 const CSS = `
@@ -41,6 +45,17 @@ body.mxo-touch-ui #panel .hint, body.mxo-touch-ui #log { display: none; }
 .mxo-touch-btns .btns button { width: 58px; height: 58px; border-radius: 50%; border: 1px solid #3a7a48; background: rgba(4,20,10,.62); color: #cfe8d0;
   font: 11px/1.1 Tahoma, Verdana, sans-serif; touch-action: none; padding: 0; }
 .mxo-touch-btns .btns button.down { background: rgba(40,110,60,.8); border-color: #8fe39b; }
+.mxo-touch-btns .btns button[data-action="ui.missions"] {
+  position: fixed; right: max(10px, env(safe-area-inset-right)); top: max(110px, calc(106px * var(--mxo-ui-scale, 1)));
+  width: 72px; height: 38px; border-radius: 8px; font-size: 13px; background: #06130fee;
+}
+body:has([data-mission-window]:not(.uia-hidden), .mxo-session:not(:empty)) .mxo-touch-btns { visibility: hidden; }
+body[data-screen="training"] .mxo-touch-btns button:not([data-action="move.jump"], [data-action="camera.mode"]) { display: none; }
+body[data-screen="training"] .mxo-touch-btns .btns { grid-template-columns: repeat(2, 58px); bottom: 16px; }
+@media (max-height: 480px) {
+  .mxo-touch-btns .btns { grid-template-columns: repeat(4, 48px); gap: 4px; }
+  .mxo-touch-btns .btns button { width: 48px; height: 48px; }
+}
 .mxo-touch .hint { position: absolute; left: 12px; bottom: 12px; color: rgba(207,232,208,.6); font: 11px Tahoma, sans-serif; pointer-events: none; }
 `;
 
@@ -112,7 +127,16 @@ export class TouchControls implements AnalogSource {
     input.analog.add(this);
   }
 
-  set visible(v: boolean) { this.el.hidden = this.buttons.hidden = !v; document.body.classList.toggle('mxo-touch-ui', v); if (!v) { this.stick = null; this.lookId = null; this.showStick(); } }
+  set visible(v: boolean) {
+    this.el.hidden = this.buttons.hidden = !v;
+    document.body.classList.toggle('mxo-touch-ui', v);
+    if (!v) {
+      this.stick = null; this.lookId = null;
+      this.lookDX = this.lookDY = 0;
+      this.buttons.querySelectorAll('.down').forEach((button) => button.classList.remove('down'));
+      this.showStick();
+    }
+  }
   get visible(): boolean { return !this.el.hidden; }
 
   private showStick() {

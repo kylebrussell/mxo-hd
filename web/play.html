@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>mxo-web · play</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>MxO playtest</title>
   <style>
     html, body { margin: 0; height: 100%; background: #0b100d; color: #cfe; font: 13px/1.4 ui-monospace, Consolas, monospace; overflow: hidden; }
     canvas { display: block; width: 100vw; height: 100vh; }
@@ -19,68 +19,110 @@
     .hint { color: #8a8; margin-top: 6px; }
     /* [render] HUD scale (graphics settings, F10): the DOM HUD scales on its own, crisp at any DPR and render scale */
     .mxo-hud { zoom: var(--mxo-ui-scale, 1); }
-    /* docs/HOSTING.md "Front door": body.mxo-door (production builds, or ?frontdoor=1) turns the dev panel into a login card */
-    .door-only { display: none; }
-    body.mxo-door .door-only { display: block; }
-    body.mxo-door .dev-only, body.mxo-door #hud, body.mxo-door #log { display: none !important; }
-    body.mxo-door #panel { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 0;
-      background: rgba(4,14,8,.94); border-color: #2f6b3c; border-radius: 4px; box-shadow: 0 0 24px rgba(0,255,80,.08); font: 14px/1.5 Tahoma, Verdana, ui-sans-serif, sans-serif; }
-    body.mxo-door #panel > * { margin-left: 14px; margin-right: 14px; }
-    body.mxo-door #panel > .door-head { margin: 0 0 10px; padding: 10px 14px; background: linear-gradient(#123a1c, #0a2411); border-bottom: 1px solid #2f6b3c; }
-    body.mxo-door .door-title { font: 600 20px/1.1 "Franklin Gothic Medium", "Arial Narrow", Arial, sans-serif; letter-spacing: .16em; color: #b8ffc4; }
-    body.mxo-door .door-status { min-height: 1.3em; margin-top: 4px; font-size: 13px; color: #9fc9a5; }
-    body.mxo-door .door-status.err { color: #ffb4a8; } body.mxo-door .door-status.ok { color: #9dff9d; }
-    body.mxo-door #panel label { display: grid; gap: 3px; margin: 0 0 8px; color: #9fc9a5; font-size: 12px; }
-    body.mxo-door #panel input { width: 100%; box-sizing: border-box; padding: 7px 8px; background: #06120a; border-color: #2f6b3c; color: #e6ffe9; }
-    body.mxo-door #panel button { padding: 7px 14px; margin: 0 6px 6px 0; background: linear-gradient(#1d5a2b, #123a1c); border-color: #3f8f52; color: #e6ffe9; cursor: pointer; }
-    body.mxo-door #panel button:disabled { display: none; }
-    body.mxo-door .door-links { margin-top: 6px; margin-bottom: 12px; font-size: 13px; }
-    body.mxo-door .door-links a { color: #8fe39b; }
-    body.mxo-door #panel .hint { margin-bottom: 12px; }
-    body.mxo-door.mxo-inworld #panel { display: none; }
-    .door-overlay { position: fixed; inset: 0; z-index: 950; display: grid; place-items: center; align-content: center; gap: 10px; padding: 16px; box-sizing: border-box;
-      background: rgba(2,6,4,.88); overflow: auto; }
-    .door-overlay .account-forms { width: min(460px, 100%); }
+    #intro { margin-top: .65rem; }
+    #intro summary { cursor: pointer; color: #a8d7b6; }
+    #intro video { display: block; width: 100%; max-height: 36dvh; margin-top: 8px; background: black; }
+    body:not([data-screen="login"]) #intro { display: none; }
+    body.mobile-layout #hud, body.mobile-layout #panel .hint, body.mobile-layout #panel #log,
+    body.mobile-layout:not([data-screen="login"]) #account, body.mobile-layout:not([data-screen="login"]) #assets,
+    body.mobile-layout #world-actions label, body.mobile-layout #ask, body.mobile-layout #save,
+    body.mobile-layout[data-screen="login"] #world-actions, body.mobile-layout[data-screen="login"] #chars,
+    body.mobile-layout:not([data-screen="game"]) .mxo-gfx-btn, body.mobile-layout:not([data-screen="game"]) #ui,
+    body.mobile-layout[data-screen="characters"] #jackout { display: none; }
+    body.mobile-layout #panel {
+      box-sizing: border-box; font: 16px/1.45 system-ui, sans-serif; opacity: 1;
+      left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right));
+      top: max(12px, env(safe-area-inset-top)); width: auto; max-width: 28rem; margin: 0 auto;
+      max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+      overflow: auto; overscroll-behavior: contain; padding: 18px; z-index: 2;
+      border: 1px solid #345343; border-radius: 14px; background: #0c1913f5; color: #e4f3e9;
+    }
+    body.mobile-layout[data-screen="login"] { background: radial-gradient(ellipse at top, #193e2b, #07110d 72%); }
+    body.mobile-layout[data-screen="login"] #c { visibility: hidden; }
+    body.mobile-layout #panel h1 { font: 650 24px/1.2 system-ui, sans-serif; color: #e4f3e9; margin-bottom: 8px; }
+    body.mobile-layout #assets { font-size: 14px; color: #a2c7af; }
+    body.mobile-layout #account { display: grid; gap: 10px; margin-top: 16px; }
+    body.mobile-layout #account label { display: grid; gap: 4px; margin: 0; font-size: 14px; }
+    body.mobile-layout #panel input, body.mobile-layout #panel button, body.mobile-layout #intro summary {
+      box-sizing: border-box; min-height: 44px; font: inherit; border-radius: 7px; padding: 9px 12px;
+    }
+    body.mobile-layout #account input { width: 100%; font-size: 16px; background: #06100d; color: white; }
+    body.mobile-layout #panel button { color: #daede1; background: #15291e; }
+    body.mobile-layout #panel #login { background: #a5ecc0; color: #082315; font-weight: 650; }
+    body.mobile-layout #signup-status:empty { display: none; }
+    body.mobile-layout[data-screen="characters"] #panel { top: auto; bottom: max(12px, env(safe-area-inset-bottom)); max-height: 42dvh; }
+    body.mobile-layout[data-screen="game"] #panel { width: auto; max-width: fit-content; margin: 0; right: auto; padding: 3px; }
+    body.mobile-layout[data-screen="game"] #panel h1, body.mobile-layout[data-screen="game"] #chars { display: none; }
+    body.mobile-layout .mxo-create { max-width: calc(100vw - 16px); max-height: 68dvh; }
+    body.mobile-layout .mxo-create input, body.mobile-layout .mxo-create textarea { font-size: 16px; }
   </style>
+  <link rel="stylesheet" href="/src/play-hosted.css" />
 </head>
-<body>
+<body class="hosted" data-screen="login">
   <canvas id="c"></canvas>
   <div id="plates"></div>
+  <div id="transition" role="status" hidden></div>
+  <dialog id="lost-connection" aria-labelledby="lost-title">
+    <h2 id="lost-title">Connection lost</h2>
+    <p>Sign in again to continue. Your character may take a minute to reconnect.</p>
+    <button type="button">Back to login</button>
+  </dialog>
+  <button id="use-nearby" type="button" hidden></button>
+  <aside id="first-mission" hidden>
+    <button type="button" id="dismiss-mission" aria-label="Dismiss mission hint">×</button>
+    <strong>Uriah Industrial Park</strong>
+    <p>Call Tyndall and choose <b>Welcome to the Matrix</b> under Critical Missions.</p>
+    <button type="button" id="open-contacts">Open contacts</button>
+  </aside>
+  <section id="training" aria-label="Training construct" hidden>
+    <strong id="lesson-title">Training construct</strong>
+    <div id="lesson" role="status"></div>
+    <button type="button" id="finish-training">Skip training</button>
+  </section>
   <div id="panel">
-    <h1 class="dev-only">mxo-web · play: proxy → mxo-hd → world</h1>
-    <div class="door-only door-head">
-      <div class="door-title" id="door-title">THE MATRIX ONLINE</div>
-      <div class="door-status" id="door-status" role="status" aria-live="polite"></div>
+    <h1>MxO playtest</h1>
+    <div id="assets">
+      <template data-local><button id="pick">Choose MxO folder…</button></template>
+      <span id="install" role="status">Loading game assets…</span>
     </div>
-    <div class="dev-only">
-      <button id="pick">Choose MxO folder…</button>
-      <span id="install">install: none</span>
-    </div>
-    <div class="dev-only">
-      <label>Proxy <input id="url" size="26" /></label>
-    </div>
-    <div>
-      <label>User <input id="user" size="10" value="webrunner" autocomplete="username" spellcheck="false" autocapitalize="off" /></label>
-      <label>Pass <input id="pass" type="password" size="8" value="x" autocomplete="current-password" /></label>
-      <button id="login">Log in</button>
-    </div>
-    <div class="door-only door-links">
-      <a href="welcome.html#signup" id="door-signup">Create an account</a> · <a href="welcome.html#reset" id="door-reset">Forgot password?</a> ·
-      <a href="welcome.html#change" id="door-change">Change password</a> · <a href="welcome.html" target="_blank" rel="noopener">About, rules &amp; privacy</a>
-    </div>
+    <template data-local><div><label>Proxy <input id="url" size="26" /></label></div></template>
+    <form id="account">
+      <label>Username <input id="user" size="14" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+      <label>Password <input id="pass" type="password" size="14" autocomplete="current-password" required /></label>
+      <button id="login" type="submit" disabled>Log in</button>
+      <button id="signup" type="button" hidden>Create account</button>
+      <span id="signup-status" role="status"></span>
+    </form>
+    <details id="intro" hidden>
+      <summary>Watch intro</summary>
+      <video aria-label="Game intro" playsinline controls preload="none"></video>
+    </details>
+    <div id="character-status" role="status"></div>
     <div id="chars"></div>
-    <div>
-      <label class="dev-only">Sectors <input id="count" type="number" min="1" max="600" value="49" style="width:4em" /></label>
-      <button id="ask" class="dev-only" disabled>Ask server (?sector)</button>
-      <button id="save" class="dev-only" disabled>?save + DB</button>
+    <button id="game-menu" type="button" aria-controls="world-actions" aria-expanded="false" hidden>Menu</button>
+    <div id="world-actions">
+      <div id="game-tools" hidden>
+        <button id="menu-missions" type="button">Missions</button>
+        <button id="menu-map" type="button">Map</button>
+        <button id="menu-nearby" type="button" aria-pressed="false">Nearby targets</button>
+        <button id="menu-layout" type="button">HUD layout</button>
+        <button id="menu-hotbars" type="button">Hotbars</button>
+        <button id="menu-reading" type="button">Readability</button>
+      </div>
+      <template data-local>
+        <label>Sectors <input id="count" type="number" min="1" max="600" value="49" style="width:4em" /></label>
+        <button id="ask" disabled>Ask server (?sector)</button>
+        <button id="save" disabled>?save + DB</button>
+      </template>
       <button id="jackout" disabled>Jack out</button>
       <button id="logout" disabled>Log out</button>
     </div>
-    <div class="hint dev-only">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person, E use (doors, hardline booths, elevator panels). Esc releases.</div>
-    <div class="hint door-only">In the world: click the view for mouse look, WASD to move, Shift to run, V for third person, E to use doors and hardlines, O for options, F9 for key bindings. Esc releases the mouse.</div>
-    <div id="log"></div>
+    <template data-local>
+      <div class="hint">Click the view: mouse look, WASD walk (sends your position), Shift run, F fly/walk, Space/C up/down in fly, V third person, E use (doors, hardline booths, elevator panels). Esc releases.</div>
+      <div id="log"></div>
+    </template>
   </div>
-  <div id="hud">not connected</div>
+  <template data-local><div id="hud">not connected</div></template>
   <div id="ui"></div>
   <script type="module" src="/src/play.ts"></script>
 </body>

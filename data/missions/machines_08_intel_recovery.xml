@@ -4,7 +4,7 @@
      operatives on site: Deneb and Shaula. "Recover the two disks" is one Search of a computer for a Data_CD (6831),
      which is then uploaded. -->
 <mission id="2208" title="Intel Recovery" description="Eliminate an Exile threat and recover stolen data." plot="1" order="18"
-         org="2" contact="Agent Gray" exp="22000" info="31500">
+         org="2" contact="Agent Gray" exp="22000" info="31500" rewardLevel="7" capReward="1">
   <npc id="1" handle="Deneb" type="FRIENDLY" at="1" rsi="59010058" weapon="2568" />
   <npc id="2" handle="Shaula" type="FRIENDLY" at="1" rsi="60010058" weapon="2568" />
   <phase site="Normal" enemy="Merovingian" enemies="5">

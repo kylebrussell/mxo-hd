@@ -2547,7 +2547,7 @@ const dist2 = (a: number[], b: number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) *
 
 export function installSource(fs: InstallFS): InstallSource | null {
   if (fs instanceof HostedFS) return { kind: 'http', base: new URL(fs.base, location.href).href, hosted: new URL(fs.hosted, location.href).href };
-  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
+  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href, indexBlob: fs.indexBlob };
   if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
   if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };
   return null;
