@@ -135,6 +135,22 @@ public class UtilityAbilityTests
         Assert.Equal(9000L, client.playerData.getInfo());
     }
 
+    [Fact]
+    public void HackConstructNativePlanLoadsTheKeyInAFactionWithDevCommands()
+    {
+        var plan = NativeQa.NativeQaModes.RequireKnown("ability-parity-hack-construct-key").Plan;
+        Assert.True(plan.DevCommands);
+        Assert.False(plan.GmCharacter110);
+        Assert.Contains(UtilityAbilities.HackConstructKey, plan.Abilities);
+        Assert.All(AbilityPrerequisites.Current.Closure(UtilityAbilities.HackConstructKey).Keys, id => Assert.Contains(id, plan.Abilities));
+        Assert.True(plan.Abilities.Sum(AbilityMemory.Cost) <= AbilityMemory.ForLevel(50));
+        string sql = string.Join("\n", plan.AfterHelpers);
+        Assert.Contains("crewId=9101,factionId=9103 WHERE charId=110", sql);
+        Assert.Contains("cash=1000", sql);
+        Assert.Equal(4, plan.ReadyMessages.Count);
+        Assert.All(plan.ReadyMessages.Skip(1), step => Assert.Contains("?hackconstruct", step));
+    }
+
     private static WorldClient HackSelectionPlayer(int level, uint faction)
     {
         var client = (WorldClient)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(WorldClient));

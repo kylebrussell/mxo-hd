@@ -227,6 +227,13 @@ namespace hds
                     UtilityAbilities.DevTrapObject(Store.currentClient, commands);
                 }
 
+                if (command.Equals("?hackconstruct") && commands.Length == 1 && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
+                {
+                    // Dev: the hardline Hack Construct gate lines, since the stock booth action is offered only during a faction war (UtilityAbilities)
+                    UtilityAbilities.HackConstruct(Store.currentClient);
+                    Store.currentClient.FlushQueue();
+                }
+
                 if (command.Equals("?objtest") && commands.Length >= 2 && Environment.GetEnvironmentVariable("MXO_DEV_COMMANDS") == "1")
                 {
                     // Dev: ?objtest <goid> [key element hex] [use count] [state hex], each "-" to leave it out. A mission-style

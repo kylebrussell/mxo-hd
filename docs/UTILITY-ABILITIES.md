@@ -162,3 +162,5 @@ The server checks the ability and faction gates for both routes: booth use 7 on 
 
 Construct hacking therefore stays absent, by design.
 
+Under `MXO_DEV_COMMANDS=1`, `?hackconstruct` runs the same `UtilityAbilities.HackConstruct` gate in place of the war-gated booth menu. NativeQa mode `ability-parity-hack-construct-key` walks the three lines: `?qaunload 166`, then `?qaload 166` inside a seeded faction, then a stock Faction Leave. It checks that no Info or IS is spent.
+

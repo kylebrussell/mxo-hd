@@ -16,7 +16,7 @@ public class CommandGateTests
     public static readonly string[] KnownCommands =
     {
         "?qarevive", "?fix", "?spawnobject", "?org", "?rep", "?contact", "?missionnpc", "?missionnpcs", "?missionpersist",
-        "?missionobject", "?objstate", "?trapobj", "?objtest", "?missionphase", "?missionfloor", "?modal", "?ask", "?fxdone",
+        "?missionobject", "?objstate", "?trapobj", "?hackconstruct", "?objtest", "?missionphase", "?missionfloor", "?modal", "?ask", "?fxdone",
         "?elevator", "?sector", "?gotopos", "?tp", "?stuck", "?jret", "?tactic", "?additem", "?addexp", "?weaken", "?killtarget",
         "?tradebot", "?subway", "?mailbot", "?duelbot", "?ghoststrike", "?severstate", "?sneakproc", "?openermove",
         "?rangedcontest", "?openerfail", "?pistolproc", "?deadlyproc", "?traproll", "?sixthroll", "?holywater", "?combatdepth",
@@ -283,6 +283,44 @@ public class CommandGateParseTests : IDisposable
         new ChatCommandsHelper().parseCommand("?gotopos 100 200 300");
         Assert.Contains("Teleported!", Queued(client));
         Assert.DoesNotContain("You can't use", Queued(client));
+    }
+
+    [Theory]
+    [InlineData(0, 0u, 0x60000025u)]
+    [InlineData(0, 100u, 0x60000025u)]
+    [InlineData(4, 0u, 0x60000027u)]
+    [InlineData(4, 100u, 0u)]
+    public void DevHackConstructReportsTheGateLineWithoutSpending(int level, uint faction, uint refusal)
+    {
+        Environment.SetEnvironmentVariable("MXO_DEV_COMMANDS", "1");
+        WorldClient client = Player(gmLevel: GmLevel.Player);
+        client.playerData.setInfo(9000);
+        client.playerInstance.FactionID.setValue(faction);
+        client.playerInstance.InnerStrengthAvailable.setValue((ushort)80);
+        if (level != 0) client.playerData.passives.Loaded[UtilityAbilities.HackConstructKey] = (ushort)level;
+
+        new ChatCommandsHelper().parseCommand("?hackconstruct");
+
+        byte[] expected = refusal == 0
+            ? ServerPackets.BuildSystemChatMessage("Faction construct hacking is unavailable: this server has no faction construct instances. No information was charged.", "SYSTEM")
+            : DuelPackets.BuildSystemString(refusal);
+        var response = Assert.Single(client.messageQueue.RPCMessagesQueue.Cast<SequencedMessage>());
+        int sizePrefix = response.content[0] >= 0x80 ? 2 : 1;
+        Assert.Equal(expected, response.content[sizePrefix..]);
+        Assert.Equal(0, ObjectMessages(client));
+        Assert.Empty(db.Calls);
+        Assert.Equal(9000L, client.playerData.getInfo());
+        Assert.Equal((ushort)80, NumericalUtils.ByteArrayToUint16(client.playerInstance.InnerStrengthAvailable.getValue(), 1));
+    }
+
+    [Fact]
+    public void HackConstructNeedsTheDevFlagEvenOnATestDatabase()
+    {
+        UseDatabase("mxotest_run_0123456789");
+        WorldClient client = Player(gmLevel: GmLevel.Player);
+        client.playerData.passives.Loaded[UtilityAbilities.HackConstructKey] = 4;
+        new ChatCommandsHelper().parseCommand("?hackconstruct");
+        Assert.Empty(client.messageQueue.RPCMessagesQueue);
     }
 
     [Fact]
