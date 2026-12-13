@@ -5,7 +5,7 @@
      no NPCs. "Captain Captain" is Captain Taygeta; the goal's lone "Captain" is her name. The briefing's Exile boss
      has no goal of its own in the guide, so none here, and the cell key the operator mentions isn't modelled. -->
 <mission id="2305" title="Protection" description="Rescue a small group of Zion Operatives from the Merovingian." plot="1" order="15"
-         org="1" contact="Tyndall" exp="44000" info="42000">
+         org="1" contact="Tyndall" exp="44000" info="42000" rewardLevel="7" capReward="1">
   <npc id="1" handle="Celaeno" type="FRIENDLY" at="1" rsi="59010058" weapon="2564" />
   <npc id="2" handle="Bessel" type="FRIENDLY" at="1" rsi="c9020058" weapon="2564" />
   <npc id="3" handle="Leavitt" type="FRIENDLY" at="1" rsi="60010058" weapon="2564" />

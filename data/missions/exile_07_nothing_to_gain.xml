@@ -4,7 +4,7 @@
      in the black computer, one Computer object (the guide's decoy white computers aren't modelled). The two viruses
      are different items (Virus, Virus_Electron_Chain) so the first upload can't stand for the second. -->
 <mission id="2107" title="Nothing To Gain" description="Steal a pair of computer viruses and sell them to a Zion contact." plot="1" order="17"
-         org="3" contact="Flood" exp="38500" info="42000">
+         org="3" contact="Flood" exp="38500" info="42000" rewardLevel="7" capReward="1">
   <phase site="Normal" enemy="Machines" enemies="3">
     <briefing>Today we will bring a bit of downtime to the infernal programs by acting as a "middle man" between Zion and the Machines.
 

@@ -3,6 +3,85 @@ using System.Xml;
 namespace hds.Tests;
 public class MissionRewardTests
 {
+    private static Mission[] Missions() =>
+        Directory.GetFiles(DataLoader.DataPath("missions"), "*.xml").Select(path =>
+        {
+            var doc = new XmlDocument();
+            doc.Load(path);
+            return MissionXml.Parse(doc.DocumentElement!);
+        }).ToArray();
+
+    [Fact]
+    public void NewPlayerCanProgressThroughAllSevenJobsWithoutStreetGrinding()
+    {
+        var jobs = Missions().ToDictionary(m => m.id);
+        long total = 0;
+        int level = 1;
+        // Include the Watchman and Angol gains from the private run only.
+        // Extra kills, side jobs and bonus gains are deliberately excluded.
+        foreach (var (id, kills, before, xp, info, after) in new[]
+        {
+            (1201, 536, 2,  5500u, 21000u, 3),
+            (1204, 917, 3, 11000u, 31500u, 3),
+            (1203,   0, 3, 22000u, 31500u, 4),
+            (1205,   0, 4, 22000u, 42000u, 5),
+            (1206,   0, 5, 44000u, 42000u, 5),
+            (1207,   0, 5, 33000u, 52500u, 6),
+            (1208,   0, 6, 44000u, 63000u, 6)
+        })
+        {
+            total += kills;
+            level = PlayerProgression.LevelForExperience(level, total);
+            Assert.Equal(before, level);
+            var payout = MissionRewards.Calculate(jobs[id], level);
+            Assert.Equal(xp, payout.Experience);
+            Assert.Equal(info, payout.Info);
+            total += payout.Experience;
+            level = PlayerProgression.LevelForExperience(level, total);
+            Assert.Equal(after, level);
+        }
+        Assert.Equal(182953L, total);
+        foreach (var id in new[] {2101, 2201, 2301})
+        {
+            var first = MissionRewards.Calculate(jobs[id], level);
+            Assert.InRange(first.Experience, 33000u, 44000u);
+            Assert.Equal(42000u, first.Info);
+        }
+    }
+
+    [Fact]
+    public void ReconstructedOpeningArcsAndSideJobsKeepTheirAuthoredCeilings()
+    {
+        var capped = Missions().Where(m => m.capReward).ToArray();
+        Assert.Equal(38, capped.Length);
+        foreach (var mission in capped)
+        {
+            Assert.InRange(mission.rewardLevel, 4, 9);
+            var low = MissionRewards.Calculate(mission, 3);
+            var high = MissionRewards.Calculate(mission, 50);
+            Assert.InRange(low.Experience, 5500u, high.Experience - 1);
+            Assert.InRange(low.Info, 10500u, high.Info - 1);
+            Assert.Equal((uint)mission.exp, high.Experience);
+            Assert.Equal((uint)mission.info, high.Info);
+        }
+    }
+
+    [Theory]
+    [InlineData("zion_02_exile_extermination.xml", 11665, 3, 11000u, 31500u)]
+    [InlineData("zion_02_exile_extermination.xml", 16466, 3, 11000u, 31500u)]
+    [InlineData("zion_03_the_internuncio.xml", 30274, 4, 33000u, 42000u)]
+    public void IntroMissionPaysTheRecordedRewardAtThePreAwardLevel(string filename, int xpBefore, int level, uint xp, uint info)
+    {
+        var doc = new XmlDocument();
+        doc.Load(Path.Combine(DataLoader.DataPath("missions"), filename));
+        var mission = MissionXml.Parse(doc.DocumentElement!);
+        Assert.InRange((long)xpBefore, PlayerProgression.ExperienceForLevel(level), PlayerProgression.ExperienceForLevel(level + 1) - 1);
+        Assert.Equal(level, mission.rewardLevel);
+        var award = MissionRewards.Calculate(mission, level);
+        Assert.Equal(xp, award.Experience);
+        Assert.Equal(info, award.Info);
+    }
+
     [Theory]
     [InlineData(2,5500u,21000u)] [InlineData(3,11000u,31500u)]
     [InlineData(1,5500u,10500u)] [InlineData(0,5500u,10500u)]

@@ -5,7 +5,7 @@
      target; Alcyone (Contact) is named in a line only. The hostages' escort and protection are one goal each with
      npc="1,2". -->
 <mission id="2301" title="The End of the Beginning" description="Rescue a pair of Bluepill hostages from Exiles." plot="1" order="11"
-         org="1" contact="Tyndall" exp="33000" info="42000">
+         org="1" contact="Tyndall" exp="33000" info="42000" rewardLevel="6" capReward="1">
   <npc id="1" handle="Karen Holt" type="FRIENDLY" at="1" rsi="34050040" weapon="0" />
   <npc id="2" handle="Diane Foster" type="FRIENDLY" at="1" rsi="e4050024" weapon="0" />
   <npc id="3" handle="Alcyone" type="FRIENDLY" at="2" rsi="59010058" weapon="2564" />

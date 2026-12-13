@@ -54,7 +54,8 @@ namespace hds
                 return false;
             }
 
-            return distanceUnits <= RangeUnits && playerLevel - mob.getLevel() <= LevelGap &&
+            double range = MobBehaviour.StreetGang(mob) ? StreetEncounters.Radius(playerLevel) : RangeUnits;
+            return distanceUnits <= range && playerLevel - mob.getLevel() <= LevelGap &&
                    MobBehaviour.WillingAtLevels(mob.aggroKind, mob.getLevel(), playerLevel);
         }
 
@@ -124,7 +125,10 @@ namespace hds
         private static void CheckClient(WorldClient client, Dictionary<ushort, SpatialGrid<Mob>> mobGrids, double now)
         {
             ClientData data = client?.playerData;
-            if (data == null || data.isBot || !client.Alive || !data.getOnWorld() || data.waitForRPCShutDown || data.isDead || data.duelDeath ||
+            if (data == null) return;
+            var previousWatch = data.streetWatch;
+            data.streetWatch = default;
+            if (data.isBot || !client.Alive || !data.getOnWorld() || data.waitForRPCShutDown || data.isDead || data.duelDeath ||
                 data.worldChangePending || data.DistrictIsLA())
             {
                 return;
@@ -164,7 +168,8 @@ namespace hds
                         double distSq = dx * dx + dz * dz;
                         if (distSq > rangeSq || !SameFloor(mob.getYPos(), py)) continue;
                         double d = Math.Sqrt(distSq);
-                        if (WouldAttack(mob, d, playerLevel)) willing.Add((mob, d));
+                        if (WouldAttack(mob, d, playerLevel) && (!MobBehaviour.StreetGang(mob) ||
+                            StreetEncounters.Exposed(mob, playerLevel, px, py, pz))) willing.Add((mob, d));
                     }
                 }
                 if (Stealth.IgnoredByNpcs(client, willing, now)) return;
@@ -206,6 +211,10 @@ namespace hds
                         continue; // the player hasn't got it spawned yet
                     }
 
+                    if (MobBehaviour.StreetGang(mob) &&
+                        ((supporting && !StreetEncounters.CanJoinFight(playerLevel)) ||
+                         !StreetEncounters.Exposed(mob, playerLevel, px, py, pz))) continue;
+
                     if (supporting)
                     {
                         if (MobMotion.Ordinary(mob) && !ControlActions.Incapacitated(mob))
@@ -230,13 +239,34 @@ namespace hds
                 return;
             }
 
+            bool street = MobBehaviour.StreetGang(attacker);
+            if (street && !previousWatch.Ready(attacker, playerLevel, now, out data.streetWatch)) return;
+            data.streetWatch = default;
             data.lastAggroAt = now;
             Mob mobToAttack = attacker;
             ClientView viewToAttack = attackerView;
-            DelayedActions.AfterFor(client, 0, () => Attack(client, mobToAttack, viewToAttack, px, py, pz));
+            DelayedActions.AfterFor(client, 0, () =>
+            {
+                if (street)
+                {
+                    (px, py, pz) = CombatSight.Position(client);
+                    double dx = mobToAttack.getXPos() - px, dz = mobToAttack.getZPos() - pz;
+                    if (client.playerData != data || data.lastAggroAt != now ||
+                        mobToAttack.getDistrict() != data.getDistrictId() || Stealth.Current(client) != null ||
+                        !WouldAttack(mobToAttack, Math.Sqrt(dx * dx + dz * dz), playerLevel) ||
+                        !StreetEncounters.Exposed(mobToAttack, playerLevel, px, py, pz)) return;
+                }
+                Attack(client, mobToAttack, viewToAttack, px, py, pz,
+                    introPursuit: street && playerLevel <= StreetEncounters.IntroLevel);
+            });
         }
 
         internal static bool RetryReady(WorldClient client, double now) => now - client.playerData.lastAggroAt >= RetrySeconds;
+
+        // Reuse the normal retry window for a retreat or looting. A group can
+        // already have a second attacker in melee range when interlock ends.
+        internal static void DeferRetry(WorldClient client, double now) =>
+            client.playerData.lastAggroAt = Math.Max(now, client.playerData.lastAggroAt);
 
         internal static bool HasActiveNpcFight(WorldClient client) =>
             CombatManager.FindHandler(client)?.CurrentNpcOpponentFor(client) != null;
@@ -312,7 +342,7 @@ namespace hds
         }
 
         internal static void Attack(WorldClient client, Mob mob, ClientView view, double px, double py, double pz,
-            TimedEffects.Active enrage = null)
+            TimedEffects.Active enrage = null, bool introPursuit = false)
         {
             CombatHandler handler = CombatManager.GetHandler(client);
             if (!handler.CanStartNpcAggro || !client.Alive || !client.playerData.getOnWorld() ||
@@ -338,7 +368,7 @@ namespace hds
             if (mob.missionInstance == 0 && (!ReachedMeleeDistance(dx * dx + dz * dz) ||
                 !NavMesh.HasSightPath(mob.getDistrict(), mob.getXPos(), mob.getYPos(), mob.getZPos(), px, py, pz)))
             {
-                if(MobMotion.BeginChase(client,mob,enrage))Output.WriteDebugLog("[AGGRO] "+mob.getName()+" pursues "+client.playerData.getCharID());
+                if(MobMotion.BeginChase(client,mob,enrage,introPursuit))Output.WriteDebugLog("[AGGRO] "+mob.getName()+" pursues "+client.playerData.getCharID());
                 return;
             }
 

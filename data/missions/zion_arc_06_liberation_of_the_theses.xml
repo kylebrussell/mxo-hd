@@ -5,7 +5,7 @@
      one per cabinet the operator mentions, holding Documents (6794) and Document_Treaty (6859). The data is Data
      (6787) from a computer. -->
 <mission id="2306" title="Liberation of the Theses" description="Recover sensitive data and send it back to Zion." plot="1" order="16"
-         org="1" contact="Tyndall" exp="44000" info="42000">
+         org="1" contact="Tyndall" exp="44000" info="42000" rewardLevel="7" capReward="1">
   <phase site="Normal" enemy="Machines" enemies="3">
     <briefing>This assignment involves you doing a bit of scavenge work. You are to pick up a series of items that we need secured from two separate locations.
 

@@ -56,7 +56,16 @@ public static partial class Scenarios
         Console.WriteLine($"Chase fixture {fixture.Name} at {string.Join(",",origin)}; player {approach.x},{approach.y},{approach.z}");
         var seed=OpenWorldFirstLevelFixture.Seed with {Handle="ChaseObserver",Level=49,X=approach.x,Y=approach.y,Z=approach.z};
         var observer=(await context.AddPlayersInWorldAsync(seed))[0];
-        var actor=(await context.AddPlayersInWorldAsync(seed with {Handle="ChaseTarget",Level=1,Health=5000,MaxHealth=5000}))[0];
+        // This stand is 6–12 m from the spawn. At level 3 it must be safe,
+        // then a level 10 arrival at the same spot should draw a full pursuit.
+        var beginner=(await context.AddPlayersInWorldAsync(seed with {Handle="ChaseBeginner",Level=3,Experience=17953}))[0];
+        await beginner.WaitForViewNamedAsync(fixture.Name);
+        await Task.Delay(TimeSpan.FromSeconds(MobAggro.RetrySeconds + 4));
+        Check.That(!beginner.World.RpcSnapshot().Any(r=>r.Bytes.Length>0&&r.Bytes[0]==0x46),
+            "Intro player remained out of interlock beyond the arrival grace");
+        Check.Equal(1,OpenWorldCurrentNpc.Require(observer.World.CurrentOwnViewLife(),origin[0],origin[1],origin[2],fixture.Name,fixture.Level,Convert.FromHexString(fixture.Rsi),birthRadius:1).Positions.Count,
+            "No pursuit started against the intro player");
+        var actor=(await context.AddPlayersInWorldAsync(seed with {Handle="ChaseTarget",Level=10,Experience=(int)PlayerProgression.ExperienceForLevel(10),Health=5000,MaxHealth=5000}))[0];
         await actor.WaitUntilAsync(()=>actor.World.RpcSnapshot().Any(r=>r.Bytes.Length>0&&r.Bytes[0]==0x46),"NPC initiates close combat after pursuing",TimeSpan.FromSeconds(30));
         var current=OpenWorldCurrentNpc.Require(observer.World.CurrentOwnViewLife(),origin[0],origin[1],origin[2],fixture.Name,fixture.Level,Convert.FromHexString(fixture.Rsi),birthRadius:1);var steps=current.Positions;
         Check.That(steps.Count>=3,"Chase sends intermediate movement to a bystander");
@@ -78,7 +87,7 @@ public static partial class Scenarios
         var seed = OpenWorldFirstLevelFixture.Seed with
         {
             Handle = "ChaseActiveFight", X = stand[0], Y = stand[1], Z = stand[2],
-            Level = 2, Experience = 5100, Health = 5000, MaxHealth = 5000
+            Level = 10, Experience = (int)PlayerProgression.ExperienceForLevel(10), Health = 5000, MaxHealth = 5000
         };
         var actor = (await context.AddPlayersInWorldAsync(seed))[0];
         ViewCreation? SelectedMushfake() => actor.World.CreationSnapshot().LastOrDefault(view =>
@@ -124,7 +133,7 @@ public static partial class Scenarios
         var seed = OpenWorldFirstLevelFixture.Seed with
         {
             Handle = "StationaryCornerTarget", X = end[0], Y = end[1], Z = end[2],
-            Level = 2, Experience = 5100, Health = 5000, MaxHealth = 5000
+            Level = 10, Experience = (int)PlayerProgression.ExperienceForLevel(10), Health = 5000, MaxHealth = 5000
         };
         var actor = (await context.AddPlayersInWorldAsync(seed))[0];
         await actor.WaitForRpcAsync("46", TimeSpan.FromSeconds(20));
@@ -148,7 +157,7 @@ public static partial class Scenarios
         var seed = OpenWorldFirstLevelFixture.Seed with
         {
             Handle = "CornerTarget", X = start[0], Y = start[1], Z = start[2],
-            Level = 2, Experience = 5100, Health = 5000, MaxHealth = 5000
+            Level = 10, Experience = (int)PlayerProgression.ExperienceForLevel(10), Health = 5000, MaxHealth = 5000
         };
         var actor = (await context.AddPlayersInWorldAsync(seed))[0];
         await actor.WaitUntilAsync(() =>
@@ -186,7 +195,7 @@ public static partial class Scenarios
         var wanderSeed = OpenWorldFirstLevelFixture.Seed with { Handle = "CrcWander", Level = 50 };
         var aggroSeed = OpenWorldFirstLevelFixture.Seed with
         {
-            Handle = "CrcAggro", Level = 1, Health = 5000, MaxHealth = 5000,
+            Handle = "CrcAggro", Level = 10, Experience = (int)PlayerProgression.ExperienceForLevel(10), Health = 5000, MaxHealth = 5000,
             X = approach.x, Y = approach.y, Z = approach.z
         };
         var players = await context.AddPlayersInWorldAsync(wanderSeed, aggroSeed);

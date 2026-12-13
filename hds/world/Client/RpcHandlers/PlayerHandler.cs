@@ -91,6 +91,9 @@ namespace hds
             int spawnWorld = Store.currentClient.playerData.worldGeneration;
             long spawnEpoch = Store.currentClient.TransportFence.Capture();
             SequencedMessage selfSpawn = Store.currentClient.messageQueue.AddReliableObject(rsiObject, spawnWorld, spawnEpoch);
+            // The hardline can be in a patrol's path. Let the player regain
+            // control before nearby NPCs try to start a fight.
+            MobAggro.DeferRetry(Store.currentClient, TimeUtils.GetSimTimeSeconds());
             Store.currentClient.playerData.setOnWorld(true);
             MissionPersistence.WorldEntry(Store.currentClient);
             DatamineTapEffects.OnWorldEntry(Store.currentClient);

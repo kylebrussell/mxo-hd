@@ -8,7 +8,7 @@
      cabinet). "Upload all data" uploads the cabinet's Documents and opens after Paul Whitley's goal, so both pieces
      are in hand. Phases 1 and 2 only talk and hand over items, so 2 hostiles. -->
 <mission id="2304" title="Moving Target" description="Pick up important intel from a Bluepill." plot="1" order="14"
-         org="1" contact="Tyndall" exp="44000" info="52500">
+         org="1" contact="Tyndall" exp="44000" info="52500" rewardLevel="7" capReward="1">
   <npc id="1" handle="Gary Novak" type="FRIENDLY" at="1" rsi="35000024" weapon="0" />
   <npc id="2" handle="Linda Ortega" type="FRIENDLY" at="2" rsi="5a000040" weapon="0" />
   <npc id="3" handle="Paul Whitley" type="FRIENDLY" at="3" rsi="38000024" weapon="0" />

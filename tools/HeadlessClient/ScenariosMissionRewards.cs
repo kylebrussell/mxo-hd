@@ -3,6 +3,20 @@ namespace HeadlessClient;
 public static partial class Scenarios
 {
     private static Task MissionRewardsWelcome(ScenarioContext context)=>MissionRewardsAtTwoLevels(context,false);
+    private static Scenario OpeningReward(int id, int level, uint xp, uint info) =>
+        new Scenario($"opening-reward-{id}", async context =>
+        {
+            var catalog = LoadSweepCatalog(context.RepositoryRoot);
+            LoadSweepWorldData(context.RepositoryRoot);
+            var step = new SweepStep();
+            await SweepOne(context, catalog.Single(m => m.Id == id), catalog, step, actorLevel: level);
+            var player = step.Player!;
+            var result = player.Received("80 a2 00").Single().Bytes;
+            Check.Equal(xp, BitConverter.ToUInt32(result, 15), "Opening XP on completion summary");
+            Check.Equal(info, BitConverter.ToUInt32(result, 11), "Opening Info on completion summary");
+            await player.WaitForRpcAsync("80 e6 " + WireFormat.ToHex(BitConverter.GetBytes(xp)) + " 02 00 00 00");
+            Console.WriteLine($"  Mission {id} started at level {level} and paid {xp} XP and {info} Info");
+        }, new Dictionary<string,string>(StillNpcs){["MXO_DEV_COMMANDS"]="1", ["MXO_MISSION_SITE_QA_SEED"]=id.ToString()});
     private static Task MissionRewardsHothouse(ScenarioContext context)=>MissionRewardsAtTwoLevels(context,true);
     private static async Task MissionRewardsAtTwoLevels(ScenarioContext context,bool ticket)
     {

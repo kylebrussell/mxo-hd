@@ -5,15 +5,24 @@ using System.Security.Cryptography;
 namespace HeadlessClient;
 public static partial class Scenarios
 {
-    private static async Task MissionCourier(ScenarioContext context)
+    private static Task MissionCourier(ScenarioContext context) => MissionCourier(context, false);
+    private static async Task MissionCourier(ScenarioContext context, bool early)
     {
         const int id=20001;int txn=40;var beforeRelogRpc=Array.Empty<string>();var beforeRelog03=Array.Empty<string>();var dll=context.Server.SourceAssembly;
         Console.WriteLine($"  COURIER DLL={dll} SHA256={Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dll)))}");
-        var player=await context.AddPlayerAsync(new CharacterSeed("CourierActor"){Level=50,Experience=(int)PlayerProgression.ExperienceForLevel(50),Organization=1,X=23828,Y=495,Z=13984,Info=1000});
+        var player=await context.AddPlayerAsync(new CharacterSeed("CourierActor"){Level=(byte)(early?3:50),Experience=early?17953:(int)PlayerProgression.ExperienceForLevel(50),Organization=1,X=23828,Y=495,Z=13984,Info=1000});
         string handle=player.Handle;uint charId=player.CharId;string phase="world-entry";string? failure=null;int completed=0;
         try
         {
         await player.EnterWorldAsync();
+        var areas = System.Xml.Linq.XElement.Load(Path.Combine(context.RepositoryRoot,"data","missions","standard_zion_courier.xml")).Elements("phase").ToArray();
+        async Task Ride(int index, bool enter)
+        {
+            var saved = await MervFollowupCheckpoint(context, player);
+            if (!enter && saved.Phase > index) return; // re-entry may have resolved the previous departure
+            Check.Equal(index, saved.Phase, "Courier elevator phase");
+            await SweepRide(context, player, saved, areas[index], enter, new List<object>());
+        }
         async Task<int> Offer()
         {
             ushort request=(ushort)txn++;player.SkipReceived();player.SendRpc($"80 94 {Le(request)} 01");await player.WaitForRpcAsync($"80 97 {Le(request)}");
@@ -25,7 +34,7 @@ public static partial class Scenarios
         }
         async Task Act(string name,byte action,int goal)
         {
-            var view=await VisitMissionNpc(context,player,name);
+            var view=await SweepNpc(context,player,(ushort)(name=="Leto"?1:2));
             if(action is 0x0d or 0x0e)
             {
                 string tracker=action==0x0d?"GiverActiveTracker":"TakerActiveTracker";
@@ -38,15 +47,18 @@ public static partial class Scenarios
         async Task Paid(int count)
         {
             Check.Equal((long)count,await context.Database.LongAsync($"SELECT completions FROM char_missions WHERE charId={charId} AND missionId={id}"),"Courier earned exact repeat count");
-            Check.Equal(startXp+count*22000,await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={charId}"),"XP paid once per accepted run");
-            Check.Equal(1000L+count*31500,await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={charId}"),"Info paid once per accepted run");
+            // The first early delivery crosses level 4. Only the next one uses the new level.
+            long xp = early ? 5500 + (count - 1) * 8250 : count * 22000;
+            long info = early ? 10500 + (count - 1) * 14000 : count * 31500;
+            Check.Equal(startXp+xp,await context.Database.LongAsync($"SELECT exp FROM characters WHERE charId={charId}"),"XP paid once per accepted run");
+            Check.Equal(1000L+info,await context.Database.LongAsync($"SELECT cash FROM characters WHERE charId={charId}"),"Info paid once per accepted run");
             Check.Equal(0L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={charId} AND goid=6831"),"Delivery item consumed");
         }
         for(int run=1;run<=2;run++)
         {
             phase=$"run{run}-offer";int index=await Offer();player.SkipReceived();player.SendRpc($"80 98 {Le((ushort)txn++)} {Le((ushort)index)} 01 02 00");await player.WaitForRpcAsync("80 99");
             player.SendRpc($"80 9b {Le((ushort)txn++)} 01");await player.WaitForRpcAsync("80 9c");await player.WaitForRpcAsync("80 9e 00");
-            phase=$"run{run}-pickup";await EnterMissionArea(context,player);await Act("Leto",0x09,1);await Act("Leto",0x0d,2);
+            phase=$"run{run}-pickup";await Ride(0,true);await Act("Leto",0x09,1);await Act("Leto",0x0d,2);
             var owned=await MissionCheckpoint(context,player);ushort slot=owned.Items[6831];
             Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={charId} AND goid=6831"),"Get grants exactly one owned disk");
             if(run==1)
@@ -54,16 +66,25 @@ public static partial class Scenarios
                 phase="mid-carry-logout";player.SendRpc("80 fe 00");await player.WaitForRpcAsync("80 fd");beforeRelogRpc=player.World.RpcSnapshot().Select(r=>Convert.ToHexString(r.Bytes)).ToArray();beforeRelog03=player.World.ViewSnapshot().Select(b=>Convert.ToHexString(b)).ToArray();player.Dispose();
                 Console.WriteLine("  COURIER mid-carry normal logout; waiting reservation cleanup33s");await Task.Delay(TimeSpan.FromSeconds(33));
                 phase="mid-carry-relog";player=await HeadlessPlayer.LoginAsync(context.Server.Address,"user"+charId,handle);await player.EnterWorldAsync();await player.WaitForRpcAsync("80 9c");
-                var restored=await MissionCheckpoint(context,player);Check.Equal(slot,restored.Items[6831],"Relog restores exact owned item slot");Check.That(restored.Done.Contains(2),"Relog preserves completed Get");
-                // Stale Get cannot duplicate the disk or complete a different goal.
-                var leto=await VisitMissionNpc(context,player,"Leto");player.SendRpc($"80 c7 {MissionNpcId(leto)} 0d 00");await Task.Delay(250);
+                var restored=await MissionCheckpoint(context,player);Check.Equal(slot,restored.Items[6831],"Relog restores exact owned item slot");Check.That(restored.EverDone.Contains(2),"Relog preserves completed Get");
+                // The lobby can advance the phase on reconnect. Only replay Get while Leto still exists.
+                if(restored.Phase==0)
+                {
+                    var leto=await VisitMissionNpc(context,player,"Leto");player.SendRpc($"80 c7 {MissionNpcId(leto)} 0d 00");await Task.Delay(250);
+                }
                 Check.Equal(1L,await context.Database.LongAsync($"SELECT COUNT(*) FROM inventory WHERE charId={charId} AND goid=6831"),"Duplicate Get after relog is idempotent");
             }
-            phase=$"run{run}-delivery";player.SkipReceived();await LeaveMissionArea(player);await player.WaitForRpcAsync("80 9e 00");
-            await EnterMissionArea(context,player);await Act("Neris",0x09,1);await Act("Neris",0x0e,2);
-            var neris=await player.WaitForViewNamedAsync("Neris");player.SendRpc($"80 c7 {MissionNpcId(neris)} 0e 00");await Task.Delay(200);
-            await LeaveMissionArea(player);await player.WaitForRpcAsync("80 a2 00",TimeSpan.FromSeconds(20));await Paid(run);
-            await LeaveMissionArea(player);player.SendRpc($"80 c7 {MissionNpcId(neris)} 0e 00");await Task.Delay(250);await Paid(run);
+            phase=$"run{run}-delivery";player.SkipReceived();await Ride(0,false);
+            await player.WaitUntilAsync(()=>MervFollowupCheckpoint(context,player).GetAwaiter().GetResult().Phase==1,
+                "Courier advances to delivery",TimeSpan.FromSeconds(10));
+            await Ride(1,true);await Act("Neris",0x09,1);await Act("Neris",0x0e,2);
+            var neris=player.World.CreationSnapshot().Last(v=>v.Name=="Neris");player.SendRpc($"80 c7 {MissionNpcId(neris)} 0e 00");await Task.Delay(200);
+            int cursor=player.World.RpcSnapshot().Count;
+            await Ride(1,false);
+            await player.WaitUntilAsync(()=>player.World.RpcSnapshot().Skip(cursor).Any(r=>r.Bytes.AsSpan().StartsWith(new byte[]{0x80,0xa2,0})),
+                "Courier success summary",TimeSpan.FromSeconds(20));
+            await Paid(run);
+            player.SendRpc($"80 c7 {MissionNpcId(neris)} 0e 00");await Task.Delay(250);await Paid(run);
             completed=run;Console.WriteLine($"  COURIER run{run} completed normal Talk/Get/Give/exit; duplicate award/item checks PASS");
         }
         await Offer();Check.Equal(0,player.World.Problems.Count,"Courier protocol parser clean");
@@ -85,7 +106,7 @@ public static partial class Scenarios
             {
                 string json=JsonSerializer.Serialize(evidence,new JsonSerializerOptions{WriteIndented=true});
                 File.WriteAllText(path+".json",json);File.WriteAllText(path+".log",context.Server.DebugLog());
-                if(failure==null&&completed==2){File.WriteAllText(Path.Combine(Path.GetTempPath(),"mxo-mission-courier-wire.json"),json);File.WriteAllText(Path.Combine(Path.GetTempPath(),"mxo-mission-courier-success-debug.log"),context.Server.DebugLog());}
+                if(!early&&failure==null&&completed==2){File.WriteAllText(Path.Combine(Path.GetTempPath(),"mxo-mission-courier-wire.json"),json);File.WriteAllText(Path.Combine(Path.GetTempPath(),"mxo-mission-courier-success-debug.log"),context.Server.DebugLog());}
                 Console.WriteLine($"  COURIER EVIDENCE={path} phase={phase} completed={completed} failure={failure!=null}");
             }
             catch(Exception ex){Console.WriteLine("  COURIER EVIDENCE WRITE FAILED: "+ex);}

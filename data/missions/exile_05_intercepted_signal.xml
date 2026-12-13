@@ -4,7 +4,7 @@
      guide prints all three NPCs as Zion Military. Target is tagged Bluepill, so he has a bluepill model and no
      weapon; the two Vampires are tagged Exiles and are the Merovingian's people, so they have Merovingian models. -->
 <mission id="2105" title="Intercepted Signal" description="Convert a Zion Redpill candidate for the Merovingian." plot="1" order="15"
-         org="3" contact="Flood" exp="33000" info="42000">
+         org="3" contact="Flood" exp="33000" info="42000" rewardLevel="7" capReward="1">
   <npc id="1" handle="Flamsteed" type="FRIENDLY" at="1" rsi="2e00005c" weapon="0" />
   <npc id="2" handle="Armand" type="FRIENDLY" at="2" rsi="9b00004e" weapon="2564" />
   <npc id="3" handle="Ysolde" type="FRIENDLY" at="2" rsi="02040040" weapon="2564" />

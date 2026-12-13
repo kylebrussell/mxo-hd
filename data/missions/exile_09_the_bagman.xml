@@ -3,7 +3,7 @@
      generated: see docs/MISSIONS.md. No named NPCs. The code trap is the Virus item, taken from one wall safe and put
      in another. -->
 <mission id="2109" title="The Bagman" description="Frame the Machines for stealing from Zion." plot="1" order="19"
-         org="3" contact="Flood" exp="44000" info="42000">
+         org="3" contact="Flood" exp="44000" info="42000" rewardLevel="8" capReward="1">
   <phase site="Normal" enemy="Zion" enemies="3">
     <briefing>The Humans recently imported some code traps from one of their bases. We want you to steal one out of their safe, transport it over to a Machine base and leave it in the Machine's safe. This will do wonders for trust between Machines and Humans.</briefing>
     <enter>

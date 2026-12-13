@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Retail capture: Exile Extermination (luizoe, Recursion log, 2009-07-05). Text, NPCs, positions, goals and rewards as sent. Which event sets off each line, and the trigger radii, are our fit to where the player stood. -->
-<mission id="1204" title="Exile Extermination" description="Assassinate an Exile for Zion." plot="1" order="2" exp="11000" info="31500">
+<mission id="1204" title="Exile Extermination" description="Assassinate an Exile for Zion." plot="1" order="2" exp="11000" info="31500" rewardLevel="3">
   <npc id="1" handle="Angol" type="HOSTILE" x="48778.0" y="2095.0" z="20615.0" rsi="a10000b4" level="4" maxHP="225" weapon="692" />
   <phase>
     <briefing header="30000100360512000000000000003c00" a="44500.0,145.0,22800.0" b="46500.0,145.0,20000.0">Greetings, {player}. An Exile named Angol has been executing attacks against our potential redpill recruitment efforts. We need this Exile's existence put to an end.

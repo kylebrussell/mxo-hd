@@ -29,6 +29,7 @@ namespace hds
             public int Waypoint;
             public int Life;
             public bool Walking, Holding, TakeoverPending;
+            public bool IntroPursuit;
             public Random Random;
 
             public void SetGoal(double x, double y, double z)
@@ -145,7 +146,7 @@ namespace hds
             // Check the whole segment, not only its endpoint; a wall can have mapped floor on both sides.
             return NavMesh.HasSightPath(district,fx,fy,fz,next.x,next.y,next.z);
         }
-        internal static bool BeginChase(WorldClient client,Mob mob,TimedEffects.Active enrage=null)
+        internal static bool BeginChase(WorldClient client,Mob mob,TimedEffects.Active enrage=null,bool introPursuit=false)
         {
             if(!Ordinary(mob)||client?.playerData==null)return false;
             lock(sync)
@@ -160,7 +161,7 @@ namespace hds
                     if(!PlanChase(mob.getDistrict(), state, from, target))return false;
                 }
                 else state.Path = null;
-                SetTarget(state, client); state.Enrage=enrage;state.ClearGoal();return true;
+                SetTarget(state, client); state.Enrage=enrage;state.IntroPursuit=introPursuit;state.ClearGoal();return true;
             }
         }
 
@@ -354,6 +355,12 @@ namespace hds
                         bool meleeReached=straight&&MobAggro.ReachedMeleeDistance(distanceSquared);
                         var handler=CombatManager.GetHandler(target);
                         bool inNpcFight=MobAggro.HasActiveNpcFight(target);
+                        if(state.IntroPursuit && (inNpcFight || !straight || distanceSquared > 1000 * 1000 ||
+                            StreetEncounters.AtHardline(mob.getDistrict(),to[0],to[1],to[2])))
+                        {
+                            Stop(mob,state,now,recipientsOverride:clients);
+                            continue;
+                        }
                         bool firingPosition=enrage==null&&(inNpcFight||state.Holding)&&straight&&
                             MobSupportingFire.CanFireAt(mob,Math.Sqrt(distanceSquared));
                         if(inNpcFight&&firingPosition)

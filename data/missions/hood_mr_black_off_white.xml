@@ -4,7 +4,7 @@
      carry weren't captured: the operative and the documents are ours. The site is generated (retail's was two doors in
      Downtown). -->
 <mission id="1674" title="Off White" description="Eliminate some traitors from Mr. Black's organization." plot="1" order="1"
-         org="0" contact="Mr. Black" district="2" districtName="dt" exp="22000" info="31500">
+         org="0" contact="Mr. Black" district="2" districtName="dt" exp="22000" info="31500" rewardLevel="6" capReward="1">
   <npc id="1" handle="Dame White's Operative" type="HOSTILE" at="1" rsi="ca020058" weapon="2568" />
   <phase site="Normal" enemy="Merovingian" enemies="3">
     <briefing>My wife, Dame White, is a constant thorn in my side, but she has her advantages. Her plans, however, cannot be allowed to interfere with my own. I happen to know that one of her operatives is meeting with informants in my organization.

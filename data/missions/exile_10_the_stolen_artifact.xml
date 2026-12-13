@@ -8,7 +8,7 @@
      start the fight (attacksOnSight="0") so that "Find Arcturus" can be a Talk, and the artifact is a Loot from his
      body (the guide: "by any means possible"), since a hostile NPC can't hand it over. -->
 <mission id="2110" title="The Stolen Artifact" description="Recover a stolen artifact for the Merovingian." plot="1" order="20"
-         org="3" contact="Flood" exp="88000" info="63000">
+         org="3" contact="Flood" exp="88000" info="63000" rewardLevel="8" capReward="1">
   <npc id="1" handle="Pemberton" type="FRIENDLY" at="2" rsi="9a010040" weapon="0" />
   <npc id="2" handle="Arcturus" type="HOSTILE" at="3" rsi="fe020058" weapon="2568" attacksOnSight="0" />
   <npc id="3" handle="Bertrand" type="FRIENDLY" at="4" rsi="c700004e" weapon="2564" />

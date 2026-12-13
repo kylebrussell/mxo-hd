@@ -3,7 +3,7 @@
      generated: see docs/MISSIONS.md. No named NPCs. The guide calls the stolen item a dossier in phase 1 and the
      secret plans in phase 2; both are the one Dossier item. The storeroom is a Box. -->
 <mission id="2103" title="Fatal Frame-Up" description="Frame the Machines for killing Zion operatives." plot="1" order="13"
-         org="3" contact="Flood" exp="44000" info="42000">
+         org="3" contact="Flood" exp="44000" info="42000" rewardLevel="6" capReward="1">
   <phase site="Normal" enemy="Machines" enemies="3">
     <briefing>We would like to show the Humans that Machines cannot be trusted. To do so, we feel it's necessary to take action ourselves instead of waiting for the Machines or Zion to complicate their precious little truce.
 

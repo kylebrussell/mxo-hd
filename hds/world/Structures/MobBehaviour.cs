@@ -34,6 +34,10 @@ namespace hds
             "Blackwood Goof", "Bell Janet", "Bell Madonna", "Assassin Blade", "Assassin Hand", "Zero One Soldier"
         };
 
+        internal static bool StreetGang(Mob mob) =>
+            mob.aggroKind == MobAggroKind.WithinLevelLimits && mob.missionInstance == 0 &&
+            mob.pet == null && GangsThatFire.Contains(mob.getName()?.Trim());
+
         /// <summary>NPCs the retail logs show as talkable or as standing guard; none started a fight.</summary>
         private static readonly string[] NeverAttack =
         {

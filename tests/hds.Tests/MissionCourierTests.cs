@@ -9,7 +9,10 @@ public class MissionCourierTests
     [Fact] public void StoredCourierHasUniqueUnreservedIdAndOneOwnedDeliveryItem()
     {
         var c=Courier();Assert.Equal(20001,c.id);Assert.False(c.plot);Assert.Equal((byte)1,c.org);Assert.Equal("Tyndall",c.contact);
-        Assert.Equal("Courier",c.title);Assert.Equal(2,c.phases.Count);Assert.Equal(50,c.rewardLevel);
+        Assert.Equal("Courier",c.title);Assert.Equal(2,c.phases.Count);Assert.Equal(9,c.rewardLevel);
+        Assert.True(c.capReward);
+        Assert.Equal(5500u,MissionRewards.Calculate(c,3).Experience);
+        Assert.Equal(10500u,MissionRewards.Calculate(c,3).Info);
         var ids=Directory.GetFiles(Path.Combine(Root(),"data","missions"),"*.xml").Select(p=>{var d=new XmlDocument();d.Load(p);return int.Parse(d.DocumentElement!.GetAttribute("id"));}).ToArray();
         Assert.Equal(1,ids.Count(id=>id==20001));Assert.DoesNotContain(ids,id=>id>=3000&&id<=3999);
         var d=new XmlDocument();d.Load(Path.Combine(Root(),"data","missions","standard_zion_courier.xml"));
