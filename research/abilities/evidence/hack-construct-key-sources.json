@@ -1,6 +1,16 @@
 {
+  "families": {
+    "hack-construct-key-gate": {
+      "representative": 166,
+      "result": "pass",
+      "head": "28428051",
+      "native": "https://github.com/spencercmd/mxo-hd/pull/1#issuecomment-7665329220",
+      "scope": "Gate lines only, on the NativeQa disposable server for ability-parity-hack-construct-key (CSR_AbilityQA / CSR_Tester 110). Grok drove the checklist because the 7.6005 client is not installed here. ?qaunload 166 then ?hackconstruct returned 0x60000025. ?qaload 166 inside the seeded faction returned the unavailable notice and charged nothing. Stock faction leave (71 01 / 77 01) then ?hackconstruct, and the same 80 f6 selection, both returned 0x60000027. Info stayed 1000 and IS stayed 1000, with no 166 cost. Faction wars, construct capture, HackConstructInfoCost and 80 f7 were not observed and stay unshipped."
+    }
+  },
   "abilities": {
     "166": {
+      "family": "hack-construct-key-gate",
       "checks": {
         "behavior-tests": {
           "source": "serverrules.HardlineHackConstruct (rule 10024) checks the in-progress FactionFlags bit, the loaded ability, faction membership and HackConstructInfoCost; clientrules.HardlineHackConstruct adds faction.isAtWarWithAnyone(); rshooks/trgs ComputeHackConstructOutcome and rs.claimConstruct are server-native; client 80 f7 decodes only the result lines (docs/UTILITY-ABILITIES.md).",
