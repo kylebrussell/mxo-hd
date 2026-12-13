@@ -145,6 +145,21 @@ describe('RSI', () => {
     expect(conditionHolds('COAT= coat_none AND  HANDS= long_glove_1', chosen)).toBe(false);
     expect(conditionHolds('SHOES= boots AND  HANDS= long_glove_1', chosen)).toBe(true);
   });
+  it('hides the leg layer under pants but keeps it for skirts, bare legs and missing pants records', () => {
+    const covered = 'NOT_PANTS= legs AND  NOT_PANTS= skirt';
+    expect(conditionHolds(covered, { PANTS: 'straight_pants_1' })).toBe(true);
+    expect(conditionHolds(covered, { PANTS: 'legs' })).toBe(false);
+    expect(conditionHolds(covered, { PANTS: 'Skirt' })).toBe(false);
+    expect(conditionHolds(covered, {})).toBe(false);
+  });
+  it('negates only the tagged comparison in mixed clothing rules', () => {
+    const boots = 'PANTS= bootcut AND  NOT_COAT= long_coat_with_pants OR  COAT= kung_fu_outfit';
+    expect(conditionHolds(boots, { PANTS: 'bootcut', COAT: 'coat_none' })).toBe(true);
+    expect(conditionHolds(boots, { PANTS: 'bootcut', COAT: 'long_coat_with_pants' })).toBe(false);
+    expect(conditionHolds(boots, { PANTS: 'shorts', COAT: 'coat_none' })).toBe(false);
+    expect(conditionHolds(boots, { PANTS: 'shorts', COAT: 'kung_fu_outfit' })).toBe(true);
+    expect(conditionHolds('NOT_SHIRT= dress_with_pants', { SHIRT: '' })).toBe(true);
+  });
   it('parses the library: bodies, bit widths, items, components, variants and colour options', () => {
     const lib = parseRsiLibrary(rsiaFixture());
     expect(lib.male.bodies[0]).toMatchObject({ id: 0x6a, name: 'small_male' });

@@ -170,13 +170,18 @@ export function encodeRsi(v: Partial<RsiValues>, widths?: { male: number[]; fema
   return out;
 }
 
-/** Evaluate a variant condition ("CAT= tag [AND|OR  CAT= tag]..."), left to right, AND binding tighter. */
+/** Evaluate RSI variant conditions. NOT_ negates one tag comparison, and AND binds tighter than OR. */
 export function conditionHolds(cond: string, chosen: Record<string, string>): boolean {
   const c = cond.trim();
   if (!c) return true;
   return c.split(/\s+OR\s+/).some((conj) => conj.split(/\s+AND\s+/).every((term) => {
-    const m = /^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(term);
+    const m = /^\s*(NOT_)?([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(term);
     if (!m) return false;
-    return (chosen[m[1]] ?? '').toLowerCase() === m[2].toLowerCase();
+    const [, negate, category, tag] = m;
+    const selected = chosen[category];
+    // A missing component can't establish coverage. Keep the fallback leg mesh if PANTS failed to resolve.
+    if (selected === undefined) return false;
+    const matches = selected.toLowerCase() === tag.toLowerCase();
+    return negate ? !matches : matches;
   }));
 }
