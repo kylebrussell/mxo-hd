@@ -51,7 +51,11 @@ public static class ProxyHost
             {
                 if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
                 string origin = context.Request.Headers.Origin.ToString();
-                if (origin.Length > 0 && !IsLocalOrigin(origin)) { context.Response.StatusCode = 403; return; }
+                string? publicOrigin = Environment.GetEnvironmentVariable("MXO_PUBLIC_ORIGIN");
+                bool allowed = string.IsNullOrEmpty(publicOrigin)
+                    ? origin.Length == 0 || IsLocalOrigin(origin)
+                    : string.Equals(origin, publicOrigin, StringComparison.OrdinalIgnoreCase);
+                if (!allowed) { context.Response.StatusCode = 403; return; }
                 using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
                 using BrowserSession session = new(socket, address, Log);
                 sessions[session.Id] = session;

@@ -70,8 +70,19 @@ export class HttpRangeFS implements InstallFS {
    * count, not the bytes, bounded a cold load; a sector's models fall in about a dozen 1 MB blocks of its packs.
    */
   private blocks = new Map<string, Promise<Uint8Array>>();
-  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64) {}
-  get label(): string { return `dev server ${this.base}`; }
+  constructor(readonly base = '/install/', readonly blockSize = 512 << 10, readonly maxBlocks = 64,
+    readonly indexBlob?: Blob) {}
+
+  // The index is always read in full. One normal GET allows HTTP compression.
+  // Workers can clone the immutable Blob and read slices without another trip to the server.
+  static async hosted(base = '/install/'): Promise<HttpRangeFS> {
+    const response = await fetch(base + 'rezmap.ltb');
+    if (response.status !== 200) throw new Error(`Asset index unavailable (${response.status})`);
+    const index = await response.blob();
+    if (!index.size) throw new Error('Empty asset index');
+    return new HttpRangeFS(base, undefined, undefined, index);
+  }
+  get label(): string { return `hosted assets ${this.base}`; }
 
   private block(url: string, path: string, i: number, size: number): Promise<Uint8Array> {
     const key = i + ' ' + url;
@@ -86,6 +97,15 @@ export class HttpRangeFS implements InstallFS {
   }
 
   async open(path: string): Promise<ByteSource> {
+    if (this.indexBlob && path.toLowerCase() === 'rezmap.ltb') {
+      const index = this.indexBlob;
+      return {
+        size: index.size,
+        async read(offset, length) {
+          return new Uint8Array(await index.slice(offset, offset + length).arrayBuffer());
+        },
+      };
+    }
     const url = this.base + path.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
     const head = await fetch(url, { method: 'HEAD' });
     if (!head.ok) throw new Error(`not found: ${path} (${head.status})`);

@@ -94,6 +94,26 @@ export function sampleClip(clip: Clip, time: number, outT: Float32Array, outQ: F
   }
 }
 
+/** Some retargeted idle clips include the difference in hip height twice.
+ * Correct only a buried standing pose, before blending, without editing the cached track. */
+export function groundIdle(clip: Clip, rig: Rig, groundOffset: number): Clip {
+  const left = rig.find('Left_foot'), right = rig.find('Right_foot');
+  const root = clip.tracks.find(tr => rig.bones[tr.bone].parent < 0 && tr.pos.length);
+  if (!root || left < 0 || right < 0) return clip;
+  const { t, q } = rig.bindPose();
+  const g = new Float32Array(rig.bones.length * 16);
+  const sole = () => Math.min(g[left * 16 + 13], g[right * 16 + 13]);
+  rig.globals(t, q, g);
+  const bind = sole();
+  sampleClip(clip, 0, t, q);
+  rig.globals(t, q, g);
+  const idle = sole();
+  if (idle + groundOffset >= -5 || idle >= bind) return clip;
+  const pos = root.pos.slice();
+  for (let i = 1; i < pos.length; i += 3) pos[i] += bind - idle;
+  return { ...clip, tracks: clip.tracks.map(tr => tr === root ? { ...tr, pos } : tr) };
+}
+
 /** Ground speed of a walk/run cycle: the foot's fore-aft travel per step, two steps per cycle. */
 function estimateSpeed(clip: Clip, rig: Rig): number {
   const foot = rig.find('Left_foot');

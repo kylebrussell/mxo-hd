@@ -1,4 +1,4 @@
-import { AnimationPlayer, Clip, Locomotion, PlayOptions } from './animation';
+import { AnimationPlayer, Clip, groundIdle, Locomotion, PlayOptions } from './animation';
 import type { CharacterModel } from './library';
 import { Mat4, Vec3, fromRotTrans, yawQuat } from './math';
 
@@ -45,7 +45,7 @@ export class Character {
     const first = async (names: string[]) => { for (const n of names) { const c = await this.model.loadClip(n); if (c) return c; } return undefined; };
     const [idle, walk, run] = await Promise.all([first(LOCOMOTION_CLIPS.idle), first(LOCOMOTION_CLIPS.walk), first(LOCOMOTION_CLIPS.run)]);
     if (!idle) return;
-    this.locomotion = new Locomotion(this.player, { idle, walk, run });
+    this.locomotion = new Locomotion(this.player, { idle: groundIdle(idle, this.model.rig, this.model.groundOffset), walk, run });
     this.locomotion.setSpeed(this.speed);
   }
 

@@ -19,6 +19,7 @@ import type { ObjectIndex } from '../world/objects';
 import { registerUsables, nearestUsable } from '../world/interact';
 import { missionsOf, type MissionState } from './missions';
 import { missionE2e, type MissionE2eResult } from './mission-e2e';
+import { missionStep, type MissionStep } from './mission-guide';
 import * as M from '../net/mission';
 
 type V3 = [number, number, number];
@@ -59,12 +60,31 @@ const isDing = (b: Uint8Array) => b[0] === 0x81 && b[1] === 0x42 && b[2] === 0x2
 
 export function mountMissions(o: MissionMountOptions): MissionMount {
   const ms = missionsOf(o.client);
-  ms.world = { viewProj: o.viewProj, size: o.size };
+  const canReach = (from: V3, to: V3) => {
+    const dx = to[0] - from[0], dz = to[2] - from[2];
+    return Math.abs(to[1] - from[1]) < 300 && Math.hypot(dx, dz) <= 600 &&
+      o.nav.clearance(from, dx, dz) + 20 >= Math.hypot(dx, dz);
+  };
+  // Share the same route between the map, tracker, input and per-frame 3D marker.
+  let next = 0, step: MissionStep | null = null;
+  const guide = () => {
+    const now = performance.now();
+    if (!ms.active && !ms.exitBriefing) return null;
+    if (now >= next) {
+      const f = o.position(), objects = o.objects();
+      step = f && objects ? missionStep(ms, o.nav, objects, f) : null;
+      if (objects && f && !ms.active && !step) ms.exitBriefing = null;
+      next = now + 200;
+    }
+    return step;
+  };
+  ms.world = { viewProj: o.viewProj, size: o.size, canReach, guide, inFight: () => !!o.combat?.()?.inFight };
   const offs: (() => void)[] = [];
 
   // ---------------------------------------------------------------- server teleports
   const adopted: { at: number; pos: V3; source: string }[] = [];
   offs.push(ms.on((e) => {
+    next = 0;
     if (e.t !== 'teleport') return;
     const at = performance.now();
     setTimeout(() => {
@@ -81,11 +101,13 @@ export function mountMissions(o: MissionMountOptions): MissionMount {
   }));
 
   // ---------------------------------------------------------------- E on mission NPCs and objects
-  offs.push(registerUsables(() => {
+  const verbs: Partial<Record<M.UseName, string>> = { get: 'Get from', give: 'Give to' };
+  offs.push(registerUsables((feet) => {
     const t = o.hud()?.state.target;
-    return [...ms.npcs.values()].filter((n) => n.pos && !n.hostile).map((n) => ({
+    return [...ms.npcs.values()].filter((n) => n.pos && !n.hostile && canReach(feet, n.pos)).map((n) => ({
       id: 'mission-' + n.view, kind: n.usable ? 'mission-object' : 'mission-npc', pos: n.pos!, reach: n.usable ? 300 : 600,
-      priority: n.view === t ? 10 : 0, label: n.name,
+      priority: n.view === guide()?.npc?.view ? 12 : n.view === t ? 10 : 0, label: n.name,
+      verb: ms.ui ? verbs[ms.ui.defaultUse(n) as M.UseName] : undefined,
       use: () => { const ui = ms.ui; if (ui) ui.interact(n); else ms.use(n.view, n.spawn, M.USE.talk); },
     }));
   }));

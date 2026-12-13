@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { W } from './synth';
-import { NavWorld, WALL, parseNav } from '../src/world/nav';
+import { NavWorld, WALL, parseNav, navNeighborhood } from '../src/world/nav';
 import type { SectorInfo } from '../src/formats/metr';
 
 // A SYNTHETIC .nav built from the layout in src/world/nav.ts (mxo-hd research/world-data/navmesh.py).
@@ -37,6 +37,61 @@ const info: SectorInfo = { index: 7, path: 'x/test_1.sid', name: 'test_1', min: 
 const world = () => { const w = new NavWorld(); w.add(info, parseNav(navFile(polys))); return w; };
 
 describe('nav: .nav decode and walking', () => {
+  it('honors a closed door inside a single interior polygon until opened', () => {
+    const w = new NavWorld();
+    w.add(info, parseNav(navFile(polys)), 0);
+    const from: [number, number, number] = [1010, 495, 2050];
+    const to: [number, number, number] = [1090, 495, 2050];
+    w.doorClearance = () => 40;
+    const closed = w.move(from, to, .08);
+    expect(closed.blocked).toBe(true);
+    expect(closed.pos[0]).toBeLessThan(1050);
+    expect(w.clearance(from, 80, 0)).toBe(40);
+    w.doorClearance = undefined;
+    expect(w.move(closed.pos, to, .08).pos).toEqual(to);
+  });
+  it('stays on the mission floor when the office below extends past an interior wall', () => {
+    const w = new NavWorld();
+    w.add(info, parseNav(navFile([
+      { x0: 0, z0: 0, x1: 200, z1: 200, floor: 1600, nb: [-1, -1, -1, -1] },
+      { x0: 100, z0: 0, x1: 200, z1: 200, floor: 2000, nb: [-1, -1, -1, -1] },
+    ])), 0);
+    let p: [number, number, number] = [1150, 2095, 2050];
+    for (let i = 0; i < 50; i++) {
+      const m = w.move(p, [p[0] - 11.25, p[1], p[2] + 1], .025);
+      expect(m.grounded).toBe(true);
+      expect(m.pos[1]).toBe(2095);
+      p = m.pos;
+    }
+    expect(p[0]).toBeGreaterThanOrEqual(1100);
+    expect(p[2]).toBeCloseTo(2100);
+  });
+  it('keeps the camera on this side of a wall and leaves movement state alone', () => {
+    const w = world();
+    w.move([1050, 495, 2050], [1055, 495, 2050], .02);
+    const start = w.current;
+    w.vy = 88;
+    expect(w.clearance([1055, 495, 2050], 420, 0)).toBeCloseTo(245);
+    expect(w.clearance([1055, 495, 2050], -420, 0)).toBeCloseTo(55);
+    expect(w.clearance([1055, 495, 2050], 95, 0)).toBeCloseTo(95);
+    expect(w.clearance([1055, 495, 2050], 0, 105)).toBeCloseTo(50);
+    expect(w.current).toBe(start);
+    expect(w.vy).toBe(88);
+  });
+  it('loads the next street before crossing the last loaded edge and keeps real walls solid', () => {
+    const here: SectorInfo = { ...info, index: 6, min: [41000, 0, 25000], max: [42000, 500, 26000] };
+    const east: SectorInfo = { ...info, index: 8, min: [42000, 0, 25000], max: [48000, 500, 28000] };
+    const floor = (open: boolean) => parseNav(navFile([{ x0: 0, x1: 1000, z0: 0, z1: 1000, floor: 0, nb: [-1, open ? 0 : -1, -1, -1] }]));
+    const step = (w: NavWorld) => w.move([41999.5, 95, 25631.8], [42010, 95, 25636], .025);
+    for (const open of [true, false]) {
+      const w = new NavWorld();
+      w.add(here, floor(open));
+      expect(step(w).blocked).toBe(true);
+      for (const s of navNeighborhood([here, east, info], here)) if (!w.has(s.index)) w.add(s, floor(false));
+      expect(w.has(info.index)).toBe(false);
+      expect(step(w).blocked).toBe(!open);
+    }
+  });
   it('decodes sections, planes and edges', () => {
     const n = parseNav(navFile(polys));
     expect(n.regions.length).toBe(1);

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { ElevatorRide } from '../src/game/elevator-ride';
+import { ElevatorRide, missionFloor } from '../src/game/elevator-ride';
+
+it('marks the seventh floor for the first mission without marking unrelated cars or floors', () => {
+  const wp = { door: 0x19500130, pos: [59600, 2545, 31300] };
+  const panel = { sector: 405, pos: [59810, 2528, 32900] };
+  expect(missionFloor(panel, wp)).toBe(true);
+  expect(missionFloor({ ...panel, pos: [59810, 128, 32900] }, wp)).toBe(false);
+  expect(missionFloor({ ...panel, sector: 404 }, wp)).toBe(false);
+  expect(missionFloor({ ...panel, pos: [56010, 2528, 30500] }, wp)).toBe(false);
+  expect(missionFloor(panel)).toBe(false);
+});
 
 /**
  * The final sweep's ride: panel 0x2f005bc, floor 17 -> 18, feet 6895 -> 7295 (a 400 step). The server's own-view

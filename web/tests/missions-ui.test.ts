@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { project, metres, lineSeconds } from '../src/ui/uia/missions';
+import { project, metres, lineSeconds, objectiveDirection } from '../src/ui/uia/missions';
+
+it('points toward an objective in the same orientation as the map', () => {
+  expect(objectiveDirection(0, 500)).toBe('N');
+  expect(objectiveDirection(500, 0)).toBe('E');
+  expect(objectiveDirection(0, -500)).toBe('S');
+  expect(objectiveDirection(-500, 0)).toBe('W');
+  expect(objectiveDirection(-500, -500)).toBe('SW');
+  expect(objectiveDirection(-500, 500)).toBe('NW');
+  expect(objectiveDirection(45, 20)).toBe('');
+});
 import { moduleLayouts, uiaModules } from '../src/ui/uia/modules';
 import { registerUsables, usablesNear, nearestUsable } from '../src/world/interact';
 

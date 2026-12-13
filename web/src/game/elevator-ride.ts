@@ -48,3 +48,11 @@ export class ElevatorRide {
   /** A ride that ended without a ding (closed panel, world change). */
   cancel() { this.start = null; this.serverY = null; }
 }
+
+/** Mission markers use the server door's origin (+145), the client panel sits at +128.
+ * Match a nearby shaft in the marker's sector only. Buttons count from the bottom, including basements. */
+export function missionFloor(panel: { sector: number; pos: number[] }, waypoint?: { door: number; pos: number[] }) {
+  return !!waypoint && (waypoint.door >>> 20) === panel.sector &&
+    Math.abs(panel.pos[1] - waypoint.pos[1]) < 100 &&
+    Math.hypot(panel.pos[0] - waypoint.pos[0], panel.pos[2] - waypoint.pos[2]) < 3500;
+}

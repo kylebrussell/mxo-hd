@@ -3,7 +3,7 @@
  * hardline picker, a booth's exit prompt, the jack-out countdown and an elevator's floor list. Plain DOM; play.ts
  * hands it to the HUD with hud.addPanel (it follows the css -> uia swap) or, without a HUD, pins it to the page.
  */
-export interface PickerDistrict { logical: number; name: string; hardlines: { id: number; name: string }[] }
+export interface PickerDistrict { logical: number; name: string; hardlines: { id: number; name: string; mission?: boolean }[] }
 
 const CSS = `
 .mxo-session { font: 12px/1.35 ui-sans-serif, system-ui, sans-serif; color: #cfe; background: rgba(4,12,8,.88); border: 1px solid #2a6;
@@ -12,6 +12,8 @@ const CSS = `
 .mxo-session button { display: block; width: 100%; text-align: left; margin: 2px 0; background: #0c1f14; color: #cfe; border: 1px solid #275;
   border-radius: 3px; padding: 3px 6px; font: inherit; cursor: pointer; }
 .mxo-session button:hover { background: #164a2a; }
+.mxo-session button.mission { border-color: #ffd978; color: #ffdf88; background: #342c19; font-weight: bold; }
+.mxo-session button:disabled { opacity: .7; cursor: default; }
 .mxo-session .tabs { display: flex; gap: 4px; margin-bottom: 6px; } .mxo-session .tabs button { width: auto; flex: 1; text-align: center; }
 .mxo-session .tabs button.on { background: #1d6a3a; }
 .mxo-session .count { font-size: 22px; color: #9f9; text-align: center; margin: 6px 0; }
@@ -76,8 +78,12 @@ export class SessionPanel {
     const show = (d: PickerDistrict) => {
       for (const b of tabs.children) b.classList.toggle('on', (b as HTMLElement).dataset.logical === String(d.logical));
       list.innerHTML = '';
-      if (!d.hardlines.length) list.textContent = 'asking the server…';
-      for (const h of d.hardlines) this.button(`${h.name || 'Hardline ' + h.id}  (${h.id})`, () => pick(d.logical, h.id), list);
+      if (!d.hardlines.length) list.textContent = 'Searching for hardlines…';
+      for (const h of d.hardlines) {
+        const label = (h.name || 'Hardline ' + h.id) + (h.mission ? ' · Nearest to mission' : '');
+        const button = this.button(label, () => pick(d.logical, h.id), list);
+        if (h.mission) button.classList.add('mission');
+      }
     };
     for (const d of districts) {
       const b = this.button(d.name, () => show(d), tabs);
@@ -99,19 +105,22 @@ export class SessionPanel {
     const c = document.createElement('div');
     c.className = 'count';
     this.el.append(c);
-    this.hint('The server holds the character for 30 s, as retail did.');
     const tick = () => { const s = left(); c.textContent = s == null ? 'done' : `${Math.ceil(s)} s`; };
     tick();
     this.timer = setInterval(tick, 250) as unknown as number;
   }
 
-  floors(list: { button: number; label: string; here: boolean }[], pick: (button: number) => void, close: () => void) {
+  floors(list: { button: number; label: string; here: boolean; mission?: boolean }[], pick: (button: number) => void, close: () => void) {
     this.open('elevator', 'Elevator');
-    for (const f of [...list].reverse()) {
-      const b = this.button(`${f.label}${f.here ? '  (here)' : ''}`, () => pick(f.button));
+    this.button('Close', () => { this.hide(); close(); });
+    // In high-rises the current and mission floors would otherwise start below the scroll area.
+    const priority = (f: typeof list[number]) => f.mission ? 3 : f.here ? 2 : f.button === 1 ? 1 : 0;
+    for (const f of [...list].sort((a, b) => priority(b) - priority(a) || b.button - a.button)) {
+      const b = this.button(`${f.label}${f.mission ? ' · Mission' : ''}${f.here ? '  (here)' : ''}`, () => pick(f.button));
+      if (f.mission) b.classList.add('mission');
       if (f.here) b.disabled = true;
     }
-    this.button('Close', () => { this.hide(); close(); });
+    this.el.scrollTop = 0;
   }
 
   message(title: string, text: string) { this.open('message', title); this.hint(text); }

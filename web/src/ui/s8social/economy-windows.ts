@@ -50,7 +50,7 @@ export class VendorWindow {
     w.view.show('Vendor_Toggle_Unusable', false); // the server sends no usability data
     return w;
   }
-  async open() { const w = await this.ensure(); if (!w) { this.c.hud.state.sys('The Vendor layout is not available in this install.'); return; } w.show(true); this.render(); }
+  async open() { const w = await this.ensure(); if (!w) { this.c.hud.state.sys('This vendor is unavailable right now.'); return; } w.show(true); this.render(); }
   close() { if (this.c.model.vendor) this.c.rpc(E.vendorCloseRecord()); this.c.model.vendor = null; this.win?.show(false); }
   buy(goid: number) { this.c.rpc(E.vendorBuyRecord(goid)); }
   sell(slot: number, appraise = false) { this.c.rpc(E.vendorSellRecord(slot, appraise)); }

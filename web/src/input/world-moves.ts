@@ -10,6 +10,8 @@ export interface MovementHost {
   input: InputManager;
   send(rec: Uint8Array): void;
   log(s: string): void;
+  notify?(s: string): void;
+  hyperJumpLoaded?(): boolean;
   nav: NavLike;
   serverRegion(hit: unknown): number;
   /** The server position of our feet (floor + 95), null outside the world. */
@@ -38,31 +40,43 @@ export const JUMP_CLIPS = { jump: [/^Stand_JumpF$/i, /^Stand_Jump$/i, /^Stand_Ju
 
 export function mountMovement(h: MovementHost) {
   const m = new MovementController({
-    send: (r) => h.send(r), log: h.log,
+    send: (r) => h.send(r), log: (message) => {
+      h.log(message);
+      if (message === 'hyper jump: the server did not accept it') h.notify?.('Hyper Jump was not accepted. Check your loadout and try again.');
+    },
     canHyperJump: () => {
       if (h.inFight()) return 'You cannot Hyper-Jump in combat.';
+      if (h.hyperJumpLoaded?.() === false) return 'Load Hyper Jump in Abilities first.';
       const is = h.innerStrength?.();
-      if (is != null && is < HYPER_JUMP_COST) return 'You do not have enough Inner Strength.';
+      if (is != null && is < HYPER_JUMP_COST) return `Hyper Jump needs ${HYPER_JUMP_COST} Inner Strength.`;
       return true;
     },
   });
   const landing = navLanding(h.nav, h.serverRegion);
-  const start = (kind: JumpKind): JumpRecord | string => {
+  const attempt = (kind: JumpKind): JumpRecord | string => {
     const f = h.feet();
-    if (!f || !h.inWorld() || h.flyMode()) return 'not walking in the world';
-    if (h.inFight()) return 'interlocked';
+    if (!f || !h.inWorld()) return 'not walking in the world';
+    if (h.flyMode()) return 'Switch off flight mode before jumping.';
+    if (h.inFight()) return 'You cannot jump in combat.';
     const mv = h.moveInput();
     let { dx, dz } = mv;
     if (kind === 'hyper' && Math.hypot(dx, dz) < 1e-3) [dx, dz] = h.forward(); // the stock CTRL+Space: a forward jump
     const moving = Math.hypot(dx, dz) < 1e-3 ? 0 : m.running(mv.run) ? 1 : 0.5;
     const r = m.jump(kind, f, [dx, dz], moving, landing);
-    if (typeof r === 'string') h.log(`${kind === 'hyper' ? 'hyper jump' : 'jump'}: ${r}`);
-    else {
+    if (typeof r !== 'string') {
       const clips = h.selfClips?.();
       const clip = clips && pickClip(clips, JUMP_CLIPS[kind]);
       if (clip && kind === 'jump') h.playSelf?.(clip);
     }
     return r;
+  };
+  const start = (kind: JumpKind) => {
+    const result = attempt(kind);
+    if (typeof result === 'string') {
+      h.log(`${kind === 'hyper' ? 'hyper jump' : 'jump'}: ${result}`);
+      if (kind === 'hyper' && h.inWorld()) h.notify?.(result);
+    }
+    return result;
   };
   const offs = [
     h.input.register('move.jump', () => { start('jump'); }),

@@ -5,10 +5,19 @@
 import type { AssetStore } from '../assets';
 import type { ProxyClient } from '../net/client';
 import * as G from '../net/game';
+import { HYPER_JUMP_ABILITY, HYPER_JUMP_BETA } from '../input/movement';
 import { HudState, type Entity } from './state';
 import { GameData, type Named } from './data';
 import { buddyAddRecord, buddyRemoveRecord, pingRecord } from './social';
 import { ignoreRecord } from '../net/social';
+import { missionsOf } from '../game/missions';
+
+export function cycleTargets<T extends Pick<Entity, 'view' | 'kind' | 'health' | 'isDead'>>(list: T[], preferred?: number): T[] {
+  const alive = list.filter(x => x.kind !== 'object' && !x.isDead && x.health !== 0);
+  const index = alive.findIndex(x => x.view === preferred);
+  if (index > 0) alive.unshift(...alive.splice(index, 1));
+  return alive;
+}
 
 /** [s8social] The stock client's local refusal of a tell to someone you ignore (stringtable_client 0x02000148). */
 export const BLOCKING_STRING = 0x02000148;
@@ -18,6 +27,9 @@ import type { PostChain } from '../render/post/chain';
 
 type V3 = [number, number, number];
 export interface HudGame {
+  /** Hyper Jump needs a navigation destination, not an ability cast on a target. */
+  hyperJump?(): void;
+  onMissionsOpen?(): void;
   /** The install (names, icons, maps); optional. */
   store?: AssetStore;
   /** Your feet position as the client holds it (what it sends the server), or null before the spawn. */
@@ -65,6 +77,7 @@ export interface HudCore {
   /** A system line given as a client string id: the install's text with its parameter, else the id. */
   clientString(id: number, param: string): string;
   nearby(): (Entity & { d: number })[];
+  targets(): (Entity & { d: number })[];
   /** The bar shows the loaded abilities that can be cast (passives are loaded too); first ten by slot. */
   barAbilities(): [number, { id: number; level: number }][];
   /** Parses one line typed into a chat input (commands, tells, channel prefixes) and sends it. */
@@ -119,6 +132,10 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
       state.changed();
     },
     cast(id) {
+      if (game.hyperJump && (id === HYPER_JUMP_ABILITY || id === HYPER_JUMP_BETA)) {
+        game.hyperJump();
+        return;
+      }
       const en = state.target != null ? state.entities.get(state.target) : undefined;
       rpc(G.abilityCastRecord(id, en ? en.view : 2, en ? en.spawn : 0));
       data.ability(id).then((n) => { state.chat.push({ at: performance.now(), line: { kind: 'system', type: 0, channel: 'ability', charId: 0, from: null, text: `You use ${n.name}${en ? ' on ' + en.name : ''}.` } }); state.changed(); });
@@ -150,7 +167,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
 
   function clientString(id: number, param: string) {
     const t = data.str(id);
-    if (!t) return `[client string 0x${id.toString(16)}]${param ? ' ' + param : ''}`;
+    if (!t) return param || 'Message unavailable';
     return param ? (/%s|%1|\{0\}/.test(t) ? t.replace(/%s|%1|\{0\}/, param) : `${t} ${param}`) : t;
   }
 
@@ -162,6 +179,12 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
       .sort((a, b) => a.d - b.d);
   }
 
+  function targets() {
+    const world = missionsOf(client).world;
+    const step = world?.guide?.(), npc = step?.npc, f = game.position();
+    const preferred = !step?.via && npc?.hostile && npc.pos && f && world?.canReach?.(f, npc.pos) ? npc.view : undefined;
+    return cycleTargets(nearby(), preferred);
+  }
   const barAbilities = () => [...state.loaded.entries()].sort((a, b) => a[0] - b[0]).slice(0, 10);
 
   const commands: ((text: string, channel: string) => boolean)[] = [];
@@ -189,7 +212,7 @@ export function createCore(client: ProxyClient, game: HudGame): HudCore {
   const offState = state.on(schedule);
 
   return {
-    client, game, state, data, send, named, clientString, nearby, barAbilities, submitChat, commands,
+    client, game, state, data, send, named, clientString, nearby, targets, barAbilities, submitChat, commands,
     onChange(f) { listeners.add(f); return () => listeners.delete(f); },
     destroy() { offState(); offRefusals(); listeners.clear(); },
   };

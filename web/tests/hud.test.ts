@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { W } from './synth';
+import { createCore } from '../src/ui/core';
+import type { ProxyClient } from '../src/net/client';
 import {
   decodeBackground, decodeAbilities, decodeInventory, decodeHardlines, decodeRecipes, decodeMotd, decodeMargin, marginRecords,
   abilityDescriptor, abilityId, abilityLevel,
@@ -16,6 +18,19 @@ import { hex } from '../src/net/protocol';
 const sized = (w: W, s: string) => w.u16(s.length + 1).str(s).u8(0);
 const fixed = (w: W, s: string, n: number) => { w.str(s); for (let i = s.length; i < n; i++) w.u8(0); return w; };
 const bytes = (...a: number[]) => new Uint8Array(a);
+
+describe('movement on the ability bar', () => {
+  it('routes both Hyper Jump variants to movement without casting on a target', () => {
+    let jumps = 0;
+    const client = { creations: [], rpcs: [], on() {}, rpc() { throw Error('unexpected cast'); } } as unknown as ProxyClient;
+    const core = createCore(client, { position: () => null, yaw: () => 0, hyperJump: () => { jumps++; } });
+    core.send.cast(11);
+    core.send.cast(566);
+    expect(jumps).toBe(2);
+    expect(core.state.chat).toHaveLength(0);
+    core.destroy();
+  });
+});
 
 describe('margin character data', () => {
   function background(returning: boolean) {

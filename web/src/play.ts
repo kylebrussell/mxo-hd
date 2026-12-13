@@ -32,9 +32,9 @@ import { World, openExecutor, type WorldOptions } from './world/world';
 import type { Executor } from './workers/pool';
 import { SettingsPanel } from './render/settings-panel';
 import { snapDetail, worldQuality } from './render/settings';
-import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, type NavPolygon } from './world/nav';
+import { NavHit, NavWorld, POSITION_ABOVE_FLOOR, parseNav, navNeighborhood, type NavPolygon } from './world/nav';
 import { loadSectorNav } from './world/interior-nav';
-import { WorldObjects, staticUseRecord, doorStateName } from './world/objects';
+import { WorldObjects, staticUseRecord, doorStateName, PASSABLE, doorwayStep } from './world/objects';
 import { indoorCheck } from './world/objects-e2e';
 import { mountHud, type Hud } from './ui';
 import { mountCombat, preloadCombat, type CombatMount } from './combat/mount';
@@ -53,11 +53,12 @@ import { TouchControls, isTouchDevice } from './input/touch';
 import { VirtualGamepad } from './input/gamepad-shim';
 import { padE2e } from './input/e2e';
 import { mountMovement } from './input/world-moves';
+import { HYPER_JUMP_ABILITY, HYPER_JUMP_BETA } from './input/movement';
 import { mountMusic } from './audio/music-host';
 import { defaultGameClock } from './world/game-clock';
 import { checkWebGPU, showFatal, webgpuMessage } from './platform/fallback';
 import { pickInstallFolder } from './platform/filelist-fs';
-import { applyMobileDefaults } from './platform/device';
+import { applyMobileDefaults, deviceInfo } from './platform/device';
 import { showSplash, splashEnabled } from './platform/splash';
 import { GameSession, type LoadWorld } from './game/session';
 import { SessionPanel, type PickerDistrict } from './game/session-panel';
@@ -68,7 +69,8 @@ import { nearestHardline, parseHdl, type Hardline } from './formats/hdl';
 import { cookedChunks, parseCodf, transportSpaces } from './formats/codf';
 import { parseSta, STA } from './ui/install/sta';
 import type { StaticObject } from './world/objects';
-import { ElevatorRide } from './game/elevator-ride';
+import { ElevatorRide, missionFloor } from './game/elevator-ride';
+import { nearestUsable } from './world/interact';
 import { teleportYaw } from './game/teleport-yaw';
 import { mountSocial, type SocialMount } from './ui/s8social/mount'; // [s8social]
 import { socialE2e } from './ui/s8social/e2e'; // [s8social]
@@ -87,14 +89,23 @@ const canvas = $<HTMLCanvasElement>('c');
  */
 const cssSize = { w: canvas.clientWidth, h: canvas.clientHeight };
 new ResizeObserver((e) => { const r = e[e.length - 1].contentRect; cssSize.w = r.width; cssSize.h = r.height; }).observe(canvas);
-const hud = $('hud');
-const logEl = $('log');
+const localPlay = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+// Keep the developer UI inert even before the app and its stylesheet have loaded.
+document.querySelectorAll<HTMLTemplateElement>('template[data-local]').forEach(template => {
+  if (localPlay) template.replaceWith(template.content);
+  else template.remove();
+});
+const dev = localPlay ? {
+  hud: $('hud'), log: $('log'), proxy: $<HTMLInputElement>('url'), count: $<HTMLInputElement>('count'),
+  ask: $<HTMLButtonElement>('ask'), save: $<HTMLButtonElement>('save'),
+} : null;
 const params = new URLSearchParams(location.search);
 const lines: string[] = [];
 const log = (s: string) => {
-  const line = `${new Date().toISOString().slice(11, 23)} ${s}`;
-  lines.push(line);
-  logEl.textContent = lines.slice(-40).reverse().join('\n');
+  if (dev) {
+    lines.push(`${new Date().toISOString().slice(11, 23)} ${s}`);
+    dev.log.textContent = lines.slice(-40).reverse().join('\n');
+  }
   console.log('[play]', s);
 };
 
@@ -129,7 +140,8 @@ let combat: CombatMount | undefined;
 let missions: MissionMount | undefined;
 const cam: Camera = { pos: [0, 2000, 0], yaw: 0, pitch: -0.1 };
 let fly = false;
-let thirdPerson = params.has('third');
+let thirdPerson = params.has('third') || !params.has('first');
+let cameraClose = false;
 
 /** What this client sees (src self) and what the dev observer sees (src observer). */
 const world = new EntityStore();
@@ -168,9 +180,41 @@ const state = { net, lines, e2e: null as unknown, world, watch, nav, memory: [] 
   /** [lod] A fixed view for comparison screenshots (fly mode: nothing is sent). */
   setView: (pos: number[], yaw: number, pitch: number) => { fly = true; cam.pos = [pos[0], pos[1], pos[2]]; cam.yaw = yaw; cam.pitch = pitch; } };
 
-$<HTMLInputElement>('url').value = params.get('proxy') ?? `ws://${location.host}/proxy/ws`;
-$<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
-const devBase = () => $<HTMLInputElement>('url').value.replace(/^ws/, 'http').replace(/\/ws$/, '');
+const syncLayout = () => {
+  document.body.classList.toggle('mobile-layout', deviceInfo().mobile || matchMedia('(max-width: 640px), (pointer: coarse)').matches);
+};
+syncLayout();
+window.addEventListener('resize', syncLayout);
+const intro = $<HTMLDetailsElement>('intro');
+const introVideo = intro.querySelector('video')!;
+intro.hidden = localPlay || !splashEnabled(params);
+intro.querySelector('summary')!.addEventListener('click', () => {
+  if (intro.open) return;
+  if (!introVideo.hasAttribute('src')) introVideo.src = '/media/startup.mp4';
+  void introVideo.play().catch(() => { /* The native Play control stays available. */ });
+});
+intro.addEventListener('toggle', () => {
+  if (!intro.open) introVideo.pause();
+});
+const sameOriginSocket = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/proxy/ws`;
+const proxyUrl = () => dev?.proxy.value ?? sameOriginSocket;
+if (dev) {
+  document.body.classList.remove('hosted');
+  document.title = 'mxo-web · play';
+  $('panel').querySelector('h1')!.textContent = 'mxo-web · play: proxy → mxo-hd → world';
+  $('install').textContent = 'install: none';
+  $<HTMLButtonElement>('login').disabled = false;
+  dev.proxy.value = params.get('proxy') || sameOriginSocket;
+  $<HTMLInputElement>('user').value = params.get('user') ?? 'webrunner';
+  $<HTMLInputElement>('pass').value = 'x';
+} else {
+  const signup = $<HTMLButtonElement>('signup');
+  signup.textContent = 'Create account & play';
+  signup.type = 'submit';
+  signup.disabled = true;
+  signup.hidden = false;
+}
+const devBase = () => proxyUrl().replace(/^ws/, 'http').replace(/\/ws$/, '');
 
 // ---------------------------------------------------------------- entities → avatars (markers as the fallback)
 world.on((what, e) => {
@@ -271,6 +315,7 @@ async function useInstall(fs: InstallFS) {
   objects.log = log;
   renderer.drawables.add(objects);
   nav.gate = objects.gate;
+  nav.doorClearance = objects.doorClearance;
   // [world8 props] game-object props (cabinets, computers, desks…) from the statics the objects layer streams; they
   // follow objects.reset() through its onReset hook. Checks and lane B's use hooks: mxoPlay.props (src/world/props.ts).
   {
@@ -286,28 +331,32 @@ async function useInstall(fs: InstallFS) {
   avatars.set(SELF_MARKER, { kind: 'self' });
   select = new SelectScreen(avatars);
   defaultLighting ??= structuredClone(renderer.lighting);
-  $('install').textContent = `install: ${fs.label}`;
+  $('install').textContent = localPlay ? `install: ${fs.label}` : '';
+  if (!localPlay) {
+    $<HTMLButtonElement>('login').disabled = false;
+    $<HTMLButtonElement>('signup').disabled = false;
+  }
   log(`install: ${fs.label} (${store.rez.records.size} records)`);
 }
 
 // ---------------------------------------------------------------- login → character select → world
 /** The world generation the last dropped-views log line was for (one line per world change). */
 let dropLogGen = -1;
-async function login() {
+async function login(fromHostedForm = false) {
   combat?.dispose(); combat = undefined;
   if (net.inWorld || streaming) await teardownWorld('login');
   session.reset();
   client?.close();
   world.clear(); watch.clear();
   perfMark('login');
-  const url = $<HTMLInputElement>('url').value;
+  const url = proxyUrl();
   client = await ProxyClient.connect(url);
   perfMark('connected');
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // the HUD mounts with the character (enterWorld)
   // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
   missions?.dispose();
   missions = mountMissions({
-    client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
+    client, hud: () => gameHud, nav, objects: () => objects, log, position: () => net.feet,
     moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
     walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
     viewProj: () => renderer?.lastViewProj ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
@@ -361,7 +410,7 @@ async function login() {
   perfMark('auth');
   log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
   net.characters = [...auth.characters];
-  await showSelect();
+  await showSelect(fromHostedForm);
   return auth;
 }
 
@@ -371,7 +420,11 @@ function remountHud() {
   panelRemove = null;
   if (!client) return;
   gameHud = mountHud($('ui'), client, { get store() { return store; }, position: () => net.feet, yaw: () => cam.yaw, get settings() { return renderer?.settings; }, chain: () => renderer?.host?.chain,
+    hyperJump: () => { moves.jump('hyper'); },
+    onMissionsOpen: () => { $('first-mission').hidden = true; },
     opponent: (view) => { const id = combat?.controller.opponent(view === 2 ? SELF_MARKER : view); return id === SELF_MARKER ? 2 : id; } });
+  // The automatic database-save notification is useful only in the development client.
+  if (!localPlay) gameHud.state.chatFilters.push(line => line.stringId !== 0x2e000064);
   // [session] the hardline / elevator / jack-out panel, through the HUD (it follows the css -> uia swap)
   panel.hide();
   panelRemove = gameHud.addPanel('session', panel.el, { rect: { x: 500, y: 110, w: 270, h: 330 }, frame: false });
@@ -380,11 +433,25 @@ function remountHud() {
 /** Character select: the account's characters as avatars in a row, a button each, and the create form. */
 /** The dev looks for the next select screen, fetched with the login (fetchDevRsi). */
 let devRsi: Promise<Map<number, Uint8Array>> | undefined;
-async function showSelect() {
+async function showSelect(firstLogin = false) {
+  intro.open = false;
+  introVideo.pause();
+  document.body.dataset.screen = 'characters';
+  $<HTMLButtonElement>('logout').disabled = false;
   const box = $('chars');
   box.innerHTML = '';
+  const status = $('character-status');
+  const connection = client;
+  if (!localPlay) {
+    document.body.classList.remove('has-preview');
+    $('panel').querySelector('h1')!.textContent = net.characters.length ? 'Choose a character' : 'Create your first character';
+    status.textContent = 'Logged in. Loading characters…';
+  }
   perfMark('selectScreen');
-  const entries = await selectEntries(net.characters, { proxy: $<HTMLInputElement>('url').value, devBase: client?.hello?.dev ? devBase() : undefined, user: net.user, devRsi });
+  const entries = await selectEntries(net.characters, { proxy: proxyUrl(), devBase: client?.hello?.dev ? devBase() : undefined, user: net.user, devRsi });
+  if (connection !== client) return;
+  if (!localPlay) document.body.classList.toggle('has-preview', entries.length > 0 && entries.every((e) => e.rsi));
+  status.textContent = '';
   devRsi = undefined; // a later select (after a jack-out) asks again
   perfMark('selectLooks');
   // docs/PERF.md: the combat data (a ~400 ms parse on the main thread) loads while the player picks a character; at
@@ -396,17 +463,57 @@ async function showSelect() {
     select?.show(entries);
     log(`character select: ${entries.map((e) => `${e.handle} (${e.source === 'none' ? 'no look yet' : 'look from ' + e.source})`).join(', ')}`);
   }
+  const run = async (message: string, action: () => Promise<void>, failure: string) => {
+    if (!localPlay) {
+      status.textContent = message;
+      box.inert = true;
+    }
+    try {
+      await action();
+      if (connection === client) status.textContent = '';
+    } catch (e) {
+      if (!localPlay && connection === client) status.textContent = failure;
+      log('error: ' + (e as Error).message);
+    } finally {
+      if (connection === client) box.inert = false;
+    }
+  };
   entries.forEach((ch, i) => {
     const b = document.createElement('button');
-    b.textContent = `${ch.handle} (${ch.charId})`;
+    let replay = !localPlay && params.get('intro') === '1';
+    b.textContent = localPlay ? `${ch.handle} (${ch.charId})` : replay ? `Start training as ${ch.handle}` : `Enter world as ${ch.handle}`;
+    b.className = 'primary';
     b.onmouseenter = () => select?.select(i);
-    b.onclick = () => enterWorld(ch.charId, ch.handle).catch((e) => log('error: ' + (e as Error).message));
+    b.onfocus = () => select?.select(i);
+    b.onclick = () => run(`Entering the world as ${ch.handle}…`, async () => {
+      if (replay) {
+        await train(ch.rsi, 'enter');
+        replay = false;
+        b.textContent = `Enter world as ${ch.handle}`;
+        params.delete('intro');
+      }
+      await entering(ch.handle, () => enterWorld(ch.charId, ch.handle));
+    },
+      'Could not enter the world. Log out and try again.');
     box.append(b);
   });
   const c = document.createElement('button');
-  c.textContent = 'Create…';
-  c.onclick = () => createForm(box);
+  c.textContent = localPlay ? 'Create…' : 'Create character';
+  if (!entries.length) c.className = 'primary';
+  const openCreator = () => run('Logged in. Loading character creator…', createForm,
+    'Could not load the character creator. Select Create character to retry.');
+  c.onclick = openCreator;
   box.append(c);
+  if (!localPlay && entries.length && params.get('intro') !== '1') {
+    const practice = document.createElement('button');
+    practice.textContent = 'Practice controls';
+    practice.onclick = () => run('Opening training…', async () => {
+      await train(entries[0].rsi, 'practice');
+      await showSelect();
+    }, 'Training unavailable. You can still enter the world.');
+    box.append(practice);
+  }
+  if (firstLogin && !entries.length) await openCreator();
 }
 
 // [world8 create] The creation screen (src/game/create-panel.ts): name, trait, sex, body and every appearance choice of
@@ -424,19 +531,30 @@ async function loadCreation() {
   return { data, panel: await import('./game/create-panel'), appearance: await import('./game/appearance') };
 }
 let createPanel: import('./game/create-panel').CreatePanel | undefined;
-function createForm(_box: HTMLElement) {
+async function createForm() {
   if (createPanel?.el.isConnected) return;
+  const connection = client;
   log('creation: reading the install…');
-  loadCreation().then(({ data, panel }) => {
+  try {
+    const { data, panel } = await loadCreation();
+    if (connection !== client || net.inWorld) return;
     log(`creation: ready in ${data.ms} ms (${data.catalog.male.unresolved.length + data.catalog.female.unresolved.length} unresolved choices)`);
     createPanel = new panel.CreatePanel({
-      data,
+      data, hosted: !localPlay, training: !localPlay && !net.characters.length,
       preview: (rsi) => { if (!net.inWorld) select?.show([{ charId: -1, handle: '', rsi, source: 'none' }]); },
-      onCreate: async (r) => { await createCharacter(r); createPanel?.close(); },
+      onCreate: async (r, training) => {
+        if (training) await train(data.catalog.rsi(r.appearance), 'create');
+        await entering(r.handle, () => createCharacter(r));
+        createPanel?.close();
+      },
       onCancel: () => { void showSelect(); },
     });
     document.body.append(createPanel.el);
-  }).catch((e) => log('creation: ' + (e as Error).message));
+    if (!localPlay) document.body.dataset.screen = 'create';
+  } catch (e) {
+    if (connection === client) creationData = undefined;
+    throw e;
+  }
 }
 async function scriptedCreate(o: import('./game/create-panel').CreateOptions) {
   const { data, panel } = await loadCreation();
@@ -468,8 +586,33 @@ async function createCharacter(c: { handle: string; first: string; last: string;
 }
 // [/world8 create]
 
+// Keep character selection and the unfinished world out of sight during the handoff.
+async function entering(handle: string, load: () => Promise<unknown>) {
+  const transition = $('transition');
+  if (!localPlay) {
+    transition.textContent = `Entering the world as ${handle}…`;
+    transition.hidden = false;
+    $('panel').inert = true;
+  }
+  try {
+    await load();
+    if (!localPlay && net.inWorld && atUriahStart() && !missions?.state.active && gameHud?.state.self.level === 1) {
+      $('open-contacts').textContent = touch?.visible ? 'Open contacts' : 'Open contacts (J)';
+      $('first-mission').hidden = false;
+    }
+  } finally {
+    transition.hidden = true;
+    $('panel').inert = false;
+  }
+}
+
+function atUriahStart() {
+  return net.district === 1 && !!net.spawn && dist(net.spawn, [12300, -704, 59700]) < 2;
+}
+
 async function enterWorld(charId: number, handle: string) {
   if (!client || !store || !renderer || !wasm) throw new Error('connect and open an install first');
+  const connection = client;
   net.charId = charId; net.handle = handle;
   perfMark('select');
   log(`select ${handle}: margin load…`);
@@ -478,16 +621,19 @@ async function enterWorld(charId: number, handle: string) {
   remountHud();
   let tries = 0, sawInUse = false;
   for (; ; tries++) {
-    try { await client.select(charId); break; } catch (e) {
+    if (connection !== client) return;
+    try { await connection.select(charId); break; } catch (e) {
       // The server releases a character 30 s after its last UDP packet, after a jack-out too (docs/SESSION.md).
       // "no world session" in that window answers a stray rpc/view, not the select (src/net/client.ts).
       const msg = (e as Error).message;
       if (!selectRetryable(msg, sawInUse) || tries >= 40) throw e;
       if (!sawInUse) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
       sawInUse ||= /already in use/i.test(msg);
+      if (sawInUse && !localPlay) $('transition').textContent = `Reconnecting ${handle}… Waiting for the last session to close.`;
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
+  if (connection !== client) return;
   perfMark('worldSession');
   net.release = { ms: Math.round(performance.now() - t0), tries };
   log(`world session up (${(performance.now() - t0).toFixed(0)} ms${tries ? `, after ${tries} retries while the server still held the character` : ''}); waiting for the server's world load (RPC 06)`);
@@ -503,6 +649,7 @@ async function enterLoaded(mark: number) {
   const district = SN.loadWorldDistrict(rec.bytes);
   select?.hide();
   await loadInto({ ...w, district, loadingArea: district === SN.LOADING_AREA });
+  document.body.dataset.screen = 'game';
   session.entered();
   if (district === SN.LOADING_AREA) session.phase = 'loadingArea';
   $<HTMLButtonElement>('jackout').disabled = false;
@@ -540,10 +687,10 @@ async function loadInto(w: LoadWorld) {
   log(`spawned at ${fmt(spawn)} (server-given, view 2 creation, ${Object.keys(self.attrs).length} attributes)`);
   const rsi = self.attrs.RSIDescription ? unhex(self.attrs.RSIDescription) : null;
   avatars?.set(SELF_MARKER, { kind: 'self', rsi, name: net.handle });
-  if (rsi) rememberLook($<HTMLInputElement>('url').value, net.charId, rsi);
+  if (rsi) rememberLook(proxyUrl(), net.charId, rsi);
 
   const here = sectorAt(spawn) ?? net.sectors[0];
-  const pick = nearestSectors(net.sectors, here, Number($<HTMLInputElement>('count').value) || 49);
+  const pick = nearestSectors(net.sectors, here, Number(dev?.count.value) || 49);
   log(`loading ${pick.length} sectors around ${here.name}…`);
   const t1 = performance.now();
   // docs/PERF.md: the elevators and the nav of the 4 sectors nearest the spawn load from here, alongside the world;
@@ -582,10 +729,11 @@ async function loadInto(w: LoadWorld) {
   startSocial(); // [s8social]
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   net.inWorld = true; // only now does movement go to the server
+  // The hardline is just a metre east. Keep it beside the follow camera on arrival.
+  if (atUriahStart()) cam.yaw = thirdPerson ? Math.PI * .89 : -Math.PI / 2;
   perfMark('inWorld');
   cam.pitch = -0.08;
-  $<HTMLButtonElement>('ask').disabled = false;
-  $<HTMLButtonElement>('save').disabled = false;
+  if (dev) dev.ask.disabled = dev.save.disabled = false;
   memNote(`in ${w.metr.split('/').pop()}`);
   log('in world: walk with WASD on the nav mesh; your position goes to the server at 10 Hz');
 }
@@ -605,15 +753,15 @@ async function loadNavGradually(sectors: SectorInfo[]) {
 }
 
 /** Sector indices whose nav is being read (the background ring and ensureNav can ask for the same one). */
-const navInFlight = new Set<number>();
+const navInFlight = new Set<SectorInfo>();
 async function loadNav(sectors: SectorInfo[]) {
   let n = 0;
   // A load still reading when the world is left (ensureNav while walking, then a booth) must not add the old world's
   // nav, statics and elevators to the next one.
   const tok = session.token();
   await Promise.all(sectors.map(async (s) => {
-    if (nav.has(s.index) || navInFlight.has(s.index) || !s.nav || !store!.has(s.nav)) return;
-    navInFlight.add(s.index);
+    if (nav.has(s.index) || navInFlight.has(s) || !s.nav || !store!.has(s.nav)) return;
+    navInFlight.add(s);
     try {
       // Outdoor .nav plus the interiors the .sidi places (INAV), and the sector's doors and other objects.
       const l = await loadSectorNav(store!, s, parseNav(await store!.read(s.nav)).regions, inavCache, { serverShift: false });
@@ -623,7 +771,7 @@ async function loadNav(sectors: SectorInfo[]) {
       await objects?.addSector(s);
       if (tok.stale()) return;
       if (cooked?.[s.index]) { try { objects?.setTransportSpaces(s.index, transportSpaces(parseCodf(cooked[s.index]))); } catch { /* no elevators */ } }
-    } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s.index); }
+    } catch (e) { log(`nav ${s.name}: ${(e as Error).message}`); } finally { navInFlight.delete(s); }
   }));
   return n;
 }
@@ -631,14 +779,14 @@ async function loadNav(sectors: SectorInfo[]) {
 const inavCache = new Map<number, Promise<NavPolygon[] | null>>();
 /** The current world's cooked_cod chunks (elevators), one per sector index. */
 let cooked: Uint8Array[] | null = null;
-let navLoading = false;
-/** Walking off the loaded area: load the nav of the sectors around the new one. */
+let navCenter: SectorInfo | undefined;
+/** A loaded floor can't be left until the adjacent one is loaded too. */
 function ensureNav(p: V3) {
-  if (navLoading || !store) return;
+  if (!store) return;
   const s = sectorAt(p);
-  if (!s || nav.has(s.index)) return;
-  navLoading = true;
-  loadNav(nearestSectors(net.sectors, s, 9)).finally(() => { navLoading = false; });
+  if (!s || s === navCenter) return;
+  navCenter = s;
+  void loadNav(navNeighborhood(net.sectors, s));
 }
 
 function sectorAt(p: V3 | number[]) {
@@ -664,7 +812,7 @@ function onOwnCorrection() {
     net.feet = [...p]; net.lastSent = [...p];
     elevatorRide.server(p[1]);
     // A teleport's (or the post-fight handoff's) heading turns the character and the camera (src/game/teleport-yaw.ts).
-    const yaw = teleportYaw(o.ev.state, net.lastSentYaw);
+    const yaw = teleportYaw(o.ev.state, net.lastSentYaw, thirdPerson && atUriahStart() ? net.spawn : null);
     if (yaw !== null) {
       log(`server turned us to yaw ${o.ev.state!.yaw} (${Math.round((yaw * 180) / Math.PI)}°)`);
       cam.yaw = yaw; net.lastSentYaw = o.ev.state!.yaw! & 0xff;
@@ -708,6 +856,7 @@ async function saveAndCheck() {
 }
 
 /** One walking step over the nav mesh (or free in fly mode / off the mesh). */
+let againstJamb = false;
 function stepFeet(to: V3, dt: number) {
   const r = nav.move(net.feet!, to, dt);
   net.feet = r.pos; net.navHit = r.hit; net.grounded = r.grounded;
@@ -820,7 +969,7 @@ function startSocial() {
 const runSocialE2e = () => socialE2e({
   social: social!, hud: gameHud!, client: client!, watch, observerView: () => net.observerView, feet: () => net.feet!, walkTo: (x, z) => walkTo(x, z), log,
   props: () => (window as any).mxoPlay.props, snap: (n) => snap(n),
-  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent($<HTMLInputElement>('url').value)}`,
+  peerUrl: `${location.pathname}?auto&char=WebScout&combat=0&proxy=${encodeURIComponent(proxyUrl())}`,
 });
 
 /** The scripted fight (src/combat/e2e.ts): Awakened + Cheap Shot loaded; ?ability=&slot=&gun=&weaken= override the defaults. */
@@ -977,10 +1126,69 @@ async function perf(ms = 5000, lod = true) {
  * Doors: the static interaction RPC, the server's door view drives it open. Booths: the booth menu (travel, jack out,
  * exit to the Loading Area, upload). Panels: 80 c8 <panel> 00 00, the server answers with the floor list (81 3f).
  */
+function nearbyStatic(f: V3) {
+  const options = objects?.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200);
+  const first = options?.[0];
+  if (first?.kind === 'door' && PASSABLE.has(objects?.doorState(first.o) ?? -1)) {
+    const id = missions?.state.world?.guide?.()?.panelId;
+    return options?.find(u => u.kind === 'panel' && u.o.mxoId === id) ?? first;
+  }
+  return first;
+}
+function nearbyAction(f: V3) {
+  const world = missions?.state.world, step = world?.guide?.(), npc = step?.npc;
+  if (npc?.hostile && !step?.via && npc.pos && world?.canReach?.(f, npc.pos) && gameHud && combat) {
+    const entity = gameHud.state.entities.get(npc.view);
+    if (entity && !entity.isDead && entity.health !== 0) {
+      const selected = gameHud.state.target === npc.view;
+      return { mission: null, label: (selected ? 'Engage ' : 'Target ') + npc.name, key: selected ? 'G' : 'Tab',
+        combatAction: () => selected ? combat?.act.engage() : gameHud?.send.target(npc.view) };
+    }
+  }
+  const mission = nearestUsable(f);
+  const closest = nearbyStatic(f);
+  const open = closest?.kind === 'door' && PASSABLE.has(objects?.doorState(closest.o) ?? -1);
+  if (mission && (!closest || open || mission.d < closest.d || mission.priority)) {
+    return { mission, label: (mission.verb ?? (mission.kind === 'mission-npc' ? 'Talk to' : 'Use')) + ' ' + (mission.label || 'object') };
+  }
+  return { mission: null, label: !closest ? '' : closest.kind === 'panel' ? 'Choose a floor' :
+    closest.kind === 'booth' ? 'Use hardline' : open ? 'Close door' : 'Open door' };
+}
+
+function useNearby() {
+  const action = net.inWorld && net.feet && nearbyAction(net.feet);
+  if (action && action.combatAction) return;
+  const u = action && action.mission;
+  if (u) { log(`use ${u.kind} ${u.label ?? u.id}`); u.use(); }
+  else useDoor();
+}
+
+const nearby = $('use-nearby');
+nearby.onclick = () => {
+  const action = net.feet && nearbyAction(net.feet);
+  if (action?.combatAction) action.combatAction();
+  else useNearby();
+};
+let nearbyAt = 0;
+function updateNearby(now: number) {
+  if (localPlay || now - nearbyAt < 180) return;
+  nearbyAt = now;
+  const f = net.feet;
+  let label = '', key = 'E';
+  if (net.inWorld && f && objects && !panel.showing && thirdBeforeFight === null) {
+    const action = nearbyAction(f);
+    label = action.label;
+    key = action.key ?? 'E';
+  }
+  nearby.hidden = !label;
+  const text = label && !touch?.visible ? key + ' · ' + label : label;
+  if (nearby.textContent !== text) nearby.textContent = text;
+}
+
 function useDoor() {
   const f = net.feet;
   if (!client || !objects || !f || !net.inWorld) return null;
-  const u = objects.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200)[0];
+  const u = nearbyStatic(f);
   if (!u) { log('nothing to use within reach'); return null; }
   const d = u.o;
   if (u.kind === 'booth') { void openBooth(d); return d; }
@@ -1008,7 +1216,7 @@ function runIndoorCheck() {
  * ?walk=<world>&at=x,y,z: no server. Streams the world and its nav (interiors, doors) around a position and walks
  * there locally (nothing is sent), for checking indoor walking and the drawn objects without a disposable server.
  */
-async function walkOffline(name: string, at: number[]) {
+async function prepareWalk(name: string, at: number[]) {
   if (!store || !renderer) throw new Error('open an install first');
   const metr = WORLDS[name] ?? name;
   net.sectors = await loadWorldIndex(store, metr);
@@ -1019,7 +1227,100 @@ async function walkOffline(name: string, at: number[]) {
   await streaming.ready(spawn);
   const here = sectorAt(spawn) ?? net.sectors[0];
   await loadNav(nearestSectors(net.sectors, here, 25));
-  net.spawn = spawn; net.feet = [...spawn]; net.inWorld = true;
+  net.spawn = spawn; net.feet = [...spawn];
+  return spawn;
+}
+
+// A private movement lesson in the install's training map. No world session or
+// movement records until the player explicitly chooses to enter the city.
+let trainingActive = false;
+let trainingReady = false;
+let trainingHasAvatar = false;
+async function train(rsi: Uint8Array | null, mode: 'create' | 'practice' | 'enter') {
+  const creating = mode === 'create';
+  const overlay = $('training'), title = $('lesson-title'), lesson = $('lesson');
+  const done = $<HTMLButtonElement>('finish-training');
+  const previous = { screen: document.body.dataset.screen, thirdPerson, fly, yaw: cam.yaw, pitch: cam.pitch };
+  trainingActive = true;
+  fly = false;
+  select?.hide();
+  if (createPanel) createPanel.el.hidden = true;
+  document.body.dataset.screen = 'training';
+  overlay.hidden = false;
+  canvas.style.visibility = 'hidden';
+  title.textContent = 'Training construct';
+  lesson.textContent = 'Loading the practice room…';
+  done.hidden = true;
+  try {
+    const spawn = await prepareWalk('tutorial', [7600, 3995, -16150]);
+    if (!nav.locate(...spawn)) throw new Error('training floor unavailable');
+    if (rsi) avatars?.set(SELF_MARKER, { kind: 'self', rsi });
+    trainingHasAvatar = !!rsi;
+    thirdPerson = trainingHasAvatar && previous.thirdPerson;
+    const startYaw = -0.74, startPitch = -0.16;
+    cam.yaw = startYaw; cam.pitch = startPitch;
+    placeCamera();
+    drawFrame(performance.now(), 0);
+    canvas.style.visibility = '';
+    const startJumps = moves.controller.stats.jumps;
+    trainingReady = true;
+    done.hidden = false;
+    done.textContent = creating ? 'Skip training & create' : mode === 'enter' ? 'Skip training' : 'Back to characters';
+    await new Promise<void>((resolve) => {
+      let timer = 0, moved = false, looked = false;
+      const update = () => {
+        const mobile = !!touch?.visible;
+        moved ||= !!net.feet && dist(net.feet, spawn) >= 180;
+        looked ||= Math.abs(cam.yaw - startYaw) > 0.2 || Math.abs(cam.pitch - startPitch) > 0.2;
+        const jumped = moves.controller.stats.jumps > startJumps;
+        const step = !moved ? 0 : !looked ? 1 : !jumped ? 2 : 3;
+        const hints = [
+          mobile ? 'Drag on the left to walk two meters.' : 'Walk two meters with W, A, S or D.',
+          mobile ? 'Drag on the right to look around.' : 'Turn with ← or →, or click the room and move your mouse.',
+          mobile ? 'Tap Jump to leave the ground.' : 'Press Space to jump.',
+          mobile ? 'In the city, tap View to switch cameras or Hyper Jump to leap forward.' : 'In the city, press V to switch views, U for Status or Ctrl+Space for Hyper Jump.',
+        ];
+        const text = hints[step] + (document.pointerLockElement ? ' Press Esc to use the buttons.' : '');
+        if (lesson.textContent !== text) {
+          title.textContent = step === 3 ? 'Training complete' : `Training construct · ${step + 1} of 3`;
+          lesson.textContent = text;
+          if (step === 3 && mode !== 'practice') done.textContent = creating ? 'Create & enter Uriah' : 'Enter world';
+        }
+      };
+      update();
+      timer = window.setInterval(update, 150);
+      done.onclick = () => { clearInterval(timer); resolve(); };
+    });
+  } catch (e) {
+    log('Training: ' + (e as Error).message);
+    lesson.textContent = 'The training room could not load. You can continue without it.';
+    done.textContent = creating ? 'Create & enter world' : mode === 'enter' ? 'Enter world' : 'Back to characters';
+    done.hidden = false;
+    await new Promise<void>(resolve => { done.onclick = () => resolve(); });
+  } finally {
+    trainingReady = false;
+    trainingHasAvatar = false;
+    done.onclick = null;
+    done.hidden = true;
+    lesson.textContent = 'Leaving training…';
+    document.exitPointerLock?.();
+    await teardownWorld('training');
+    trainingActive = false;
+    canvas.style.visibility = '';
+    if (!rsi) thirdPerson = previous.thirdPerson;
+    fly = previous.fly;
+    cam.yaw = previous.yaw; cam.pitch = previous.pitch;
+    overlay.hidden = true;
+    document.body.dataset.screen = previous.screen;
+    if (createPanel) createPanel.el.hidden = false;
+    if (creating && rsi) select?.show([{ charId: -1, handle: '', rsi, source: 'none' }]);
+  }
+}
+
+async function walkOffline(name: string, at: number[]) {
+  const spawn = await prepareWalk(name, at);
+  net.inWorld = true;
+  document.body.dataset.screen = 'game';
   cam.pos = [spawn[0], spawn[1] + EYE, spawn[2]];
   log(`offline walk in ${name} at ${fmt(spawn)}: ${objects?.stats.doors ?? 0} doors among ${objects?.stats.statics ?? 0} statics`);
   // [lod] &shotview=x,y,z,yaw,pitch: a fixed view for comparison screenshots without a server (tools/perf-run.mjs
@@ -1052,7 +1353,7 @@ const session = new GameSession({
   unloadWorld: (why) => teardownWorld(why),
   loadWorld: (w) => loadInto(w),
   leaveWorld: (why) => leaveToSelect(why),
-  exitPrompt: (p) => panel.prompt(p.toLoadingArea ? `Exit to the Loading Area from hardline ${p.hardline}?` : `Jack out at hardline ${p.hardline}?`,
+  exitPrompt: (p) => panel.prompt(p.toLoadingArea ? 'Exit to the Loading Area?' : 'Jack out here?',
     () => { panel.hide(); session.confirmExit(); }, () => session.cancelExit()),
   elevatorPanel: (p) => showFloors(p),
   elevatorDing: (d) => elevatorArrive(d),
@@ -1078,6 +1379,8 @@ function memNote(label: string) {
  * our own, combat, and the textures nothing references any more. The HUD stays (same connection).
  */
 async function teardownWorld(why: string) {
+  $('first-mission').hidden = true;
+  setMenu(false);
   memNote(`before unload (${why})`);
   session.bumpGeneration(); // loads still running for this world drop their results
   net.inWorld = false;
@@ -1085,7 +1388,7 @@ async function teardownWorld(why: string) {
   combat?.dispose(); combat = undefined;
   if (thirdBeforeFight !== null) { thirdPerson = thirdBeforeFight; thirdBeforeFight = null; }
   streaming?.dispose(); streaming = undefined;
-  nav.clear(); inavCache.clear(); navLoading = false;
+  nav.clear(); inavCache.clear(); navCenter = undefined;
   cooked = null;
   objects?.reset();
   world.clear(); world.own = null; ownSeen = 0;
@@ -1115,8 +1418,7 @@ async function leaveToSelect(why: string) {
   if (client?.open) await client.deselect().catch((e) => log('deselect: ' + (e as Error).message));
   log(`back at character select after ${why} (${Math.round(performance.now() - t)} ms)`);
   gameHud?.destroy(); gameHud = undefined; panelRemove = null; // no HUD at character select
-  $<HTMLButtonElement>('ask').disabled = true;
-  $<HTMLButtonElement>('save').disabled = true;
+  if (dev) dev.ask.disabled = dev.save.disabled = true;
   $<HTMLButtonElement>('jackout').disabled = true;
   await showSelect();
   session.reset(); // idle once the select screen is up
@@ -1131,6 +1433,7 @@ function jackOut() {
 
 /** Action "logout": jack out (if in a world), then close the connection: back to the login. */
 async function logout() {
+  if (trainingActive) return;
   if (session.phase === 'world') {
     jackOut();
     await client!.waitFor(() => (session.phase === 'idle' ? true : null), 'the jack-out', 60000);
@@ -1139,6 +1442,15 @@ async function logout() {
   if (net.inWorld || streaming) await teardownWorld('logout');
   client?.close();
   client = undefined;
+  createPanel?.close();
+  if (!localPlay) {
+    $('panel').querySelector('h1')!.textContent = 'MxO playtest';
+    $<HTMLInputElement>('pass').value = '';
+  }
+  $('chars').inert = false;
+  $('character-status').textContent = '';
+  document.body.dataset.screen = 'login';
+  $('signup-status').textContent = '';
   gameHud?.destroy(); gameHud = undefined; panelRemove = null;
   $('chars').innerHTML = '';
   $<HTMLButtonElement>('logout').disabled = true;
@@ -1180,7 +1492,11 @@ async function pickerDistricts(): Promise<PickerDistrict[]> {
     const all = await hardlinesOf(d.logical);
     const byId = new Map(all.map((h) => [h.id, h]));
     const ids = session.hardlines.get(d.logical) ?? all.filter((h) => h.nameId).map((h) => h.id);
-    const list = ids.map((id) => ({ id, name: names.get(byId.get(id)?.nameId ?? 0) ?? '' })).sort((a, b) => a.name.localeCompare(b.name));
+    const entry = missions?.state.active?.briefings.at(-1)?.areaA;
+    const near = entry && d.logical === (session.synced?.logical ?? 1)
+      ? nearestHardline(all.filter(h => ids.includes(h.id)), entry[0], entry[2]) : undefined;
+    const list = ids.map((id) => ({ id, name: names.get(byId.get(id)?.nameId ?? 0) ?? '', mission: id === near?.id }))
+      .sort((a, b) => Number(b.mission) - Number(a.mission) || a.name.localeCompare(b.name));
     out.push({ logical: d.logical, name: d.name, hardlines: list });
   }
   return out;
@@ -1266,7 +1582,11 @@ function showFloors(p: { sector: number; region: number }) {
   const here = shaft.find((f) => f.panel.mxoId === at.mxoId);
   elevatorLog.push({ at: performance.now(), panel: '0x' + at.mxoId.toString(16), serverRegion: p.region, ourRegion: here?.region ?? null, floors: shaft.length, match: here?.region === p.region });
   log(`elevator: ${shaft.length} floors; the server's region ${p.region}, ours ${here?.region ?? '?'}`);
-  panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`, here: f.panel.mxoId === at.mxoId })),
+  const waypoints = [...missions?.state.active?.waypoints.values() ?? []];
+  const guide = missions?.state.world?.guide?.();
+  const requested = guide?.panelId === at.mxoId ? guide.floor : undefined;
+  panel.floors(shaft.map((f) => ({ button: f.button, label: `Floor ${f.button}`,
+    mission: requested != null ? f.button === requested : waypoints.some(w => missionFloor(f.panel, w)), here: f.panel.mxoId === at.mxoId })),
     (b) => pickFloor(b), () => { elevatorRide.cancel(); session.closePanel(); });
 }
 let pendingFloor: number | null = null;
@@ -1516,7 +1836,7 @@ async function createE2e() {
   const text = await askSector();
   const self = client!.creations.filter((c) => c.src === 'self' && c.view === 2).at(-1);
   const rsi = self?.attrs.RSIDescription ?? null;
-  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: $<HTMLInputElement>('url').value, devBase: devBase(), user: net.user });
+  const rows = await selectEntries([{ charId: created.charId, handle }], { proxy: proxyUrl(), devBase: devBase(), user: net.user });
   const packed = rows[0].rsi ? Array.from(rows[0].rsi, (b) => b.toString(16).padStart(2, '0')).join('') : null;
   await sleep(1500);
   const av = (await avatarCheck()) as { self?: { ok: boolean } };
@@ -1706,7 +2026,7 @@ async function e2e() {
       // Keep the observer stream: close only our own sessions, the socket stays for the observer's records.
       client!.close();
       // A fresh socket carries the observer's stream again (the old one is closed): reconnect at once, select later.
-      const watcher = await ProxyClient.connect($<HTMLInputElement>('url').value);
+      const watcher = await ProxyClient.connect(proxyUrl());
       watcher.on((e) => {
         if (e.t === 'view' && e.src === 'observer') { const v = watcher.views[watcher.views.length - 1]; watch.ingest(v.bytes, v.at); }
         if (e.t === 'creation' && e.src === 'observer') watch.hints.push(hintFrom(e));
@@ -1739,9 +2059,9 @@ async function e2e() {
 /** Bindings (saved per browser) and the action layer: every key, button, pad and touch input below is an action. */
 const bindings = new BindingStore();
 const input = new InputManager(bindings, { canvas, pointerLock: true });
-input.register('fly.toggle', () => { fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
-input.register('camera.mode', () => { thirdPerson = !thirdPerson; });
-input.register('use', () => { useDoor(); });
+input.register('fly.toggle', () => { if (trainingActive) return; fly = !fly; log(fly ? 'fly (not sent)' : 'walk'); });
+input.register('camera.mode', () => { if (!trainingActive || trainingHasAvatar) thirdPerson = !thirdPerson; });
+input.register('use', useNearby);
 // [session] Stage 7 actions (src/game/session.ts): E ('use') also uses hardline booths and elevator panels.
 input.register('hardline.travel', () => { void travelFromNearestBooth(); });
 input.register('session.jackOut', () => { jackOut(); });
@@ -1757,8 +2077,10 @@ input.menu = focusRing;
 input.register('ui.menu', () => focusRing.toggle());
 /** Touch controls on touch screens (or ?touch=1), per the input settings. */
 let touch: TouchControls | undefined;
+let playingWithInput = false;
 const syncTouch = () => {
-  const want = params.get('touch') === '1' || (params.get('touch') !== '0' && (bindings.settings.touch === 'on' || (bindings.settings.touch === 'auto' && isTouchDevice())));
+  const enabled = params.get('touch') === '1' || (params.get('touch') !== '0' && (bindings.settings.touch === 'on' || (bindings.settings.touch === 'auto' && isTouchDevice())));
+  const want = enabled && playingWithInput;
   if (want && !touch) touch = new TouchControls(input);
   if (touch) touch.visible = want;
 };
@@ -1770,15 +2092,17 @@ offerKeyBindingsInOptions();
 // [world8 movement] Jump (Space), Hyper Jump (CTRL+Space), Run Lock (CapsLock): src/input/world-moves.ts
 const moves = mountMovement({
   input, log, nav, serverRegion: (h) => NavWorld.serverRegion(h as NavHit),
-  send: (r) => client?.rpc(r),
-  feet: () => net.feet, inWorld: () => net.inWorld, flyMode: () => fly, inFight: () => !!combat?.inFight,
+  send: (r) => { if (!trainingActive) client?.rpc(r); },
+  feet: () => net.feet, inWorld: () => net.inWorld || trainingReady, flyMode: () => fly, inFight: () => !!combat?.inFight,
   forward: () => { const { f } = cameraBasis(cam); const l = Math.hypot(f[0], f[2]) || 1; return [f[0] / l, f[2] / l]; },
   moveInput: () => {
     const mi = input.move(), { f, r } = cameraBasis(cam);
     const fw = norm([f[0], 0, f[2]]);
     return { dx: fw[0] * mi.forward + r[0] * mi.strafe, dz: fw[2] * mi.forward + r[2] * mi.strafe, run: mi.run };
   },
-  innerStrength: () => gameHud?.state.self.is || null,
+  innerStrength: () => gameHud?.state.self.isMax ? gameHud.state.self.is : null,
+  hyperJumpLoaded: () => !trainingActive && (!gameHud?.state.margin || [...gameHud.state.loaded.values()].some(a => a.id === HYPER_JUMP_ABILITY || a.id === HYPER_JUMP_BETA)),
+  notify: (message) => { gameHud?.state.sys(message); gameHud?.state.changed(); },
   selfClips: () => avatars?.character(SELF_MARKER)?.model.clips ?? null,
   playSelf: (n, loop) => { void avatars?.character(SELF_MARKER)?.play(n, { loop }); },
   stopSelf: () => avatars?.character(SELF_MARKER)?.stopClip(),
@@ -1820,7 +2144,7 @@ function move(dt: number) {
   const fw: V3 = fly ? f : norm([f[0], 0, f[2]]);
   let dx = fw[0] * m.forward + r[0] * m.strafe, dy = fw[1] * m.forward, dz = fw[2] * m.forward + r[2] * m.strafe;
   if (fly) dy += m.up;
-  if (fly || !net.feet || !net.inWorld) {
+  if (fly || !net.feet || !(net.inWorld || trainingReady)) {
     cam.pos = [cam.pos[0] + dx * v, cam.pos[1] + dy * v, cam.pos[2] + dz * v];
     return;
   }
@@ -1838,8 +2162,12 @@ function move(dt: number) {
   const f0 = net.feet;
   // Keys walk at full speed in any direction; a stick or touch stick part-way over walks slower (tilt < 1).
   const step = v * Math.min(1, m.tilt);
-  const to: V3 = l > 0 ? [f0[0] + (dx / l) * step, f0[1], f0[2] + (dz / l) * step] : [...f0];
-  stepFeet(to, dt);
+  let to: V3 = l > 0 ? [f0[0] + (dx / l) * step, f0[1], f0[2] + (dz / l) * step] : [...f0];
+  if (againstJamb && l && objects && net.grounded) {
+    const door = objects.doorsNear(f0[0], f0[1] - POSITION_ABOVE_FLOOR, f0[2], 160, 120)[0];
+    if (door) to = doorwayStep(f0, to, door, objects.doorState(door));
+  }
+  againstJamb = stepFeet(to, dt).blocked;
   placeCamera();
   sendPosition();
 }
@@ -1907,10 +2235,19 @@ async function runPadE2e() {
 
 function placeCamera() {
   const p = net.feet!;
+  cameraClose = false;
   if (!thirdPerson) { cam.pos = [p[0], p[1] + EYE, p[2]]; return; }
   const { f } = cameraBasis(cam);
-  const back = 420;
-  cam.pos = [p[0] - f[0] * back, p[1] + EYE + 60 - f[1] * back, p[2] - f[2] * back];
+  const horizontal = Math.hypot(f[0], f[2]) || 1;
+  const reach = 420, padding = 24;
+  const probe = reach + padding / horizontal;
+  const clear = nav.clearance(p, -f[0] * probe, -f[2] * probe);
+  let back = Math.max(0, Math.min(reach, (clear - padding) / horizontal));
+  // Keep the lens above the ground when looking up and below low ceilings when looking down.
+  if (f[1] > 0) back = Math.min(back, 170 / f[1]);
+  if (f[1] < 0 && net.navHit && NavWorld.indoors(net.navHit)) back = Math.min(back, 70 / -f[1]);
+  cameraClose = back * horizontal < 72;
+  cam.pos = [p[0] - f[0] * back, p[1] + EYE + 28 * Math.min(1, back / 180) - f[1] * back, p[2] - f[2] * back];
 }
 
 const norm = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -1970,7 +2307,7 @@ function drawEntities(now: number, dt: number) {
     const cp = combat?.placement(SELF_MARKER, now, { pos: net.feet, yaw: cam.yaw });
     avatars.place(SELF_MARKER, cp?.pos ?? net.feet, cp?.yaw ?? cam.yaw, now);
   }
-  avatars.setHidden(SELF_MARKER, !thirdPerson || !net.feet);
+  avatars.setHidden(SELF_MARKER, !thirdPerson || cameraClose || !net.feet);
   avatars.update(dt, cam.pos, renderer?.lastViewProj);
   if (renderer?.lastViewProj) plates.layout(pl, renderer.lastViewProj, cam.pos, cssSize.w, cssSize.h);
   framePlates = pl;
@@ -2040,15 +2377,22 @@ async function tick(n = 1, dt = 1 / 60) {
 /** ?e2e=perf: the frames being recorded (src/perf/perf.ts). */
 let perfWindow: FrameWindow | null = null;
 function frame(now: number) {
+  const playable = trainingReady || (net.inWorld && (client ? client.open && session.phase === 'world' : params.has('walk')));
+  if (playingWithInput !== playable) {
+    playingWithInput = playable;
+    syncTouch();
+  }
   const fStart = performance.now();
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   // Character select: the camera looks at the row of characters (no world is loaded).
   if (select?.shown && !net.inWorld && !streaming) Object.assign(cam, select.camera());
   inputStep(now); // [input] gamepad poll (buttons to actions, sticks), then movement
-  drawFrame(now, dt);
+  updateNearby(now);
+  // The hosted login has a CSS background and a native video. Its WebGPU canvas is hidden.
+  if (localPlay || net.inWorld || streaming || document.body.dataset.screen !== 'login') drawFrame(now, dt);
   // docs/PERF.md: the debug readout is rebuilt 4 times a second, not every frame (its text change re-laid out the page).
-  if (now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== hud.textContent) hud.textContent = t; }
+  if (dev && now - hudAt >= 250) { hudAt = now; const t = hudText(); if (t !== dev.hud.textContent) dev.hud.textContent = t; }
   if (net.inWorld) perfMark('firstFrame');
   perfWindow?.frame(now, performance.now() - fStart, renderer?.lastGpuMs ?? null, frameParts, renderer?.lastParts);
   requestAnimationFrame(frame);
@@ -2082,29 +2426,103 @@ function hudText() {
 requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- wiring
+const menu = $('game-menu');
+function setMenu(open: boolean) {
+  menu.setAttribute('aria-expanded', String(open));
+  menu.textContent = open ? 'Close' : 'Menu';
+}
+if (!localPlay) {
+  menu.hidden = $('game-tools').hidden = false;
+  menu.onclick = () => setMenu(menu.getAttribute('aria-expanded') !== 'true');
+  document.addEventListener('pointerdown', e => {
+    if (menu.getAttribute('aria-expanded') === 'true' && !$('panel').contains(e.target as Node)) setMenu(false);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') setMenu(false);
+  });
+  $('world-actions').addEventListener('click', () => setMenu(false));
+  $('dismiss-mission').onclick = () => { $('first-mission').hidden = true; };
+  $('open-contacts').onclick = () => { gameHud?.toggle('missions', true); $('first-mission').hidden = true; };
+  $('menu-missions').onclick = () => gameHud?.toggle('missions');
+  $('menu-map').onclick = () => gameHud?.toggle('map');
+  $('menu-nearby').onclick = () => {
+    const visible = document.body.classList.toggle('show-nearby');
+    $('menu-nearby').setAttribute('aria-pressed', String(visible));
+  };
+  $('menu-layout').onclick = () => gameHud?.toggleLayout();
+  $('menu-hotbars').onclick = () => document.querySelector<HTMLButtonElement>('.mxo-hotbar-launch')?.click();
+  $('menu-reading').onclick = () => document.querySelector<HTMLButtonElement>('.mxo-readability-launch')?.click();
+}
 // [platform] the directory picker where the browser has one, else <input webkitdirectory> (?picker=input forces it)
-$('pick').addEventListener('click', async () => {
+if (dev) $('pick').addEventListener('click', async () => {
   try {
     const fs = await pickInstallFolder({ forceInput: params.get('picker') === 'input', directoryHandle: (d) => new DirectoryHandleFS(d) });
     if (fs) await useInstall(fs);
   } catch (e) { log('error: ' + (e as Error).message); }
 });
-$('login').addEventListener('click', () => login().catch((e) => log('error: ' + (e as Error).message)));
-$('ask').addEventListener('click', () => askServer());
+$<HTMLFormElement>('account').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $<HTMLButtonElement>('login');
+  if (button.disabled) return;
+  const signup = $<HTMLButtonElement>('signup');
+  const status = $('signup-status');
+  const user = $<HTMLInputElement>('user');
+  const pass = $<HTMLInputElement>('pass');
+  button.disabled = signup.disabled = user.readOnly = pass.readOnly = true;
+  let created = false;
+  try {
+    if (!localPlay) user.value = user.value.trim();
+    if (event.submitter === signup && !localPlay) {
+      status.textContent = 'Creating account…';
+      try {
+        const response = await fetch('/api/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: user.value, password: pass.value }),
+        });
+        if (!response.ok) {
+          status.textContent = (await response.json()).message ?? 'Unable to create account.';
+          return;
+        }
+        created = true;
+      } catch {
+        status.textContent = 'Could not reach the account service. Try again.';
+        return;
+      }
+    }
+    status.textContent = created ? 'Account created. Logging in…' : 'Logging in…';
+    await login(!localPlay);
+    status.textContent = '';
+  } catch (e) {
+    if (document.body.dataset.screen === 'characters') {
+      $('character-status').textContent = 'Logged in, but characters could not load. Log out and try again.';
+    } else {
+      status.textContent = created ? 'Account created. Select Log in to reconnect.'
+        : /proxy|timed out|connection/i.test((e as Error).message)
+          ? 'Could not reach the game server. Try again.'
+          : 'Login failed. Check your username and password and try again.';
+    }
+    log('error: ' + (e as Error).message);
+  } finally {
+    button.disabled = signup.disabled = user.readOnly = pass.readOnly = false;
+  }
+});
+dev?.ask.addEventListener('click', () => askServer());
 $('jackout').addEventListener('click', () => jackOut());
 $('logout').addEventListener('click', () => logout().catch((e) => log('logout: ' + (e as Error).message)));
-$('save').addEventListener('click', () => saveAndCheck());
+dev?.save.addEventListener('click', () => saveAndCheck());
 
 // [platform] no WebGPU: say so instead of a blank page; otherwise the title card (in place of the Bink splash videos)
 const gpuCheck = checkWebGPU();
 gpuCheck.then((g) => {
   if (!g.ok) { showFatal(webgpuMessage(g)); log(`WebGPU unavailable: ${g.detail}`); }
-  else if (splashEnabled(params)) void showSplash({ install: () => store?.fs });
+  else if (localPlay && splashEnabled(params)) void showSplash({ install: () => store?.fs });
 });
-fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
-  if (!r.ok) return;
-  if (!(await gpuCheck).ok) return;
-  await useInstall(new HttpRangeFS());
+gpuCheck.then(async (g) => {
+  if (!g.ok) return;
+  const [fs, module] = await Promise.all([HttpRangeFS.hosted(), MxoWasm.load()]);
+  wasm ??= module;
+  await useInstall(fs);
   if (params.has('e2e')) await e2e();
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
@@ -2113,4 +2531,7 @@ fetch('/install/rezmap.ltb', { method: 'HEAD' }).then(async (r) => {
     const ch = auth.characters.find((c) => c.handle === params.get('char')) ?? auth.characters[0];
     await enterWorld(ch.charId, ch.handle);
   }
-}).catch((e) => log('error: ' + (e as Error).message));
+}).catch((e) => {
+  if (!localPlay) $('install').textContent = 'Could not load game assets. Refresh to retry.';
+  log('error: ' + (e as Error).message);
+});

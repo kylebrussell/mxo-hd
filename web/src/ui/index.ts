@@ -101,7 +101,7 @@ export function mountHud(root: HTMLElement, client: ProxyClient, game: HudGame):
     if (e.code === 'Enter') { e.preventDefault(); document.exitPointerLock?.(); view.focusChat(); return; }
     if (e.code === 'Tab') {
       e.preventDefault();
-      const list = core.nearby().filter((x) => x.kind !== 'object');
+      const list = core.targets();
       if (!list.length) return;
       const i = list.findIndex((x) => x.view === core.state.target);
       core.send.target(list[(i + 1) % list.length].view);

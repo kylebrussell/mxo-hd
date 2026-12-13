@@ -1197,7 +1197,7 @@ function tierParams(q: Quality): TierParams[] {
 }
 
 export function installSource(fs: InstallFS): InstallSource | null {
-  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href };
+  if (fs instanceof HttpRangeFS) return { kind: 'http', base: new URL(fs.base, location.href).href, indexBlob: fs.indexBlob };
   if (fs instanceof DirectoryHandleFS) return { kind: 'dir', handle: fs.root };
   if (fs instanceof FileListFS) return { kind: 'files', entries: fs.entries() as [string, File][] };
   return null;

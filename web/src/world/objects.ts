@@ -61,6 +61,24 @@ export const DOOR_ABOVE_RECORD = 145;
 /** States a walker can pass a door in. */
 export const PASSABLE = new Set<number>([DOOR_STATE.open, DOOR_STATE.reopened]);
 
+/** While pushing into the jamb of an open door, slide the next manual
+ * step toward the opening. The adjusted step still goes through NavWorld.move. */
+export function doorwayStep(from: V3, to: V3, door: Pick<StaticObject, 'pos' | 'yaw'>, state: number | null): V3 {
+  if (!PASSABLE.has(state ?? -1) || Math.abs(from[1] - 95 - door.pos[1]) > 120) return to;
+  const nx = Math.sin(door.yaw), nz = Math.cos(door.yaw);
+  const x = door.pos[0] - from[0], z = door.pos[2] - from[2];
+  const gap = x * nx + z * nz, side = x * nz - z * nx;
+  const dx = to[0] - from[0], dz = to[2] - from[2], length = Math.hypot(dx, dz);
+  const across = dx * nx + dz * nz;
+  // Never attract passers-by, pull someone back through a door, or
+  // override a strafe. Only help a near head-on push at the threshold.
+  if (!length || gap * across <= 0 || Math.abs(gap) > 80 || Math.abs(across) < length * .93 ||
+      Math.abs(side) < 55 || Math.abs(side) > 135) return to;
+  const shift = Math.min(length * .75, Math.abs(side) - 35) * Math.sign(side);
+  const forward = Math.sqrt(length * length - shift * shift) * Math.sign(across);
+  return [from[0] + nx * forward + nz * shift, from[1], from[2] + nz * forward - nx * shift];
+}
+
 /** CLIENT_OBJECTINTERACTION_STATIC: 80 c8 <static id u32> <use u8> 00 (use 03 = open a door, 04 / 05 booths). */
 export function staticUseRecord(mxoId: number, use = 3): Uint8Array {
   return new Uint8Array([0x80, 0xc8, mxoId & 0xff, (mxoId >>> 8) & 0xff, (mxoId >>> 16) & 0xff, (mxoId >>> 24) & 0xff, use, 0x00]);
@@ -316,6 +334,7 @@ export interface WorldObjectsOptions {
 export class ObjectIndex {
   /** Every loaded static; by server id (mxoId), which can name several statics of a sector (see WORLDOBJ.md). */
   readonly statics: StaticObject[] = [];
+  private readonly doorsByFloor = new Map<number, StaticObject[]>();
   readonly byId = new Map<number, StaticObject[]>();
   protected bySector = new Map<number, StaticObject[]>();
   readonly views = new Map<number, ObjectView>();
@@ -328,6 +347,11 @@ export class ObjectIndex {
     this.bySector.set(sector, list);
     for (const o of list) {
       this.statics.push(o);
+      if (o.door) {
+        const floor = Math.floor(o.pos[1] / 400);
+        const doors = this.doorsByFloor.get(floor);
+        if (doors) doors.push(o); else this.doorsByFloor.set(floor, [o]);
+      }
       const l = this.byId.get(o.mxoId);
       if (l) l.push(o); else this.byId.set(o.mxoId, [o]);
       if (o.door) this.stats.doors++;
@@ -340,6 +364,7 @@ export class ObjectIndex {
   /** Forget everything (a world change: the next world's statics come in through addStatics). */
   resetIndex(): void {
     this.statics.length = 0;
+    this.doorsByFloor.clear();
     this.byId.clear(); this.bySector.clear(); this.views.clear(); this.createdStatic.clear();
     this.past.length = 0;
     Object.assign(this.stats, { sectors: 0, statics: 0, doors: 0, drawn: 0, views: 0, gateBlocks: 0, gatePasses: 0 });
@@ -435,6 +460,28 @@ export class ObjectIndex {
   readonly past: ObjectView[] = [];
 
   doorState(o: StaticObject): number | null { return this.viewOf(o)?.state ?? null; }
+
+  /** Doors can lie within one nav polygon. Check their closed leaf, including rotated prefabs. */
+  doorClearance = (from: V3, dx: number, dz: number, radius = 0): number => {
+    const length = Math.hypot(dx, dz);
+    let closest = 1;
+    const floor = from[1] - 95;
+    for (let i = Math.floor((floor - 150) / 400); i <= Math.floor((floor + 150) / 400); i++) {
+      for (const door of this.doorsByFloor.get(i) ?? []) {
+        const x = door.pos[0] - from[0], z = door.pos[2] - from[2];
+        if (Math.abs(door.pos[1] - floor) > 150 || Math.abs(x) > length + 100 + radius || Math.abs(z) > length + 100 + radius) continue;
+        const nx = Math.sin(door.yaw), nz = Math.cos(door.yaw);
+        const dot = dx * nx + dz * nz;
+        if (Math.abs(dot) < .001) continue;
+        const gap = x * nx + z * nz;
+        if (gap * dot <= 0) continue; // can always back away when a door shuts on us
+        const t = Math.max(0, (Math.abs(gap) - radius) / Math.abs(dot));
+        if (t >= closest || Math.abs((x - dx * t) * nz - (z - dz * t) * nx) > 100) continue;
+        if (!PASSABLE.has(this.doorState(door) ?? -1)) closest = t;
+      }
+    }
+    return length * closest;
+  };
 
   /** Creations this client parsed (the 08 form names the static): call with each ingest's events. */
   noteCreations(events: readonly { type: string; view?: number; staticId?: number }[]): void {

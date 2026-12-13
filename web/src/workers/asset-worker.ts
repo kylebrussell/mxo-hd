@@ -18,7 +18,9 @@ export async function installKey(fs: InstallFS): Promise<string> {
 }
 
 async function init(o: InitOptions): Promise<Handler> {
-  const fs: InstallFS = o.source.kind === 'http' ? new HttpRangeFS(o.source.base) : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
+  const fs: InstallFS = o.source.kind === 'http'
+    ? new HttpRangeFS(o.source.base, undefined, undefined, o.source.indexBlob)
+    : o.source.kind === 'files' ? new FileListFS(o.source.entries) : new DirectoryHandleFS(o.source.handle);
   const [wasm, cache] = await Promise.all([
     MxoWasm.load().catch(() => null),
     o.cache ? installKey(fs).then((k) => DerivedCache.open(k)).catch(() => null) : Promise.resolve(null),

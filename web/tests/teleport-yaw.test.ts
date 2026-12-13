@@ -6,6 +6,17 @@ import { unhex } from '../src/net/protocol';
 const P: [number, number, number] = [17000, 495, 6400];
 
 describe('teleport yaw', () => {
+  it('keeps the Uriah follow camera clear of the phone until the first move', () => {
+    const spawn: [number, number, number] = [12300, -704, 59700];
+    const initial = { flags: 0x1c, yaw: 192, pos: spawn };
+    expect(teleportYaw(initial, null, spawn)).toBeNull();
+    expect(teleportYaw({ ...initial, pos: [12300, -705, 59700] }, null, spawn)).toBeNull();
+    expect(teleportYaw(initial, null)).not.toBeNull();
+    expect(teleportYaw(initial, 64, spawn)).not.toBeNull();
+    expect(teleportYaw({ ...initial, pos: P }, null, spawn)).not.toBeNull();
+    expect(teleportYaw({ ...initial, flags: 0x0c }, null, spawn)).not.toBeNull();
+  });
+
   it('turns to the yaw of an own-view teleport (?tp … - 00 north, - 40 east)', () => {
     expect(teleportYaw({ flags: 0x1c, yaw: 0x00, pos: P }, 0x80)).toBe(0);
     expect(teleportYaw({ flags: 0x1c, yaw: 0x40, pos: P }, 0x80)).toBeCloseTo(Math.PI / 2);

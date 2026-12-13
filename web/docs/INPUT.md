@@ -61,6 +61,9 @@ tools/probe-keys.ts       read-only: the original's key-binding strings and layo
 | Withdraw | Q | Z |
 | Fly | F | F8 |
 
+The camera starts in third person when an avatar is available. Press V or tap View to switch perspectives.
+The follow camera moves in near walls. Use `?first` to start in first person.
+
 Both presets share Shift run, Space/C up/down while flying, V camera, Tab and Shift+Tab next/previous target, Esc clear
 target, 1–0 slots, Enter chat, G Interlock, R Free Attack, T tactic, X stand down, K/I/P/J/M/U/O windows, F9 key
 bindings and F10 graphics.
@@ -233,10 +236,12 @@ Other video formats in the install aren't Bink, and none of them is decodable by
   `resource/cinematics/cin<N>_<M>.jpg`, 34 in all.
 - **The vignettes** in `resource/html/Vignettes` are Flash: Sorenson H.263 FLV, codec id 2, played by `monitor.swf`.
 
-**The choice.** Browsers have no Bink decoder, and a Bink 1 decoder isn't small: ffmpeg's runs to about 1,400 lines, plus
-the DCT and audio. Decoding the videos would only show the logos, so it isn't worth writing one.
+The hosted sign-in page offers all five reels through **Watch intro**. Run
+`bash tools/build-web-intro.sh /path/to/resource/Bink /path/to/web-root/media/startup.mp4` with FFmpeg installed
+and the output directory present. The video keeps the original sequence and audio. The sign-in page requests it
+when the player opens the video and pauses it when they close it or proceed to character selection.
 
-**What replaces them.** `showSplash()` shows **one skippable title card** in their place:
+Local-install sessions use the skippable title card in `showSplash()`.
 - Any key, click, tap or gamepad button skips it, and it ends on its own after 6 s.
 - Behind the title it shows one of the client's own **cinematic stills**, read from the player's install at runtime
   once the install opens. The browser decodes these JPEGs natively.
