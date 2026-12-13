@@ -33,7 +33,13 @@ export type ProxyEvent =
 export type Source = 'self' | 'observer';
 
 export interface Rpc { src: Source; n: number; bytes: Uint8Array; at: number }
-export interface ViewList { src: Source; bytes: Uint8Array; at: number }
+export interface ViewList {
+  src: Source; bytes: Uint8Array; at: number;
+  /** Play applied this list's parsed events to the HUD. Stale or incomplete parses leave it unset so the byte scan still runs. */
+  parsed?: boolean;
+  /** Non-guessed view-2 attributes from that parse (ItemsModel applies these without scanning the bytes). */
+  selfAttrs?: Record<string, Uint8Array>;
+}
 export type Creation = Extract<ProxyEvent, { t: 'creation' }>;
 
 /**
@@ -147,6 +153,11 @@ export class ProxyClient {
   /** Frames that weren't a proxy message (e.g. Node 20 delivering a WebSocket pong as a null message). */
   dropped = 0;
   private listeners = new Set<(e: ProxyEvent) => void>();
+  private closeListeners = new Set<(err: Error) => void>();
+  /** Reject callbacks for `next` / `waitFor` still in flight. */
+  private pending = new Set<(err: Error) => void>();
+  /** Set by the first socket error or close after hello. */
+  private closed?: Error;
 
   /** `caps`: tests; otherwise {@link setClientHistoryCaps}'s (by default {@link HISTORY_CAPS}). */
   constructor(private ws: WebSocket, caps: HistoryCaps = historyCaps) {
@@ -167,19 +178,62 @@ export class ProxyClient {
     });
   }
 
-  static connect(url: string): Promise<ProxyClient> {
+  /**
+   * Resolves once the proxy's hello arrives. If `timeoutMs` passes first the socket is closed and this rejects;
+   * an error or close before hello rejects too, and only once. After hello, error and close do not touch this
+   * promise: they fail in-flight waits and `onClose` once.
+   */
+  static connect(url: string, timeoutMs = 15000): Promise<ProxyClient> {
     return new Promise((ok, fail) => {
       const ws = new WebSocket(url);
       const c = new ProxyClient(ws);
-      const off = c.on((e) => { if (e.t === 'hello') { off(); ok(c); } });
-      ws.addEventListener('error', () => fail(new Error('proxy connection failed: ' + url)));
-      ws.addEventListener('close', () => fail(new Error('proxy closed the connection')));
+      let settled = false;
+      let opened = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        ws.close();
+        fail(new Error('timed out waiting for the proxy'));
+      }, timeoutMs);
+      const off = c.on((e) => {
+        if (e.t !== 'hello' || settled) return;
+        settled = true;
+        opened = true;
+        clearTimeout(timer);
+        off();
+        ok(c);
+      });
+      const lost = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          fail(err);
+        } else if (opened) c.failClosed(err);
+      };
+      ws.addEventListener('error', () => lost(new Error('proxy connection failed: ' + url)));
+      ws.addEventListener('close', () => lost(new Error('proxy closed the connection')));
     });
   }
 
   on(f: (e: ProxyEvent) => void): () => void {
     this.listeners.add(f);
     return () => this.listeners.delete(f);
+  }
+
+  /** Fires once if the socket errors or closes after hello (not when `connect` itself rejects). Returns an unsubscribe. */
+  onClose(f: (err: Error) => void): () => void {
+    this.closeListeners.add(f);
+    return () => this.closeListeners.delete(f);
+  }
+
+  /** First socket error or close after hello: reject waits still in flight, then `onClose`. Later events do nothing. */
+  private failClosed(err: Error) {
+    if (this.closed) return;
+    this.closed = err;
+    const waiting = [...this.pending];
+    this.pending.clear();
+    for (const reject of waiting) reject(err);
+    for (const l of [...this.closeListeners]) l(err);
   }
 
   get open() { return this.ws.readyState === WebSocket.OPEN; }
@@ -192,10 +246,22 @@ export class ProxyClient {
    */
   next<T extends ProxyEvent>(pred: (e: ProxyEvent) => e is T, timeoutMs = 20000): Promise<T> {
     return new Promise((ok, fail) => {
-      const timer = setTimeout(() => { off(); fail(new Error('timed out waiting for the proxy')); }, timeoutMs);
+      if (this.closed) return fail(this.closed);
+      let done = false;
+      const end = (fn: () => void) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.pending.delete(reject);
+        off();
+        fn();
+      };
+      const reject = (err: Error) => end(() => fail(err));
+      this.pending.add(reject);
+      const timer = setTimeout(() => end(() => fail(new Error('timed out waiting for the proxy'))), timeoutMs);
       const off = this.on((e) => {
-        if (pred(e)) { clearTimeout(timer); off(); ok(e); }
-        else if (e.t === 'error' && !isStrayProxyError(e.text)) { clearTimeout(timer); off(); fail(new Error(e.text)); }
+        if (pred(e)) end(() => ok(e));
+        else if (e.t === 'error' && !isStrayProxyError(e.text)) end(() => fail(new Error(e.text)));
       });
     });
   }
@@ -203,12 +269,24 @@ export class ProxyClient {
   /** Waits until `find` returns something over what has arrived (including what arrived before the call). */
   waitFor<T>(find: () => T | undefined | null, what: string, timeoutMs = 20000): Promise<T> {
     return new Promise((ok, fail) => {
+      if (this.closed) return fail(this.closed);
       const first = find();
       if (first != null) return ok(first);
-      const timer = setTimeout(() => { off(); fail(new Error('timed out waiting for ' + what)); }, timeoutMs);
+      let done = false;
+      const end = (fn: () => void) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.pending.delete(reject);
+        off();
+        fn();
+      };
+      const reject = (err: Error) => end(() => fail(err));
+      this.pending.add(reject);
+      const timer = setTimeout(() => end(() => fail(new Error('timed out waiting for ' + what))), timeoutMs);
       const off = this.on(() => {
         const v = find();
-        if (v != null) { clearTimeout(timer); off(); ok(v); }
+        if (v != null) end(() => ok(v));
       });
     });
   }

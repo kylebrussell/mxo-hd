@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ARCHIVE_SLOTS, COMPILE_RESULTS, NOT_ENOUGH_INFO, archiveCode, compileSeconds, fillName, parseCompileDone, storedCompileRecord, writerRecord } from '../src/net/compile';
+import { ARCHIVE_SLOTS, COMPILE_PENDING_GRACE_MS, COMPILE_RESULTS, NOT_ENOUGH_INFO, archiveCode, compilePendingExpired, compileSeconds, fillName, parseCompileDone, storedCompileRecord, writerRecord } from '../src/net/compile';
 import { SocialModel } from '../src/ui/s8social/model';
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(' ');
@@ -40,6 +40,13 @@ describe("the Compile window's 60 / 61 (client.dll 0x620836b0, 0x62083820)", () 
     expect(compileSeconds(0)).toBe(3);
     expect(compileSeconds(200)).toBe(50);
     expect(compileSeconds(10, 12)).toBe(10);
+  });
+
+  it('keeps waiting for 61 until the estimate plus 15s, then one millisecond later gives up', () => {
+    expect(COMPILE_PENDING_GRACE_MS).toBe(15000);
+    const at = 5000, seconds = 22, edge = at + seconds * 1000 + 15000;
+    expect(compilePendingExpired(at, seconds, edge)).toBe(false);
+    expect(compilePendingExpired(at, seconds, edge + 1)).toBe(true);
   });
 
   it('builds the Writer 81 2e with one bag row per ingredient (hds CraftingRequests.ParseCompile, writer)', () => {

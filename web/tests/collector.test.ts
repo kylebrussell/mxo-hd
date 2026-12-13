@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as C from '../src/net/collector';
 import { CollectorModel } from '../src/ui/parity/collector-model';
 
@@ -49,6 +49,7 @@ describe('collector records', () => {
 });
 
 describe('collector dialog', () => {
+  afterEach(() => { vi.useRealTimers(); });
   it("Azuna: ten Function Data for her Surveillance, Accept only with all ten, the closing text after", () => {
     const bag = new Map([[FUNCTION_DATA, 9]]);
     const { m, sent } = model(bag);
@@ -113,5 +114,38 @@ describe('collector dialog', () => {
     m.onRpc(other);
     m.onRpc(item(0, 0, true));
     expect(m.view!.sets).toEqual([]);
+  });
+
+  it('drops an exchange the server never closes, and releasePending does not close', () => {
+    vi.useFakeTimers();
+    try {
+      const bag = new Map([[FUNCTION_DATA, 10]]);
+      const sent: string[] = [], said: string[] = [];
+      const m = new CollectorModel({ send: (b) => sent.push(hex(b)), count: (g) => bag.get(g) ?? 0, sys: (t) => said.push(t) });
+      azuna(m);
+      expect(m.accept()).toBe(true);
+      expect(sent).toEqual(['81 16 00 00 00']);
+      vi.advanceTimersByTime(20000);
+      expect(m.exchanging).toBe(false);
+      expect(m.isOpen).toBe(true);
+      expect(sent).toEqual(['81 16 00 00 00']);
+      expect(said).toEqual(['The exchange did not finish.']);
+
+      expect(m.accept()).toBe(true);
+      m.releasePending();
+      expect(m.exchanging).toBe(false);
+      expect(m.isOpen).toBe(true);
+      expect(sent).toEqual(['81 16 00 00 00', '81 16 00 00 00']);
+      vi.advanceTimersByTime(20000);
+      expect(said).toEqual(['The exchange did not finish.']);
+
+      expect(m.accept()).toBe(true);
+      m.onRpc(close(false));
+      vi.advanceTimersByTime(20000);
+      expect(said).toEqual(['The exchange did not finish.']);
+      expect(sent.some((s) => s.startsWith('81 17'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

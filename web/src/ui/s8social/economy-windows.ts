@@ -16,7 +16,7 @@ import type { SocialModel } from './model';
 import { Win, colorOf, fmtInfo, listIn, row, writeText, type WinHost } from './win';
 import { promptText } from './dialogs';
 import { tradeOtherAccept } from '../uia/list-colors';
-import { COMPILE_RESULTS, NOT_ENOUGH_INFO, compileSeconds, fillName, storedCompileRecord, type ArchiveCode } from '../../net/compile';
+import { COMPILE_RESULTS, NOT_ENOUGH_INFO, compilePendingExpired, compileSeconds, fillName, storedCompileRecord, type ArchiveCode } from '../../net/compile';
 import { currentItems } from '../items';
 import { itemMouseText } from '../items/item-mousetext';
 import { setMouseText } from '../uia/mouse-text';
@@ -316,16 +316,30 @@ export class CompileWindow {
     this.render();
   }
 
+  /** Drop the in-flight compile (a disconnect). No system line and no record. */
+  releasePending() {
+    this.pending = null;
+    if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    this.render();
+  }
+
   /** Takes the 61 that answers the pending compile (the view's 0x62083820). */
   private settle() {
     const p = this.pending;
     if (!p) return;
     const done = this.c.model.compileDone[p.doneMark];
-    if (!done) return;
+    if (done) {
+      this.pending = null;
+      if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+      // 2 resets the window and shows nothing (0x62082cff -> 0x620806f0).
+      this.shown = COMPILE_RESULTS[done.result] ? { result: done.result, goid: p.goid, at: done.at, local: false } : null;
+      return;
+    }
+    if (!compilePendingExpired(p.at, p.seconds, performance.now())) return;
     this.pending = null;
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
-    // 2 resets the window and shows nothing (0x62082cff -> 0x620806f0).
-    this.shown = COMPILE_RESULTS[done.result] ? { result: done.result, goid: p.goid, at: done.at, local: false } : null;
+    this.c.hud.state.sys('The compile did not finish.');
+    this.c.hud.state.changed();
   }
 
   render() {

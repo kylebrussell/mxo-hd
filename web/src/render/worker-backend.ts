@@ -96,7 +96,9 @@ export class WorkerBackend implements RenderBackend {
   private inFlight = false;
   private pending: Extract<ToWorker, { type: 'frame' }> | null = null;
   private rid = 0;
-  private calls = new Map<number, (v: any) => void>();
+  private calls = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>();
+  /** Set when the worker crashes or loses its device, so a later call rejects at once. */
+  private dead: Error | null = null;
   private worldId = 0;
   private worlds = new Map<number, { proxy: WorldProxy; opened: (ok: boolean, err?: string) => void }>();
   private vp: Float32Array | null = null;
@@ -120,8 +122,10 @@ export class WorkerBackend implements RenderBackend {
   private constructor(private worker: Worker, private sizer: Pick<CanvasSizer, 'peek' | 'maxPixels'>, readonly settings: SettingsStore) {
     let ready!: () => void, fail!: (e: Error) => void;
     this.readyP = new Promise<void>((ok, no) => { ready = ok; fail = no; });
+    const die = (message?: string) => { const err = new Error('render worker failed: ' + (message || 'error')); fail(err); this.failAll(err); this.onLog('render worker error: ' + message); };
     worker.onmessage = (e: MessageEvent<FromWorker>) => this.receive(e.data, ready, fail);
-    worker.onerror = (e) => { fail(new Error('render worker failed: ' + (e.message || 'error'))); this.onLog('render worker error: ' + e.message); };
+    worker.onerror = (e) => die(e.message);
+    worker.onmessageerror = () => die('error');
     settings.subscribe((s) => this.post({ type: 'settings', settings: s }));
   }
 
@@ -150,8 +154,17 @@ export class WorkerBackend implements RenderBackend {
 
   /** @internal a request with an answer */
   call<T>(make: (rid: number) => ToWorker): Promise<T> {
+    if (this.dead) return Promise.reject(this.dead);
     const rid = ++this.rid;
-    return new Promise<T>((ok) => { this.calls.set(rid, ok); this.post(make(rid)); });
+    return new Promise<T>((ok, no) => { this.calls.set(rid, { ok, no }); this.post(make(rid)); });
+  }
+
+  /** Reject every unanswered call and any world still opening. Later calls reject with the same error. */
+  private failAll(err: Error): void {
+    this.dead = err;
+    for (const c of this.calls.values()) c.no(err);
+    this.calls.clear();
+    for (const w of this.worlds.values()) w.opened(false, err.message);
   }
 
   private receive(m: FromWorker, ready: () => void, fail: (e: Error) => void): void {
@@ -160,11 +173,11 @@ export class WorkerBackend implements RenderBackend {
       case 'installed': return;
       case 'worldOpened': this.worlds.get(m.id)?.opened(true); return;
       case 'worldFailed': this.worlds.get(m.id)?.opened(false, m.error); return;
-      case 'readyDone': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.({ ok: m.ok, readyTrace: m.readyTrace }); return; }
-      case 'idleDone': case 'reply': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.(undefined); return; }
+      case 'readyDone': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.ok({ ok: m.ok, readyTrace: m.readyTrace }); return; }
+      case 'idleDone': case 'reply': { const f = this.calls.get(m.rid); this.calls.delete(m.rid); f?.ok(undefined); return; }
       case 'avatarFacts': case 'avatarPlayed': case 'avatarEvent': case 'avatarClipEnd': this.remote?.receive(m); return;
       case 'log': this.onLog(m.text); return;
-      case 'error': this.onLog(`render worker: ${m.error}`); if (m.fatal) fail(new Error(m.error)); return;
+      case 'error': this.onLog(`render worker: ${m.error}`); if (m.fatal) { const err = new Error(m.error); fail(err); this.failAll(err); } return;
       case 'frame': {
         const r = m.report;
         this.report = r;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as K from '../src/net/market';
 import { MarketModel } from '../src/ui/parity/market-model';
 import { MARKET_TREE, leafOf, leaves } from '../src/ui/parity/market-categories';
@@ -61,6 +61,7 @@ describe('category tree', () => {
 });
 
 describe('marketplace model', () => {
+  afterEach(() => { vi.useRealTimers(); });
   function model(free = 4) {
     const sent: string[] = [], said: string[] = [];
     const m = new MarketModel({ send: (b, note) => sent.push(note), sys: (t) => said.push(t), freeSlot: () => free });
@@ -113,5 +114,46 @@ describe('marketplace model', () => {
     const { m, sent, said } = model(-1);
     expect(m.buy(listing(5, 1))).toBe(false);
     expect([sent, said]).toEqual([[], ['Your inventory is full. Make room and try again.']]);
+  });
+
+  it('drops a buy the server never answers, and releasePending clears the rest at once', () => {
+    vi.useFakeTimers();
+    try {
+      const { m, said } = model();
+      expect(m.buy(listing(5, 300))).toBe(true);
+      m.onRpc(bought(5, 4, 300));
+      vi.advanceTimersByTime(20000);
+      expect(m.buying.has(5)).toBe(false);
+      expect(said).toEqual([]);
+
+      expect(m.buy(listing(8, 300))).toBe(true);
+      vi.advanceTimersByTime(19999);
+      expect(m.buying.has(8)).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(m.buying.has(8)).toBe(false);
+      expect(said).toEqual(['The purchase did not finish.']);
+
+      m.setTab('sell');
+      vi.advanceTimersByTime(10000);
+      m.setTab('sell');
+      vi.advanceTimersByTime(10000);
+      expect(m.loading).toBe(true);
+      expect(m.place(3, FCB0, 1000)).toBe(true);
+      expect(m.buy(listing(9, 10))).toBe(true);
+      const n = said.length;
+      m.releasePending();
+      expect(m.loading).toBe(false);
+      expect(m.placing).toBe(false);
+      expect(m.buying.size).toBe(0);
+      vi.advanceTimersByTime(20000);
+      expect(said.length).toBe(n);
+
+      let changes = 0;
+      const quiet = new MarketModel({ send: () => {}, sys: () => {}, freeSlot: () => 4, changed: () => changes++ });
+      quiet.releasePending();
+      expect(changes).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

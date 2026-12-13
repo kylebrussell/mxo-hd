@@ -162,7 +162,15 @@ export class GameSession {
       this.loads.push(lw);
       this.set('loading');
       void this.queue(async () => {
-        await this.host.loadWorld(lw);
+        try {
+          await this.host.loadWorld(lw);
+        } catch (e) {
+          // Stay out of `loading` so jack-out works; don't rethrow (queue() would log this again).
+          this.host.log(`session: ${(e as Error).message}`);
+          this.reason = 'server';
+          this.set('world');
+          return;
+        }
         this.reason = 'server';
         this.set(lw.loadingArea ? 'loadingArea' : 'world');
       });
@@ -183,7 +191,16 @@ export class GameSession {
         this.send(S.gameFinishRecord(0), '80 fe 00 quit');
         this.generation++;
         this.set('leaving');
-        void this.queue(() => this.host.leaveWorld('jack-out'));
+        // Success stays in `leaving`: the host's leaveToSelect calls reset(). A throw never gets there, so recover
+        // here — and don't rethrow, or queue() logs the same line again.
+        void this.queue(async () => {
+          try {
+            await this.host.leaveWorld('jack-out');
+          } catch (e) {
+            this.host.log(`session: ${(e as Error).message}`);
+            this.set('idle');
+          }
+        });
       } else {
         // Respawn (after 81 4c) or "exit to the Loading Area" at a hardline: the client confirms on its own.
         this.reason = fin === 'respawn' ? 'respawn' : 'loadingArea';

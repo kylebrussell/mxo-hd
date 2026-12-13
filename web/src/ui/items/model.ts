@@ -77,7 +77,12 @@ export class ItemsModel {
     if (e.t === 'margin') { queueMicrotask(() => { this.fromMargin(); this.changed(); }); return; }
     if (e.t === 'creation') { this.onCreation(e); return; }
     if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs.at(-1)!; if (this.onRpc(r.bytes, r.at)) this.changed(); return; }
-    if (e.t === 'view' && e.src === 'self') { if (this.onView(this.client.views.at(-1)!.bytes)) this.changed(); }
+    if (e.t === 'view' && e.src === 'self') {
+      const view = this.client.views.at(-1)!;
+      const attrs = view.selfAttrs;
+      if (attrs) { if (this.applyAttrGet((k) => attrs[k])) this.changed(); return; }
+      if (this.onView(view.bytes)) this.changed();
+    }
   }
 
   private onCreation(e: Extract<ProxyEvent, { t: 'creation' }>) {
@@ -95,26 +100,32 @@ export class ItemsModel {
     return true;
   }
 
+  /** RSI, equipped item, effect and level from one attribute map (a parsed view, or one byte-scan hit). */
+  private applyAttrGet(get: (name: string) => Uint8Array | undefined): boolean {
+    let any = false;
+    const rsi = get('RSIDescription');
+    if (rsi && rsi.length === 15 && this.setRsi(rsi)) any = true;
+    const eq = attrUint(get('EquippedItemID'));
+    if (eq !== undefined) { this.equippedItem = eq; any = true; }
+    const fx = attrUint(get('EffectID')), counter = attrUint(get('EffectCounter'));
+    if (fx !== undefined && counter !== undefined && counter !== this.lastCounter) {
+      this.lastCounter = counter;
+      this.effects.push({ at: performance.now(), effect: fx, counter });
+      any = true;
+    }
+    const level = attrUint(get('Level'));
+    if (level !== undefined && level <= 50) {
+      if (this.lastLevel && level > this.lastLevel) this.levelUps.push({ at: performance.now(), from: this.lastLevel, to: level });
+      this.lastLevel = level;
+      any = true;
+    }
+    return any;
+  }
+
   onView(section: Uint8Array): boolean {
     let any = false;
     for (const u of findAttributeUpdates(section, 2, 0x02, SELF_VIEW_ATTRS)) {
-      const v = u.values;
-      const rsi = v.get('RSIDescription');
-      if (rsi && rsi.length === 15 && this.setRsi(rsi)) any = true;
-      const eq = attrUint(v.get('EquippedItemID'));
-      if (eq !== undefined) { this.equippedItem = eq; any = true; }
-      const fx = attrUint(v.get('EffectID')), counter = attrUint(v.get('EffectCounter'));
-      if (fx !== undefined && counter !== undefined && counter !== this.lastCounter) {
-        this.lastCounter = counter;
-        this.effects.push({ at: performance.now(), effect: fx, counter });
-        any = true;
-      }
-      const level = attrUint(v.get('Level'));
-      if (level !== undefined && level <= 50) {
-        if (this.lastLevel && level > this.lastLevel) this.levelUps.push({ at: performance.now(), from: this.lastLevel, to: level });
-        this.lastLevel = level;
-        any = true;
-      }
+      if (this.applyAttrGet((k) => u.values.get(k))) any = true;
     }
     return any;
   }

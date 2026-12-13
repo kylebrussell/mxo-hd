@@ -79,6 +79,14 @@ export function compileSeconds(complexity: number, skill = 0, reduction = 0, con
   return Math.min(50, Math.max(3, second));
 }
 
+/** How long past the compile estimate the window still waits for 61. */
+export const COMPILE_PENDING_GRACE_MS = 15000;
+
+/** True when `now` is past `at` by more than the estimate plus {@link COMPILE_PENDING_GRACE_MS}. The limit itself is still in time. */
+export function compilePendingExpired(at: number, seconds: number, now: number): boolean {
+  return now - at > seconds * 1000 + COMPILE_PENDING_GRACE_MS;
+}
+
 /** Fills a result string's %s (the client's own strings use one). */
 export const fillName = (text: string, name: string) => text.replace('%s', name);
 

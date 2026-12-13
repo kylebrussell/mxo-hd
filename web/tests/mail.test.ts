@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as M from '../src/net/mail';
 import { MailModel, quote } from '../src/ui/parity/mail-model';
 
@@ -97,6 +97,7 @@ describe('mail records', () => {
 });
 
 describe('mail model', () => {
+  afterEach(() => { vi.useRealTimers(); });
   function model() {
     const sent: string[] = [], said: string[] = [];
     const m = new MailModel({ send: (b, note) => sent.push(note), sys: (t) => said.push(t) });
@@ -166,6 +167,32 @@ describe('mail model', () => {
     expect(r.body).toMatch(/\{i\}-+\nFrom: MailBot\nSent: .*\nTo: WebRunner\nSubject: Hello\n\nOriginal\{\/i\}$/);
     expect(quote({ ...msg, subject: 'RE: Hello' }, 'WebRunner', 'reply').subject).toBe('RE: Hello');
     expect(quote(msg, 'WebRunner', 'forward')).toMatchObject({ to: '', subject: 'FWD: Hello' });
+  });
+
+  it('drops a claim the server never answers, and releasePending clears a send and a list', () => {
+    vi.useFakeTimers();
+    try {
+      const { m, said } = model();
+      m.onRpc(message(3, 'Hello', 'body', [[43, 1]]));
+      expect(m.takeAll()).toBe(true);
+      expect(m.claiming).toBe(true);
+      vi.advanceTimersByTime(20000);
+      expect(m.claiming).toBe(false);
+      expect(said).toEqual(['The claim did not finish.']);
+
+      m.refresh();
+      expect(m.send({ to: 'MailBot', subject: 'Hi', body: 'x', info: 0, slots: [] }, ctx)).toBeNull();
+      expect(m.listing).toBe(true);
+      expect(m.sending).toBe(true);
+      const n = said.length;
+      m.releasePending();
+      expect(m.listing).toBe(false);
+      expect(m.sending).toBe(false);
+      vi.advanceTimersByTime(20000);
+      expect(said.length).toBe(n);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

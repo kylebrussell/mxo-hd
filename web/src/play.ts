@@ -477,81 +477,122 @@ async function useInstall(fs: InstallFS) {
 // ---------------------------------------------------------------- login → character select → world
 /** The world generation the last dropped-views log line was for (one line per world change). */
 let dropLogGen = -1;
+/** A login is already in flight; a second click must not open another proxy connection. */
+let loginBusy = false;
 async function login() {
-  combat?.dispose(); combat = undefined;
-  if (net.inWorld || streaming) await teardownWorld('login');
-  session.reset();
-  client?.close();
-  world.clear(); watch.clear();
-  perfMark('login');
-  const url = proxyUrl();
-  client = await ProxyClient.connect(url);
-  perfMark('connected');
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // the HUD mounts with the character (enterWorld)
-  // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
-  missions?.dispose();
-  missions = mountMissions({
-    client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
-    moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
-    walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
-    viewProj: () => backend?.viewProj() ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
-    snap: params.has('snap') ? snap : undefined, combat: () => combat,
-    frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
-  });
-  log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
-  const c = client;
-  c.on((e) => {
-    if (e.t === 'problem') log(`problem (${e.src}): ${e.text}`);
-    if (e.t === 'error') log(`proxy error: ${e.text}`);
-    // Between an 81 07 and its 06 (and after 80 fe 00) the server's self views belong to no world we keep: dropped,
-    // else they stay as ghost entities with avatars until the next unload (src/game/session.ts acceptsViews).
-    const stale = (e.t === 'creation' || e.t === 'view') && e.src === 'self' && !session.acceptsViews();
-    if (stale && e.t === 'view') {
-      session.droppedViews++;
-      if (dropLogGen !== session.generation) { dropLogGen = session.generation; log(`dropped a self view list that came during the world change (phase ${session.phase}): the old transport's`); }
-    }
-    if (e.t === 'creation' && !stale) (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
-    if (e.t === 'view' && !stale) {
-      const v = c.views.at(-1)!;
-      const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
-      if (e.src === 'self') {
-        objects?.noteCreations(r.events);
-        // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
-        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
-        // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
-        // [parity] non-self entity vitals / death (SendNpcDies part 07) also stay synced in HudState for Target.uia and corpse Search
-        for (const ev of r.events) {
-          if (ev.type !== 'update' || ev.guessed) continue;
-          if (ev.view === 2) { if (ev.attrs) gameHud?.state.onSelfAttrs(ev.attrs); }
-          else { const wEn = world.entities.get(ev.view); if (ev.attrs || wEn) gameHud?.state.onEntityAttrs(ev.view, ev.attrs, wEn?.dead); }
+  if (loginBusy) return;
+  loginBusy = true;
+  try {
+    combat?.dispose(); combat = undefined;
+    if (net.inWorld || streaming) await teardownWorld('login');
+    session.reset();
+    // Null before close so the old socket's onClose does not recover over this login (close is async).
+    const prev = client;
+    client = undefined;
+    prev?.close();
+    world.clear(); watch.clear();
+    perfMark('login');
+    const url = proxyUrl();
+    client = await ProxyClient.connect(url);
+    perfMark('connected');
+    gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; // the HUD mounts with the character (enterWorld)
+    // [missions] mission state, server teleports, E on mission NPCs / objects, ?e2e=mission (src/game/mission-mount.ts)
+    missions?.dispose();
+    missions = mountMissions({
+      client, hud: () => gameHud, input, nav, objects: () => objects, log, position: () => net.feet,
+      moveTo: (p) => { net.feet = [...p]; nav.current = null; nav.vy = 0; sendPosition(true); },
+      walkTo: (x, z, speed) => walkTo(x, z, speed).then((f) => f ?? null),
+      viewProj: () => backend?.viewProj() ?? undefined, size: () => ({ w: cssSize.w, h: cssSize.h }),
+      snap: params.has('snap') ? snap : undefined, combat: () => combat,
+      frame: async () => { await tick(12); drawFrame(performance.now(), 0); const b = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.9)); return b ? { image: await createImageBitmap(b), scene: canvas } : null; },
+    });
+    log(`proxy: session ${client.hello!.session}${client.hello!.dev ? ', disposable dev server' : ''}${client.hello!.observer ? ', observer ' + client.hello!.observer : ''}`);
+    const c = client;
+    c.onClose((err: Error) => { if (client !== c) return; log('proxy closed: ' + err.message); void recoverFromDisconnect(err); });
+    c.on((e) => {
+      if (e.t === 'problem') log(`problem (${e.src}): ${e.text}`);
+      if (e.t === 'error') log(`proxy error: ${e.text}`);
+      // Between an 81 07 and its 06 (and after 80 fe 00) the server's self views belong to no world we keep: dropped,
+      // else they stay as ghost entities with avatars until the next unload (src/game/session.ts acceptsViews).
+      const stale = (e.t === 'creation' || e.t === 'view') && e.src === 'self' && !session.acceptsViews();
+      if (stale && e.t === 'view') {
+        session.droppedViews++;
+        if (dropLogGen !== session.generation) { dropLogGen = session.generation; log(`dropped a self view list that came during the world change (phase ${session.phase}): the old transport's`); }
+      }
+      if (e.t === 'creation' && !stale) (e.src === 'self' ? world : watch).hints.push(hintFrom(e));
+      if (e.t === 'view' && !stale) {
+        const v = c.views.at(-1)!;
+        const r = (e.src === 'self' ? world : watch).ingest(v.bytes, v.at);
+        if (e.src === 'self') {
+          objects?.noteCreations(r.events);
+          // A guessed update, or bytes the parser skipped, stays on HudState's byte scan (parsed / selfAttrs stay unset).
+          const trust = r.errors.length === 0 && !r.skipped && !r.events.some((ev) => ev.type === 'update' && ev.guessed);
+          const selfAttrs: Record<string, Uint8Array> = {};
+          let sawSelf = false;
+          for (const ev of r.events) {
+            // [world8 movement] every own-view update of the list (a jump reply holds the delta and then a positional view)
+            if (ev.type === 'update' && ev.view === 2 && ev.attrs) moves.controller.onOwnAttrs(ev.attrs);
+            // [openers] every positional own-view update (a list can carry one, then an attribute-only one: world.own keeps the last)
+            if (ev.type === 'update' && ev.view === 2 && ev.state?.pos) {
+              net.ownPositions.push({ at: performance.now(), pos: [...ev.state.pos], flags: ev.state.flags });
+              if (net.ownPositions.length > 200) net.ownPositions.shift();
+            }
+            if (ev.type === 'delete') { if (trust) gameHud?.state.onParsedDeletes(ev.views); continue; }
+            if (ev.type !== 'update' || ev.guessed) continue;
+            // [items] the HUD's own vitals from the same decoded updates (a jump reply's IS debit has a state part too)
+            // [parity] non-self entity vitals / death (SendNpcDies part 07) also stay synced in HudState for Target.uia and corpse Search
+            if (ev.view === 2) {
+              if (!ev.attrs) continue;
+              gameHud?.state.onSelfAttrs(ev.attrs);
+              if (trust) { Object.assign(selfAttrs, ev.attrs); sawSelf = true; gameHud && gameHud.state.stats.selfUpdates++; }
+            } else {
+              const wEn = world.entities.get(ev.view);
+              if (ev.attrs || wEn || ev.state?.pos) {
+                gameHud?.state.onEntityAttrs(ev.view, ev.attrs, wEn?.dead, ev.state?.pos);
+                if (trust && ev.attrs) gameHud && (gameHud.state.stats.otherUpdates++);
+              }
+            }
+          }
+          if (trust) {
+            if (gameHud) gameHud.state.stats.views++;
+            v.parsed = true;
+            if (sawSelf) v.selfAttrs = selfAttrs;
+          }
+          onOwnCorrection();
         }
-        // [openers] every positional own-view update (a list can carry one, then an attribute-only one: world.own keeps the last)
-        for (const ev of r.events) if (ev.type === 'update' && ev.view === 2 && ev.state?.pos) { net.ownPositions.push({ at: performance.now(), pos: [...ev.state.pos], flags: ev.state.flags }); if (net.ownPositions.length > 200) net.ownPositions.shift(); }
-        onOwnCorrection();
       }
-    }
-    if (e.t === 'rpc' && e.src === 'self') {
-      const r = c.rpcs.at(-1)!;
-      const chat = r && parseChat(r.bytes);
-      if (chat) {
-        net.serverSays = { text: chat.text, at: performance.now() };
-        if (/^(Sector |No sector)/.test(chat.text)) net.sector = net.serverSays;
-        log(`server: ${chat.text}`);
+      if (e.t === 'rpc' && e.src === 'self') {
+        const r = c.rpcs.at(-1)!;
+        const chat = r && parseChat(r.bytes);
+        if (chat) {
+          net.serverSays = { text: chat.text, at: performance.now() };
+          if (/^(Sector |No sector)/.test(chat.text)) net.sector = net.serverSays;
+          log(`server: ${chat.text}`);
+        }
+        // World changes, the Loading Area, jack-out, booths and elevators (src/game/session.ts).
+        if (r) session.onRpc(r.bytes);
+        if (r) moves.controller.onRpc(r.bytes); // [world8 movement] the jump's 80 c3 clock echo
       }
-      // World changes, the Loading Area, jack-out, booths and elevators (src/game/session.ts).
-      if (r) session.onRpc(r.bytes);
-      if (r) moves.controller.onRpc(r.bytes); // [world8 movement] the jump's 80 c3 clock echo
-    }
-  });
-  net.user = $<HTMLInputElement>('user').value;
-  // docs/PERF.md: the dev server's character-select looks (a harness-only lookup) load during the auth round trip
-  devRsi = client.hello?.dev ? fetchDevRsi(devBase(), net.user).finally(() => perfMark('devRsi')) : undefined;
-  const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
-  if (door.active) $<HTMLInputElement>('pass').value = ''; // the password doesn't stay in the page once used
-  perfMark('auth');
-  log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
-  net.characters = [...auth.characters];
-  await showSelect();
+    });
+    net.user = $<HTMLInputElement>('user').value;
+    // docs/PERF.md: the dev server's character-select looks (a harness-only lookup) load during the auth round trip
+    devRsi = client.hello?.dev ? fetchDevRsi(devBase(), net.user).finally(() => perfMark('devRsi')) : undefined;
+    const auth = await client.login(net.user, $<HTMLInputElement>('pass').value);
+    if (door.active) $<HTMLInputElement>('pass').value = ''; // the password doesn't stay in the page once used
+    perfMark('auth');
+    log(`auth: user ${auth.userId}, ${auth.characters.length} characters`);
+    net.characters = [...auth.characters];
+    await showSelect();
+    return auth;
+  } finally {
+    loginBusy = false;
+  }
+}
+
+/** e2e and ?auto need the auth row. login() itself returns nothing when a login is already running (the button's second click). */
+async function loginAuth() {
+  const auth = await login();
+  if (!auth) throw new Error('login already in flight');
   return auth;
 }
 
@@ -687,19 +728,31 @@ async function scriptedCreate(o: import('./game/create-panel').CreateOptions) {
 }
 Object.assign((window as any).mxoPlay, { createCharacter: scriptedCreate, creation: () => loadCreation().then((x) => x.data), get createPanel() { return createPanel; } });
 
+/** Select or create is already entering a world (a second click must not stack another load under the splash). */
+let entering = false;
 /** Margin character creation, then into the world on the same margin (proxy create). Throwaway DB only. */
 async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number; appearance?: import('./game/appearance').Appearance }) {
   if (!client) throw new Error('log in first');
-  log(`creating ${c.handle} (trait ${c.trait}${c.appearance ? ', ' + c.appearance.sex : ''})…`);
-  const mark = client.rpcs.length;
-  remountHud();
-  const { appearance, ...rest } = c;
-  const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance) : undefined });
-  log(`created ${created.handle} (${created.charId})`);
-  net.characters.push({ handle: created.handle, charId: created.charId });
-  net.charId = created.charId; net.handle = created.handle;
-  await enterLoaded(mark);
-  return created;
+  if (entering) throw new Error('already entering a world');
+  entering = true;
+  try {
+    log(`creating ${c.handle} (trait ${c.trait}${c.appearance ? ', ' + c.appearance.sex : ''})…`);
+    const mark = client.rpcs.length;
+    remountHud();
+    const { appearance, ...rest } = c;
+    const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance) : undefined });
+    log(`created ${created.handle} (${created.charId})`);
+    net.characters.push({ handle: created.handle, charId: created.charId });
+    net.charId = created.charId; net.handle = created.handle;
+    await enterLoaded(mark);
+    return created;
+  } catch (e) {
+    splash?.hide(); // create reaches enterLoaded, whose RPC 06 wait has no finally of its own
+    openHudGate();
+    throw e;
+  } finally {
+    entering = false;
+  }
 }
 // [/world8 create]
 
@@ -716,30 +769,45 @@ async function loadingSplash() {
 const splashAt = (stage: import('./ui/uia/loading-splash').SplashStage, frac: number) => splash?.progress(stage, frac);
 
 async function enterWorld(charId: number, handle: string) {
-  if (!client || !store || !gfx || !wasm) throw new Error('connect and open an install first');
-  net.charId = charId; net.handle = handle;
-  (await loadingSplash())?.show('negotiating');
-  perfMark('select');
-  log(`select ${handle}: margin load…`);
-  const t0 = performance.now();
-  const mark = client.rpcs.length;
-  remountHud();
-  let tries = 0, sawInUse = false;
-  for (; ; tries++) {
-    try { await client.select(charId); break; } catch (e) {
-      // The server releases a character 30 s after its last UDP packet, after a jack-out too (docs/SESSION.md).
-      // "no world session" in that window answers a stray rpc/view, not the select (src/net/client.ts).
-      const msg = (e as Error).message;
-      if (!selectRetryable(msg, sawInUse) || tries >= 40) throw e;
-      if (!sawInUse) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
-      sawInUse ||= /already in use/i.test(msg);
-      await new Promise((r) => setTimeout(r, 2000));
+  if (entering) return;
+  entering = true;
+  try {
+    if (!client || !store || !gfx || !wasm) throw new Error('connect and open an install first');
+    net.charId = charId; net.handle = handle;
+    try {
+      (await loadingSplash())?.show('negotiating');
+      perfMark('select');
+      log(`select ${handle}: margin load…`);
+      const t0 = performance.now();
+      const mark = client.rpcs.length;
+      remountHud();
+      let tries = 0, sawInUse = false;
+      for (; ; tries++) {
+        try { await client.select(charId); break; } catch (e) {
+          // The server releases a character 30 s after its last UDP packet, after a jack-out too (docs/SESSION.md).
+          // "no world session" in that window answers a stray rpc/view, not the select (src/net/client.ts).
+          const msg = (e as Error).message;
+          if (!selectRetryable(msg, sawInUse) || tries >= 40) throw e;
+          if (!sawInUse) log(`${handle} is still in use on the server (a previous session); retrying every 2 s…`);
+          sawInUse ||= /already in use/i.test(msg);
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+      perfMark('worldSession');
+      net.release = { ms: Math.round(performance.now() - t0), tries };
+      log(`world session up (${(performance.now() - t0).toFixed(0)} ms${tries ? `, after ${tries} retries while the server still held the character` : ''}); waiting for the server's world load (RPC 06)`);
+      await enterLoaded(mark);
+    } catch (e) {
+      // select / RPC 06 never reach enterLoaded's finally. The splash is full screen (pointer-events, z 850) and
+      // remountHud left a gate that blocks the HUD. "already in use" retries stay in the loop, so this hides only
+      // once the attempt actually throws.
+      splash?.hide();
+      openHudGate();
+      throw e;
     }
+  } finally {
+    entering = false;
   }
-  perfMark('worldSession');
-  net.release = { ms: Math.round(performance.now() - t0), tries };
-  log(`world session up (${(performance.now() - t0).toFixed(0)} ms${tries ? `, after ${tries} retries while the server still held the character` : ''}); waiting for the server's world load (RPC 06)`);
-  await enterLoaded(mark);
 }
 
 /** After select or create: the first 06 since `mark`, loaded like every later one; then the session runs. */
@@ -1191,7 +1259,7 @@ const runSocialE2e = () => socialE2e({
 /** ?e2e=frontdoor (src/frontdoor/e2e.ts); `account` hears the new account's name and password (?e2e=firsthour). */
 async function frontdoorRun(account?: (username: string, password: string) => void) {
   const { frontdoorE2e } = await import('./frontdoor/e2e');
-  return frontdoorE2e({ mode, door, log, login, spawn: () => net.spawn, askSector, account,
+  return frontdoorE2e({ mode, door, log, login: loginAuth, spawn: () => net.spawn, askSector, account,
     createCharacter: (c) => createCharacter(c),
     flyAfterToggle: () => { input.trigger('fly.toggle'); const f = fly; fly = false; return f; } });
 }
@@ -1201,7 +1269,7 @@ function firstHourHooks(): import('./e2e/firsthour').FirstHourHooks {
     log, frontdoor: frontdoorRun, client: () => client, hud: () => gameHud, social: () => social, missions: () => missions,
     feet: () => net.feet, walkTo: (x, z) => walkTo(x, z), nav: () => nav, props: () => (window as any).mxoPlay.props,
     district: () => SN.districtOfMetr(net.metr ?? '')?.logical ?? null, travel: (to) => hardlineTrip(to),
-    logout, login, enter: (charId, handle) => enterWorld(charId, handle), observer: () => client?.hello?.observer ?? null,
+    logout, login: loginAuth, enter: (charId, handle) => enterWorld(charId, handle), observer: () => client?.hello?.observer ?? null,
   };
 }
 
@@ -1509,7 +1577,7 @@ const session = new GameSession({
     if (p === 'changing' || p === 'loading' || p === 'leaving' || p === 'jackingOut') hardlineUi?.closeAll(); // [parity] the session moved on
     if (p === 'jackingOut') panel.countdown(() => session.jackoutLeft());
     if (p === 'changing') panel.message('Hardline', 'Changing worlds…');
-    if (p === 'world') panel.hide();
+    if (p === 'world' || p === 'idle') panel.hide(); // entered, or back to idle (leaveWorld failed, or reset). changing / jackingOut stay up
     $<HTMLButtonElement>('jackout').disabled = p !== 'world';
   },
 });
@@ -1584,22 +1652,73 @@ function jackOut() {
   return true;
 }
 
-/** Action "logout": jack out (if in a world), then close the connection: back to the login. */
-async function logout() {
-  if (session.phase === 'world') {
-    jackOut();
-    await client!.waitFor(() => (session.phase === 'idle' ? true : null), 'the jack-out', 60000);
+/**
+ * The proxy socket closed after hello. Idempotent while a recovery is already running. Logout nulls `client` before
+ * close so this does not also run for an intentional logout. An auth `{t:'error'}` is not a socket close.
+ */
+let disconnecting = false;
+async function recoverFromDisconnect(err: Error) {
+  if (disconnecting) return;
+  disconnecting = true;
+  const c = client;
+  try {
+    splash?.hide();
+    openHudGate();
+    select?.hide();
+    if (net.inWorld || streaming) await teardownWorld('disconnect');
+    if (client === c) client = undefined; // already closed; don't close() again
+    gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; worldMenu?.destroy(); worldMenu = undefined;
+    $('chars').innerHTML = '';
+    $<HTMLButtonElement>('ask').disabled = true;
+    $<HTMLButtonElement>('save').disabled = true;
+    $<HTMLButtonElement>('jackout').disabled = true;
+    $<HTMLButtonElement>('logout').disabled = true;
+    door.setInWorld(false);
+    door.status(loginErrorText(err.message), 'err');
+    session.reset();
+  } finally {
+    disconnecting = false;
   }
-  select?.hide();
-  if (net.inWorld || streaming) await teardownWorld('logout');
-  client?.close();
-  client = undefined;
-  gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined;
-  $('chars').innerHTML = '';
-  $<HTMLButtonElement>('logout').disabled = true;
-  door.setInWorld(false);
-  door.status('Logged out.');
-  log('logged out');
+}
+
+/** Action "logout": jack out (if in a world), then close the connection: back to the login. */
+let logoutBusy = false;
+async function logout() {
+  if (logoutBusy) return;
+  logoutBusy = true;
+  try {
+    const live = client;
+    if (session.phase === 'world' && live?.open) {
+      jackOut();
+      try {
+        await live.waitFor(() => (session.phase === 'idle' ? true : null), 'the jack-out', 60000);
+      } catch (e) {
+        log('logout: ' + (e as Error).message); // a timeout still falls through to the teardown below
+      }
+    }
+  } finally {
+    try {
+      select?.hide();
+      splash?.hide();
+      // leaveToSelect (a finished jack-out) already cleared the world; teardownWorld is not run twice.
+      if (net.inWorld || streaming) await teardownWorld('logout');
+      const c = client;
+      client = undefined; // before close, so onClose does not also recover
+      c?.close();
+      gameHud?.destroy(); gameHud = undefined; panelRemove = null; hardlineUi?.destroy(); hardlineUi = undefined; elevatorUi?.reset(); elevatorUi = undefined; worldMenu?.destroy(); worldMenu = undefined;
+      $('chars').innerHTML = '';
+      $<HTMLButtonElement>('ask').disabled = true;
+      $<HTMLButtonElement>('save').disabled = true;
+      $<HTMLButtonElement>('jackout').disabled = true;
+      $<HTMLButtonElement>('logout').disabled = true;
+      door.setInWorld(false);
+      door.status('Logged out.');
+      log('logged out');
+      session.reset();
+    } finally {
+      logoutBusy = false;
+    }
+  }
 }
 
 // ------------------------------------------------ hardlines: the client's .hdl networks and st_hardlinenames
@@ -2152,7 +2271,7 @@ async function e2e() {
       out.pass = (out.firsthour as any).pass;
       throw Object.assign(new Error('done'), { done: true });
     }
-    const auth = await login();
+    const auth = await loginAuth();
     const ch = auth.characters.find((c) => c.handle === (params.get('char') ?? 'WebRunner')) ?? auth.characters[0];
     out.characters = auth.characters.map((c) => c.handle);
     out.select = await selectCheck();
@@ -2285,7 +2404,10 @@ async function e2e() {
       let deletedAfter: number | null = null;
       const off = watch.on((w, e) => { if (w === 'remove' && e.view === ourView) deletedAfter = Math.round(performance.now() - closedAt); });
       // Keep the observer stream: close only our own sessions, the socket stays for the observer's records.
-      client!.close();
+      // Null first so this close is not a mid-session disconnect (onClose is async).
+      const dropped = client;
+      client = undefined;
+      dropped?.close();
       // A fresh socket carries the observer's stream again (the old one is closed): reconnect at once, select later.
       const watcher = await ProxyClient.connect(proxyUrl());
       watcher.on((e) => {
@@ -2500,8 +2622,10 @@ function offerKeyBindingsInOptions() {
     b.onclick = (e) => { e.stopPropagation(); keyPanel.toggle(true); };
     root.prepend(b);
   };
-  new MutationObserver(() => { for (const el of document.querySelectorAll('.uia-options')) if (el.childElementCount) add(el); })
-    .observe($('ui'), { childList: true, subtree: true });
+  $('ui').addEventListener('mxo-options', (e) => {
+    const el = e.target as Element | null;
+    if (el?.classList.contains('uia-options')) add(el);
+  });
 }
 
 /** A 1024-wide evidence JPEG (the notes folder is short of disk): the frame scaled down, then posted as snap() does. */
@@ -2794,7 +2918,7 @@ webConfig.then(async (config) => {
   else if (params.has('walk')) await walkOffline(params.get('walk') || 'slums', (params.get('at') ?? '').split(',').map(Number));
   else if (params.has('auto')) {
     // ?auto&user=…&char=…: log in and enter the world (for two-tab runs).
-    const auth = await login();
+    const auth = await loginAuth();
     const ch = auth.characters.find((c) => c.handle === params.get('char')) ?? auth.characters[0];
     await enterWorld(ch.charId, ch.handle);
   }

@@ -125,6 +125,8 @@ export class UiaView {
   private byName = new Map<string, UiaNode[]>();
   private anims: FlipBook[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
+  private scrollStops: (() => void)[] = [];
+  private destroyed = false;
 
   constructor(readonly layout: UiaLayout, readonly ctx: UiaCtx, roots: UiaWidget[], readonly id: string) {
     const xs = roots.map((r) => r.x), ys = roots.map((r) => r.y);
@@ -253,15 +255,33 @@ export class UiaView {
     n.el.classList.add('uia-hit', 'uia-scroll');
     const thumbEl = () => n.el.querySelector(':scope > .uia-thumb') as HTMLElement | null;
     const max = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    const sync = () => {
+    const syncNow = () => {
       const t = thumbEl();
       if (!t) return;
       const room = Math.max(0, n.cur.h - t.offsetHeight);
       t.style.top = (max() > 0 ? Math.round((scroller.scrollTop / max()) * room) : 0) + 'px';
     };
-    scroller.addEventListener('scroll', sync);
-    new ResizeObserver(sync).observe(scroller);
-    new MutationObserver(sync).observe(scroller, { childList: true });
+    let raf = 0;
+    const sync = () => {
+      if (this.destroyed || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (this.destroyed) return;
+        syncNow();
+      });
+    };
+    const onScroll = () => sync();
+    scroller.addEventListener('scroll', onScroll);
+    const ro = new ResizeObserver(sync);
+    ro.observe(scroller);
+    const mo = new MutationObserver(sync);
+    mo.observe(scroller, { childList: true });
+    this.scrollStops.push(() => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      scroller.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+      mo.disconnect();
+    });
     n.el.addEventListener('pointerdown', (e) => {
       const t = thumbEl();
       if (!t || (e.target as HTMLElement).closest('.uia-st')) return;
@@ -283,7 +303,7 @@ export class UiaView {
       const up = cw.y < n.w.y + n.w.h / 2;
       this.onClick(cw.name, () => { scroller.scrollTop += (up ? -1 : 1) * 30; });
     }
-    sync();
+    syncNow();
   }
 
   /**
@@ -337,7 +357,14 @@ export class UiaView {
     n.btext?.resize(n.cur.w, n.cur.h);
   }
 
-  destroy() { if (this.timer) clearInterval(this.timer); views.delete(this); this.el.remove(); }
+  destroy() {
+    this.destroyed = true;
+    if (this.timer) clearInterval(this.timer);
+    for (const stop of this.scrollStops) stop();
+    this.scrollStops = [];
+    views.delete(this);
+    this.el.remove();
+  }
 
   // ------------------------------------------------------------------ building
   private build(w: UiaWidget, parentEl: HTMLElement, ox: number, oy: number) {

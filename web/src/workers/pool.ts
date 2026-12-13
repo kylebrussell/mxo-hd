@@ -1,12 +1,18 @@
 /**
  * A pool of asset workers with a priority queue. Lower priority numbers run first; queued jobs can be re-prioritised
- * or cancelled (a sector the camera has left), running jobs run to completion. `LocalExecutor` runs the same
- * handler on the calling thread (tests, Node tools, browsers without module workers).
+ * or cancelled (a sector the camera has left). A worker that crashes or stays silent fails its jobs, so one urgent
+ * request cannot stall the rest. `LocalExecutor` runs the same handler on the calling thread (tests, Node tools,
+ * browsers without module workers).
  */
 import type { InstallFS } from '../vfs';
 import type { MxoWasm } from '../wasm';
 import { createHandler, Handler } from './handler';
 import type { FromWorker, InitOptions, Job, JobResult } from './protocol';
+
+/** A reply that never comes left urgentRunning stuck, so quieter jobs (ui art) never started. */
+const JOB_TIMEOUT_MS = 120_000;
+/** Past this many deaths in a row we stop replacing; one finished message means the pool is alive again. */
+const FAILURE_CAP = 3;
 
 export interface Executor {
   /** Queue a job. `key` identifies it for re-prioritising / cancelling; reusing a queued key replaces that job. */
@@ -26,6 +32,8 @@ export interface Executor {
 }
 
 interface Pending { key: string; job: Job; priority: number; resolve: (r: JobResult) => void; reject: (e: Error) => void; seq: number }
+interface Slot { w: Worker; busy: number }
+interface Inflight { p: Pending; slot: Slot; timer: ReturnType<typeof setTimeout> }
 
 export class CancelledError extends Error { constructor() { super('cancelled'); } }
 
@@ -102,35 +110,38 @@ abstract class QueueExecutor implements Executor {
 
 /** Runs jobs in module workers (src/workers/asset-worker.ts), `perWorker` jobs at a time on each. */
 export class WorkerPool extends QueueExecutor {
-  private workers: { w: Worker; busy: number }[] = [];
-  private inflight = new Map<number, { p: Pending; slot: { w: Worker; busy: number } }>();
+  private workers: Slot[] = [];
+  private inflight = new Map<number, Inflight>();
   private nextId = 1;
+  /** False until create's inits finish, so a failure there disposes and world.ts can fall back in-thread. */
+  private live = false;
+  /** Set first so teardown cannot spawn a replacement. */
+  private disposed = false;
+  private consecutiveFailures = 0;
 
-  private constructor(private perWorker: number) { super(); }
+  private constructor(private perWorker: number, private init: InitOptions) { super(); }
 
   static async create(init: InitOptions, count: number, perWorker = 4): Promise<WorkerPool> {
-    const pool = new WorkerPool(perWorker);
-    const ready: Promise<void>[] = [];
-    for (let i = 0; i < count; i++) {
-      const w = new Worker(new URL('./asset-worker.ts', import.meta.url), { type: 'module', name: 'mxo-assets' });
-      const slot = { w, busy: 0 };
-      pool.workers.push(slot);
-      w.onmessage = (e: MessageEvent<FromWorker>) => pool.onMessage(e.data);
-      w.onerror = (e) => console.error('[mxo worker]', e.message);
-      const id = pool.nextId++;
-      ready.push(new Promise((resolve, reject) => {
-        pool.inflight.set(id, {
-          slot, p: { key: `init${i}`, job: null as unknown as Job, priority: 0, seq: 0,
-            resolve: () => resolve(), reject },
-        });
-        w.postMessage({ id, init });
-      }));
+    const pool = new WorkerPool(perWorker, init);
+    try {
+      const ready: Promise<void>[] = [];
+      for (let i = 0; i < count; i++) ready.push(pool.addWorker());
+      await Promise.all(ready);
+    } catch (e) {
+      pool.dispose();
+      throw e;
     }
-    await Promise.all(ready);
+    pool.live = true;
     return pool;
   }
 
   get size(): number { return this.workers.length; }
+
+  // No workers left (the crash cap, or dispose): reject instead of queueing forever.
+  submit(key: string, job: Job, priority: number): Promise<JobResult> {
+    if (this.disposed || this.workers.length === 0) return Promise.reject(new Error('no asset workers'));
+    return super.submit(key, job, priority);
+  }
 
   protected slotsFree(): boolean { return this.workers.some((s) => s.busy < this.perWorker); }
 
@@ -139,24 +150,76 @@ export class WorkerPool extends QueueExecutor {
     for (const s of this.workers) if (s.busy < slot.busy) slot = s;
     slot.busy++; this.running++;
     const id = this.nextId++;
-    this.inflight.set(id, { p, slot });
+    const timer = setTimeout(() => this.failSlot(slot, new Error('worker timed out')), JOB_TIMEOUT_MS);
+    this.inflight.set(id, { p, slot, timer });
     slot.w.postMessage({ id, job: p.job });
+  }
+
+  /** Init goes out first: the worker awaits it if a job is already in its queue. */
+  private addWorker(): Promise<void> {
+    const w = new Worker(new URL('./asset-worker.ts', import.meta.url), { type: 'module', name: 'mxo-assets' });
+    const slot: Slot = { w, busy: 0 };
+    this.workers.push(slot);
+    w.onmessage = (e: MessageEvent<FromWorker>) => this.onMessage(e.data);
+    w.onerror = (e) => this.failSlot(slot, new Error(e.message || 'worker error'));
+    w.onmessageerror = () => this.failSlot(slot, new Error('worker messageerror'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.failSlot(slot, new Error('worker timed out')), JOB_TIMEOUT_MS);
+      this.inflight.set(id, {
+        slot, timer,
+        p: { key: `init${id}`, job: null as unknown as Job, priority: 0, seq: 0, resolve: () => resolve(), reject },
+      });
+      w.postMessage({ id, init: this.init });
+    });
   }
 
   private onMessage(m: FromWorker) {
     const f = this.inflight.get(m.id);
     if (!f) return;
     this.inflight.delete(m.id);
+    clearTimeout(f.timer);
     if (f.p.job) { f.slot.busy--; this.running--; }
-    if (m.ok) f.p.resolve(m.result as JobResult);
+    if (m.ok) { this.consecutiveFailures = 0; f.p.resolve(m.result as JobResult); }
     else f.p.reject(new Error(m.error));
     this.pump();
   }
 
+  // Removed first so a timeout and onerror cannot both reject. Rejects run before pump so urgentRunning drops first.
+  private failSlot(slot: Slot, err: Error): void {
+    const i = this.workers.indexOf(slot);
+    if (i < 0) return;
+    this.workers.splice(i, 1);
+    const mine: Inflight[] = [];
+    for (const [id, f] of this.inflight) if (f.slot === slot) { this.inflight.delete(id); mine.push(f); }
+    slot.w.terminate();
+    console.error('[mxo worker]', err.message);
+    for (const f of mine) {
+      clearTimeout(f.timer);
+      if (f.p.job) { f.slot.busy--; this.running--; }
+      f.p.reject(err);
+    }
+    if (this.live && !this.disposed && this.consecutiveFailures < FAILURE_CAP) {
+      this.consecutiveFailures++;
+      void this.addWorker().catch(() => { /* not the create() promise */ });
+    }
+    this.pump();
+  }
+
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const pending = [...this.inflight.values()];
+    this.inflight.clear();
+    for (const f of pending) {
+      clearTimeout(f.timer);
+      if (f.p.job) { f.slot.busy--; this.running--; }
+      f.p.reject(new CancelledError());
+    }
     super.dispose();
-    for (const s of this.workers) s.w.terminate();
+    const slots = this.workers;
     this.workers = [];
+    for (const s of slots) s.w.terminate();
   }
 }
 

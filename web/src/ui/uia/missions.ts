@@ -485,7 +485,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       const p = vp ? project(vp, [m.pos[0], m.pos[1] + (m.npc ? 120 : 60), m.pos[2]], size.w, size.h) : null;
       el.style.display = p ? '' : 'none';
       if (!p) continue;
-      const s = Number(getComputedStyle(document.documentElement).getPropertyValue('--mxo-ui-scale')) || 1;
+      const s = uiScale();
       el.style.left = p[0] / s + 'px'; el.style.top = p[1] / s + 'px';
       const span = el.lastElementChild as HTMLElement;
       if (span.dataset.t !== m.label) { span.dataset.t = m.label; span.replaceChildren(host.txt(m.label, m.npc ? '#8cf' : '#ffe070', 1)); }
@@ -504,6 +504,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     // The page switches now (status on accept, the list at the end): the HUD's own re-render waits for an animation
     // frame, which a background tab never gets.
     if (e.t === 'accept' || e.t === 'end') render();
+    armMarkers();
     core.state.changed();
   };
   cleanups.push(ms.on(onEvent));
@@ -528,14 +529,23 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     renderTracker();
     if (!ms.active && popupFor) closeMenu();
   }
+  const markersLive = () => !!(markers.size || markerDraws.length || (ms.active && ms.world) || extraWaypoints.size);
+  let raf = 0;
+  const rafTick = () => {
+    renderMarkers();
+    if (!markersLive()) { raf = 0; return; }
+    raf = requestAnimationFrame(rafTick);
+  };
+  function armMarkers() {
+    if (raf || !markersLive()) return;
+    raf = requestAnimationFrame(rafTick);
+  }
   const tick = () => {
     if (showing && performance.now() > shownUntil) nextLine();
-    renderMarkers();
+    armMarkers();
     renderTracker();
     if (open && ms.active && tab !== 'log') renderStatus();
   };
-  const rafTick = () => { renderMarkers(); raf = requestAnimationFrame(rafTick); };
-  let raf = requestAnimationFrame(rafTick);
 
   // For e2e and other modules: the window's controls.
   const api = {
@@ -554,6 +564,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
         const ang = yaw + (i - (n - 1) / 2) * 0.25, d = 1500 + i * 500;
         m.waypoints.set(100 + i, { index: 100 + i, pos: [f[0] + Math.sin(ang) * d, f[1] - 160, f[2] + Math.cos(ang) * d], door: 0, at: 0 });
       }
+      armMarkers();
       return n;
     },
     open: () => toggle(true), close: () => toggle(false), page: () => (ms.active ? 'status' : page),
@@ -573,7 +584,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   return {
     windows: { missions: { ids: ['missionContact', 'missionSelect', 'missionMoreInfo', 'missionStatus'], render, toggle } },
     render, tick,
-    close() { for (const f of cleanups) f(); cancelAnimationFrame(raf); for (const el of markers.values()) el.remove(); markers.clear(); markerCanvas.clear(); if (ms.ui === api) ms.ui = null; },
+    close() { for (const f of cleanups) f(); cancelAnimationFrame(raf); raf = 0; for (const el of markers.values()) el.remove(); markers.clear(); markerCanvas.clear(); if (ms.ui === api) ms.ui = null; },
   };
 }
 

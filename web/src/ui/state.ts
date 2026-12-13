@@ -124,7 +124,12 @@ export class HudState {
     if (e.t === 'margin') this.onMargin(e as any);
     else if (e.t === 'creation') this.onCreation(e);
     else if (e.t === 'rpc' && e.src === 'self') { const r = this.client.rpcs.at(-1)!; this.onRpc(r.bytes, r.at); }
-    else if (e.t === 'view' && e.src === 'self') this.onView(this.client.views.at(-1)!.bytes);
+    else if (e.t === 'view' && e.src === 'self') {
+      const view = this.client.views.at(-1)!;
+      // Play already applied this list (and called changed() where values moved). A stale or incomplete parse is unmarked.
+      if (view.parsed) return;
+      this.onView(view.bytes);
+    }
     else return;
     this.changed();
   }
@@ -178,15 +183,27 @@ export class HudState {
    * a Hyper Jump's Inner Strength debit (100 → 80) reaches the HUD only this way.
    */
   onSelfAttrs(attrs: Record<string, Uint8Array | undefined>) {
-    const s = this.self, before = [s.health, s.maxHealth, s.is, s.isMax].join();
+    const s = this.self;
+    const before = [s.health, s.maxHealth, s.is, s.isMax, s.level, s.teamId, s.missionKey, s.crewId, s.factionId, s.isDead].join();
     const n = (k: string, max: number) => { const v = attrUint(attrs[k]); return v !== undefined && v <= max ? v : undefined; };
+    const id = (k: string) => attrUint(attrs[k]);
     s.is = n('InnerStrengthAvailable', 65000) ?? s.is;
     s.isMax = n('InnerStrengthMax', 65000) ?? s.isMax;
-    s.health = n('Health', 65000) ?? s.health;
+    const health = n('Health', 65000);
+    if (health !== undefined) s.health = health;
     s.maxHealth = n('MaxHealth', 65000) || s.maxHealth;
-    const flags = attrUint(attrs.ConditionStateFlags), pvpBefore = s.pvp, condBefore = s.conditions;
+    s.level = n('Level', 255) ?? s.level;
+    s.teamId = id('MissionTeamID') ?? s.teamId;
+    s.missionKey = id('MissionKey') ?? s.missionKey;
+    s.crewId = id('CrewID') ?? s.crewId;
+    s.factionId = id('FactionID') ?? s.factionId;
+    const dead = id('IsDead');
+    if (dead !== undefined) s.isDead = dead === 1;
+    else if (health !== undefined && s.health > 0) s.isDead = false; // the respawn heal sets Health without IsDead
+    const flags = id('ConditionStateFlags'), pvpBefore = s.pvp, condBefore = s.conditions;
     if (flags !== undefined) this.setConditions(flags, true);
-    if ([s.health, s.maxHealth, s.is, s.isMax].join() !== before || s.pvp !== pvpBefore || s.conditions !== condBefore) this.changed();
+    const after = [s.health, s.maxHealth, s.is, s.isMax, s.level, s.teamId, s.missionKey, s.crewId, s.factionId, s.isDead].join();
+    if (after !== before || s.pvp !== pvpBefore || s.conditions !== condBefore) this.changed();
   }
 
   /**
@@ -194,24 +211,46 @@ export class HudState {
    * mask 07 (flags + movement + attributes), which onView's attribute-only (04) scan does not match; feeding the
    * decoded IsDead / Health / ConditionStateFlags updates here keeps Target.uia and corpse right-click Search in sync.
    */
-  onEntityAttrs(view: number, attrs?: Record<string, Uint8Array | undefined>, dead?: boolean) {
+  onEntityAttrs(view: number, attrs?: Record<string, Uint8Array | undefined>, dead?: boolean, pos?: V3) {
     const en = this.entities.get(view);
     if (!en) return;
-    const before = [en.health, en.maxHealth, en.isDead, en.conditions].join();
+    const posKey = (p: V3 | null | undefined) => p ? `${p[0]},${p[1]},${p[2]}` : '';
+    const before = [en.health, en.maxHealth, en.isDead, en.conditions, en.level, en.crewId, en.factionId, en.teamId, posKey(en.pos)].join();
     if (attrs) {
       const n = (k: string, max: number) => { const v = attrUint(attrs[k]); return v !== undefined && v <= max ? v : undefined; };
+      const id = (k: string) => attrUint(attrs[k]);
       en.health = n('Health', 65000) ?? en.health;
       en.maxHealth = n('MaxHealth', 65000) || en.maxHealth;
-      const d = attrUint(attrs.IsDead);
+      const lvl = id('Level');
+      if (lvl !== undefined && lvl <= 255) en.level = lvl;
+      const d = id('IsDead');
       if (d !== undefined) en.isDead = d === 1;
-      const flags = attrUint(attrs.ConditionStateFlags);
+      const flags = id('ConditionStateFlags');
       if (flags !== undefined) en.conditions = flags;
+      const crew = id('CrewID'); if (crew !== undefined) en.crewId = crew;
+      const faction = id('FactionID'); if (faction !== undefined) en.factionId = faction;
+      const team = id('MissionTeamID'); if (team !== undefined) en.teamId = team;
     }
     if (dead !== undefined) {
       en.isDead = dead;
       if (dead) en.health = 0;
     }
-    if ([en.health, en.maxHealth, en.isDead, en.conditions].join() !== before) this.changed();
+    if (pos) { en.pos = pos; en.moved = performance.now(); }
+    const after = [en.health, en.maxHealth, en.isDead, en.conditions, en.level, en.crewId, en.factionId, en.teamId, posKey(en.pos)].join();
+    if (after !== before) this.changed();
+  }
+
+  /** Parsed delete entries (view list part 01). View 2 is the own view and is never dropped here. */
+  onParsedDeletes(views: number[]) {
+    let any = false;
+    for (const view of views) {
+      if (view === 2 || !this.entities.has(view)) continue;
+      this.entities.delete(view);
+      this.stats.deletes++;
+      if (this.target === view) this.target = null;
+      any = true;
+    }
+    if (any) this.changed();
   }
 
   onView(section: Uint8Array) {

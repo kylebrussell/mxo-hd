@@ -377,8 +377,19 @@ export function mountHyperJumpAim(h: HyperJumpAimHost): HyperJumpAim {
     ctx.fillText(status, bx + 12, by + bh / 2);
   };
 
+  let aimDirty = false;
+  let solvedPose = '';
+  const poseKey = () => {
+    const cam = h.camera();
+    const feet = h.feet();
+    const p = pointer ?? [NaN, NaN];
+    const f = feet ?? [NaN, NaN, NaN];
+    return `${p[0]},${p[1]},${cam.pos[0]},${cam.pos[1]},${cam.pos[2]},${cam.yaw},${cam.pitch},${f[0]},${f[1]},${f[2]}`;
+  };
   const evaluate = (): AimSolution => {
     const feet = h.feet();
+    aimDirty = false;
+    solvedPose = poseKey();
     if (!feet || !pointer) {
       solution = { valid: false, reason: 'none', peak: HYPER_AIMED_PEAK };
       return solution;
@@ -452,8 +463,7 @@ export function mountHyperJumpAim(h: HyperJumpAimHost): HyperJumpAim {
     const r = overlay.getBoundingClientRect();
     pointer = [e.clientX - r.left, e.clientY - r.top];
     if (!active) return;
-    evaluate();
-    render();
+    aimDirty = true;
   };
   const onDown = (e: MouseEvent) => {
     if (!active) return;
@@ -505,6 +515,8 @@ export function mountHyperJumpAim(h: HyperJumpAimHost): HyperJumpAim {
         cancel('interrupted');
         return;
       }
+      const key = poseKey();
+      if (!aimDirty && key === solvedPose) return;
       evaluate();
       render();
     },

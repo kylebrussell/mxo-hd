@@ -113,6 +113,7 @@ export function mountSocial(o: SocialOptions) {
     str: (id) => data.str(id) ?? TF_FALLBACK[id] ?? '', level: () => state.self.level || 1, changed: () => { teamFind.render(); team.render(); },
   }), { invite: (h) => team.invite(h), discipline: (id) => (id ? hud.core.named('ability', id).name : '') });
   offs.push(client.on((e) => { if (e.t === 'rpc' && e.src === 'self') teamFind.m.onRpc(client.rpcs.at(-1)!.bytes); }));
+  offs.push(client.onClose(() => { compile.releasePending(); teamFind.m.releasePending(); }));
   const factionPanels = new FactionPanels({ host, hud, model, rpc, log: o.log });
   const crew = new CrewWindow(group), faction = new FactionWindow(group, factionPanels), team = new TeamWindow(group, teamFind), invites = new InviteBoxes(group);
 

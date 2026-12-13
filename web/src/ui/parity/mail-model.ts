@@ -4,6 +4,9 @@
  */
 import * as M from '../../net/mail';
 
+/** Same wait as ProxyClient.next before an unanswered request is dropped. */
+const PENDING_MS = 20000;
+
 export const MAIL_TEXT = {
   newMail: 'You have new mail from %s.',
   sent: 'Mail sent successfully.',
@@ -51,6 +54,30 @@ export class MailModel {
 
   private note(what: string) { this.log.push({ at: performance.now(), what }); if (this.log.length > 200) this.log.shift(); }
   private changed() { this.deps.changed?.(); }
+  private wait: Partial<Record<'listing' | 'claiming' | 'sending' | 'read', ReturnType<typeof setTimeout>>> = {};
+  private arm(kind: 'listing' | 'claiming' | 'sending' | 'read') {
+    this.disarm(kind);
+    this.wait[kind] = setTimeout(() => this.timedOut(kind), PENDING_MS);
+  }
+  private disarm(kind: 'listing' | 'claiming' | 'sending' | 'read') {
+    const t = this.wait[kind];
+    if (t) { clearTimeout(t); delete this.wait[kind]; }
+  }
+  private timedOut(kind: 'listing' | 'claiming' | 'sending' | 'read') {
+    delete this.wait[kind];
+    if (kind === 'listing') { if (!this.listing) return; this.listing = false; this.deps.sys('The mail list did not finish.'); }
+    else if (kind === 'claiming') { if (!this.claiming) return; this.claiming = false; this.deps.sys('The claim did not finish.'); }
+    else if (kind === 'sending') { if (!this.sending) return; this.sending = false; this.deps.sys('The mail was not sent.'); }
+    else { if (this.pendingRead === null) return; this.pendingRead = null; this.deps.sys('The message did not open.'); }
+    this.changed();
+  }
+  /** Drop in-flight list, claim, send and read waits (a disconnect). No system line and no record. */
+  releasePending() {
+    const pending = this.listing || this.claiming || this.sending || this.pendingRead !== null;
+    this.disarm('listing'); this.disarm('claiming'); this.disarm('sending'); this.disarm('read');
+    this.listing = false; this.claiming = false; this.sending = false; this.pendingRead = null;
+    if (pending) this.changed();
+  }
 
   /** Every server record; true when it was a mail record. */
   onRpc(b: Uint8Array): boolean {
@@ -58,8 +85,8 @@ export class MailModel {
     if (!r) return false;
     switch (r.kind) {
       case 'limit': this.limit = r.limit; break;
-      case 'listEnd': this.total = r.count; this.listing = false; if (!M.isSuccess(r.status)) this.deps.sys(fill(MAIL_TEXT.headersFailed, M.resultName(r.status))); break;
-      case 'listFailed': this.listing = false; this.deps.sys(fill(MAIL_TEXT.headersFailed, M.resultName(r.status))); break;
+      case 'listEnd': this.disarm('listing'); this.total = r.count; this.listing = false; if (!M.isSuccess(r.status)) this.deps.sys(fill(MAIL_TEXT.headersFailed, M.resultName(r.status))); break;
+      case 'listFailed': this.disarm('listing'); this.listing = false; this.deps.sys(fill(MAIL_TEXT.headersFailed, M.resultName(r.status))); break;
       case 'header': this.onHeader(r.header); break;
       case 'longHeader': this.long = { total: r.total, parts: [] }; break;
       case 'longChunk': this.long?.parts.push(r.bytes.slice()); break;
@@ -71,16 +98,16 @@ export class MailModel {
           m.body = new TextDecoder().decode(all).replace(/\0+$/, '');
         }
         this.long = null;
-        this.message = m; this.pendingRead = null;
+        this.disarm('read'); this.message = m; this.pendingRead = null;
         const h = this.headers.find((x) => x.id === m.id);
         if (h) h.status = m.status;
-        this.claiming = false;
+        this.disarm('claiming'); this.claiming = false;
         this.note(`<- 81 f3 ${m.id} "${m.subject}" ${m.items.length} item(s)`);
         break;
       }
-      case 'readFailed': this.pendingRead = null; this.deps.sys(fill(MAIL_TEXT.readFailed, M.resultName(r.status))); break;
+      case 'readFailed': this.disarm('read'); this.pendingRead = null; this.deps.sys(fill(MAIL_TEXT.readFailed, M.resultName(r.status))); break;
       case 'sent':
-        this.sending = false;
+        this.disarm('sending'); this.sending = false;
         this.note(`<- 81 e6 ${M.isSuccess(r.status) ? 'sent' : M.resultName(r.status)}`);
         this.deps.sys(M.isSuccess(r.status) ? MAIL_TEXT.sent : fill(MAIL_TEXT.sendFailed, M.resultName(r.status)));
         this.onSent?.(M.isSuccess(r.status));
@@ -89,7 +116,7 @@ export class MailModel {
         if (r.op === 'fd') {
           this.note(`<- 81 fd ${M.isSuccess(r.status) ? 'taken' : M.resultName(r.status)}`);
           this.deps.sys(M.isSuccess(r.status) ? MAIL_TEXT.taken : fill(MAIL_TEXT.takeFailed, M.resultName(r.status)));
-          if (!M.isSuccess(r.status)) this.claiming = false; // 81 f3 follows a success
+          if (!M.isSuccess(r.status)) { this.disarm('claiming'); this.claiming = false; } // 81 f3 follows a success
         } else if (r.op === 'f5' && !M.isSuccess(r.status)) {
           this.deps.sys(fill(MAIL_TEXT.updateFailed, M.resultName(r.status)));
           this.refresh();
@@ -116,6 +143,7 @@ export class MailModel {
   /** 81 ea from the top: the whole inbox again. */
   refresh() {
     this.listing = true; this.headers = [];
+    this.arm('listing');
     this.deps.send(M.headersRecord(), '81 ea headers');
     this.changed();
   }
@@ -124,12 +152,14 @@ export class MailModel {
     const oldest = this.headers.at(-1);
     if (!oldest) return this.refresh();
     this.listing = true;
+    this.arm('listing');
     this.deps.send(M.headersRecord(n, oldest.sentTime - 1), `81 ea next ${n}`);
   }
   read(id: number) {
     this.selected = id;
     if (this.message?.id !== id) this.message = null;
     this.pendingRead = id;
+    this.arm('read');
     this.deps.send(M.readRecord(id), `81 f0 read ${id}`);
     this.changed();
   }
@@ -147,6 +177,7 @@ export class MailModel {
     const m = this.message;
     if (!m || !m.items.length || this.claiming) return false;
     this.claiming = true;
+    this.arm('claiming');
     this.deps.send(M.takeAllRecord(m.id), `81 fc take all ${m.id}`);
     this.changed();
     return true;
@@ -176,6 +207,7 @@ export class MailModel {
     if (m.slots.length && ctx.dead) return refuse(MAIL_TEXT.deadWithItems);
     if (m.slots.length && !ctx.nearHardline) return refuse(MAIL_TEXT.itemsAwayFromHardline);
     this.sending = true;
+    this.arm('sending');
     const recs = M.sendRecords(m);
     recs.forEach((r, i) => this.deps.send(r, i === recs.length - 1 ? `81 e5 send to ${names.join(', ')} (${m.slots.length} item(s), ${m.info} info, ${recs.length - 1} chunk record(s))` : `81 ${r[1].toString(16)} long field`));
     this.changed();
