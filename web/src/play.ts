@@ -1607,8 +1607,12 @@ function nearbyStatic(f: V3) {
   const options = objects?.usableNear(f[0], f[1] - POSITION_ABOVE_FLOOR, f[2], 250, 200);
   const first = options?.[0];
   if (first?.kind === 'door' && PASSABLE.has(objects?.doorState(first.o) ?? -1)) {
-    const id = missions?.state.world?.guide?.()?.panelId;
-    return options?.find(u => u.kind === 'panel' && u.o.mxoId === id) ?? first;
+    const step = missions?.state.world?.guide?.();
+    if (step) {
+      // Walk through the open door. Do not prompt players to close it on themselves.
+      return options?.find(u => u.kind === 'panel' && u.o.mxoId === step.panelId)
+        ?? options?.find(u => u.kind !== 'door' || !PASSABLE.has(objects?.doorState(u.o) ?? -1));
+    }
   }
   return first;
 }
@@ -1628,7 +1632,8 @@ function nearbyAction(f: V3) {
   if (mission && (!closest || open || mission.d < closest.d || mission.priority)) {
     return { mission, label: (mission.verb ?? (mission.kind === 'mission-npc' ? 'Talk to' : 'Use')) + ' ' + (mission.label || 'object') };
   }
-  return { mission: null, label: !closest ? '' : closest.kind === 'panel' ? 'Choose a floor' :
+  const floor = closest?.o.mxoId === step?.panelId && step?.floor;
+  return { mission: null, label: !closest ? '' : closest.kind === 'panel' ? (floor ? 'Choose floor ' + floor : 'Choose a floor') :
     closest.kind === 'booth' ? 'Use hardline' : open ? 'Close door' : 'Open door' };
 }
 

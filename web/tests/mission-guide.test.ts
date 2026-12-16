@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approach, missionStep } from '../src/game/mission-guide';
+import { approach, missionStep, trackedObjectives } from '../src/game/mission-guide';
 import type { MissionState } from '../src/game/missions';
 import { cycleTargets } from '../src/ui/core';
 import type { NavWorld } from '../src/world/nav';
@@ -33,6 +33,44 @@ function state(next = false, done = false) {
     npcFor: () => ({ name: 'Campbell', pos: [58379, 1095, 12850] }),
   } as unknown as MissionState;
 }
+
+describe('Welcome to the Matrix', () => {
+  const welcome = { sector: 405, areaA: [59700, 145, 33600], areaB: [59800, 145, 33100] };
+  const cast = [{ name: 'Abalakin', pos: [58102, 2495, 31391] }, { name: 'Rigel', pos: [59421, 2495, 31582] },
+    { name: 'Crow', pos: [58517, 2495, 32242] }];
+  const intro = (done = 0) => ({
+    phase: 0, openObjectives: () => [2, 1, 0].filter(goal => goal >= done).map(goal => ({ phase: 0, goal })),
+    active: { briefings: [welcome], waypoints: new Map([[0, { pos: [59600, 2545, 31300], door: 30015019 }]]), objectives: new Map() },
+    npcFor: ({ goal }: { goal: number }) => cast[goal],
+  }) as unknown as MissionState;
+  const street = (p: [number, number, number]) => missionStep(intro(), world(false), objects, p);
+  it('leads out of Uriah, around corners and up the ramp, including after reconnect', () => {
+    expect(street([12300, -704, 59700])?.pos).toEqual([11500, -705, 57700]);
+    expect(street([11655, -705, 57860])?.pos).toEqual([22500, -705, 57700]);
+    expect(street([22500, -705, 56000])?.pos).toEqual([22500, -715, 43000]);
+    expect(street([27000, -715, 43000])?.pos).toEqual([32600, -715, 43000]);
+    expect(street([32600, -715, 41300])?.label).toBe('Up the ramp');
+    expect(street([51000, 85, 35000])?.pos).toEqual([59700, 95, 34300]);
+    expect(street([59700, 95, 34400])?.label).toBe('Entrance');
+  });
+  it('guides through the lobby, then to floor seven and the first unfinished contact', () => {
+    let opened = false;
+    const index = { ...objects, doorsNear: () => [{}], doorState: () => opened ? 0x834 : null,
+      elevatorDoorsNear: () => [{ o: { sector: 405, pos: [59800, 0, 33100] } }],
+      elevatorShaft: () => [{ panel: { pos: [59810, 2528, 32900] }, button: 7 }],
+    } as unknown as ObjectIndex;
+    const lobby = { ...world(), locate: () => ({ sector: { outdoorRegions: 1, info: { index: 405 } }, region: 1 }) } as unknown as NavWorld;
+    const door = () => missionStep(intro(), world(false), index, [59700, 95, 33700]);
+    expect(door()?.label).toBe('Open the door');
+    opened = true;
+    expect(door()?.label).toBe('Enter the lobby');
+    expect(missionStep(intro(), lobby, index, [59700, 95, 33500])?.floor).toBe(7);
+    for (let i = 0; i < cast.length; i++) {
+      expect(trackedObjectives(intro(i)).map(o => o.goal)).toEqual([i]);
+      expect(missionStep(intro(i), lobby, index, [59800, 2495, 33200])?.label).toBe(cast[i].name);
+    }
+  });
+});
 
 describe('mission route', () => {
   it('retains the return ride after completion and stops guiding outdoors', () => {

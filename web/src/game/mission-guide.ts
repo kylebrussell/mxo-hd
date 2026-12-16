@@ -11,10 +11,49 @@ export interface MissionStep {
   panelId?: number;
   /** A short turn or door on the way to the named destination. */
   via?: string;
+  /** A street leg may climb a ramp between different elevations. */
+  street?: boolean;
 }
 
 const distance = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 const sameFloor = (a: V3, b: V3) => Math.abs(a[1] - b[1]) < 250;
+
+// Welcome's fixed site in Richland. Follow the street out of Uriah and up the
+// ramp in short legs that fit the streamed nav neighbourhood. Rejoin at the
+// nearest stretch after a detour, jump or reconnect.
+const uriahRoad: V3[] = [
+  [12300, -705, 59700], [11500, -705, 57700], [22500, -705, 57700],
+  [22500, -715, 43000], [32600, -715, 43000], [32600, 85, 35000],
+  [46300, 85, 35000], [59700, 95, 34300],
+];
+
+function welcomeRoute(from: V3): MissionStep | null {
+  let best = Infinity, next = 1;
+  for (let i = 1; i < uriahRoad.length; i++) {
+    const [x, , z] = uriahRoad[i - 1], end = uriahRoad[i];
+    const dx = end[0] - x, dz = end[2] - z;
+    const t = Math.max(0, Math.min(1, ((from[0] - x) * dx + (from[2] - z) * dz) / (dx * dx + dz * dz)));
+    const gap = Math.hypot(from[0] - x - t * dx, from[2] - z - t * dz);
+    if (gap <= best) {
+      best = gap;
+      // Advance by remaining distance along the street. A radial threshold
+      // would send players back to the same corner as they turn across it.
+      next = gap < 450 && (1 - t) * Math.hypot(dx, dz) < 220 ? i + 1 : i;
+    }
+  }
+  if (next >= uriahRoad.length || distance(from, uriahRoad.at(-1)!) < 1800) return null;
+  return { label: next === 5 ? 'Up the ramp' : 'Follow the street', pos: uriahRoad[next], street: true };
+}
+
+function welcomeSite(b: { sector: number; areaA: V3 } | null | undefined) {
+  return b?.sector === 405 && b.areaA[0] === 59700 && b.areaA[2] === 33600;
+}
+
+/** Leave the full list in the journal. The tracker, use action and map share a target. */
+export function trackedObjectives(ms: MissionState) {
+  const open = ms.openObjectives().filter(o => o.phase === ms.phase);
+  return welcomeSite(ms.active?.briefings.at(-1)) ? open.sort((l, r) => l.goal - r.goal).slice(0, 1) : open;
+}
 
 // NavWorld.route ignores leaf state. Reuse the polygon chain while walking
 // within the same polygon, and recheck line of sight every update.
@@ -27,7 +66,8 @@ const paths = new WeakMap<NavWorld, {
 export function approach(nav: NavWorld, objects: ObjectIndex, from: V3, step: MissionStep): MissionStep {
   const to = step.pos;
   const length = distance(from, to);
-  if (length < 50 || length > 20000 || !sameFloor(from, to)) return step;
+  const street = step.street;
+  if (length < 50 || length > 20000 || (!street && !sameFloor(from, to))) return step;
   const visible = (p: V3) => nav.clearance(from, p[0] - from[0], p[2] - from[2]) + 5 >= distance(from, p);
   if (visible(to)) return step;
   const start = nav.locate(...from), end = nav.locate(...to);
@@ -36,7 +76,7 @@ export function approach(nav: NavWorld, objects: ObjectIndex, from: V3, step: Mi
   const path = cached && cached.start === start.poly && cached.end === end.poly && cached.until > now
     ? cached.route
     : nav.route(from, h => h.poly === end.poly ? Infinity : null, NavWorld.indoors(start) ? 1600 : 4200, undefined,
-      h => Math.abs(h.floorY + 95 - from[1]) < 250);
+      h => street ? !NavWorld.indoors(h) : Math.abs(h.floorY + 95 - from[1]) < 250);
   if (!cached || path !== cached.route || cached.until <= now) {
     paths.set(nav, { start: start.poly, end: end.poly, route: path, until: now + (path ? 5000 : 1000) });
   }
@@ -61,7 +101,7 @@ export function missionStep(ms: MissionState, nav: NavWorld, objects: ObjectInde
   if (!a && !ms.exitBriefing) return null;
   const current = a ? a.briefings.at(-1) : ms.exitBriefing, previous = a?.briefings.at(-2);
   const wp = a && ([...a.waypoints.values()].find(w => !current || w.door >>> 20 === current.sector) ?? a.waypoints.get(0));
-  const open = ms.openObjectives().filter(o => o.phase === ms.phase);
+  const open = trackedObjectives(ms);
   const here = nav.locate(...from);
   const indoors = here && NavWorld.indoors(here);
   // A courier's next briefing can arrive at the apartment door, while the
@@ -97,6 +137,17 @@ export function missionStep(ms: MissionState, nav: NavWorld, objects: ObjectInde
               return go({ label: 'Exit', pos: [dx, from[1], dz] });
             }
           }
+        }
+      }
+      if (!indoors && welcomeSite(b)) {
+        const leg = welcomeRoute(from);
+        if (leg) return go(leg);
+        if (distance(from, entrance) < 400) {
+          const door = objects.doorsNear(x, entrance[1] - 95, z, 100, 150)[0];
+          if (door && PASSABLE.has(objects.doorState(door) ?? -1)) {
+            return go({ label: 'Enter the lobby', pos: [x, entrance[1], z - 200] });
+          }
+          return { label: 'Open the door', pos: entrance };
         }
       }
       return go({ label: 'Entrance', pos: entrance });

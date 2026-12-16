@@ -19,6 +19,7 @@ import { h } from '../dom';
 import type { UiaLayout } from '../../formats/uia';
 import { richText, UiaView } from './render';
 import { MarkerCanvas, systemLabel, type MarkerDraw } from './marker-canvas';
+import { trackedObjectives } from '../../game/mission-guide';
 import { uiScale } from '../prefs';
 import { registerUiaModule, type UiaModuleHost, type UiaModuleInstance } from './modules';
 import { missionsOf, type MissionState, type MissionNpc, type ObjectiveRow, type MissionEvent } from '../../game/missions';
@@ -249,7 +250,18 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   }
 
   // ---------------------------------------------------------------- MissionMoreInfo.uia
-  moreV?.onClick('Msn_Button_Accept', () => { if (ms.accept()) { page = 'contacts'; render(); } });
+  let welcomePending = false;
+  function acceptMission() {
+    const welcome = ms.info?.title === 'Welcome to the Matrix';
+    if (!ms.accept()) return false;
+    welcomePending = welcome;
+    page = 'contacts';
+    // The full-size journal covers the street and hides touch controls.
+    if (welcome) toggle(false);
+    else render();
+    return true;
+  }
+  moreV?.onClick('Msn_Button_Accept', acceptMission);
   moreV?.onClick('Msn_Button_Back', () => { page = 'select'; render(); });
   moreV?.onClick('Msn_Button_ChangeContact', () => { page = 'contacts'; render(); });
   moreV?.onClick('Msn_Button_Close', () => toggle(false));
@@ -268,7 +280,9 @@ function build(host: UiaModuleHost): UiaModuleInstance {
         if (i.lastDistance && Math.abs(i.lastDistance - i.firstDistance) > 1) list.append(host.line((S(STR.totalDistance, Math.round(i.lastDistance / 100)) ?? '').replace(/^\r?\n/, '')));
       }
     }
-    moreV.text('Msn_Label_Details', i?.description ?? '');
+    moreV.text('Msn_Label_Details', i?.title === 'Welcome to the Matrix'
+      ? 'Follow the gold marker out of Uriah. Take the elevator to floor 7 and talk to Abalakin.'
+      : i?.description ?? '');
     moreV.disabled('Msn_Button_Accept', !i);
   }
 
@@ -352,7 +366,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     const list = rows(miniV, 'MiniObj_List', 'MiniObj_Slider');
     if (!list) return;
     list.replaceChildren();
-    const open = ms.openObjectives().filter((o) => o.phase === ms.phase);
+    const open = trackedObjectives(ms);
     const guide = ms.world?.guide?.(), f = core.game.position();
     if (ms.world?.inFight?.()) {
       list.append(host.line('Choose a tactic below. Combat continues each round.', '', { color: '#ffe070' }));
@@ -517,13 +531,21 @@ function build(host: UiaModuleHost): UiaModuleInstance {
       for (const [i, wp] of a.waypoints) want.set('w' + i, { pos: wp.pos, label: S(STR.meters, Math.round(metres(wp.pos, f))) ?? '', npc: false });
       for (const o of ms.openObjectives()) { const n = ms.npcFor(o); if (n?.pos) want.set('n' + n.view, { pos: n.pos, label: `${n.name} ${Math.round(metres(n.pos, f))} m`, npc: true }); }
     }
+    const vp = w?.viewProj(), size = w?.size();
+    const position = (key: string, m: { pos: V3; label: string; npc: boolean }) => {
+      if (!vp || !size) return null;
+      const point: V3 = [m.pos[0], m.pos[1] + (m.npc ? 120 : 60), m.pos[2]];
+      if (key !== 'route' && key !== 'contact') return project(vp, point, size.w, size.h);
+      const marker = routeMarker(vp, point, size.w, size.h, uiScale());
+      if (marker.hint) m.label = marker.hint;
+      return marker.pos;
+    };
     if (!markerCanvas.domMode) {
       for (const el of markers.values()) el.remove();
       markers.clear();
       markerDraws.length = 0;
-      const vp = w?.viewProj(), size = w?.size();
       if (vp && size) for (const [k, m] of want) {
-        const p = project(vp, [m.pos[0], m.pos[1] + (m.npc ? 120 : 60), m.pos[2]], size.w, size.h);
+        const p = position(k, m);
         if (p) markerDraws.push({ key: k, x: p[0], y: p[1], label: m.label, npc: m.npc });
       }
       markerCanvas.show(markerDraws, size?.w ?? innerWidth, size?.h ?? innerHeight, uiScale());
@@ -533,11 +555,10 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     markerDraws.length = 0;
     for (const [k, el] of markers) if (!want.has(k)) { el.remove(); markers.delete(k); }
     if (!w) return;
-    const vp = w.viewProj(), size = w.size();
     for (const [k, m] of want) {
       let el = markers.get(k);
       if (!el) { el = h('div', { class: 'msn-marker' + (m.npc ? ' off' : '') }, h('i', {}), h('span', {})); document.body.append(el); markers.set(k, el); }
-      const p = vp ? project(vp, [m.pos[0], m.pos[1] + (m.npc ? 120 : 60), m.pos[2]], size.w, size.h) : null;
+      const p = position(k, m);
       el.style.display = p ? '' : 'none';
       if (!p) continue;
       const s = Number(getComputedStyle(document.documentElement).getPropertyValue('--mxo-ui-scale')) || 1;
@@ -551,6 +572,10 @@ function build(host: UiaModuleHost): UiaModuleInstance {
   const onEvent = (e: MissionEvent) => {
     if (e.t === 'dialogue') enqueue(e.line);
     else if (e.t === 'accept') { trackerWanted = true; tab = 'objectives'; selIndex = null; }
+    else if (e.t === 'briefing' && welcomePending) {
+      welcomePending = false;
+      if (ms.active?.title === 'Welcome to the Matrix') say(contactName(ms.active.contact, ms.active.nameId), e.briefing.text, ms.active.portrait);
+    }
     else if (e.t === 'end') summary(e.result);
     else if (e.t === 'levelUp') levelUp(e.level.level);
     else if (e.t === 'loot') showLoot(e.loot);
@@ -616,7 +641,7 @@ function build(host: UiaModuleHost): UiaModuleInstance {
     call: () => callSelected(),
     pickMission(title: string) { const l = currentList(); const e = l?.entries.find((x) => x.title === title); if (!e) return false; selIndex = e.index; ms.details(e.txn, e.index); render(); return true; },
     preview: () => { if (ms.info && ms.info.index === selIndex) { page = 'more'; render(); return true; } return false; },
-    accept: () => { const ok = ms.accept(); if (ok) { page = 'contacts'; render(); } return ok; },
+    accept: acceptMission,
     interact, openMenu, defaultUse,
     dialogue: () => ({ showing, queued: queue.length, caption: talkV?.node('Transient_Caption')?.el.textContent ?? '', text: talkV?.el.querySelector('.msn-dialogue')?.textContent ?? '' }),
     visible: (id: string) => host.isVisible(id),
@@ -641,6 +666,26 @@ export function project(vp: Float32Array, p: V3, w: number, hgt: number): [numbe
   const sx = (x / cw * 0.5 + 0.5) * w, sy = (1 - (y / cw * 0.5 + 0.5)) * hgt;
   if (sx < -50 || sy < -50 || sx > w + 50 || sy > hgt + 50) return null;
   return [sx, sy];
+}
+
+/** Keep the next turn visible when the player faces away or looks down at the road. */
+export function routeMarker(vp: Float32Array, p: V3, width: number, height: number, scale: number) {
+  const inset = Math.min(width / 4, 86 * scale);
+  const x = vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12];
+  const depth = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+  const pos: [number, number] = [width / 2, height * .46];
+  let hint = '';
+  if (depth <= 1 && Math.abs(x) < Math.abs(depth) * .2) {
+    hint = 'Turn around';
+  } else if (depth <= 1 || Math.abs(x) > depth) {
+    pos[0] = x < 0 ? inset : width - inset;
+    hint = x < 0 ? 'Turn left' : 'Turn right';
+  } else {
+    pos[0] = Math.max(inset, Math.min(width - inset, (.5 + .5 * x / depth) * width));
+    const y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
+    pos[1] = Math.max(height * .23, Math.min(height * .73, (.5 - .5 * y / depth) * height));
+  }
+  return { pos, hint };
 }
 
 registerUiaModule({ id: 'missions', layouts: LAYOUTS, build });

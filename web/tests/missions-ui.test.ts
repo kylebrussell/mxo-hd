@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { project, metres, lineSeconds, objectiveDirection } from '../src/ui/uia/missions';
+import { project, metres, lineSeconds, objectiveDirection, routeMarker } from '../src/ui/uia/missions';
 
 it('points toward an objective in the same orientation as the map', () => {
   expect(objectiveDirection(0, 500)).toBe('N');
@@ -24,6 +24,15 @@ describe('mission UI helpers', () => {
     expect(project(vp, [0, 0, 10], 800, 600)).toEqual([400, 300]);
     expect(project(vp, [5, 5, 10], 800, 600)).toEqual([600, 150]);
     expect(project(vp, [0, 0, -10], 800, 600)).toBeNull();
+  });
+  it('keeps the route on screen even when the contact is behind the camera', () => {
+    const vp = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    const marker = (x: number, z: number) => routeMarker(vp, [x, 0, z], 360, 700, 1);
+    expect(marker(0, 10)).toEqual({ hint: '', pos: [180, 350] });
+    expect(marker(0, -10).hint).toBe('Turn around');
+    expect(marker(-15, 10).hint).toBe('Turn left');
+    expect(marker(15, -10).hint).toBe('Turn right');
+    expect(marker(15, -10).pos[0]).toBeLessThan(360);
   });
   it('measures metres on the ground plane and paces dialogue', () => {
     expect(metres([0, 0, 0], [300, 900, 400])).toBe(5);
