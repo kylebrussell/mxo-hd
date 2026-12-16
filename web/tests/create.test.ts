@@ -57,6 +57,7 @@ const catalog = () => new CreationCatalog(library(), parseStartingData(XML), clo
 /** The server's tables as they should be: internalId = the install ordinal, ModelId = the article ordinal. */
 function serverTables(cat: CreationCatalog): ServerTables {
   return {
+    facialDetails: [[1202, 1201], [1210, 1211]],
     part(type, id) {
       for (const sex of ['male', 'female'] as Sex[]) {
         const o = cat.options(sex);
@@ -101,15 +102,15 @@ describe('StartingCharacterData.xml', () => {
 
 describe('margin 0c appearance fields', () => {
   it('orders the 16 fields as the server reads them, at the native printer offsets', () => {
-    const a: Appearance = { sex: 'female', skinTone: 1, body: 2, head: 3, hair: 4, hairColor: 5, tattoo: 6, facialDetail: 7, facialDetailColor: 0,
+    const a: Appearance = { sex: 'female', skinTone: 1, body: 2, head: 3, hair: 4, hairColor: 5, tattoo: 6, facialDetail: 1, facialDetailColor: 0,
       clothes: { hat: 8, glasses: 9, shirt: 10, gloves: 11, coat: 12, pants: 13, tights: 14, shoes: 15 } };
-    const f = marginFields(a);
-    expect(f).toEqual([1, 2, 3, 4, 5, 6, 7, 0, 8, 9, 10, 11, 12, 13, 14, 15]);
+    const f = marginFields(a, catalog());
+    expect(f).toEqual([1, 2, 3, 4, 5, 6, 1211, 0, 8, 9, 10, 11, 12, 13, 14, 15]);
     const body = creationBody(304, 'Web', 'Client', 'bg', f);
     const v = new DataView(body.buffer);
     expect(body[0]).toBe(0x0c);
     expect(v.getUint32(9, true)).toBe(3); // HeadID at body+9
-    expect(v.getUint32(25, true)).toBe(7); // FacialHairID at +25
+    expect(v.getUint32(25, true)).toBe(1211); // FacialHairID at +25
     expect(v.getUint32(29, true)).toBe(0); // FacialHairColorID at +29
     expect(v.getUint32(57, true)).toBe(14); // StartingTights at +57
     expect(v.getUint32(65, true)).toBe(304); // TraitID at +65
@@ -195,7 +196,7 @@ describe('creation catalog', () => {
     const m = c.defaults('male'), f = c.defaults('female');
     expect(c.validate(m)).toEqual([]);
     expect(c.validate(f)).toEqual([]);
-    expect(marginFields(f)).toEqual([0, 305, 410, 1110, 0, 0, 0, 0, 0, 0, 61, 0, 0, 71, 0, 91]);
+    expect(marginFields(f, c)).toEqual([0, 305, 410, 1110, 0, 0, 0, 0, 0, 0, 61, 0, 0, 71, 0, 91]);
     expect(c.validate({ ...f, clothes: { ...f.clothes, shirt: 0 } })).toEqual(['shirt is required']);
     expect(c.validate({ ...m, clothes: { ...m.clothes, tights: 81 } })).toEqual(['tights 81 is not a male starting choice']);
     expect(c.validate({ ...f, head: 403 })).toEqual(['head 403 is not a female head']);
@@ -221,7 +222,7 @@ describe('0c fields -> the server row -> RSIDescription equals the look encoded 
     const c = catalog(), t = serverTables(c);
     for (const a of looks(c)) {
       expect(c.validate(a)).toEqual([]);
-      const r = serverRsiRow(marginFields(a), t);
+      const r = serverRsiRow(marginFields(a, c), t);
       if ('error' in r) throw new Error(r.error);
       const viaServer = serverRsi(r.row);
       expect(viaServer.length).toBe(15);
@@ -243,10 +244,19 @@ describe('0c fields -> the server row -> RSIDescription equals the look encoded 
   it('the server refuses what the native screen cannot send', () => {
     const c = catalog(), t = serverTables(c);
     const f = c.defaults('female'), m = c.defaults('male');
-    const err = (a: Appearance) => { const r = serverRsiRow(marginFields(a), t); return 'error' in r ? r.error : null; };
+    const err = (a: Appearance) => { const r = serverRsiRow(marginFields(a, c), t); return 'error' in r ? r.error : null; };
     expect(err({ ...f, clothes: { ...f.clothes, shoes: 0 } })).toBe('shoes required');
     expect(err({ ...m, clothes: { ...m.clothes, tights: 81 } })).toMatch(/tights 81 not a starting choice/);
-    expect(err({ ...m, facialDetail: 16 })).toMatch(/out of range/);
+    for (const facialDetail of [2, 16]) {
+      expect(c.validate({ ...m, facialDetail })).toContain('facial detail out of range');
+      expect(() => marginFields({ ...m, facialDetail }, c)).toThrow(/facial detail/);
+    }
+    const fields = marginFields({ ...m, facialDetail: 1 }, c);
+    expect(fields[6]).toBe(1201);
+    for (const invalid of [1, 1211]) {
+      fields[6] = invalid;
+      expect(serverRsiRow(fields, t)).toHaveProperty('error');
+    }
     expect(err({ ...f, head: 403 })).toMatch(/HEAD 403/);
     expect(err({ ...m, clothes: { ...m.clothes, shirt: 61 } })).toMatch(/not a starting choice/);
   });
@@ -254,7 +264,7 @@ describe('0c fields -> the server row -> RSIDescription equals the look encoded 
     const c = catalog(), t = serverTables(c);
     const wrong: ServerTables = { ...t, part: (type, id) => (type === 'BODY' && id === 305 ? { internalId: 1, gender: 1 } : t.part(type, id)) };
     const a = c.defaults('female');
-    const r = serverRsiRow(marginFields(a), wrong);
+    const r = serverRsiRow(marginFields(a, c), wrong);
     if ('error' in r) throw new Error(r.error);
     expect(rowDiff(rowFromValues(c.rsiValues(a)), serverRowValues(r.row))).toEqual([{ field: 'body', expected: 2, actual: 1 }]);
   });

@@ -804,7 +804,11 @@ async function createForm() {
         void avatars.settled().then(() => finish(!!select?.info()[0]?.failed), () => finish(true));
       },
       onCreate: async (r, training) => {
-        if (training) await train(data.catalog.rsi(r.appearance), 'create');
+        if (training) {
+          await train(data.catalog.rsi(r.appearance), 'create');
+          // A handle can be taken after training. Keep the look and retry directly.
+          if (createPanel) createPanel.finishTraining();
+        }
         await entering(r.handle, () => createCharacter(r));
         createPanel?.close();
       },
@@ -832,14 +836,14 @@ async function scriptedCreate(o: import('./game/create-panel').CreateOptions) {
 }
 Object.assign((window as any).mxoPlay, { createCharacter: scriptedCreate, creation: () => loadCreation().then((x) => x.data), get createPanel() { return createPanel; } });
 
-/** Margin character creation, then into the world on the same margin (proxy create). Throwaway DB only. */
+/** Margin character creation, then into the world on the same margin (proxy create). */
 async function createCharacter(c: { handle: string; first: string; last: string; background: string; trait: number; appearance?: import('./game/appearance').Appearance }) {
   if (!client) throw new Error('log in first');
   log(`creating ${c.handle} (trait ${c.trait}${c.appearance ? ', ' + c.appearance.sex : ''})…`);
   const mark = client.rpcs.length;
   remountHud();
   const { appearance, ...rest } = c;
-  const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance) : undefined });
+  const created = await client.create({ ...rest, appearance: appearance ? (await import('./game/appearance')).marginFields(appearance, (await loadCreation()).data.catalog) : undefined });
   log(`created ${created.handle} (${created.charId})`);
   net.characters.push({ handle: created.handle, charId: created.charId });
   net.charId = created.charId; net.handle = created.handle;

@@ -1,13 +1,13 @@
 /**
  * A new character's look, as the creation screen picks it and as margin 0c carries it.
  *
- * **Margin 0c** (mxo-hd 93bd36ca4 `CharacterCreation.TryParse`/`TryResolve`, HeadlessClient `CharacterCreationWire`):
+ * **Margin 0c** (mxo-hd `CharacterCreation.TryParse`/`TryResolve`, HeadlessClient `CharacterCreationWire`):
  * 77-byte fixed body, `0c`, sixteen u32 appearance fields at body+1+4i, u32 TraitID at +65, four u16 string offsets
  * at +69 (first, last, background, a fourth unused string), then the sized NUL-terminated strings. The fields:
  *
  *   0 skin tone (0-31)          4 hair colour (0-31)            8 hat GOID      12 coat GOID
  *   1 BODY descriptor           5 tattoo (0-7)                  9 glasses GOID  13 pants GOID (required)
- *   2 HEAD descriptor (+9)      6 facial detail ordinal (0-15)  10 shirt GOID   14 tights GOID (female only)
+ *   2 HEAD descriptor (+9)      6 FACIAL_HAIR descriptor (0 ok)  10 shirt GOID   14 tights GOID (female only)
  *   3 HAIR descriptor (0 ok)    7 facial detail colour (0-7)    11 gloves GOID  15 shoes GOID (required)
  *
  * Descriptors are library.rsia component / body ids (`newRSIID`: 106 small_male, 103 Male Head 1, ...); clothing is
@@ -41,7 +41,7 @@ export interface Appearance {
   hairColor: number;
   skinTone: number;
   tattoo: number;
-  /** FACIAL_HAIR (male) / make-up (female) ordinal, as the server takes it. */
+  /** FACIAL_HAIR (male) / make-up (female) ordinal in the preview and packed RSI. */
   facialDetail: number;
   facialDetailColor: number;
   /** GOIDs, 0 for none. */
@@ -53,8 +53,11 @@ export const MARGIN_FIELDS = ['skinTone', 'body', 'head', 'hair', 'hairColor', '
   'hat', 'glasses', 'shirt', 'gloves', 'coat', 'pants', 'tights', 'shoes'] as const;
 
 /** The 16 u32 appearance fields of margin 0c (the proxy's `create.appearance`). */
-export function marginFields(a: Appearance): number[] {
-  return MARGIN_FIELDS.map((f) => ((CLOTHING_SLOTS as readonly string[]).includes(f) ? a.clothes[f as ClothingSlot] : a[f as Exclude<typeof f, ClothingSlot>]) >>> 0);
+export function marginFields(a: Appearance, catalog: CreationCatalog): number[] {
+  // Margin resolves a descriptor back to the packed ordinal. Zero means no detail.
+  const descriptor = catalog.facialDescriptor(a);
+  if (descriptor == null) throw new Error('Choose a valid facial detail.');
+  return MARGIN_FIELDS.map((f) => f === 'facialDetail' ? descriptor : ((CLOTHING_SLOTS as readonly string[]).includes(f) ? a.clothes[f as ClothingSlot] : a[f as Exclude<typeof f, ClothingSlot>]) >>> 0);
 }
 
 /**
@@ -194,6 +197,12 @@ export class CreationCatalog {
     const o = this.options(a.sex);
     return Math.min(32, this.colorCount('HAIR', a.hair || o.hairs[0]?.value || 0, a.body));
   }
+  facialDescriptor(a: Appearance): number | undefined {
+    if (a.facialDetail === 0) return 0;
+    if (a.facialDetail > 15) return undefined;
+    return this.lib[a.sex].items[cat(this.lib, 'FACIAL_HAIR')]?.[a.facialDetail]?.id || undefined;
+  }
+
   facialColors(a: Appearance): number {
     const id = this.lib[a.sex].items[cat(this.lib, 'FACIAL_HAIR')]?.[a.facialDetail]?.id ?? 0;
     return Math.min(8, this.colorCount('FACIAL_HAIR', id, a.body));
@@ -231,7 +240,7 @@ export class CreationCatalog {
     if (!(a.skinTone >= 0 && a.skinTone <= 31)) out.push('skin tone 0-31');
     if (!(a.hairColor >= 0 && a.hairColor <= 31)) out.push('hair colour 0-31');
     if (!(a.tattoo >= 0 && a.tattoo <= 7)) out.push('tattoo 0-7');
-    if (!(a.facialDetail >= 0 && a.facialDetail <= 15 && a.facialDetail < (this.lib[a.sex].items[cat(this.lib, 'FACIAL_HAIR')]?.length ?? 16))) out.push('facial detail out of range');
+    if (this.facialDescriptor(a) == null) out.push('facial detail out of range');
     if (!(a.facialDetailColor >= 0 && a.facialDetailColor <= 7)) out.push('facial detail colour 0-7');
     for (const slot of CLOTHING_SLOTS) {
       const g = a.clothes[slot], so = o.clothing[slot];
@@ -282,6 +291,8 @@ export function rowDiff(expected: readonly number[], actual: readonly number[]):
 
 /** What the server looks up (hds DataLoader: newrsiIDs.csv rows, mxoClothing.csv rows). */
 export interface ServerTables {
+  /** CharacterAppearance.FacialDetailOrdinal tables, indexed by gender. */
+  facialDetails: readonly [readonly number[], readonly number[]];
   /** newRSIItemsDb: (type BODY/HEAD/HAIR, newRSIID) -> internalId and gender, when exactly one row matches. */
   part(type: 'BODY' | 'HEAD' | 'HAIR', id: number): { internalId: number; gender: number } | null;
   /** getItemValues: GOID -> ClothesType (string of the GOCategoryID), ShortName, ModelId, ColorId. */
@@ -301,7 +312,7 @@ export function startingClothes(d: StartingData): Map<number, number[]> {
 }
 
 /**
- * mxo-hd 93bd36ca4 CharacterCreation.TryResolve: the 16 fields -> the rsivalues columns, or why it refuses (the
+ * mxo-hd CharacterCreation.TryResolve: the 16 fields -> the rsivalues columns, or why it refuses (the
  * server closes the margin connection then). Same checks in the same order.
  */
 export function serverRsiRow(a: readonly number[], t: ServerTables): { row: Record<string, number>; clothes: Map<number, number> } | { error: string } {
@@ -312,8 +323,9 @@ export function serverRsiRow(a: readonly number[], t: ServerTables): { row: Reco
   const hair = a[3] === 0 ? { internalId: 0, gender: body.gender } : t.part('HAIR', a[3]);
   const head = t.part('HEAD', a[2]);
   if (!hair || !head || hair.gender !== body.gender || head.gender !== body.gender) return { error: `HEAD ${a[2]} / HAIR ${a[3]} unknown or the other sex` };
-  if (a[0] > 31 || a[4] > 31 || a[5] > 7 || a[6] > 15 || a[7] > 7) return { error: 'skin/hair colour/tattoo/facial out of range' };
-  const row: Record<string, number> = { body: body.internalId, sex: body.gender, face: head.internalId, hair: hair.internalId, haircolor: a[4], tattoo: a[5], facialdetail: a[6], facialdetailcolor: a[7], skintone: a[0] };
+  const detail = a[6] === 0 ? 0 : t.facialDetails[body.gender].indexOf(a[6]);
+  if (a[0] > 31 || a[4] > 31 || a[5] > 7 || detail < 0 || a[7] > 7) return { error: 'skin/hair colour/tattoo/facial out of range' };
+  const row: Record<string, number> = { body: body.internalId, sex: body.gender, face: head.internalId, hair: hair.internalId, haircolor: a[4], tattoo: a[5], facialdetail: detail, facialdetailcolor: a[7], skintone: a[0] };
   const clothes = new Map<number, number>();
   for (let i = 0; i < CLOTHING_SLOTS.length; i++) {
     const slot = CLOTHING_SLOTS[i], id = a[8 + i], s = SLOT_INFO[slot];

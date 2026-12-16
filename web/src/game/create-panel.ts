@@ -48,7 +48,7 @@ const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '
 
 /** What a creation sent: the 0c fields, the look's RSI (13 bytes hex) and the rsivalues row it should become. */
 export function describeRequest(d: CreationData, r: CreateRequest) {
-  return { sex: r.appearance.sex, appearance: r.appearance, margin: marginFields(r.appearance), rsi: hex(d.catalog.rsi(r.appearance)), row: rowFromValues(d.catalog.rsiValues(r.appearance)), rowKeys: RSI_KEYS };
+  return { sex: r.appearance.sex, appearance: r.appearance, margin: marginFields(r.appearance, d.catalog), rsi: hex(d.catalog.rsi(r.appearance)), row: rowFromValues(d.catalog.rsiValues(r.appearance)), rowKeys: RSI_KEYS };
 }
 
 /**
@@ -178,6 +178,8 @@ export class CreatePanel {
 
   request(): CreateRequest { return { ...this.names, appearance: structuredClone(this.appearance) }; }
 
+  finishTraining() { this.o.training = false; }
+
   private async submit(train = false) {
     const bad = this.d.catalog.validate(this.appearance);
     if (this.o.hosted && [this.names.first, this.names.last, this.names.background].some((s) => /[^ -~]/.test(s))) {
@@ -192,13 +194,27 @@ export class CreatePanel {
       this.say(bad.join('\n'), true);
       return;
     }
-    this.busy = true; this.say('creating…'); this.render();
+    this.busy = true; this.say('Creating character…'); this.render();
+    let rename = false;
     try {
       await this.o.onCreate(this.request(), train);
       this.say('created');
     } catch (e) {
-      this.say((e as Error).message, true);
-    } finally { this.busy = false; this.render(); }
+      const message = (e as Error).message;
+      rename = !!this.o.hosted && /character reservation refused/i.test(message);
+      if (rename) this.editingLook = false;
+      this.say(!this.o.hosted ? message : rename
+        ? 'That handle is unavailable. Choose another and try again.'
+        : 'Couldn’t enter the world. Check your character list before trying again.', true);
+    } finally {
+      this.busy = false;
+      this.render();
+      if (rename) {
+        const handle = this.el.querySelector<HTMLInputElement>('[data-f="handle"]');
+        handle?.focus();
+        handle?.select();
+      }
+    }
   }
 
   private say(text: string, err = false) {
@@ -352,7 +368,7 @@ export class CreatePanel {
       return;
     }
     const rsi = document.createElement('div'); rsi.className = 'rsi';
-    rsi.textContent = `RSI ${hex(c.rsi(a))} · 0c [${marginFields(a).join(',')}]`;
+    rsi.textContent = `RSI ${hex(c.rsi(a))} · 0c [${marginFields(a, c).join(',')}]`;
     el.append(rsi);
     if (focused) (el.querySelector(`[data-f="${focused}"]`) as HTMLElement | null)?.focus();
   }

@@ -56,7 +56,7 @@ for (const sex of ['male', 'female'] as Sex[]) {
   for (const u of o.unresolved) { problems++; console.log(`  UNRESOLVED ${u.slot} ${u.goid}: ${u.why}`); }
   // Every head, hair and facial detail on every body, with the default clothes.
   const base = catalog.defaults(sex);
-  console.log(`  default: margin [${marginFields(base).join(',')}] rsi ${hex(catalog.rsi(base))}  ${catalog.validate(base).join('; ') || 'valid'}`);
+  console.log(`  default: margin [${marginFields(base, catalog).join(',')}] rsi ${hex(catalog.rsi(base))}  ${catalog.validate(base).join('; ') || 'valid'}`);
 }
 
 // ---------------------------------------------------------------- against the server's data (read-only)
@@ -70,6 +70,9 @@ if (!rsiCsv || !clothCsv) {
   const parts = rows.map(([name, id, internal, type, gender]) => ({ name, id: +id, internal: +internal, type, gender: +gender }));
   const cloth = new Map(readFileSync(clothCsv, 'latin1').split(/\r?\n/).slice(1).filter(Boolean).map((l) => l.split(';')).map(([g, type, short, , model, color]) => [+g, { id: +g, category: type, name: short, model: +model, color: +color }]));
   const tables: ServerTables = {
+    // CharacterAppearance.cs, independent of the installed client library.
+    facialDetails: [[102, 101, 100, 103, 104, 105, 106, 118, 119, 120, 124, 125, 123],
+      [108, 107, 109, 110, 111, 112, 113, 114, 115, 116, 117, 122]],
     part: (type, id) => { const m = parts.filter((p) => p.type === type && p.id === id); return m.length === 1 ? { internalId: m[0].internal, gender: m[0].gender } : null; },
     apparel: (g) => cloth.get(g) ?? null,
     startingClothes: startingClothes(starting),
@@ -101,7 +104,7 @@ if (!rsiCsv || !clothCsv) {
     let same = 0, refused = 0, refusedValid = 0;
     const differ: string[] = [];
     for (const [name, a] of variants) {
-      const r = serverRsiRow(marginFields(a), tables);
+      const r = serverRsiRow(marginFields(a, catalog), tables);
       const valid = catalog.validate(a).length === 0;
       if ('error' in r) { refused++; if (valid) { refusedValid++; differ.push(`${name}: server refuses (${r.error})`); } continue; }
       if (!valid) differ.push(`${name}: server accepts what the catalog calls invalid (${catalog.validate(a).join('; ')})`);
